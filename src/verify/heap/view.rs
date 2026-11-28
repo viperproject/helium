@@ -396,7 +396,8 @@ fn set_amount(
     })
 }
 
-/// Assume what the restored map `rest.map` reads at `addr` (see [`Restored`]).
+/// Assume what the restored map `rest.map` reads at `addr`, and the agreement
+/// of its two maps there under the give-back's pc (see [`Restored`]).
 fn define_restored(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
@@ -410,8 +411,9 @@ fn define_restored(
     let value = ctx.add(Symbolic::Ite([inside, new, old]));
     let fact = expr!(ctx, { read } == { value });
     ctx.assume_guarded(fact, std::iter::empty());
-    // Where the set given back to held a share too, the values did not change.
-    assume_agree(ctx, new, old, &[kept, region], &[]);
+    // Where the set given back to held a share too, the values did not change,
+    // on the path that reached the give-back.
+    assume_agree(ctx, new, old, &[kept, region], &rest.pc);
     Ok(())
 }
 

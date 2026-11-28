@@ -659,10 +659,14 @@ impl TakeId {
 ///
 /// The second line is value agreement: where the set `kept` (the one given
 /// back to, as it was before) held a share too, the values cannot have changed.
+/// It holds under `pc`, the give-back's path condition, and is assumed under
+/// it: `new` is the map of the heap that reached that loop exit, and is
+/// unrelated to `old` on any other path. A set can carry the entries of
+/// several exits (a join keeps both arms'), each under its own `pc`.
 ///
-/// `map` is fresh, so this only defines it. It is assumed per address, where
-/// a read meets it (`View::shares`): the region is a chunk set, which no
-/// ground term names.
+/// `map` is fresh, so the first line only defines it and holds on every path.
+/// Both are assumed per address, where a read meets the set (`View::shares`):
+/// the region is a chunk set, which no ground term names.
 #[derive(Debug, Clone)]
 struct Restored {
     pub(crate) map: egg::Id,
@@ -670,6 +674,8 @@ struct Restored {
     pub(crate) kept: QuantChunk,
     pub(crate) new: egg::Id,
     pub(crate) old: egg::Id,
+    /// The give-back's path condition: where both maps describe one state.
+    pub(crate) pc: Cube,
 }
 
 /// One exhale recorded against a [`QuantChunk`] (its `taken` list): what was

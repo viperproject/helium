@@ -1,0 +1,30 @@
+// QP medium (loop exit / give back): a loop with two exits. The `goto` exit
+// leaves with a body heap that wrote `a.f := 5`; the normal exit leaves with the
+// head's heap. Each exit gives the frame's set back its half and agrees the two
+// maps where both hold a share. That agreement is about the heap that reached
+// its exit: the one at the `goto` exit (read at `label out`) must not hold on
+// the normal exit, where the loop never ran and `a.f` is unknown.
+//
+// Must FAIL (assertion failed).
+field f: Int
+
+method loop_goto_exit_agreement_other_exit(s: Set[Ref], a: Ref)
+  requires forall x: Ref :: { x.f } x in s ==> acc(x.f)
+  requires a in s
+{
+  var b: Bool := false
+  while (b)
+    invariant forall x: Ref :: { x.f } x in s ==> acc(x.f, 1/2)
+  {
+    inhale acc(a.f, 1/2)
+    a.f := 5
+    if (b) { goto out }
+    exhale acc(a.f, 1/2)
+    b := true
+  }
+  assert a.f == 5
+  goto fin
+  label out
+  var v: Int := a.f
+  label fin
+}

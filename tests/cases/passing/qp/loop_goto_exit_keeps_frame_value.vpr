@@ -1,0 +1,29 @@
+// QP medium (loop exit / give back): the frame keeps half of every location,
+// so the loop cannot change `a.f`, even though its body hands its half back
+// and takes it again (fresh values). Both exits, the `goto` and the normal
+// one, give back the half the invariant took, and on its own path each agrees
+// the given-back values with the frame's.
+//
+// Must PASS.
+field f: Int
+
+method loop_goto_exit_keeps_frame_value(s: Set[Ref], a: Ref, n: Int)
+  requires forall x: Ref :: { x.f } x in s ==> acc(x.f)
+  requires a in s && a.f == 3
+{
+  var i: Int := 0
+  while (i < n)
+    invariant forall x: Ref :: { x.f } x in s ==> acc(x.f, 1/2)
+  {
+    exhale forall x: Ref :: { x.f } x in s ==> acc(x.f, 1/2)
+    inhale forall x: Ref :: { x.f } x in s ==> acc(x.f, 1/2)
+    if (i == 7) { goto out }
+    i := i + 1
+  }
+  assert a.f == 3
+  goto fin
+  label out
+  assert a.f == 3
+  label fin
+  assert a.f == 3
+}
