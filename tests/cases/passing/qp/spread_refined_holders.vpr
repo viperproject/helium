@@ -1,0 +1,53 @@
+// The spread map (`heap::spread`) over sets the heap knows more about than
+// their bodies: a single location taken from one (`debit_*`: there the entry
+// is what remains, `qp_perm_at` at that location), and a set held on one
+// branch only (`presence`: its entry is gated by its presence).
+//
+// Should VERIFY.
+field f: Int
+
+function g(xs: Set[Ref], y: Ref): Int
+  requires forall a: Ref :: { a.f } a in xs ==> acc(a.f, wildcard)
+  requires y in xs
+{ y.f }
+
+// a single location taken from one of the sets, framed elsewhere
+method debit_elsewhere(xs: Set[Ref], ys: Set[Ref], y: Ref, z: Ref)
+  requires forall a: Ref :: { a.f } a in xs ==> acc(a.f)
+  requires forall a: Ref :: { a.f } a in ys ==> acc(a.f)
+  requires y in xs && z in xs && y != z
+{
+  exhale acc(z.f, 1/2)
+  assert g(xs union ys, y) == y.f
+}
+
+// framed at the location that was taken from
+method debit_here(xs: Set[Ref], ys: Set[Ref], z: Ref)
+  requires forall a: Ref :: { a.f } a in xs ==> acc(a.f)
+  requires forall a: Ref :: { a.f } a in ys ==> acc(a.f)
+  requires z in xs
+{
+  exhale acc(z.f, 1/2)
+  assert g(xs union ys, z) == z.f
+}
+
+// the debit drains the first set at z: the value comes from the second
+method debit_drains(xs: Set[Ref], ys: Set[Ref], z: Ref)
+  requires forall a: Ref :: { a.f } a in xs ==> acc(a.f, 1/2)
+  requires forall a: Ref :: { a.f } a in ys ==> acc(a.f, 1/2)
+  requires z in xs && z in ys
+{
+  exhale acc(z.f, 1/2)
+  assert g(xs union ys, z) == z.f
+}
+
+// a set held on one branch only
+method presence(xs: Set[Ref], ys: Set[Ref], y: Ref, b: Bool)
+  requires forall a: Ref :: { a.f } a in xs ==> acc(a.f)
+  requires y in xs
+{
+  if (b) {
+    inhale forall a: Ref :: { a.f } a in ys ==> acc(a.f)
+  }
+  assert g(xs union (b ? ys : Set[Ref]()), y) == y.f
+}

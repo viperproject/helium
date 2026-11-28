@@ -121,7 +121,7 @@ fn merge_sets(
     for t in then {
         let partner = els_left
             .iter_mut()
-            .find(|e| e.is_some_and(|e| e.origin == t.origin))
+            .find(|e| e.is_some_and(|e| e.origin == t.origin && e.presence().same(ctx, t.presence())))
             .and_then(Option::take);
         out.push(match partner {
             Some(e) => merge_set(ctx, kind, cond, t, e),
