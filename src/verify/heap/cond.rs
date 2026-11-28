@@ -82,6 +82,20 @@ impl Cube {
         self.iter().all(|&lit| lit_holds_under(ctx, pc, lit))
     }
 
+    /// The cube as a `Bool` term: the conjunction of its literals, `true` when
+    /// empty.
+    pub(crate) fn term(&self, ctx: &mut VerifyContext<'_>) -> egg::Id {
+        let mut acc = expr!(ctx, true);
+        for &(id, pol) in self.iter().rev() {
+            let lit = match pol {
+                Polarity::Positive => id,
+                Polarity::Negative => expr!(ctx, { id } == false),
+            };
+            acc = expr!(ctx, if {lit} then {acc} else false);
+        }
+        acc
+    }
+
     /// `pc ∧ self`, `pc`'s literals first (the order the block scratch's prefix
     /// test expects), or `None` when the two are disjoint.
     pub(crate) fn within(&self, ctx: &VerifyContext<'_>, pc: &[Lit]) -> Option<Vec<Lit>> {

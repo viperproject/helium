@@ -18,8 +18,19 @@
 //! recipes ([`crate::verify::cert::RecipeBuilder::record_definition`]), and names
 //! the map `F(cs)` there.
 //!
-//! A single chunk at `a` enters as `ite(at == a ∧ 0 < p, v, …)`. It carries no
-//! address recipe, so with one among the holders the map has no recipe.
+//! A set enters with what its body holds, refined where the heap knows more:
+//! - Held under a presence `g` the path condition does not decide, its entry is
+//!   `g ∧ P_j(c_j, at)`.
+//! - Where a single location `a_k` was taken from it, the body no longer says
+//!   what it holds. There the entry is `0 < r_k`, with `r_k` the remaining
+//!   amount [`qp_perm_at`] computes at `a_k` as a ground term:
+//!   `ite(at == a_k, 0 < r_k, P_j(c_j, at))`. A single debit changes nothing
+//!   anywhere else, so the body is exact there.
+//!
+//! A single chunk at `a` enters as `ite(at == a ∧ 0 < p, v, …)` in the same
+//! way. Presences, debits and chunks carry no recipe, so with one of them the
+//! map has none. None of them occurs in a certificate walk, which only
+//! produces and frames, and where every presence is empty.
 //!
 //! [`covered_by_sum`]: super::quantified_permissions::covered_by_sum
 //! [`qp_perm_at`]: super::quantified_permissions::qp_perm_at
@@ -31,8 +42,8 @@ use crate::verify::context::VerifyContext;
 use crate::verify::error::VerifyError;
 use crate::verify::heap::cond::Lit;
 use crate::verify::heap::interface::Value;
-use crate::verify::heap::quantified_permissions::{and, positive};
-use crate::verify::heap::{Heap, LocationKind, QuantChunk, Scale};
+use crate::verify::heap::quantified_permissions::{and, positive, qp_perm_at};
+use crate::verify::heap::{Heap, LocationKind, QuantChunk, Scale, Taken};
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::quant::{Canonical, QuantRecipe};
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
@@ -50,8 +61,15 @@ pub(crate) struct SpreadFns {
 /// How one holder enters a spread map's definition.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Part {
-    /// A chunk set, by its positivity function: its captures, then its map.
-    Set { pos: FuncId, n_caps: usize },
+    /// A chunk set, by its positivity function: its `n_caps` captures and its
+    /// map; then, if `gated`, its presence; then `points` pairs of a location
+    /// taken from it and `0 <` what remains there.
+    Set {
+        pos: FuncId,
+        n_caps: usize,
+        gated: bool,
+        points: usize,
+    },
     /// A single chunk: its address, `0 < p`, its value.
     Chunk,
 }
@@ -59,7 +77,12 @@ enum Part {
 impl Part {
     fn arity(&self) -> usize {
         match self {
-            Part::Set { n_caps, .. } => n_caps + 1,
+            Part::Set {
+                n_caps,
+                gated,
+                points,
+                ..
+            } => n_caps + 1 + usize::from(*gated) + 2 * points,
             Part::Chunk => 3,
         }
     }
@@ -69,16 +92,17 @@ impl Part {
 /// certificate walk their recipes when every one has one.
 struct Holder {
     part: Part,
-    /// A set's positivity definition, stated over its captures.
+    /// A set's positivity definition, stated over its captures (the first
+    /// [`Self::n_caps`] arguments).
     def: Option<RecipeId>,
     args: Vec<egg::Id>,
     recipes: Option<Vec<Val>>,
 }
 
 /// The value of a demand of `loc_ty` that all holders of `kind` in `heap` cover
-/// together under `pc`. `None` when a holder cannot be described: a set that
-/// something was taken from or given back to, held under a presence `pc` does
-/// not decide, or scaled by an amount not known positive.
+/// together under `pc`. `None` when a holder cannot be described: a set a whole
+/// set or a share of a spread take was taken from, one whose values were given
+/// back or handed over, or one scaled by an amount not known positive.
 pub(super) fn spread_value(
     ctx: &mut VerifyContext<'_>,
     heap: &Heap,
@@ -121,8 +145,7 @@ pub(super) fn spread_value(
     // The definitions hold for any arguments: assumed unguarded.
     for h in &holders {
         if let Some(def) = h.def {
-            let caps = &h.args[..h.args.len() - 1];
-            assume_definition(ctx, def, caps);
+            assume_definition(ctx, def, &h.args[..h.n_caps()]);
         }
     }
     assume_definition(ctx, map_def, &args);
@@ -136,7 +159,7 @@ pub(super) fn spread_value(
             .map(|per_holder| {
                 for (h, r) in holders.iter().zip(&per_holder) {
                     if let Some(def) = h.def {
-                        let caps = r[..r.len() - 1].to_vec();
+                        let caps = r[..h.n_caps()].to_vec();
                         let fact = rb.emit_forall(def, Vec::new(), caps);
                         rb.record_definition(fact);
                     }
@@ -155,6 +178,16 @@ pub(super) fn spread_value(
     Ok(Some(Value { id, recipe }))
 }
 
+impl Holder {
+    /// How many of the arguments are a set's captures.
+    fn n_caps(&self) -> usize {
+        match self.part {
+            Part::Set { n_caps, .. } => n_caps,
+            Part::Chunk => 0,
+        }
+    }
+}
+
 fn assume_definition(ctx: &mut VerifyContext<'_>, def: RecipeId, caps: &[egg::Id]) {
     crate::verify::qp_trace::recipe(ctx, "spread definition", def, caps);
     let node = ctx.add(Symbolic::Forall(def, Box::new([]), caps.into()));
@@ -167,10 +200,15 @@ fn set_holder(
     set: &QuantChunk,
     pc: &[Lit],
 ) -> Result<Option<Holder>, VerifyError> {
-    let pristine = set.taken.is_empty() && set.restored.is_empty() && set.handovers.is_empty();
-    if !pristine || !set.presence().holds_under(ctx, pc) {
+    // Values given back or handed over are defined where a read meets the set,
+    // not by its map.
+    if !set.restored.is_empty() || !set.handovers.is_empty() {
         return Ok(None);
     }
+    let Some(points) = taken_points(ctx, set)? else {
+        return Ok(None);
+    };
+    let presence = (!set.presence().holds_under(ctx, pc)).then(|| set.presence().term(ctx));
     if let Some(Scale::Amount(s)) = set.caps.scale {
         let positive = expr!(ctx, (0 / 1) < r { s });
         if !ctx.prove_under_pc(positive, pc) {
@@ -183,16 +221,50 @@ fn set_holder(
     let mut args = set.caps.cap_ids();
     let n_caps = args.len();
     args.push(set.value_map.id);
-    let recipes = set.caps.cap_recipes().and_then(|mut r| {
+    let plain = presence.is_none() && points.is_empty();
+    let recipes = set.caps.cap_recipes().filter(|_| plain).and_then(|mut r| {
         r.push(set.value_map.recipe.clone()?);
         Some(r)
     });
+    args.extend(presence);
+    for &(at, remains) in &points {
+        args.extend([at, remains]);
+    }
     Ok(Some(Holder {
-        part: Part::Set { pos, n_caps },
+        part: Part::Set {
+            pos,
+            n_caps,
+            gated: presence.is_some(),
+            points: points.len(),
+        },
         def: Some(def),
         args,
         recipes,
     }))
+}
+
+/// The locations single debits took from `set`, each with `0 < r`, `r` what
+/// the set still holds there ([`qp_perm_at`], every debit at that location
+/// counted). `None` when a debit is not a single location: a whole set or a
+/// share of a spread take changes the amount at unboundedly many locations.
+fn taken_points(
+    ctx: &mut VerifyContext<'_>,
+    set: &QuantChunk,
+) -> Result<Option<Vec<(egg::Id, egg::Id)>>, VerifyError> {
+    let mut points: Vec<(egg::Id, egg::Id)> = Vec::new();
+    for debit in set.taken.iter() {
+        let Taken::Single { addr, .. } = &debit.what else {
+            return Ok(None);
+        };
+        let at = ctx.egraph.find(*addr);
+        if points.iter().any(|&(a, _)| ctx.egraph.find(a) == at) {
+            continue;
+        }
+        let remains = qp_perm_at(ctx, set, at)?.to_id(ctx);
+        let positive = expr!(ctx, (0 / 1) < r { remains });
+        points.push((at, positive));
+    }
+    Ok(Some(points))
 }
 
 /// The positivity function of `set` and its definition,
@@ -331,14 +403,29 @@ fn map_function(
     for part in &key.1 {
         let arg = |i: usize| Val::Temp(base + i);
         let entry = match part {
-            Part::Set { pos, n_caps } => {
+            Part::Set {
+                pos,
+                n_caps,
+                gated,
+                points,
+            } => {
                 let mut pargs: Vec<Val> = (0..*n_caps).map(arg).collect();
                 pargs.push(at.clone());
-                let held = steps.push(AxiomPure::App {
+                let mut held = steps.push(AxiomPure::App {
                     func: *pos,
                     type_args: Vec::new(),
                     args: pargs,
                 });
+                // The debited locations come after the map and the presence.
+                let first = n_caps + 1 + usize::from(*gated);
+                for k in (0..*points).rev() {
+                    let (a, remains) = (arg(first + 2 * k), arg(first + 2 * k + 1));
+                    let is_at = steps.push(AxiomPure::Binary(BinOp::Eq, a, at.clone()));
+                    held = steps.push(AxiomPure::Ternary(is_at, remains, held));
+                }
+                if *gated {
+                    held = steps.push(AxiomPure::Ternary(arg(n_caps + 1), held, vmir::FALSE));
+                }
                 (held, lookup_at(&mut steps, arg(*n_caps)))
             }
             Part::Chunk => {
