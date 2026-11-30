@@ -1,17 +1,20 @@
 //! Well-formedness of a quantified permission, and the chunk set it denotes.
 //!
-//! `forall xs :: c(xs) ==> acc(f(e(xs)), p(xs))` is well-formed when, for every
-//! binding (checked in this order, as Silicon does):
+//! `forall xs :: c(xs) ==> acc(f(e(xs)), p(xs))` reaches the verifier with `c`
+//! folded into the amount: its body denotes `f(e(xs)) @ p'(xs)` with
+//! `p'(xs) = c(xs) ? p(xs) : 0` (see [`QuantChunks`]). It is well-formed when,
+//! for every binding (checked in this order, as Silicon does):
 //!
 //! 1. its body is **well-defined**: `c` everywhere, `e` and `p` where `c` holds
-//!    (divisors, indices, map keys, callees' preconditions);
-//! 2. its amount is **non-negative** where `c` holds;
+//!    (divisors, indices, map keys, callees' preconditions), which the body
+//!    instructions' own `pc` says;
+//! 2. its amount `p'` is **non-negative**, checked per arm of its branches;
 //! 3. distinct instances that hold permission name distinct locations
 //!    (**receiver injectivity**):
 //!
 //! ```text
 //! forall xs1, xs2 ::
-//!     c(xs1) ∧ c(xs2) ∧ 0 < p(xs1) ∧ 0 < p(xs2) ∧ f(e(xs1)) = f(e(xs2))  ==>  xs1 = xs2
+//!     0 < p'(xs1) ∧ 0 < p'(xs2) ∧ f(e(xs1)) = f(e(xs2))  ==>  xs1 = xs2
 //! ```
 //!
 //! Injectivity is what later licenses the inverse-function view of the chunk
@@ -61,12 +64,11 @@ use crate::vmir::{BinOp, InstKind, PermInst, PermVal, Polarity, PureInst, QuantC
 /// One instance of a quantified permission's body at given binder values: what
 /// the injectivity check reads off it.
 pub(super) struct QpInstance {
-    /// `c(xs)`: whether this binding contributes a chunk.
-    pub(crate) cond: Id,
     /// The location's address `f(e(xs))`: the address call applied to its
     /// arguments (the receiver of `e.f`, the argument tuple of `P(..)`).
     pub(crate) addr: Id,
-    /// `p(xs)`, with the enclosing branch conditions folded in.
+    /// `p(xs)`, with the binding's condition and the enclosing branch
+    /// conditions folded in: `0` where the binding contributes no chunk.
     pub(crate) perm: ChunkPerm,
 }
 
@@ -111,14 +113,14 @@ fn check_well_formed_in_scratch(
     let x1 = fresh_binders(ctx, q);
     let i1 = if check == QpCheck::Body {
         let i1 = eval_qp_instance_checked(ctx, caps, q, &x1, pc)?;
-        // Non-negative where the binding holds: `c(xs) ==> not(p(xs) < 0)`.
-        let mut lits = pc.to_vec();
-        lits.push((i1.cond, Polarity::Positive));
-        let p = i1.perm.to_id(ctx);
-        let zero = expr!(ctx, 0 / 1);
-        let goal = expr!(ctx, not({ p } < r { zero }));
-        if !ctx.prove_under_pc(goal, &lits) {
-            return Err(VerifyError::SideCondition("permission may be negative"));
+        // Non-negative, per arm: `path ==> not(p < 0)` for each leaf `p`.
+        for (p, path) in arms(&i1.perm) {
+            let lits: Vec<_> = pc.iter().chain(&path).copied().collect();
+            let zero = expr!(ctx, 0 / 1);
+            let goal = expr!(ctx, not({ p } < r { zero }));
+            if !ctx.prove_under_pc(goal, &lits) {
+                return Err(VerifyError::SideCondition("permission may be negative"));
+            }
         }
         i1
     } else {
@@ -127,28 +129,43 @@ fn check_well_formed_in_scratch(
     let x2 = fresh_binders(ctx, q);
     let i2 = eval_qp_instance(ctx, caps, q, &x2, pc)?;
 
-    // pc ++ antecedents: the order `prove_under_pc` (and the block scratch's
-    // cube prefix test) expects, as in a pure `forall`'s WD check.
-    let mut lits = pc.to_vec();
-    for inst in [&i1, &i2] {
-        lits.push((inst.cond, Polarity::Positive));
-        let p = inst.perm.to_id(ctx);
-        lits.push((expr!(ctx, (0 / 1) < r { p }), Polarity::Positive));
-    }
     // Same location: the address functions are injective
     // (`rewrite::address_injectivity_rule`), so this gives the arguments' equality.
-    lits.push((expr!(ctx, { i1.addr } == { i2.addr }), Polarity::Positive));
+    let same = expr!(ctx, { i1.addr } == { i2.addr });
+    // `0 < p'(xs)` can hold only on an arm with a non-zero leaf, so the
+    // antecedent is split into one case per pair of arms. pc ++ antecedents:
+    // the order `prove_under_pc` (and the block scratch's cube prefix test)
+    // expects, as in a pure `forall`'s WD check.
+    let (arms1, arms2) = (arms(&i1.perm), arms(&i2.perm));
+    for (p1, path1) in &arms1 {
+        for (p2, path2) in &arms2 {
+            let mut lits = pc.to_vec();
+            for (p, path) in [(*p1, path1), (*p2, path2)] {
+                lits.extend(path.iter().copied());
+                lits.push((expr!(ctx, (0 / 1) < r { p }), Polarity::Positive));
+            }
+            lits.push((same, Polarity::Positive));
 
-    // One goal per binder: `xs1 = xs2` component-wise.
-    for (&b1, &b2) in x1.iter().zip(&x2) {
-        let goal = expr!(ctx, { b1 } == { b2 });
-        if !ctx.prove_under_pc(goal, &lits) {
-            return Err(VerifyError::SideCondition(
-                "quantified permission might not be injective",
-            ));
+            // One goal per binder: `xs1 = xs2` component-wise.
+            for (&b1, &b2) in x1.iter().zip(&x2) {
+                let goal = expr!(ctx, { b1 } == { b2 });
+                if !ctx.prove_under_pc(goal, &lits) {
+                    return Err(VerifyError::SideCondition(
+                        "quantified permission might not be injective",
+                    ));
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// The non-zero arms of `perm`: each leaf amount with the branch literals that
+/// reach it, outermost first. A binding holds permission only on these.
+fn arms(perm: &ChunkPerm) -> Vec<(Id, Vec<(Id, Polarity)>)> {
+    let mut out = Vec::new();
+    perm.for_each_leaf_under(&mut |id, path| out.push((id, path.to_vec())));
+    out
 }
 
 /// When what is held at a location covers what a set has there, per branch:
@@ -168,13 +185,13 @@ type HeldAt<'s> = dyn FnMut(&mut VerifyContext<'_>, Id) -> Result<ChunkPerm, Ver
 /// taken),
 ///
 /// ```text
-/// forall ys ::  c'(ys)  ==>  p'(ys) <= perm_held(e'(ys))
+/// forall ys ::  p'(ys) <= perm_held(e'(ys))
 /// ```
 ///
 /// Proven by skolemization, as the injectivity check: `ys` are fresh constants
 /// on a scratch graph (nothing leaks into the live one; the certificate recipe
-/// is paused likewise), `c'(ys)` joins the path condition, and the comparison
-/// is discharged per branch by `covers`. This is what makes recording the
+/// is paused likewise), and the comparison is discharged per branch by `covers`
+/// (where the binding's condition fails, `p'` is `0`). This is what makes recording the
 /// exhaled set as taken from the held one sound: no location goes negative.
 fn check_qp_contained(
     ctx: &mut VerifyContext<'_>,
@@ -189,9 +206,7 @@ fn check_qp_contained(
             let ys = fresh_binders(ctx, q);
             let inst = instantiate(ctx, &ys)?;
             let avail = held_at(ctx, inst.addr)?;
-            let mut lits = pc.to_vec();
-            lits.push((inst.cond, Polarity::Positive));
-            Ok(covers(ctx, &avail, &inst.perm, &lits))
+            Ok(covers(ctx, &avail, &inst.perm, pc))
         })
     })
 }
@@ -211,7 +226,7 @@ fn fresh_binders(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> Vec<Id> {
 /// With `f(e(xs))` the location's address and `inv_j` fresh, the axiom is
 ///
 /// ```text
-/// forall xs :: {triggers}   c(xs) ∧ 0 < p(xs)  ==>  ⋀_j inv_j(f(e(xs))) = xs_j
+/// forall xs :: {triggers}   0 < p'(xs)  ==>  ⋀_j inv_j(f(e(xs))) = xs_j
 /// ```
 ///
 /// Its antecedent is the injectivity check's, which is what makes it
@@ -269,7 +284,7 @@ fn mint_and_assume_inverse_axiom(
         }
     }
 
-    // `c(xs) ∧ 0 < p(xs)  ==>  ⋀_j inv_j(f(e(xs))) = xs_j`
+    // `0 < p'(xs)  ==>  ⋀_j inv_j(f(e(xs))) = xs_j`
     let perms: Vec<&PermInst> = q
         .body
         .insts
@@ -279,9 +294,7 @@ fn mint_and_assume_inverse_axiom(
             _ => None,
         })
         .collect();
-    let pos = positive(&mut c, &q.body.perm, &perms);
-    let cond = c.rename(&q.body.cond);
-    let ante = and(&mut c, cond, pos);
+    let ante = positive(&mut c, &q.body.perm, &perms);
     let loc = c.rename(&q.body.loc);
 
     // A set with the same axiom up to its inverses, over the same captures,
@@ -485,7 +498,7 @@ fn eval_body_at(
 ) -> Result<EvalState, VerifyError> {
     let mut state = instance_frame(caps, q, binders);
     for inst in &q.body.insts {
-        let pc_lits = body_inst_pc(ctx, &state, q, inst, host_pc);
+        let pc_lits = body_inst_pc(ctx, &state, inst, host_pc);
         match &inst.kind {
             InstKind::Pure(ty, PureInst::Deref(heap, addr)) if let Some(h) = &mut hook => {
                 let id = h.read(ctx, &state, heap, addr, &pc_lits)?;
@@ -722,7 +735,8 @@ pub(crate) fn resolve_reads(
 /// [`eval_qp_instance`] with the body's side conditions discharged as it is
 /// evaluated ([`eval_body_checked`]): the instance at fresh `binders` that
 /// shows the body well-defined for every binding. The receiver and amount are
-/// checked only where the binding's condition holds ([`body_inst_pc`]).
+/// checked only where the binding's condition holds: it is in their `pc`
+/// ([`body_inst_pc`]).
 fn eval_qp_instance_checked(
     ctx: &mut VerifyContext<'_>,
     caps: &Captures,
@@ -732,7 +746,7 @@ fn eval_qp_instance_checked(
 ) -> Result<QpInstance, VerifyError> {
     let mut state = instance_frame(caps, q, binders);
     let mut pc_of = |ctx: &mut VerifyContext<'_>, state: &EvalState, inst: &vmir::Inst| {
-        body_inst_pc(ctx, state, q, inst, host_pc)
+        body_inst_pc(ctx, state, inst, host_pc)
     };
     eval_body_checked(ctx, &mut state, &q.body.insts, &mut pc_of, None)?;
     Ok(instance_of(ctx, caps, &state, q))
@@ -764,35 +778,25 @@ fn instance_of(
         None => perm,
     };
     QpInstance {
-        cond: state.get_val(ctx, &q.body.cond),
         addr: state.get_val(ctx, &q.body.loc),
         perm,
     }
 }
 
 /// The path condition of one body instruction `inst`, evaluated in `state`
-/// under the host's `host_pc`: the host's, the instruction's own guards, and
-/// the binding's condition `c(xs)` once it is evaluated. The body evaluates the
-/// condition first, then the location and the amount, which Viper evaluates
-/// only where the condition holds (`forall xs :: c(xs) ==> acc(e(xs).f,
-/// p(xs))`): that guard is what lets `c(xs)` establish their well-definedness
-/// and their callees' postconditions.
+/// under the host's `host_pc`: the host's, then the instruction's own guards.
+/// Those include the binding's condition `c(xs)` for the location and the
+/// amount, which Viper evaluates only where it holds (`forall xs :: c(xs) ==>
+/// acc(e(xs).f, p(xs))`): that guard is what lets `c(xs)` establish their
+/// well-definedness and their callees' postconditions.
 fn body_inst_pc(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
-    q: &vmir::QuantChunks,
     inst: &vmir::Inst,
     host_pc: &[(egg::Id, Polarity)],
 ) -> Vec<(egg::Id, Polarity)> {
     let mut pc = host_pc.to_vec();
     pc.extend(pc_lits_raw(ctx, state, &inst.pc));
-    let cond_evaluated = match &q.body.cond {
-        Val::Temp(k) => *k < state.vals.len(),
-        Val::Literal(_) => true,
-    };
-    if cond_evaluated {
-        pc.push((state.get_val(ctx, &q.body.cond), Polarity::Positive));
-    }
     pc
 }
 
@@ -802,8 +806,8 @@ fn body_inst_pc(
 /// The binding that names `addr` is `x_j = inv_j(addr)`, with the inverses
 /// minted at the inhale (whose axiom, once it fires on `addr`, lets the prover
 /// reduce them). The body is evaluated at that binding from the chunk's
-/// captures, and its permission is gated by `c(xs)` and by the rebuilt address
-/// being `addr` (Silicon's `f(e(inv(r))) = r`). That gate is what makes the
+/// captures (its permission already `0` where `c(xs)` fails), and gated by the
+/// rebuilt address being `addr` (Silicon's `f(e(inv(r))) = r`). That gate is what makes the
 /// answer sound for any inverse, even an unconstrained one: the permission
 /// counts only where the instance really names `addr`.
 pub(super) fn qp_perm_at(
@@ -818,8 +822,7 @@ pub(super) fn qp_perm_at(
         .collect();
     let inst = eval_qp_instance(ctx, &chunk.caps, &chunk.q, &binders, &chunk.eval_pc())?;
 
-    let perm = gate_at(ctx, inst.perm, inst.addr, addr);
-    let mut perm = ChunkPerm::select(ctx, inst.cond, perm, ChunkPerm::Zero);
+    let mut perm = gate_at(ctx, inst.perm, inst.addr, addr);
     // What was exhaled from this set, each gated by its debit's presence.
     for debit in chunk.taken.iter() {
         let p = match &debit.what {

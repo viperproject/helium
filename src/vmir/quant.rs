@@ -241,18 +241,20 @@ fn heap_calls_of(step_base: usize, insts: &[crate::vmir::Inst]) -> Vec<HeapCall>
     out
 }
 
-/// A quantified set of heap chunks, `{ loc(xs) @ perm(xs) | cond(xs) }` — the
-/// payload of a quantified permission. Scoped exactly like [`Forall`]: the body
-/// shares the enclosing temp space, binder `i` is `Val::Temp(binder_base + i)`,
-/// and a temp below `binder_base` is a free (captured) enclosing value.
+/// A quantified set of heap chunks, `{ loc(xs) @ perm(xs) }` — the payload of a
+/// quantified permission. Scoped exactly like [`Forall`]: the body shares the
+/// enclosing temp space, binder `i` is `Val::Temp(binder_base + i)`, and a temp
+/// below `binder_base` is a free (captured) enclosing value.
 ///
 /// Unlike a `Forall`, the hosting heap instruction defines no `Val` of its own,
 /// so `binder_base` is the enclosing stream's *next* temp and the stream resumes
 /// at that same number afterwards (the body is shadowed, never overlapped).
 ///
-/// `cond` is kept apart from `perm` on purpose: it is the chunk set's domain,
-/// which lookup, inverse functions and injectivity all need. Only the
-/// *enclosing* branch conditions are folded into `perm`, as for a single `acc`.
+/// There is no separate condition: the source's `cond(xs) ==> acc(..)` is folded
+/// into `perm` as `cond(xs) ? p(xs) : 0`, as are the enclosing branch
+/// conditions, so a binding contributes a chunk exactly where its amount is
+/// positive. The body steps whose side conditions only hold under `cond` carry
+/// it in their `pc`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QuantChunks {
     /// The first temp this scope owns; binder `i` is `Val::Temp(binder_base + i)`.
@@ -269,16 +271,14 @@ pub struct QuantChunks {
 
 /// The body of a [`QuantChunks`]: `Pure` and `Perm` instructions, plus the
 /// `Assert`/`Assume` a call to a contract-bearing function stitches in, then the
-/// per-binding condition, location and permission.
+/// per-binding location and permission.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QuantBody {
     pub insts: Vec<crate::vmir::Inst>,
-    /// `Bool`: whether the binding contributes a chunk.
-    pub cond: Val,
     /// `Addr<T>`: every instance has the same location kind.
     pub loc: Val,
-    /// The amount; a `Temp` names a `Perm` instruction of *this body* (body
-    /// permission temps count from 0).
+    /// The amount, `0` where the binding contributes no chunk; a `Temp` names a
+    /// `Perm` instruction of *this body* (body permission temps count from 0).
     pub perm: PermVal,
 }
 
@@ -312,9 +312,9 @@ impl QuantChunks {
     }
 
     /// The enclosing temps this scope mentions (its capture list), triggers
-    /// first, then the body, then `cond`, `loc` and the permission amount.
+    /// first, then the body, then `loc` and the permission amount.
     pub fn free_temps(&self) -> Vec<usize> {
-        let mut extra = vec![self.body.cond.clone(), self.body.loc.clone()];
+        let mut extra = vec![self.body.loc.clone()];
         if let PermVal::Amount(a) = &self.body.perm {
             extra.push(a.clone());
         }
@@ -629,13 +629,14 @@ impl<'a> Display for VmirDisplay<'a, &'a Forall> {
 }
 
 /// A quantified chunk set, rendered as a nested block whose result is the
-/// guarded chunk `cond ? loc @ perm`:
+/// chunk `loc @ perm`, the condition folded into `perm`:
 ///
 /// ```text
-/// forall e2: Ref :: {
+/// forall e2: Ref :: {f(e2)} {
 ///   e3: Bool := contains(e0, e2)
 ///   e4: &[f] Int @ 1/1 := f(e2)
-///   result: e3 ? e4 @ 1/1
+///   p0: perm := e3 ? 1/1 : 0/1
+///   result: e4 @ p0
 /// }
 /// ```
 ///
@@ -669,11 +670,7 @@ impl<'a> Display for VmirDisplay<'a, &'a QuantChunks> {
             "{}",
             self.with_nested((q.step_base(), 0usize, 0usize, &q.body.insts[..]))
         )?;
-        writeln!(
-            f,
-            "{body_indent}result: {} ? {} @ {}",
-            q.body.cond, q.body.loc, q.body.perm
-        )?;
+        writeln!(f, "{body_indent}result: {} @ {}", q.body.loc, q.body.perm)?;
         write!(f, "{}}}", self.indent())
     }
 }

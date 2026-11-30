@@ -270,7 +270,7 @@ fn taken_points(
 /// The positivity function of `set` and its definition,
 ///
 /// ```text
-/// forall at :: {P(cs, at)}  P(cs, at) == (c(xs) ∧ e(xs) == at ∧ 0 < p(xs))
+/// forall at :: {P(cs, at)}  P(cs, at) == (e(xs) == at ∧ 0 < p(xs))
 ///     where xs = inv(at)
 /// ```
 ///
@@ -341,11 +341,10 @@ fn mint_positivity(
         })
         .collect();
     let amount = positive(&mut c, &q.body.perm, &perms);
-    let cond = c.rename(&q.body.cond);
+    // The binding's condition is folded into the amount: `0 < p'` implies it.
     let loc = c.rename(&q.body.loc);
     let is_at = c.push(AxiomPure::Binary(BinOp::Eq, loc, at.clone()));
     let held = and(&mut c, is_at, amount);
-    let held = and(&mut c, cond, held);
     let mut args: Vec<Val> = (0..n_caps).map(Val::Temp).collect();
     args.push(at);
     let app = c.push(AxiomPure::App {

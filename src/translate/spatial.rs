@@ -348,8 +348,10 @@ fn lower_acc<Ext: PureExt>(
 /// (`x.next.f`) or a labelled `old` lowers to a `Deref` of an enclosing heap,
 /// which the verifier resolves per binding.
 ///
-/// `cond` stays separate from the permission (it is the chunk set's domain).
-/// Only the enclosing **branch** conditions gate the permission, as
+/// `cond` is folded into the permission: the location and amount are lowered
+/// under it as a branch, so the amount is `cond ? p : 0` and their side
+/// conditions are guarded by it. The chunk set's domain is where that amount is
+/// positive. The enclosing **branch** conditions gate it further, as
 /// [`Sink::gate_perm`] does for a single `acc`; the `ite`s are emitted into the
 /// body, which captures their (outer) conditions.
 fn lower_quant_chunks<Ext: PureExt>(
@@ -395,14 +397,26 @@ fn lower_quant_chunks<Ext: PureExt>(
         ..hctx
     };
     let cond = pure_exp::lower(b, &inner_env, &mut inner, hctx, &q.cond)?;
-    let loc = lower_resource_addr(b, &inner_env, &mut inner, hctx, &q.res)?;
-    let loc_ty = resource::resource_addr_type(b, &q.res)?;
-    let mut perm = if is_wildcard(&q.perm) {
-        PermVal::Wildcard
-    } else {
-        let v = pure_exp::lower(b, &inner_env, &mut inner, hctx, &q.perm)?;
-        inner.perm_amount(v)
+    // The location and the amount are lowered under `cond`, as a branch: their
+    // side conditions are guarded by it (it rides in their insts' `pc`), and
+    // the amount is gated `cond ? p : 0`. A trivially true `cond` (no
+    // implication in the source) pushes nothing.
+    let lower_loc_perm = |inner: &mut Sink| -> Result<(Val, PermVal), TranslationError> {
+        let loc = lower_resource_addr(b, &inner_env, inner, hctx, &q.res)?;
+        let perm = if is_wildcard(&q.perm) {
+            PermVal::Wildcard
+        } else {
+            let v = pure_exp::lower(b, &inner_env, inner, hctx, &q.perm)?;
+            inner.perm_amount(v)
+        };
+        Ok((loc, inner.gate_perm(perm)))
     };
+    let (loc, mut perm) = if cond == vmir::TRUE {
+        lower_loc_perm(&mut inner)?
+    } else {
+        inner.with_cond(cond, Polarity::Positive, PcKind::Branch, lower_loc_perm)?
+    };
+    let loc_ty = resource::resource_addr_type(b, &q.res)?;
     for (lit, pol) in sink.branch_conds().into_iter().rev() {
         perm = match pol {
             Polarity::Positive => inner.emit_perm(vmir::PermInst::Ite(lit, perm, PermVal::none())),
@@ -416,7 +430,6 @@ fn lower_quant_chunks<Ext: PureExt>(
         triggers: triggers.into(),
         body: vmir::QuantBody {
             insts: inner.insts,
-            cond,
             loc,
             perm,
         },
