@@ -649,12 +649,8 @@ fn spread_stand(
     kind: &LocationKind,
     pc: &[(Id, Polarity)],
 ) -> Result<(Stand, Option<Val>), VerifyError> {
-    match spread_value(ctx, h, kind, pc)? {
-        Some(v) => Ok((Stand::Map(v.id), v.recipe)),
-        None => Err(VerifyError::Unimplemented(
-            "heap read in a quantifier framed by holders no spread map describes",
-        )),
-    }
+    let v = spread_value(ctx, h, kind, pc)?;
+    Ok((Stand::Map(v.id), v.recipe))
 }
 
 /// What stands for a location framed by the one holder `at` of `h`, with its
@@ -1038,7 +1034,7 @@ pub(super) fn covered_by_sum(
 ) -> Result<bool, VerifyError> {
     let pc = exhaled.eval_pc();
     let mut held_at = |ctx: &mut VerifyContext<'_>, addr| {
-        Ok(heap.view(&pc).all_amounts(ctx, kind, addr)?.total(ctx))
+        Ok(heap.view(&pc).all_shares(ctx, kind, addr)?.total(ctx))
     };
     set_within(ctx, exhaled, &[], &mut held_at, prove_framed_aligned)
 }
@@ -1058,7 +1054,7 @@ fn share_at(
     let zero = expr!(ctx, 0 / 1);
     let d = qp_perm_at(ctx, demand, addr)?.to_id(ctx);
     let kind = LocationKind::from_addr_type(&demand.q.loc_ty).expect("QP loc_ty must be Addr");
-    let shares = before.view(guard).all_amounts(ctx, &kind, addr)?;
+    let shares = before.view(guard).all_shares(ctx, &kind, addr)?;
     let takes = shares.greedy_takes(ctx, d);
     Ok(shares
         .iter()
@@ -1177,7 +1173,5 @@ pub(super) fn quant_chunk_from_caps(
         pc: pc_lits.into(),
         taken: Rc::from([]),
         value_map,
-        restored: Rc::from([]),
-        handovers: Rc::from([]),
     }))
 }

@@ -2,12 +2,12 @@
 
 use super::*;
 use crate::dhash::HashSet;
+use crate::verify::heap::QuantChunk;
 use crate::verify::heap::holder::Cell;
 use crate::verify::heap::holder::Debit;
 use crate::verify::heap::interface::Value;
 use crate::verify::heap::quantified_permissions::same_footprint;
 use crate::verify::heap::value::{Map, assert_no_recipe_walk};
-use crate::verify::heap::{QuantChunk, Restored};
 use crate::verify::{
     context::VerifyContext,
     heap::{Chunk, Heap, LocationKind},
@@ -180,30 +180,9 @@ fn merge_set(
             .collect()
     };
     let value_map = Value::join(ctx, &Map(kind), cond, &t.value_map, &e.value_map);
-    // A joined map reads one arm's map or the other's, so each arm's
-    // restored maps still need their definitions.
-    let mut restored = t.restored.to_vec();
-    for r in e.restored.iter() {
-        if !restored
-            .iter()
-            .any(|x| ctx.egraph.find(x.map) == ctx.egraph.find(r.map))
-        {
-            restored.push(r.clone());
-        }
-    }
-    // Each arm's handovers hold where they were recorded: their own pc
-    // carries the arm, so they are kept as they are.
-    let mut handovers = t.handovers.to_vec();
-    for h in e.handovers.iter() {
-        if !handovers.iter().any(|x| x.id == h.id) {
-            handovers.push(h.clone());
-        }
-    }
     let mut out = t.clone();
     out.taken = taken;
     out.value_map = value_map;
-    out.restored = restored.into();
-    out.handovers = handovers.into();
     out
 }
 
@@ -315,10 +294,8 @@ pub(in crate::verify::heap) fn union_heaps(
 /// since. Then `x` without that take holds what both held. Its values are
 /// `y`'s inside the taken region (they may have changed while `x` did not hold
 /// it) and `x`'s elsewhere: `y`'s map when the region is all of `x`, `x`'s when
-/// the two maps are already one, and otherwise a fresh map defined by a
-/// [`Restored`] entry. That one is defined only at addresses read through
-/// `x` (`View::shares`), so where it leaves as a snapshot its values are
-/// unknown: sound, but incomplete.
+/// the two maps are already one, and otherwise a fresh map defined once,
+/// quantified, by [`assume_restored`](crate::verify::heap::amount::assume_restored).
 fn give_back(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
@@ -336,8 +313,6 @@ fn give_back(
     let region = x.taken[k].as_set().expect("matched a taken set above");
     let mut taken = x.taken.to_vec();
     taken.remove(k);
-    let mut restored = x.restored.to_vec();
-    restored.extend(y.restored.iter().cloned());
     let mut own = x.clone();
     own.taken = Rc::from([]);
     let value_map = if ctx.egraph.find(x.value_map.id) == ctx.egraph.find(y.value_map.id) {
@@ -354,28 +329,19 @@ fn give_back(
             bound: kind.bound.clone(),
         };
         let map = ctx.fresh_symbolic_value(Type::ValueMap(Box::new(addr)));
-        restored.push(Restored {
+        let restored = crate::verify::heap::amount::Restored {
             map,
-            region,
-            kept: x.clone(),
+            region: &region,
+            kept: x,
             new: y.value_map.id,
             old: x.value_map.id,
-            pc: pc.into(),
-        });
+        };
+        crate::verify::heap::amount::assume_restored(ctx, kind, &restored, pc)
+            .expect("a given-back set's amounts are built from sets already held");
         Value::plain(map)
     };
-    // The given-back values are `y`'s inside the region, so what `y` learned
-    // from other sets is needed there too.
-    let mut handovers = x.handovers.to_vec();
-    for h in y.handovers.iter() {
-        if !handovers.iter().any(|z| z.id == h.id) {
-            handovers.push(h.clone());
-        }
-    }
     let mut out = x.clone();
     out.taken = taken.into();
     out.value_map = value_map;
-    out.restored = restored.into();
-    out.handovers = handovers.into();
     Some(out)
 }

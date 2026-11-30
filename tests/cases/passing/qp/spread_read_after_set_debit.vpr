@@ -1,0 +1,18 @@
+// A heap read in a quantifier over `(s ∪ r) \ q`, framed by neither set alone
+// but by both together (a spread map), after `s` gave up `q` (a whole-set
+// debit): the spread map describes the debited set exactly, so the values
+// carry through.
+//
+// Must VERIFY.
+field f: Int
+
+method m(s: Set[Ref], r: Set[Ref], q: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires forall x: Ref :: x in r ==> acc(x.f, 1/2)
+  requires forall x: Ref :: { x.f } x in s ==> x.f == 1
+  requires forall x: Ref :: { x.f } x in r ==> x.f == 1
+  requires q subset s && q subset r
+{
+  exhale forall x: Ref :: x in q ==> acc(x.f, 1/2)
+  assert forall x: Ref :: { x.f } x in (s union r) && !(x in q) ==> x.f == 1
+}

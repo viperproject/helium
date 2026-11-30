@@ -45,13 +45,14 @@ use crate::verify::heap::algebra::{
     Demand, find_chunk_consolidated, heap_union, merge_heaps, perm_value, prove_perm_positive,
     prove_perm_write, subtract_location, union_heaps,
 };
+use crate::verify::heap::amount;
 use crate::verify::heap::quantified_permissions::{
     covered_by_sum, find_covering_qp, mint_wildcard, quant_chunk_from_caps, take_from_qp,
     take_spread,
 };
 use crate::verify::heap::value::{Map, Scalar};
 use crate::verify::heap::view::{HolderAt, Shares};
-use crate::verify::heap::{Chunk, ChunkPerm, Handover, HandoverId, Heap, LocationKind, Scale};
+use crate::verify::heap::{Chunk, ChunkPerm, Heap, LocationKind, Scale};
 use crate::verify::lang::FuncId;
 use crate::verify::quant::Resolved;
 use crate::vmir::{self, Polarity, Type, Val};
@@ -467,23 +468,23 @@ impl Heap {
                 ));
             }
             let value = self.spread_map(ctx, &kind, pc)?;
-            // Every set may give: each keeps its index in the result, which
-            // gets the handovers. Its debits record the heap before them.
+            // Every set may give: each is tied to the others before the take.
+            // Its debits record the heap before it.
             let n = self.qp_chunks_of(&kind).len();
-            let out = take_spread(ctx, self, &kind, exhaled)?;
-            let heap = self.hand_over(ctx, &kind, 0..n, pc, out)?;
+            self.hand_over(ctx, &kind, 0..n, pc)?;
+            let heap = take_spread(ctx, self, &kind, exhaled)?;
             return Ok((heap, value));
         };
         let value = self.covering_map(ctx, &kind, i);
         // Before the take: it may drop set `i` and shift the indices of the
         // others.
-        let before = self.hand_over(ctx, &kind, i..i + 1, pc, self.clone())?;
+        self.hand_over(ctx, &kind, i..i + 1, pc)?;
         if wild {
             // What leaves: `D(l)`, fresh and positive, bounded by what set `i`
             // held where it is read (`qp_perm_at`).
             exhaled.caps.wildcard = Some(mint_wildcard(ctx, &exhaled.q));
         }
-        Ok((take_from_qp(ctx, &before, &kind, i, exhaled), value))
+        Ok((take_from_qp(ctx, self, &kind, i, exhaled), value))
     }
 
     /// The demanded set `spec` under the effective `pc`, and which holders
@@ -571,8 +572,7 @@ impl Heap {
     }
 
     /// The values of a demand only all holders of `kind` cover together: a
-    /// map made for this demand alone (`spread`); a fresh map where a holder
-    /// cannot be described.
+    /// map made for this demand alone (`spread`).
     fn spread_map(
         &self,
         ctx: &mut VerifyContext<'_>,
@@ -580,20 +580,17 @@ impl Heap {
         pc: &[(egg::Id, Polarity)],
     ) -> Result<Value, VerifyError> {
         let value = crate::verify::heap::spread::spread_value(ctx, self, kind, pc)?;
-        crate::verify::qp_trace::note(|| match &value {
-            Some(v) => format!(
+        crate::verify::qp_trace::note(|| {
+            format!(
                 "values: a spread map over all holders{}",
-                if v.recipe.is_some() {
+                if value.recipe.is_some() {
                     ", with a recipe"
                 } else {
                     ""
                 }
-            ),
-            None => "values: a fresh map (a holder cannot be described)".to_string(),
+            )
         });
-        Ok(value.unwrap_or_else(|| {
-            Value::plain(ctx.fresh_symbolic_value(Type::ValueMap(Box::new(kind.addr_type()))))
-        }))
+        Ok(value)
     }
 
     /// `loc := value`: needs write permission at `loc`, summed over its
@@ -679,55 +676,39 @@ impl Heap {
 
     /// For an exhale of a chunk set that takes from this heap's sets `givers`
     /// (of `kind`) under `pc`: what they hold is tied to every other holder
-    /// before any of it is forgotten. Returns `into` with the handovers added
-    /// to its sets, which must sit at this heap's indices.
+    /// before any of it is forgotten.
     ///
     /// - Each single chunk of the kind agrees, at its own address, with every
     ///   holder there ([`Shares::assume_agreement`]): ground, stated now.
-    /// - Every other set gets a [`Handover`] from each giver: quantified, so
-    ///   recorded and assumed per address where the set is read.
-    ///
-    /// Both use the holders as they are now, before the take, so what any of
-    /// them gave up earlier is already accounted for.
+    /// - Each giver agrees with every other set wherever both hold a positive
+    ///   amount, under `pc`: one quantified fact per pair
+    ///   ([`amount::assume_sets_agree`]), over the sets as they are now, before
+    ///   the take, so what either gave up earlier is already accounted for. It
+    ///   stays true after: it is about their maps and amounts at this moment.
     fn hand_over(
         &self,
         ctx: &mut VerifyContext<'_>,
         kind: &LocationKind,
         givers: std::ops::Range<usize>,
         pc: &[(egg::Id, Polarity)],
-        into: Heap,
-    ) -> Result<Heap, VerifyError> {
+    ) -> Result<(), VerifyError> {
         for c in self.chunks_of(kind) {
             self.view(pc)
                 .all_shares(ctx, kind, c.addr)?
                 .assume_agreement(ctx);
         }
-        let sets = self.qp_chunks_of(kind).to_vec();
-        assert_eq!(
-            into.qp_chunks_of(kind).len(),
-            sets.len(),
-            "handovers are added to a heap whose sets sit at this heap's indices"
-        );
-        let mut out = into;
-        for (j, kept) in sets.iter().enumerate() {
-            let new: Vec<Handover> = givers
-                .clone()
-                .filter(|&g| g != j)
-                .map(|g| Handover {
-                    id: HandoverId::fresh(ctx),
-                    from: sets[g].clone(),
-                    kept: kept.clone(),
-                    pc: pc.into(),
-                })
-                .collect();
-            if new.is_empty() {
-                continue;
+        let sets = self.qp_chunks_of(kind);
+        for g in givers.clone() {
+            for (j, kept) in sets.iter().enumerate() {
+                // Each unordered pair once: agreement is symmetric, so a pair
+                // of two givers was stated with the earlier one as giver.
+                if j == g || (givers.contains(&j) && j < g) {
+                    continue;
+                }
+                amount::assume_sets_agree(ctx, kind, &sets[g], kept, pc)?;
             }
-            let mut set = out.qp_chunks_of(kind)[j].clone();
-            set.handovers = set.handovers.iter().cloned().chain(new).collect();
-            out = out.with_qp_chunk_replaced(kind, j, set);
         }
-        Ok(out)
+        Ok(())
     }
 
     /// [`Heap::consume`] of one location: the permission is taken (from the

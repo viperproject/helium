@@ -399,15 +399,15 @@ impl FuncRegistry {
         self.skolem(&name, SkolemSig { params, ret })
     }
 
-    /// Mint the positivity function of a chunk set over its captures and a
-    /// location (see `heap::spread`).
-    pub(crate) fn spread_positivity(&mut self, params: Vec<Type>) -> FuncId {
-        let name = format!("qp_pos#{}", self.skolems.len());
+    /// Mint the amount function of a chunk set's body over its captures and a
+    /// location: what one binding holds there (see `heap::amount`).
+    pub(crate) fn qp_amount(&mut self, params: Vec<Type>) -> FuncId {
+        let name = format!("qp_amount#{}", self.skolems.len());
         self.skolem(
             &name,
             SkolemSig {
                 params,
-                ret: Type::Bool,
+                ret: Type::Real,
             },
         )
     }

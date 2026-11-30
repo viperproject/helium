@@ -38,9 +38,7 @@ use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::interface::{ReadRecipe, Value};
 use crate::verify::heap::quantified_permissions::qp_perm_at;
 use crate::verify::heap::value::Map;
-use crate::verify::heap::{
-    Chunk, ChunkPerm, Handover, HandoverId, Heap, LocationKind, QuantChunk, Restored, Shape, Taken,
-};
+use crate::verify::heap::{Chunk, ChunkPerm, Heap, LocationKind, QuantChunk, Shape, Taken};
 use crate::verify::lang::Symbolic;
 use crate::vmir::{BinOp, Literal, Polarity, Type, Val};
 
@@ -292,7 +290,7 @@ impl<'a> View<'a> {
         let set = &self.heap.qp_chunks_of(kind)[i];
         Ok(Shares {
             kind: kind.clone(),
-            shares: vec![set_share(ctx, kind, set, i, addr)?],
+            shares: vec![set_amount(ctx, kind, set, i, addr)?],
             pc: self.pc.to_vec(),
             sole: false,
         })
@@ -301,24 +299,6 @@ impl<'a> View<'a> {
     /// Every holder that may hold `addr` (of `kind`), without the sole-chunk
     /// resolution [`View::shares`] tries first.
     pub(super) fn all_shares(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        kind: &LocationKind,
-        addr: egg::Id,
-    ) -> Result<Shares, VerifyError> {
-        let mut shares = self.point_shares(ctx, kind, addr);
-        for (i, set) in self.heap.qp_chunks_of(kind).iter().enumerate() {
-            shares.shares.push(set_share(ctx, kind, set, i, addr)?);
-        }
-        Ok(shares)
-    }
-
-    /// [`View::all_shares`] for a question about **amounts only** (a total, a
-    /// greedy split): the sets' values are not defined at `addr`, so no
-    /// restored map or handover is assumed. A `Taken::Share` debit evaluates
-    /// its heap through this at every lookup; defining values there recursed
-    /// through every handover's `from` set and its own debits per lookup.
-    pub(super) fn all_amounts(
         &self,
         ctx: &mut VerifyContext<'_>,
         kind: &LocationKind,
@@ -345,47 +325,9 @@ fn chunk_share(c: &Chunk, perm: ChunkPerm, hold: ChunkPerm, when: Cube) -> Share
 }
 
 /// What the chunk set `set` (number `i`) holds at `addr`: its amount there and
-/// `lookup(map, addr)`. Assumes the definitions of its restored maps and its
-/// handovers there.
-fn set_share(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    set: &QuantChunk,
-    i: usize,
-    addr: egg::Id,
-) -> Result<Share, VerifyError> {
-    set_share_seen(
-        ctx,
-        kind,
-        set,
-        i,
-        addr,
-        &mut crate::dhash::HashSet::default(),
-    )
-}
-
-/// [`set_share`], with the handovers already assumed at `addr` in `seen`: a
-/// handover reads its `from` set through this, whose own handovers may share
-/// entries with the reader's (copies of one set), so each is assumed once.
-fn set_share_seen(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    set: &QuantChunk,
-    i: usize,
-    addr: egg::Id,
-    seen: &mut crate::dhash::HashSet<HandoverId>,
-) -> Result<Share, VerifyError> {
-    for r in set.restored.iter() {
-        define_restored(ctx, kind, r, addr)?;
-    }
-    for h in set.handovers.iter() {
-        define_handover(ctx, kind, h, addr, seen)?;
-    }
-    set_amount(ctx, kind, set, i, addr)
-}
-
-/// What the chunk set `set` (number `i`) holds at `addr`, with its value named
-/// `lookup(map, addr)` but not defined there (see [`View::all_amounts`]).
+/// `lookup(map, addr)`. What its map is tied to (the sets it agrees with, a
+/// restored map's definition) is stated once, quantified, where it arises
+/// (`heap::amount`), not per address here.
 fn set_amount(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
@@ -395,6 +337,8 @@ fn set_amount(
 ) -> Result<Share, VerifyError> {
     let value = Map(kind).read_at(ctx, set.value_map.id, addr);
     let perm = qp_perm_at(ctx, set, addr)?;
+    let p = perm.to_id(ctx);
+    crate::verify::heap::amount::check(ctx, kind, set, addr, p);
     Ok(Share {
         hold: perm.clone(),
         perm,
@@ -404,50 +348,6 @@ fn set_amount(
         source: ShareSource::Set(set.value_map.recipe.clone()),
         at: HolderAt::Set(i),
     })
-}
-
-/// Assume what the restored map `rest.map` reads at `addr`, and the agreement
-/// of its two maps there under the give-back's pc (see [`Restored`]).
-fn define_restored(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    rest: &Restored,
-    addr: egg::Id,
-) -> Result<(), VerifyError> {
-    let region = qp_perm_at(ctx, &rest.region, addr)?.to_id(ctx);
-    let kept = qp_perm_at(ctx, &rest.kept, addr)?.to_id(ctx);
-    let inside = expr!(ctx, (0 / 1) < r { region });
-    let [read, new, old] = [rest.map, rest.new, rest.old].map(|m| Map(kind).read_at(ctx, m, addr));
-    let value = ctx.add(Symbolic::Ite([inside, new, old]));
-    let fact = expr!(ctx, { read } == { value });
-    ctx.assume_guarded(fact, std::iter::empty());
-    // Where the set given back to held a share too, the values did not change,
-    // on the path that reached the give-back.
-    assume_agree(ctx, new, old, &[kept, region], &rest.pc);
-    Ok(())
-}
-
-/// Assume the handover `h` at `addr` (see [`Handover`]): where `h.from` and
-/// `h.kept` both held a positive share just before the exhale, under its pc,
-/// `kept`'s map reads `from`'s value. `from` is read as a set of its own, so
-/// its restored maps and handovers are defined there too; `kept`'s are a
-/// prefix of the reader's, which defines them itself.
-fn define_handover(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    h: &Handover,
-    addr: egg::Id,
-    seen: &mut crate::dhash::HashSet<HandoverId>,
-) -> Result<(), VerifyError> {
-    if !seen.insert(h.id) {
-        return Ok(());
-    }
-    let from = set_share_seen(ctx, kind, &h.from, 0, addr, seen)?;
-    let from_perm = from.perm.to_id(ctx);
-    let kept_perm = qp_perm_at(ctx, &h.kept, addr)?.to_id(ctx);
-    let kept = Map(kind).read_at(ctx, h.kept.value_map.id, addr);
-    assume_agree(ctx, kept, from.value, &[from_perm, kept_perm], &h.pc);
-    Ok(())
 }
 
 impl Shares {
@@ -500,7 +400,7 @@ impl Shares {
     /// Assume that any two of these holders with a positive share agree on the
     /// value, under the pc: a location has one value. What an exhale states
     /// before it takes from one of them, so the value survives in the others
-    /// (see [`Handover`] for the quantified counterpart).
+    /// (see `amount::assume_sets_agree` for the quantified counterpart).
     pub(super) fn assume_agreement(&self, ctx: &mut VerifyContext<'_>) {
         assume_pairwise(ctx, &self.shares, &self.pc);
     }

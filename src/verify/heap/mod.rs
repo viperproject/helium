@@ -1,6 +1,7 @@
 // The heap's internals: only `interface` is used from outside.
 mod agree;
 mod algebra;
+mod amount;
 mod cond;
 mod holder;
 mod interface;
@@ -611,80 +612,10 @@ impl SetId {
     }
 }
 
-/// The identity of one [`Handover`], minted when it is recorded. Copies of one
-/// set share the handovers recorded before they diverged, and only those.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct HandoverId(u32);
-
-impl HandoverId {
-    pub(crate) fn fresh(ctx: &mut VerifyContext<'_>) -> HandoverId {
-        HandoverId(ctx.fresh_heap_id())
-    }
-}
-
-/// What a chunk set `kept` learned when an exhale took from another set `from`
-/// of its kind: wherever both held a positive share just before that exhale,
-/// their values were one. Recorded on the set that keeps its share, so the
-/// value survives the exhale through it.
-///
-/// ```text
-/// pc ∧ 0 < perm(from, r) ∧ 0 < perm(kept, r)  ==>  lookup(kept.map, r) == value(from, r)
-/// ```
-///
-/// `from` and `kept` are the two sets **as they were just before the exhale**:
-/// their amounts are `qp_perm_at` of those versions, so what either had given
-/// up before is already subtracted, and the fact is about their maps then. It
-/// stays true after: a later take or write changes the sets, not what held at
-/// that moment. `value(from, r)` is read through `from` itself, so its own
-/// handovers carry along (`A → B → C`).
-///
-/// Like [`Restored`] it is assumed per address, where a read meets the set
-/// (`View::shares`): the sets are quantified, and no ground term names the
-/// addresses they share.
-#[derive(Debug, Clone)]
-struct Handover {
-    pub(crate) id: HandoverId,
-    pub(crate) from: QuantChunk,
-    pub(crate) kept: QuantChunk,
-    /// The exhale's path condition: both sets were held only there.
-    pub(crate) pc: Cube,
-}
-
 impl TakeId {
     pub(crate) fn fresh(ctx: &mut VerifyContext<'_>) -> TakeId {
         TakeId(ctx.fresh_heap_id())
     }
-}
-
-/// A value map minted when a set taken from a chunk set came back (a loop
-/// exit hands back what its head took, see `algebra::combine::union_heaps`):
-/// inside the taken `region` it reads the returned values `new`, elsewhere the
-/// set's own `old` ones.
-///
-/// ```text
-/// lookup(map, r) == (0 < perm(region, r) ? lookup(new, r) : lookup(old, r))
-/// 0 < perm(region, r) && 0 < perm(kept, r)  ==>  lookup(new, r) == lookup(old, r)
-/// ```
-///
-/// The second line is value agreement: where the set `kept` (the one given
-/// back to, as it was before) held a share too, the values cannot have changed.
-/// It holds under `pc`, the give-back's path condition, and is assumed under
-/// it: `new` is the map of the heap that reached that loop exit, and is
-/// unrelated to `old` on any other path. A set can carry the entries of
-/// several exits (a join keeps both arms'), each under its own `pc`.
-///
-/// `map` is fresh, so the first line only defines it and holds on every path.
-/// Both are assumed per address, where a read meets the set (`View::shares`):
-/// the region is a chunk set, which no ground term names.
-#[derive(Debug, Clone)]
-struct Restored {
-    pub(crate) map: egg::Id,
-    pub(crate) region: QuantChunk,
-    pub(crate) kept: QuantChunk,
-    pub(crate) new: egg::Id,
-    pub(crate) old: egg::Id,
-    /// The give-back's path condition: where both maps describe one state.
-    pub(crate) pc: Cube,
 }
 
 /// One exhale recorded against a [`QuantChunk`] (its `taken` list): what was

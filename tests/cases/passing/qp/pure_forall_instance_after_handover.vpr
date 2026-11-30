@@ -1,0 +1,25 @@
+// The exhale of the set over `s` ties its values to the set over `r` where both
+// hold (`amount::assume_sets_agree`): one quantified fact, so the instance of
+// the inhaled pure `forall` at `y`, which comes from e-matching and never
+// reads the heap, still relates `lookup(M_r, y)` to the value 3 `s` held.
+// (Formerly a known limitation: the per-address `Handover` was only assumed
+// where a heap read met `r`.)
+//
+// Must VERIFY.
+field f: Int
+
+domain D {
+  function t(r: Ref): Bool
+  function u(r: Ref): Bool
+}
+
+method m(s: Set[Ref], r: Set[Ref], y: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires forall x: Ref :: x in r ==> acc(x.f, 1/2)
+  requires forall x: Ref :: { x.f } x in s ==> x.f == 3
+{
+  exhale forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  inhale forall x: Ref :: { u(x) } u(x) && x in r ==> t(x) == (x.f == 3)
+  inhale y in s && y in r && u(y)
+  assert t(y)
+}

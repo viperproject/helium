@@ -1,0 +1,17 @@
+// As `passing/qp/spread_read_after_set_debit.vpr`, asserting a value the
+// precondition does not give: the spread map over the debited set must not
+// make it hold.
+//
+// Must FAIL (assertion).
+field f: Int
+
+method m(s: Set[Ref], r: Set[Ref], q: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires forall x: Ref :: x in r ==> acc(x.f, 1/2)
+  requires forall x: Ref :: { x.f } x in s ==> x.f == 1
+  requires forall x: Ref :: { x.f } x in r ==> x.f == 1
+  requires q subset s && q subset r
+{
+  exhale forall x: Ref :: x in q ==> acc(x.f, 1/2)
+  assert forall x: Ref :: { x.f } x in (s union r) && !(x in q) ==> x.f == 2
+}

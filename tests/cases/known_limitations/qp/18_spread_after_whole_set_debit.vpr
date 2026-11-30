@@ -1,11 +1,13 @@
 // KNOWN LIMITATION: "assertion failed".
 //
 // `get(s, r)` is framed by two sets together, so its slot gets the spread map
-// of both (`spread_value`). After a whole-set debit (the `exhale` over `q`) the
-// debited holder can no longer be described, and the spread frame falls back to
-// a fresh map: the second `get(s, r)` is unrelated to the first, although no
-// value changed (qp_limitations: "Spread value maps", holders that cannot be
-// described). Without the exhale (`m0`) it verifies.
+// of both (`spread_value`). The exhale over `q` debits one of them, which
+// changes the holders the map is built over: the second `get(s, r)` gets a
+// different spread map, equal to the first wherever either set holds, but a
+// different term. A snapshot compares its maps as terms, so the two calls are
+// unrelated although no value changed. Without the exhale (`m0`) the two maps
+// are one term and it verifies. Closing this needs snapshots of quantified
+// slots compared on their footprint only.
 //
 // Should VERIFY.
 field f: Int
