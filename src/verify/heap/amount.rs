@@ -5,7 +5,7 @@
 //! ```text
 //! amount(set, at) = presence ? (body(set, at) − Σ_d debit_d(at)) : 0
 //! body(set, at)   = s · A(cs, at)
-//! A(cs, at)      == ite(e(inv(at)) == at, p(inv(at)), 0)        (definition)
+//! A(cs, at)      == ite(e(inv(cs, at)) == at, p(inv(cs, at)), 0)  (definition)
 //! debit_d(at)     = presence_d ? taken_d(at) : 0
 //!   Set(t)          amount(t, at)
 //!   Single(a, p)    ite(a == at, p, 0)
@@ -518,7 +518,7 @@ fn emit_term(e: &E, n: usize, steps: &mut Steps, memo: &mut HashMap<*const Term,
 ///
 /// ```text
 /// forall at :: {A(cs, at)}  A(cs, at) == ite(e(xs) == at, p(xs), 0) [∧ 0 < W(e(xs))]
-///     where xs = inv(at)
+///     where xs = inv(cs, at)
 /// ```
 ///
 /// over its captures `cs`: what one binding of the body holds at `at`, the
@@ -570,13 +570,15 @@ fn mint_amount(
     )?;
     let n_caps = c.n_caps();
     let at = Val::Temp(n_caps);
+    // The inverses take the captures, then the location.
+    let inv_args: Vec<Val> = (0..=n_caps).map(Val::Temp).collect();
     c.bind(
         set.inv
             .iter()
             .map(|&func| AxiomPure::App {
                 func,
                 type_args: Vec::new(),
-                args: vec![at.clone()],
+                args: inv_args.clone(),
             })
             .collect(),
     );

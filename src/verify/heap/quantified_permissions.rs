@@ -44,6 +44,7 @@ use crate::verify::eval::{
 };
 use crate::verify::heap::QpCheck;
 use crate::verify::heap::algebra::{prove_framed_aligned, prove_sufficient_aligned};
+use crate::verify::heap::amount::types_of;
 use crate::verify::heap::interface::{Captures, Value};
 use crate::verify::heap::spread::spread_value;
 use crate::verify::heap::value::Map;
@@ -51,7 +52,6 @@ use crate::verify::heap::view::HolderAt;
 use crate::verify::heap::{Heap, LocationKind, QuantChunk, SetId, Taken, holder::SetBody};
 use crate::vmir;
 
-use crate::verify::analysis::ConstFold;
 use crate::verify::context::VerifyContext;
 use crate::verify::declaration::{SlotFrame, SnapshotFrom, frame_snapshot};
 use crate::verify::error::VerifyError;
@@ -221,15 +221,25 @@ fn fresh_binders(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> Vec<Id> {
         .collect()
 }
 
-/// Mint the inverse functions of an inhaled chunk set and assume its inverse
-/// axiom under the inhale's path condition `pc`. Returns the inverses, one per
-/// binder, for the chunk to carry (a lookup at an address applies them to it).
+/// The inverse functions of an inhaled chunk set, with its inverse axiom
+/// assumed under the inhale's path condition `pc`. Returns the inverses, one
+/// per binder, for the chunk to carry (a lookup at an address applies them to
+/// the captures and it).
 ///
-/// With `f(e(xs))` the location's address and `inv_j` fresh, the axiom is
+/// With `cs` the captures and `f(e(cs, xs))` the location's address, the axiom is
 ///
 /// ```text
-/// forall xs :: {triggers}   0 < p'(xs)  ==>  ⋀_j inv_j(f(e(xs))) = xs_j
+/// forall xs :: {triggers}   0 < p'(cs, xs)  ==>  ⋀_j inv_j(cs, f(e(cs, xs))) = xs_j
 /// ```
+///
+/// The inverses and the axiom's recipe are minted once per shape (up to the
+/// inverses) and capture types, and the axiom is assumed for this set's
+/// captures. One shape over the same captures is one proposition, licensed by
+/// each set's own injectivity check; sets over other captures constrain other
+/// points of the inverses. So a certificate that names `inv_j(cs, ..)` is
+/// constrained wherever it is grafted by the sets produced or framed there.
+/// Sharing also keeps a run of loops linear: each loop's invariant set would
+/// otherwise add its own forall, which keeps firing on every later trigger.
 ///
 /// Its antecedent is the injectivity check's, which is what makes it
 /// consistent; so it must only be assumed once [`check_qp_well_formed`] passed
@@ -246,10 +256,13 @@ fn mint_and_assume_inverse_axiom(
     caps: &Captures,
     pc: &[(Id, Polarity)],
 ) -> Result<Rc<[FuncId]>, VerifyError> {
+    let cap_ids = caps.cap_ids();
+    let cap_tys =
+        types_of(ctx, &cap_ids).expect("the captures of a chunk set have inferable types");
     // Without a trigger the axiom could never fire; assuming nothing is sound.
     if q.triggers.is_empty() && caps.reads.is_empty() {
         crate::verify::qp_trace::note(|| "inverse axiom: none (no trigger)".to_string());
-        return Ok(mint_inverses(ctx, q));
+        return Ok(mint_inverses(ctx, q, cap_tys));
     }
 
     let free: Vec<usize> = caps.temps.iter().map(|&(k, _)| k).collect();
@@ -281,7 +294,7 @@ fn mint_and_assume_inverse_axiom(
                 crate::verify::qp_trace::note(|| {
                     "inverse axiom: none (the location is not a trigger pattern)".to_string()
                 });
-                return Ok(mint_inverses(ctx, q));
+                return Ok(mint_inverses(ctx, q, cap_tys));
             }
         }
     }
@@ -299,8 +312,6 @@ fn mint_and_assume_inverse_axiom(
     let ante = positive(&mut c, &q.body.perm, &perms);
     let loc = c.rename(&q.body.loc);
 
-    // A set with the same axiom up to its inverses, over the same captures,
-    // already has inverses: reuse them, so its forall is the same node.
     let shape = InverseShape {
         bound: q.bound.clone(),
         groups: c.groups.clone(),
@@ -308,20 +319,27 @@ fn mint_and_assume_inverse_axiom(
         ante: ante.clone(),
         loc: loc.clone(),
     };
-    // The children, in `Canonical`'s slot order: captured temps, then reads
-    // and calls.
-    let cap_ids = caps.cap_ids();
-    let (rid, inv) = match ctx.inverse_axioms.find(&mut ctx.egraph, &shape, &cap_ids) {
-        Some(found) => {
+    let key = (shape, cap_tys);
+    let found = table
+        .read()
+        .expect("recipe table lock")
+        .inverse_axioms
+        .get(&key)
+        .cloned();
+    let (rid, inv) = match found {
+        Some((rid, inv)) => {
             crate::verify::qp_trace::note(|| "inverse axiom: reused".to_string());
-            found
+            (rid, inv.into())
         }
         None => {
-            let inv = mint_inverses(ctx, q);
+            let inv = mint_inverses(ctx, q, key.1.clone());
+            // The captures are the recipe's first temps (`Canonical`'s slots).
+            let mut args: Vec<Val> = (0..c.n_caps()).map(Val::Temp).collect();
+            args.push(loc.clone());
             let mut concl = crate::vmir::TRUE;
             for (j, &func) in inv.iter().enumerate() {
                 let binder = c.rename(&Val::Temp(q.binder_base + j));
-                let args = vec![loc.clone()];
+                let args = args.clone();
                 let app = c.push(AxiomPure::App {
                     func,
                     type_args: vec![],
@@ -332,21 +350,20 @@ fn mint_and_assume_inverse_axiom(
             }
             let res = c.push(AxiomPure::Ternary(ante, concl, crate::vmir::TRUE));
             // Ground (a QP cannot be generic) and fresh, so pushed without dedup.
-            let rid = table
-                .write()
-                .expect("recipe table lock")
-                .push_fresh(QuantRecipe {
-                    n_caps: c.n_caps(),
-                    bound: q.bound.clone(),
-                    n_tys: 0,
-                    own_tys: vec![],
-                    groups: c.groups,
-                    insts: c.insts,
-                    res,
-                    guard: None,
-                });
-            ctx.inverse_axioms
-                .insert(&ctx.egraph, shape, &cap_ids, rid, inv.clone());
+            let mut table = table.write().expect("recipe table lock");
+            let rid = table.push_fresh(QuantRecipe {
+                n_caps: c.n_caps(),
+                bound: q.bound.clone(),
+                n_tys: 0,
+                own_tys: vec![],
+                groups: c.groups,
+                insts: c.insts,
+                res,
+                guard: None,
+            });
+            table
+                .inverse_axioms
+                .insert(key, (rid, inv.iter().copied().collect()));
             (rid, inv)
         }
     };
@@ -368,12 +385,18 @@ pub(super) fn mint_wildcard(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> Fun
     f
 }
 
-/// One fresh inverse per binder of `q`, from its location's address type.
-fn mint_inverses(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> Rc<[FuncId]> {
+/// One fresh inverse per binder of `q`, over captures of the types `params`
+/// and its location's address type.
+fn mint_inverses(
+    ctx: &mut VerifyContext<'_>,
+    q: &QuantChunks,
+    mut params: Vec<vmir::Type>,
+) -> Rc<[FuncId]> {
+    params.push(q.loc_ty.clone());
     q.bound
         .iter()
         .map(|ret| {
-            let f = ctx.alloc.qp_inverse(vec![q.loc_ty.clone()], ret.clone());
+            let f = ctx.alloc.qp_inverse(params.clone(), ret.clone());
             ctx.func_ret_types.insert(f, ret.clone());
             f
         })
@@ -393,47 +416,11 @@ pub(crate) struct InverseShape {
     loc: Val,
 }
 
-/// The inverse axioms assumed in one member's e-graph, by shape and captures.
-///
-/// Sharing is what keeps a run of loops linear: each loop's invariant set
-/// would otherwise mint its own forall, and every one of them keeps firing on
-/// every later trigger term. It is sound because one shape over the same
-/// captures is one proposition, licensed by each set's own injectivity check;
-/// the forall is assumed again under each set's path condition. The captures
-/// must agree, not just the shape: inverses shared across different captures
-/// would equate the binders of two different sets naming one location.
-#[derive(Clone, Default)]
-pub(crate) struct InverseAxioms(
-    std::collections::HashMap<InverseShape, Vec<(Vec<Id>, RecipeId, Rc<[FuncId]>)>>,
-);
-
-impl InverseAxioms {
-    fn find(
-        &self,
-        egraph: &mut egg::EGraph<Symbolic, ConstFold>,
-        shape: &InverseShape,
-        caps: &[Id],
-    ) -> Option<(RecipeId, Rc<[FuncId]>)> {
-        self.0.get(shape)?.iter().find_map(|(cs, rid, inv)| {
-            cs.iter()
-                .zip(caps)
-                .all(|(&a, &b)| egraph.find(a) == egraph.find(b))
-                .then(|| (*rid, inv.clone()))
-        })
-    }
-
-    fn insert(
-        &mut self,
-        egraph: &egg::EGraph<Symbolic, ConstFold>,
-        shape: InverseShape,
-        caps: &[Id],
-        rid: RecipeId,
-        inv: Rc<[FuncId]>,
-    ) {
-        let caps = caps.iter().map(|&c| egraph.find(c)).collect();
-        self.0.entry(shape).or_default().push((caps, rid, inv));
-    }
-}
+/// The inverse axiom of each [`InverseShape`] over captures of the given
+/// types, with its inverses `inv_j(cs, r)`: shared by every chunk set of that
+/// shape, in every member (see [`mint_and_assume_inverse_axiom`]).
+pub(crate) type InverseAxioms =
+    crate::dhash::HashMap<(InverseShape, Vec<vmir::Type>), (RecipeId, Box<[FuncId]>)>;
 
 /// `a ∧ b`, as `a ? b : false` (the shape the e-graph's `ite` rule splits).
 pub(super) fn and(c: &mut Canonical, a: Val, b: Val) -> Val {
@@ -863,7 +850,7 @@ fn body_inst_pc(
 /// The permission a quantified chunk set holds at `addr`, gated by its presence
 /// guard `chunk.guard` exactly as a [`Chunk`]'s.
 ///
-/// The binding that names `addr` is `x_j = inv_j(addr)`, with the inverses
+/// The binding that names `addr` is `x_j = inv_j(cs, addr)`, with the inverses
 /// minted at the inhale (whose axiom, once it fires on `addr`, lets the prover
 /// reduce them). The body is evaluated at that binding from the chunk's
 /// captures (its permission already `0` where `c(xs)` fails), and gated by the
@@ -875,10 +862,12 @@ pub(super) fn qp_perm_at(
     chunk: &QuantChunk,
     addr: egg::Id,
 ) -> Result<ChunkPerm, VerifyError> {
+    let mut args = chunk.caps.cap_ids();
+    args.push(addr);
     let binders: Vec<egg::Id> = chunk
         .inv
         .iter()
-        .map(|&inv| ctx.add(Symbolic::FuncApp(inv, Box::new([]), Box::new([addr]))))
+        .map(|&inv| ctx.add(Symbolic::FuncApp(inv, Box::new([]), args.clone().into())))
         .collect();
     let inst = eval_qp_instance(ctx, &chunk.caps, &chunk.q, &binders, &chunk.eval_pc())?;
 

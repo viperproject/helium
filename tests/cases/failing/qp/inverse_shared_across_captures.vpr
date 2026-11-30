@@ -1,0 +1,25 @@
+// Chunk sets of one shape share their inverses, which take the captures
+// (`inv(cs, r)`): sets over different captures (the arrays `a` and `c`)
+// constrain different points of them, so a value of one array says nothing
+// about the other.
+//
+// Must FAIL (assertion).
+field f: Int
+
+domain Array {
+  function loc(a: Ref, i: Int): Ref
+  function first(r: Ref): Ref
+  function second(r: Ref): Int
+  axiom inj { forall a: Ref, i: Int :: { loc(a, i) } first(loc(a, i)) == a && second(loc(a, i)) == i }
+}
+
+function at(a: Ref, n: Int, i: Int): Int
+  requires forall j: Int :: 0 <= j && j < n ==> acc(loc(a, j).f, 1/2)
+  requires 0 <= i && i < n
+{ loc(a, i).f }
+
+method other_array(a: Ref, c: Ref, n: Int)
+  requires forall j: Int :: 0 <= j && j < n ==> acc(loc(a, j).f, 1/2)
+  requires forall j: Int :: 0 <= j && j < n ==> acc(loc(c, j).f, 1/2)
+  requires n > 1 && loc(a, 0).f == 5
+{ assert at(c, n, 0) == 5 }

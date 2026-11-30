@@ -125,6 +125,8 @@ pub(crate) struct RecipeTable {
     /// The axioms of each location kind's value map
     /// (`verify::builtin_axioms::value_map`), compiled on first use.
     value_map_axioms: HashMap<crate::verify::heap::LocationKind, Vec<RecipeId>>,
+    /// The inverse axioms of chunk sets, by shape and capture types.
+    pub(crate) inverse_axioms: crate::verify::heap::InverseAxioms,
 }
 
 impl RecipeTable {
