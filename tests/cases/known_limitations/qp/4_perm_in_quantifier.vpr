@@ -1,0 +1,16 @@
+// KNOWN LIMITATION: "unsupported: `perm` inside a quantifier".
+//
+// A read in a body becomes `lookup(M, addr)` of a captured value map; a
+// permission amount has no such term. It is computed per address
+// (`qp_perm_at`) and summed over holders, so a body would need a permission
+// map per holder, recursively through the debits of a set (qp_limitations:
+// "`perm(..)` in a body").
+//
+// Should VERIFY.
+field f: Int
+
+method m(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.f)
+{
+  assert forall x: Ref :: { x in s } x in s ==> perm(x.f) == write
+}

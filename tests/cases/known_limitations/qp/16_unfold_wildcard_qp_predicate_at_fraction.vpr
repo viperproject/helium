@@ -1,0 +1,22 @@
+// KNOWN LIMITATION: "unimplemented: scale not equal to 1/1 in QP".
+//
+// Unfolding, at a fraction, a predicate whose body is a quantified permission
+// at `wildcard`: the produced set's amount is `1/2 * W(l)` with `W` the set's
+// wildcard function, again an unknown positive amount, but the scale guard in
+// `walk_footprint` still refuses it (qp_limitations: "A scaled set whose body
+// is a wildcard"). A body at a fixed amount unfolds at a fraction
+// (`passing/qp/unfold_fraction.vpr`).
+//
+// Should VERIFY.
+field f: Int
+
+predicate P(xs: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f, wildcard)
+}
+
+method m(xs: Set[Ref], y: Ref)
+  requires acc(P(xs), 1/2) && y in xs
+{
+  unfold acc(P(xs), 1/2)
+  var v: Int := y.f
+}

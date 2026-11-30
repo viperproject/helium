@@ -1,0 +1,32 @@
+// KNOWN LIMITATION: "unimplemented: scale not equal to 1/1 in QP" on `m`, when
+// a predicate whose body is a quantified permission is folded at an amount
+// other than `write`: `fold acc(P(xs), 1/2)`. The unfold direction is
+// supported, at a fraction (`m`'s `unfold`, `passing/qp/unfold_fraction.vpr`)
+// and at `wildcard` (`get`, which verifies).
+//
+// Reduced from Ru2 Prusti (`Ru2/new`) `snap_*$T#ensures` of `Vec` / `ArrayList`
+// / slice types, where the `OwnedNonAliased` predicate holds its elements as
+// `forall element_address :: .. ==> acc(OwnedNonAliased$T(..))`. Those unfold
+// at `wildcard`, which is fixed; the fold at a fraction was not seen as a
+// blocker there.
+field f: Int
+
+predicate P(xs: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f)
+}
+
+function get(xs: Set[Ref], y: Ref): Int
+  requires acc(P(xs), wildcard)
+  requires y in xs
+{
+  unfolding acc(P(xs), wildcard) in y.f
+}
+
+method m(xs: Set[Ref], y: Ref)
+  requires acc(P(xs), 1/2) && y in xs
+{
+  unfold acc(P(xs), 1/2)
+  var v: Int := y.f
+  fold acc(P(xs), 1/2)
+  assert v == get(xs, y)
+}

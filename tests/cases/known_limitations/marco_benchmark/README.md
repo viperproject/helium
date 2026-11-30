@@ -41,12 +41,12 @@ upper bounds.
 | `inhale_exhale_expression.vpr` | inhale-exhale expression `[A, B]` | 178 | 38 | 218 | Nagini, Ru1 Prusti, Voila |
 | *(no case: timeouts)* | over 180 s | 61 | 61 | 279 | Ru2 Prusti (30), Nagini (28), Gobra Dafny-book chap05 / chap10 |
 | *(no case: see below)* | cannot find callable | 40 | 14 | 294 | reachability and flow preambles |
-| `field_read_argument_in_trigger.vpr` | a trigger may only contain variables, literals and nested applications | 37 | 4 | 299 | Flow framework, Voila, Ru1 Prusti |
+| `9_field_read_argument_in_trigger.vpr` | a trigger may only contain variables, literals and nested applications | 37 | 4 | 299 | Flow framework, Voila, Ru1 Prusti |
 | `exists.vpr` | unsupported construct: `exists` | 31 | 1 | 311 | Voila, reachability, Nagini, Mendel |
 | *(no case: Ru2 lifetime tokens)* | insufficient permission | 27 | 27 | 338 | Ru2 Prusti |
 | *(no case: see below)* | assertion failed | 26 | 6 | 362 | Nagini, Ru2 Prusti, single files |
 | `magic_wand.vpr` | magic wand `--*`, `package`, `apply` | 23 | 16 | 384 | Ru1 / Ru2 Prusti pledges |
-| `pure_conjunct_in_quantified_permission.vpr` | pure conjunct inside a quantified permission | 23 | 0 | 388 | Flow framework |
+| `10_pure_conjunct_in_quantified_permission.vpr` | pure conjunct inside a quantified permission | 23 | 0 | 388 | Flow framework |
 | `macro_bound_variable_clash.vpr` | name already declared in this scope | 19 | 0 | 407 | Flow framework |
 | `macro_field_parameter.vpr` | unknown field `$field$` | 17 | 1 | 420 | reachability preamble |
 | `quasihavoc.vpr` | `quasihavoc`, `quasihavocall` | 17 | 0 | 437 | Voila |
@@ -97,7 +97,7 @@ errors as well, so they are not ranked above.
 | `recursive_call_in_own_postcondition.vpr` | assertion failed | VerCors `Util.isPrefix` and its lemmas |
 | `unfolding_reads_permission_held_outside_predicate.vpr` | insufficient permission | AVLTree.iterative `has` (invariant; this file is not in the current export) |
 | `../domain_tag_exhaustiveness_with_partial_arg.vpr` (existing) | assertion failed | Dafny-book chap04 `Eval`, `EvalList` |
-| `unfolding_in_quantifier.vpr` | unsupported: `unfolding` inside a quantifier | linkedlists `test02` (now rejected earlier, for a missing trigger) |
+| `5_unfolding_in_quantifier.vpr` | unsupported: `unfolding` inside a quantifier | linkedlists `test02` (now rejected earlier, for a missing trigger) |
 
 - `PP/mpp/toplas_p3_no_heap/pldi16_so_PokerHand_true` (`compare`): Silicon
   needs over 100 s, too slow as a reduction oracle. Helium fails the

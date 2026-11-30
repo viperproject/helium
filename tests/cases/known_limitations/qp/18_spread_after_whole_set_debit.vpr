@@ -1,0 +1,32 @@
+// KNOWN LIMITATION: "assertion failed".
+//
+// `get(s, r)` is framed by two sets together, so its slot gets the spread map
+// of both (`spread_value`). After a whole-set debit (the `exhale` over `q`) the
+// debited holder can no longer be described, and the spread frame falls back to
+// a fresh map: the second `get(s, r)` is unrelated to the first, although no
+// value changed (qp_limitations: "Spread value maps", holders that cannot be
+// described). Without the exhale (`m0`) it verifies.
+//
+// Should VERIFY.
+field f: Int
+
+function get(s: Set[Ref], r: Set[Ref]): Int
+  requires forall x: Ref :: x in (s union r) ==> acc(x.f, wildcard)
+
+method m(s: Set[Ref], r: Set[Ref], q: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires forall x: Ref :: x in r ==> acc(x.f, 1/2)
+  requires q subset s && q subset r
+{
+  var v: Int := get(s, r)
+  exhale forall x: Ref :: x in q ==> acc(x.f, 1/2)
+  assert v == get(s, r)
+}
+
+method m0(s: Set[Ref], r: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires forall x: Ref :: x in r ==> acc(x.f, 1/2)
+{
+  var v: Int := get(s, r)
+  assert v == get(s, r)
+}

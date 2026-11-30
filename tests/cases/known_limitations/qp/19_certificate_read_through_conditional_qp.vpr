@@ -1,0 +1,17 @@
+// KNOWN LIMITATION: "unimplemented: purify: deref outside footprint".
+//
+// In a certificate walk (a function body) the read `y.f` under a
+// `b ? QP : QP` precondition has two holders, neither known positive on its
+// own, and `Shares::value` names only a holder that is. The read could be named
+// `lookup(F, addr)` with the spread map of its holders, whose recipe exists for
+// plain sets (qp_limitations: "Spread value maps", a single read through
+// several holders in a certificate). Ru2 Prusti has this shape.
+//
+// Should VERIFY.
+field f: Int
+
+function get(s: Set[Ref], y: Ref, b: Bool): Int
+  requires b ? (forall x: Ref :: x in s ==> acc(x.f, 1/2))
+             : (forall x: Ref :: x in s ==> acc(x.f))
+  requires y in s
+{ y.f }

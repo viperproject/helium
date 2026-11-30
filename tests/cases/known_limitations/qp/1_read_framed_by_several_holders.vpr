@@ -1,0 +1,37 @@
+// KNOWN LIMITATION: "heap read in a quantifier framed by several holders"
+// (`read`) and "heap-dependent call in a quantifier framed by several holders"
+// (`call`).
+//
+// A read in a quantifier body, and every footprint slot of a heap-dependent
+// call in a body, must be framed by one holder for every binding. Over
+// `s union Set(y)` the set over `s` and the chunk at `y` frame `x.f` only
+// together (`covering_holder` answers `Ok(None)`). The missing value is the
+// spread map of those holders (qp_limitations: "One read or one footprint
+// slot framed by several holders").
+//
+// Should VERIFY.
+field f: Int
+
+function get(x: Ref): Int
+  requires acc(x.f, wildcard)
+{ x.f }
+
+domain D { function t(r: Ref): Bool }
+
+method read(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires acc(y.f, 1/2)
+{
+  inhale forall x: Ref :: { t(x) } t(x) && x in (s union Set(y)) ==> x.f == 0
+  inhale t(y)
+  assert y.f == 0
+}
+
+method call(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires acc(y.f, 1/2)
+{
+  inhale forall x: Ref :: { t(x) } t(x) && x in (s union Set(y)) ==> get(x) == 0
+  inhale t(y)
+  assert get(y) == 0
+}
