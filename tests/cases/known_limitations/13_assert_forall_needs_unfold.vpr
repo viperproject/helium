@@ -1,0 +1,17 @@
+// KNOWN LIMITATION: "assertion failed".
+//
+// The problem is that Helium does not attempt the goal (because it is a forall).
+// Z3 does not know about the function definition of `idf`, because it is only given the e-graph.
+
+
+field val: Int
+
+function idf(v: Int): Int { v }
+
+domain D { function t(i: Int): Bool }
+
+method heapfree(y: Ref)
+  requires acc(y.val) && y.val == 5
+{
+  assert forall i: Int :: { t(i) } t(i) ==> idf(y.val) == 5
+}
