@@ -814,7 +814,7 @@ pub(crate) fn eval_pure_inst(
                 .filter(|(h, l, _)| h == hv && l == loc)
                 .map(|(_, _, f)| f);
             let held = match (framed, state.loc(ctx, loc)) {
-                (Some(f), _) => f.value(ctx, read_recipe.as_ref()),
+                (Some(f), _) => f.value(ctx, read_recipe.as_ref())?,
                 (None, Some(l)) => heap.read(ctx, &l, pc_lits, read_recipe.as_ref())?,
                 (None, None) => None,
             };

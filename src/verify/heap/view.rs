@@ -139,6 +139,16 @@ pub(super) struct Shares {
     sole: bool,
 }
 
+impl Shares {
+    pub(super) fn kind(&self) -> &LocationKind {
+        &self.kind
+    }
+
+    pub(super) fn pc(&self) -> &[Lit] {
+        &self.pc
+    }
+}
+
 impl<'a> View<'a> {
     /// Who may hold `addr` (of `kind`) here.
     ///

@@ -1,0 +1,28 @@
+// KNOWN LIMITATION: "assertion failed" at a call to a function whose body
+// reads through the spread map of a `b ? QP : QP` precondition
+// (`passing/qp/certificate_read_through_conditional_qp.vpr`), when the caller
+// holds two sets with different maps and `b` is not known.
+//
+// The certificate's spread map picks its arm by each set's positivity
+// function, defined through that set's inverse functions. The callee's inverse
+// axiom is assumed in its own walk but not recorded in the certificate, so at
+// the call the inverses are unconstrained and neither arm is selected. The
+// axiom is consistent only where the precondition's injectivity holds, so it
+// cannot simply be released unguarded (`RecipeBuilder::record_definition`).
+//
+// Should VERIFY.
+field f: Int
+
+function get(s: Set[Ref], y: Ref, b: Bool): Int
+  requires b ? (forall x: Ref :: x in s ==> acc(x.f, 1/2))
+             : (forall x: Ref :: x in s ==> acc(x.f))
+  requires y in s
+{ y.f }
+
+method m(s: Set[Ref], y: Ref, b: Bool)
+  requires b ? (forall x: Ref :: x in s ==> acc(x.f, 1/2))
+             : (forall x: Ref :: x in s ==> acc(x.f))
+  requires y in s && y.f == 3
+{
+  if (b) { assert get(s, y, b) == 3 } else { assert get(s, y, b) == 3 }
+}

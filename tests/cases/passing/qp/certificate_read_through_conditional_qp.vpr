@@ -1,0 +1,29 @@
+// In a certificate walk (a function body) the read `y.f` under a
+// `b ? QP : QP` precondition has two holders, neither known positive on its
+// own, so no single one names its value (`Shares::value`). It reads
+// `lookup(F, y)` with `F` the spread map of both (`Heap::value_of`), whose
+// definitions the certificate records. Ru2 Prusti has this shape.
+//
+// Callers with `b` known, or holding one set that covers both arms, use it.
+field f: Int
+
+function get(s: Set[Ref], y: Ref, b: Bool): Int
+  requires b ? (forall x: Ref :: x in s ==> acc(x.f, 1/2))
+             : (forall x: Ref :: x in s ==> acc(x.f))
+  requires y in s
+{ y.f }
+
+method known_true(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires y in s && y.f == 3
+{ assert get(s, y, true) == 3 }
+
+method known_false(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f)
+  requires y in s && y.f == 3
+{ assert get(s, y, false) == 3 }
+
+method one_set(s: Set[Ref], y: Ref, b: Bool)
+  requires forall x: Ref :: x in s ==> acc(x.f)
+  requires y in s && y.f == 3
+{ assert get(s, y, b) == 3 }

@@ -235,7 +235,7 @@ struct SetDemand {
 /// The holders of one read's location, decided once under its pc: whether
 /// they frame the read and the value it reads come from the same decision, so
 /// the framing check and the read do not each prove positivity again.
-pub(crate) struct Framing(Shares);
+pub(crate) struct Framing(Shares, Heap, egg::Id);
 
 impl Framing {
     /// Whether the holders together hold a positive share (the read is framed).
@@ -248,8 +248,8 @@ impl Framing {
         &self,
         ctx: &mut VerifyContext<'_>,
         read_recipe: Option<&ReadRecipe>,
-    ) -> Option<Value> {
-        self.0.value(ctx, read_recipe)
+    ) -> Result<Option<Value>, VerifyError> {
+        self.1.value_of(ctx, &self.0, self.2, read_recipe)
     }
 }
 
@@ -264,7 +264,8 @@ impl Heap {
         pc: &[(egg::Id, Polarity)],
     ) -> Result<Framing, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
-        Ok(Framing(self.view(pc).shares(ctx, &loc.kind, loc.addr)?))
+        let shares = self.view(pc).shares(ctx, &loc.kind, loc.addr)?;
+        Ok(Framing(shares, self.clone(), loc.addr))
     }
 
     /// The value at `loc`, `None` when nothing is known to hold it. Decided by
@@ -281,7 +282,40 @@ impl Heap {
     ) -> Result<Option<Value>, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
         let shares = self.view(pc).shares(ctx, &loc.kind, loc.addr)?;
-        Ok(shares.value(ctx, read_recipe))
+        self.value_of(ctx, &shares, loc.addr, read_recipe)
+    }
+
+    /// The value `shares`, this heap's holders at `addr`, give a read. In a
+    /// certificate walk a location no single holder is known to frame, only
+    /// several together, reads `lookup(F, addr)` with `F` their spread map
+    /// ([`Heap::spread_map`]), when that map has a recipe.
+    fn value_of(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        shares: &Shares,
+        addr: egg::Id,
+        read_recipe: Option<&ReadRecipe>,
+    ) -> Result<Option<Value>, VerifyError> {
+        if let Some(v) = shares.value(ctx, read_recipe) {
+            return Ok(Some(v));
+        }
+        let Some(addr_r) = read_recipe.and_then(|r| r.addr.as_ref()) else {
+            return Ok(None);
+        };
+        let kind = shares.kind();
+        let Value {
+            id,
+            recipe: Some(map_r),
+        } = self.spread_map(ctx, kind, shares.pc())?
+        else {
+            return Ok(None);
+        };
+        let map = Map(kind);
+        let recipe = Some(map.read_recipe(ctx, &map_r, addr_r));
+        Ok(Some(Value {
+            id: map.read_at(ctx, id, addr),
+            recipe,
+        }))
     }
 
     /// The one holder that frames a read of `loc` on its own: the first of the
