@@ -583,6 +583,15 @@ impl LocationKind {
             _ => None,
         }
     }
+
+    /// The address type of this kind: [`Self::from_addr_type`]'s inverse.
+    pub(crate) fn addr_type(&self) -> Type {
+        Type::Addr {
+            group: self.group,
+            value: Box::new(self.value.clone()),
+            bound: self.bound.clone(),
+        }
+    }
 }
 
 /// The identity of a chunk set: minted where the set is created (its inhale,

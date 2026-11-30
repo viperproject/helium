@@ -381,7 +381,6 @@ impl Heap {
                 // below what the covering set held (`Captures::wildcard`).
                 let wild = spec.q.body.contains_wc_permission();
                 let kind = spec.kind();
-                let spec_loc_ty = spec.q.loc_ty.clone();
                 // The exhaled set's values are the covering set's (an exhale
                 // changes no value), known only once one is found below; until
                 // then it carries a placeholder map that is never read.
@@ -430,13 +429,7 @@ impl Heap {
                     // Its values are those of all holders together, in a map
                     // made for this demand alone (`spread`); a fresh one
                     // where a holder cannot be described.
-                    let value = crate::verify::heap::spread::spread_value(
-                        ctx,
-                        self,
-                        &kind,
-                        &spec_loc_ty,
-                        pc,
-                    )?;
+                    let value = crate::verify::heap::spread::spread_value(ctx, self, &kind, pc)?;
                     crate::verify::qp_trace::note(|| match &value {
                         Some(v) => format!(
                             "values: a spread map over all holders{}",

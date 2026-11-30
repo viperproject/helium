@@ -1,0 +1,30 @@
+// A read in a quantifier body (`read`), and a footprint slot of a
+// heap-dependent call in a body (`call`), framed only by several holders
+// together: over `s union Set(y)` the set over `s` and the chunk at `y` frame
+// `x.f` only together (`covering_holder` answers `Ok(None)`). The read stands
+// for the spread map of those holders (`spread::spread_value`).
+field f: Int
+
+function get(x: Ref): Int
+  requires acc(x.f, wildcard)
+{ x.f }
+
+domain D { function t(r: Ref): Bool }
+
+method read(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires acc(y.f, 1/2)
+{
+  inhale forall x: Ref :: { t(x) } t(x) && x in (s union Set(y)) ==> x.f == 0
+  inhale t(y)
+  assert y.f == 0
+}
+
+method call(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires acc(y.f, 1/2)
+{
+  inhale forall x: Ref :: { t(x) } t(x) && x in (s union Set(y)) ==> get(x) == 0
+  inhale t(y)
+  assert get(y) == 0
+}

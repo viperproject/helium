@@ -681,7 +681,7 @@ pub(crate) fn check_forall_wd(
             )
         })
     })?;
-    Ok(resolver.finish())
+    resolver.finish(ctx, host_pc)
 }
 
 /// The **effective** path condition of an instruction:

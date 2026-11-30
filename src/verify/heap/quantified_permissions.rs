@@ -45,6 +45,8 @@ use crate::verify::eval::{
 use crate::verify::heap::QpCheck;
 use crate::verify::heap::algebra::{prove_framed_aligned, prove_sufficient_aligned};
 use crate::verify::heap::interface::{Captures, Value};
+use crate::verify::heap::spread::spread_value;
+use crate::verify::heap::value::Map;
 use crate::verify::heap::view::HolderAt;
 use crate::verify::heap::{Heap, LocationKind, QuantChunk, SetId, Taken, holder::SetBody};
 use crate::vmir;
@@ -545,6 +547,9 @@ fn eval_body_at(
 /// set's value map, or a single chunk's value, which the read is for every
 /// binding since every address it names is that chunk's. Only e-classes that
 /// predate the scratch graph are kept across it: a set's map, a chunk's value.
+/// A read only several holders frame together stands for their spread map
+/// ([`spread_value`]), whose definitions the walk assumes on the scratch graph,
+/// so [`Self::finish`] builds it again in the live one.
 ///
 /// A heap-dependent call is checked per binding by the same walk, and each
 /// footprint slot of it is resolved like a read ([`BodyReads::call`]).
@@ -555,6 +560,9 @@ pub(crate) struct ReadResolver<F> {
     covers: Vec<ResolvedRead>,
     /// Per call in body order: what resolves its footprint slots.
     calls: Vec<ResolvedCall>,
+    /// The reads (`covers` index, `None`) and call slots (`calls` index, slot)
+    /// that stand for a spread map of their heap.
+    spreads: Vec<(usize, Option<usize>, Heap)>,
 }
 
 impl<F> ReadResolver<F>
@@ -566,6 +574,7 @@ where
             heap_of,
             covers: Vec::new(),
             calls: Vec::new(),
+            spreads: Vec::new(),
         }
     }
 
@@ -583,12 +592,17 @@ where
             .loc(ctx, addr)
             .expect("a read's operand is an address");
         let h = (self.heap_of)(ctx, heap)?;
-        let Some((at, value)) = h.covering_holder(ctx, &loc, pc)? else {
-            return Err(VerifyError::Unimplemented(
-                "heap read in a quantifier framed by several holders",
-            ));
+        let (stand, recipe) = match h.covering_holder(ctx, &loc, pc)? {
+            Some((at, value)) => stand_of(&h, &loc.kind, at, value),
+            None => {
+                self.spreads.push((self.covers.len(), None, h.clone()));
+                (spread_stand(ctx, &h, &loc.kind, pc)?.0, None)
+            }
         };
-        let (stand, recipe) = stand_of(&h, &loc.kind, at, value);
+        let value = match stand {
+            Stand::Value(v) => v,
+            Stand::Map(m) => Map(&loc.kind).read_at(ctx, m, loc.addr),
+        };
         self.covers.push(ResolvedRead {
             heap: *heap,
             addr: addr.clone(),
@@ -599,12 +613,47 @@ where
         Ok(value)
     }
 
-    /// The reads met, and the calls, resolved.
-    pub(crate) fn finish(self) -> Resolved {
-        Resolved {
+    /// The reads met, and the calls, resolved, in the live graph under the
+    /// quantifier's `pc`.
+    pub(crate) fn finish(
+        mut self,
+        ctx: &mut VerifyContext<'_>,
+        pc: &[(Id, Polarity)],
+    ) -> Result<Resolved, VerifyError> {
+        for (i, slot, h) in std::mem::take(&mut self.spreads) {
+            match slot {
+                None => {
+                    let read = &mut self.covers[i];
+                    (read.stand, read.recipe) = spread_stand(ctx, &h, &read.kind, pc)?;
+                }
+                Some(j) => {
+                    let mut slots = self.calls[i].slots.to_vec();
+                    let s = &mut slots[j];
+                    (s.stand, s.recipe) = spread_stand(ctx, &h, &s.kind, pc)?;
+                    self.calls[i].slots = slots.into();
+                }
+            }
+        }
+        Ok(Resolved {
             reads: self.covers.into(),
             calls: self.calls.into(),
-        }
+        })
+    }
+}
+
+/// What stands for a location of `kind` only several holders of `h` frame
+/// together under `pc`: their spread map, and its recipe in a certificate walk.
+fn spread_stand(
+    ctx: &mut VerifyContext<'_>,
+    h: &Heap,
+    kind: &LocationKind,
+    pc: &[(Id, Polarity)],
+) -> Result<(Stand, Option<Val>), VerifyError> {
+    match spread_value(ctx, h, kind, pc)? {
+        Some(v) => Ok((Stand::Map(v.id), v.recipe)),
+        None => Err(VerifyError::Unimplemented(
+            "heap read in a quantifier framed by holders no spread map describes",
+        )),
     }
 }
 
@@ -670,12 +719,14 @@ where
                     "heap-dependent call in a quantifier whose precondition holds a quantified permission",
                 ));
             };
-            let Some((at, value)) = h.covering_holder(ctx, loc, pc)? else {
-                return Err(VerifyError::Unimplemented(
-                    "heap-dependent call in a quantifier framed by several holders",
-                ));
+            let (stand, recipe) = match h.covering_holder(ctx, loc, pc)? {
+                Some((at, value)) => stand_of(&h, &loc.kind, at, value),
+                None => {
+                    let at = Some(slots.len());
+                    self.spreads.push((self.calls.len(), at, h.clone()));
+                    spread_stand(ctx, &h, &loc.kind, pc)?
+                }
             };
-            let (stand, recipe) = stand_of(&h, &loc.kind, at, value);
             slots.push(ResolvedSlot {
                 kind: loc.kind.clone(),
                 stand,
@@ -728,7 +779,7 @@ pub(crate) fn resolve_reads(
             eval_body_at(ctx, &caps, q, &xs, pc, Some(&mut resolver)).map(|_| ())
         })
     })?;
-    caps.reads = resolver.finish();
+    caps.reads = resolver.finish(ctx, pc)?;
     Ok(caps)
 }
 

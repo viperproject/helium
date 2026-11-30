@@ -99,7 +99,7 @@ struct Holder {
     recipes: Option<Vec<Val>>,
 }
 
-/// The value of a demand of `loc_ty` that all holders of `kind` in `heap` cover
+/// The value of a demand that all holders of `kind` in `heap` cover
 /// together under `pc`. `None` when a holder cannot be described: a set a whole
 /// set or a share of a spread take was taken from, one whose values were given
 /// back or handed over, or one scaled by an amount not known positive.
@@ -107,7 +107,6 @@ pub(super) fn spread_value(
     ctx: &mut VerifyContext<'_>,
     heap: &Heap,
     kind: &LocationKind,
-    loc_ty: &Type,
     pc: &[Lit],
 ) -> Result<Option<Value>, VerifyError> {
     let mut holders = Vec::new();
@@ -138,7 +137,7 @@ pub(super) fn spread_value(
         .iter()
         .flat_map(|h| h.args.iter().copied())
         .collect();
-    let Some((map_fn, map_def)) = map_function(ctx, kind, loc_ty, parts, &args) else {
+    let Some((map_fn, map_def)) = map_function(ctx, kind, &kind.addr_type(), parts, &args) else {
         return Ok(None);
     };
 
