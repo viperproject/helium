@@ -1,0 +1,48 @@
+// A heap-dependent call inside a `forall` whose precondition holds a
+// quantified permission. The call's quantified footprint slot is framed, at
+// the walked binding, by the held set that covers it, and stood for by that
+// set's value map for every binding: the snapshot is the same as for the call
+// outside the quantifier.
+//
+// Must VERIFY.
+field f: Int
+
+function total(s: Set[Ref]): Int
+    requires forall x: Ref :: x in s ==> acc(x.f)
+
+domain D { function t(i: Int): Bool }
+
+method m(s: Set[Ref])
+    requires forall x: Ref :: x in s ==> acc(x.f)
+{
+    inhale forall i: Int :: {t(i)} t(i) ==> total(s) == 4
+    inhale t(1)
+    assert total(s) == 4
+}
+
+// The call names the binder: its footprint depends on the binding, and one
+// held set still covers it for every binding.
+function sum_from(s: Set[Ref], i: Int): Int
+    requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+
+method on_binder(s: Set[Ref])
+    requires forall x: Ref :: x in s ==> acc(x.f)
+{
+    inhale forall i: Int :: {t(i)} t(i) ==> sum_from(s, i) == i
+    inhale t(7)
+    assert sum_from(s, 7) == 7
+}
+
+// A precondition with a single slot next to the quantified one.
+function mixed(y: Ref, s: Set[Ref]): Int
+    requires acc(y.f, 1/2)
+    requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+
+method with_single(y: Ref, s: Set[Ref])
+    requires acc(y.f, 1/2)
+    requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+{
+    inhale forall i: Int :: {t(i)} t(i) ==> mixed(y, s) == 2
+    inhale t(0)
+    assert mixed(y, s) == 2
+}

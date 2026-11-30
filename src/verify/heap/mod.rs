@@ -10,7 +10,7 @@ mod value;
 mod view;
 
 pub(crate) use interface::{
-    Access, Captures, ConsumeMode, Framing, Loc, QpCheck, QuantSpec, ReadRecipe, Value,
+    Access, Captures, ConsumeMode, Framing, Loc, QpCheck, QuantSpec, ReadRecipe, SetCover, Value,
 };
 pub(crate) use quantified_permissions::{InverseAxioms, ReadResolver, resolve_reads};
 pub(crate) use spread::SpreadFns;

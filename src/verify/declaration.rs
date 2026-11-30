@@ -558,9 +558,9 @@ enum ValueSource {
     /// A fresh unconstrained value per slot. Used by `inhale`, which produces a
     /// resource's footprint with unknown location values.
     Fresh,
-    /// What stands for each (single) slot of a quantifier body's call on a
-    /// binder: the slot's value is `lookup(map, addr)` or the captured value
-    /// (see [`frame_snapshot`]).
+    /// What stands for each slot of a quantifier body's call: a single slot's
+    /// value is `lookup(map, addr)` or the captured value, a quantified slot's
+    /// is the captured map itself (see [`frame_snapshot`]).
     Stands(std::rc::Rc<[crate::verify::quant::ResolvedSlot]>),
 }
 
@@ -585,8 +585,19 @@ struct FootprintResult {
     /// Recipe provenance of each slot value, in slot order (certificate walks
     /// only; all `None` otherwise).
     slot_recipes: Vec<Option<Val>>,
-    /// Each single slot's location, in slot order; `None` for a quantified one.
-    slot_locs: Vec<Option<Loc>>,
+    /// How a frame-only walk framed each slot, in slot order; `None` for a
+    /// quantified slot of any other walk.
+    slot_frames: Vec<Option<SlotFrame>>,
+}
+
+/// How a frame-only exhale framed one footprint slot: the location of a single
+/// slot, or the kind of a quantified one and which holders cover it.
+pub(crate) enum SlotFrame {
+    Single(Loc),
+    Set {
+        kind: LocationKind,
+        cover: crate::verify::heap::SetCover,
+    },
 }
 
 /// The single per-slot footprint loop behind `fold`, `unfold`, `snap` and
@@ -636,7 +647,7 @@ fn walk_footprint(
     let mut heap = base;
     let mut values: Vec<egg::Id> = Vec::with_capacity(def.footprint.len());
     let mut recipes: Vec<Option<Val>> = Vec::with_capacity(def.footprint.len());
-    let mut locs: Vec<Option<Loc>> = Vec::with_capacity(def.footprint.len());
+    let mut frames: Vec<Option<SlotFrame>> = Vec::with_capacity(def.footprint.len());
     let mut members = Vec::with_capacity(def.footprint.len());
     let mut changed = Vec::new();
     let walk = SlotWalk {
@@ -655,7 +666,7 @@ fn walk_footprint(
             value,
             recipe,
             member,
-            loc,
+            frame,
         } = match &slot.shape {
             SlotShape::Single { addr, perm } => walk_single_slot(
                 ctx,
@@ -710,7 +721,7 @@ fn walk_footprint(
         members.push(member);
         values.push(value);
         recipes.push(recipe);
-        locs.push(loc);
+        frames.push(frame);
     }
     // The body boolean over params ++ all slot values.
     // `bool_guard`, not `pc_lits`: it is the path condition at every call site
@@ -749,7 +760,7 @@ fn walk_footprint(
         heap,
         members,
         slot_recipes: recipes,
-        slot_locs: locs,
+        slot_frames: frames,
     })
 }
 
@@ -777,8 +788,9 @@ struct SlotOut {
     value: egg::Id,
     recipe: Option<Val>,
     member: egg::Id,
-    /// A single slot's location.
-    loc: Option<Loc>,
+    /// How a frame-only walk framed the slot; always the location of a single
+    /// slot (see [`FootprintResult::slot_frames`]).
+    frame: Option<SlotFrame>,
 }
 
 /// Walk footprint slot `i`, a single `acc(addr, perm)`: rebuild its address and
@@ -904,7 +916,7 @@ fn walk_single_slot(
         value,
         recipe,
         member,
-        loc: Some(slot_loc),
+        frame: Some(SlotFrame::Single(slot_loc)),
     })
 }
 
@@ -926,6 +938,24 @@ fn walk_qp_slot(
         matches!(elem, Type::ValueMap(..)),
         "element type of a qp must be a value map"
     );
+    // A rebuild takes the slot's value from what stands for it: the map of the
+    // holders that framed the set at the check, for every binding. Nothing is
+    // checked, so the body's captures and heap reads are not needed.
+    if let Direction::Build = w.direction {
+        let ValueSource::Stands(slots) = w.source else {
+            unreachable!("a rebuild reads stand-ins only")
+        };
+        let crate::verify::quant::Stand::Map(map) = slots[i].stand else {
+            panic!("a quantified footprint slot is stood for by a value map")
+        };
+        let present = expr!(ctx, true);
+        return Ok(SlotOut {
+            value: map,
+            recipe: None,
+            member: ctx.option_member(elem.clone(), present, map),
+            frame: None,
+        });
+    }
     let resolve = |r: &SeedRef| r.resolve(w.args, values);
     let before = ctx.egraph.total_number_of_nodes();
     let caps = caps_r
@@ -962,6 +992,7 @@ fn walk_qp_slot(
         crate::verify::heap::resolve_reads(ctx, q, caps, cap_recipes, &mut heap_of, w.pc_lits)?;
     caps.scale = scale;
 
+    let mut frame = None;
     let value = match w.direction {
         Direction::Produce => {
             let (map, recipe) = slot_value(ctx, w, i, elem, |_, _| {
@@ -984,22 +1015,23 @@ fn walk_qp_slot(
                 caps,
                 check: QpCheck::Injectivity,
             };
-            let mode = if w.frame_only {
-                ConsumeMode::Frame
+            if w.frame_only {
+                // The heap is unchanged; which holders frame the set is kept,
+                // so a call in a quantifier body can stand for its values.
+                let (cover, held) = heap.frame_set(ctx, spec, w.pc_lits)?;
+                frame = Some(SlotFrame::Set {
+                    kind: LocationKind::from_addr_type(&q.loc_ty).expect("QP loc_ty must be Addr"),
+                    cover,
+                });
+                held
             } else {
-                ConsumeMode::Take
-            };
-            let (out, held) = heap.consume(ctx, Access::Set(spec), mode, w.pc_lits)?;
-            *heap = out;
-            held
+                let (out, held) =
+                    heap.consume(ctx, Access::Set(spec), ConsumeMode::Take, w.pc_lits)?;
+                *heap = out;
+                held
+            }
         }
-        // Its value is the covering set's map, found only by the containment
-        // check this direction skips.
-        Direction::Build => {
-            return Err(VerifyError::Unimplemented(
-                "heap-dependent call inside a quantifier whose precondition holds a quantified permission",
-            ));
-        }
+        Direction::Build => unreachable!("a rebuild returned above"),
     };
     let (map, recipe) = (value.id, value.recipe);
 
@@ -1008,7 +1040,7 @@ fn walk_qp_slot(
         value: map,
         recipe,
         member: ctx.option_member(elem.clone(), present, map),
-        loc: None,
+        frame,
     })
 }
 
@@ -1056,7 +1088,7 @@ fn slot_value(
         }
         // Inhale: an unconstrained fresh value per slot.
         ValueSource::Fresh => (ctx.fresh_symbolic_value(elem.clone()), None),
-        ValueSource::Stands(_) => unreachable!("stand-ins rebuild single slots only"),
+        ValueSource::Stands(_) => unreachable!("a quantified slot reads its stand-in directly"),
     }
 }
 
@@ -1517,8 +1549,9 @@ pub(crate) enum SnapshotFrom {
 /// A frame-only exhale's snapshot (see [`frame_snapshot`]).
 pub(crate) struct FrameSnapshot {
     pub(crate) snap: egg::Id,
-    /// Each single footprint slot's location; `None` for a quantified one.
-    pub(crate) locs: Vec<Option<Loc>>,
+    /// How each footprint slot was framed (a check only; see
+    /// [`SlotFrame`]).
+    pub(crate) frames: Vec<Option<SlotFrame>>,
 }
 
 /// The snapshot a frame-only exhale of `resource(args)` yields (a
@@ -1542,14 +1575,16 @@ pub(crate) fn frame_snapshot(
         }
     };
     let FootprintResult {
-        members, slot_locs, ..
+        members,
+        slot_frames,
+        ..
     } = walk_footprint(
         ctx, certs, resource, args, None, heap, source, direction, None, pc, pc, true,
     )?;
     let snap = build_snapshot(ctx, resource, members);
     Ok(FrameSnapshot {
         snap,
-        locs: slot_locs,
+        frames: slot_frames,
     })
 }
 

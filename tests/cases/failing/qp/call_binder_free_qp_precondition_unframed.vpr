@@ -1,0 +1,16 @@
+// A heap-dependent call inside a `forall` whose quantified precondition is
+// held for only part of the set.
+//
+// Must FAIL (insufficient permission).
+field f: Int
+
+function total(s: Set[Ref]): Int
+    requires forall x: Ref :: x in s ==> acc(x.f)
+
+domain D { function t(i: Int): Bool }
+
+method m(a: Set[Ref], b: Set[Ref])
+    requires forall x: Ref :: x in a ==> acc(x.f)
+{
+    inhale forall i: Int :: {t(i)} t(i) ==> total(a union b) == 4
+}

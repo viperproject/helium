@@ -218,6 +218,20 @@ pub(crate) enum ConsumeMode {
     Frame,
 }
 
+/// Which holders of a heap frame a demanded chunk set (see
+/// [`Heap::frame_set`]): one held set by itself (its index), or `None` when
+/// only all holders together do (a spread map then stands for its values).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SetCover(pub(super) Option<usize>);
+
+/// A demanded chunk set, ready to be framed or taken (see `Heap::demand`).
+struct SetDemand {
+    kind: LocationKind,
+    exhaled: super::QuantChunk,
+    wild: bool,
+    cover: Option<usize>,
+}
+
 /// The holders of one read's location, decided once under its pc: whether
 /// they frame the read and the value it reads come from the same decision, so
 /// the framing check and the read do not each prove positivity again.
@@ -370,118 +384,182 @@ impl Heap {
                 }
                 ConsumeMode::Frame => self.frame_single(ctx, &loc, perm, pc),
             },
-            Access::Set(spec) => {
-                assert_ne!(
-                    spec.check,
-                    QpCheck::Established,
-                    "a consumed chunk set must have its injectivity checked"
-                );
-                // A wildcard demand asks for a positive share
-                // (`prove_framed_aligned`); a take then debits a fresh amount
-                // below what the covering set held (`Captures::wildcard`).
-                let wild = spec.q.body.contains_wc_permission();
-                let kind = spec.kind();
-                // The exhaled set's values are the covering set's (an exhale
-                // changes no value), known only once one is found below; until
-                // then it carries a placeholder map that is never read.
-                let placeholder =
-                    ctx.fresh_symbolic_value(Type::ValueMap(Box::new(spec.q.loc_ty.clone())));
-                crate::verify::qp_trace::qp_set(
-                    ctx,
-                    match mode {
-                        ConsumeMode::Take => "consume",
-                        ConsumeMode::Frame => "frame",
-                    },
-                    &spec.q,
-                    &spec.caps,
-                    spec.check,
-                );
-                let exhaled = quant_chunk_from_caps(
-                    ctx,
-                    &spec.q,
-                    spec.caps,
-                    pc,
-                    Value::plain(placeholder),
-                    spec.check,
-                )?;
-                let Some(i) = find_covering_qp(ctx, self, &kind, &exhaled)? else {
-                    // No single set covers it: try all holders together.
-                    let n = self.qp_chunks_of(&kind).len();
-                    let n_points = self.chunks_of(&kind).len();
-                    if !covered_by_sum(ctx, self, &kind, &exhaled)? {
-                        crate::verify::qp_trace::note(|| {
-                            format!(
-                                "no single set covers it, nor all {n} set(s) and {n_points} chunk(s) together: insufficient permission"
-                            )
-                        });
-                        return Err(VerifyError::InsufficientPermission);
-                    }
-                    crate::verify::qp_trace::note(|| {
-                        format!(
-                            "no single set covers it; covered by all {n} set(s) and {n_points} chunk(s) together (spread)"
-                        )
-                    });
-                    if wild && mode == ConsumeMode::Take {
-                        return Err(VerifyError::Unimplemented(
-                            "wildcard exhale of a quantified permission across several holders",
-                        ));
-                    }
-                    // Its values are those of all holders together, in a map
-                    // made for this demand alone (`spread`); a fresh one
-                    // where a holder cannot be described.
-                    let value = crate::verify::heap::spread::spread_value(ctx, self, &kind, pc)?;
-                    crate::verify::qp_trace::note(|| match &value {
-                        Some(v) => format!(
-                            "values: a spread map over all holders{}",
-                            if v.recipe.is_some() {
-                                ", with a recipe"
-                            } else {
-                                ""
-                            }
-                        ),
-                        None => "values: a fresh map (a holder cannot be described)".to_string(),
-                    });
-                    let value = value.unwrap_or_else(|| Value::plain(placeholder));
-                    let heap = match mode {
-                        ConsumeMode::Take => {
-                            // Every set may give: each keeps its index in the
-                            // result, which gets the handovers. Its debits
-                            // record the heap before them.
-                            let n = self.qp_chunks_of(&kind).len();
-                            let out = take_spread(ctx, self, &kind, exhaled)?;
-                            self.hand_over(ctx, &kind, 0..n, pc, out)?
-                        }
-                        ConsumeMode::Frame => self.clone(),
-                    };
-                    return Ok((heap, value));
-                };
-                let held = &self.qp_chunks_of(&kind)[i];
+            Access::Set(spec) => match mode {
+                ConsumeMode::Frame => {
+                    let (_, value) = self.frame_set(ctx, spec, pc)?;
+                    Ok((self.clone(), value))
+                }
+                ConsumeMode::Take => self.take_set(ctx, spec, pc),
+            },
+        }
+    }
+
+    /// [`Heap::consume`] of a chunk set in [`ConsumeMode::Frame`], and which
+    /// holders frame it ([`SetCover`]): the heap is unchanged, so the cover
+    /// names a holder of this very heap.
+    pub(crate) fn frame_set(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        spec: QuantSpec,
+        pc: &[(egg::Id, Polarity)],
+    ) -> Result<(SetCover, Value), VerifyError> {
+        let pc = &self.effective_pc(ctx, pc)[..];
+        let d = self.demand(ctx, spec, ConsumeMode::Frame, pc)?;
+        let value = match d.cover {
+            Some(i) => self.covering_map(ctx, &d.kind, i),
+            None => self.spread_map(ctx, &d.kind, pc)?,
+        };
+        Ok((SetCover(d.cover), value))
+    }
+
+    /// [`Heap::consume`] of a chunk set in [`ConsumeMode::Take`], under the
+    /// effective `pc`.
+    fn take_set(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        spec: QuantSpec,
+        pc: &[(egg::Id, Polarity)],
+    ) -> Result<(Heap, Value), VerifyError> {
+        let SetDemand {
+            kind,
+            mut exhaled,
+            wild,
+            cover,
+        } = self.demand(ctx, spec, ConsumeMode::Take, pc)?;
+        let Some(i) = cover else {
+            if wild {
+                return Err(VerifyError::Unimplemented(
+                    "wildcard exhale of a quantified permission across several holders",
+                ));
+            }
+            let value = self.spread_map(ctx, &kind, pc)?;
+            // Every set may give: each keeps its index in the result, which
+            // gets the handovers. Its debits record the heap before them.
+            let n = self.qp_chunks_of(&kind).len();
+            let out = take_spread(ctx, self, &kind, exhaled)?;
+            let heap = self.hand_over(ctx, &kind, 0..n, pc, out)?;
+            return Ok((heap, value));
+        };
+        let value = self.covering_map(ctx, &kind, i);
+        // Before the take: it may drop set `i` and shift the indices of the
+        // others.
+        let before = self.hand_over(ctx, &kind, i..i + 1, pc, self.clone())?;
+        if wild {
+            // What leaves: `D(l)`, fresh and positive, bounded by what set `i`
+            // held where it is read (`qp_perm_at`).
+            exhaled.caps.wildcard = Some(mint_wildcard(ctx, &exhaled.q));
+        }
+        Ok((take_from_qp(ctx, &before, &kind, i, exhaled), value))
+    }
+
+    /// The demanded set `spec` under the effective `pc`, and which holders
+    /// cover it: the first held set that covers it by itself, or `None` when
+    /// only all holders together do. `InsufficientPermission` when not even
+    /// they do.
+    fn demand(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        spec: QuantSpec,
+        mode: ConsumeMode,
+        pc: &[(egg::Id, Polarity)],
+    ) -> Result<SetDemand, VerifyError> {
+        assert_ne!(
+            spec.check,
+            QpCheck::Established,
+            "a consumed chunk set must have its injectivity checked"
+        );
+        // A wildcard demand asks for a positive share
+        // (`prove_framed_aligned`); a take then debits a fresh amount below
+        // what the covering set held (`Captures::wildcard`).
+        let wild = spec.q.body.contains_wc_permission();
+        let kind = spec.kind();
+        // The exhaled set's values are the covering set's (an exhale changes
+        // no value), known only once one is found below; until then it
+        // carries a placeholder map that is never read.
+        let placeholder = ctx.fresh_symbolic_value(Type::ValueMap(Box::new(spec.q.loc_ty.clone())));
+        crate::verify::qp_trace::qp_set(
+            ctx,
+            match mode {
+                ConsumeMode::Take => "consume",
+                ConsumeMode::Frame => "frame",
+            },
+            &spec.q,
+            &spec.caps,
+            spec.check,
+        );
+        let exhaled = quant_chunk_from_caps(
+            ctx,
+            &spec.q,
+            spec.caps,
+            pc,
+            Value::plain(placeholder),
+            spec.check,
+        )?;
+        let cover = find_covering_qp(ctx, self, &kind, &exhaled)?;
+        if cover.is_none() {
+            // No single set covers it: try all holders together.
+            let n = self.qp_chunks_of(&kind).len();
+            let n_points = self.chunks_of(&kind).len();
+            if !covered_by_sum(ctx, self, &kind, &exhaled)? {
                 crate::verify::qp_trace::note(|| {
                     format!(
-                        "covered by held set #{i} of {}; value map {}",
-                        self.qp_chunks_of(&kind).len(),
-                        crate::verify::qp_trace::eclass(ctx, held.value_map.id)
+                        "no single set covers it, nor all {n} set(s) and {n_points} chunk(s) together: insufficient permission"
                     )
                 });
-                let value = held.value_map.clone();
-                let heap = match mode {
-                    ConsumeMode::Take => {
-                        // Before the take: it may drop set `i` and shift the
-                        // indices of the others.
-                        let before = self.hand_over(ctx, &kind, i..i + 1, pc, self.clone())?;
-                        let mut exhaled = exhaled;
-                        if wild {
-                            // What leaves: `D(l)`, fresh and positive, bounded
-                            // by what set `i` held where it is read (`qp_perm_at`).
-                            exhaled.caps.wildcard = Some(mint_wildcard(ctx, &exhaled.q));
-                        }
-                        take_from_qp(ctx, &before, &kind, i, exhaled)
-                    }
-                    ConsumeMode::Frame => self.clone(),
-                };
-                Ok((heap, value))
+                return Err(VerifyError::InsufficientPermission);
             }
+            crate::verify::qp_trace::note(|| {
+                format!(
+                    "no single set covers it; covered by all {n} set(s) and {n_points} chunk(s) together (spread)"
+                )
+            });
         }
+        Ok(SetDemand {
+            kind,
+            exhaled,
+            wild,
+            cover,
+        })
+    }
+
+    /// The values of a demand that held set `i` of `kind` covers: its value
+    /// map.
+    fn covering_map(&self, ctx: &mut VerifyContext<'_>, kind: &LocationKind, i: usize) -> Value {
+        let held = &self.qp_chunks_of(kind)[i];
+        crate::verify::qp_trace::note(|| {
+            format!(
+                "covered by held set #{i} of {}; value map {}",
+                self.qp_chunks_of(kind).len(),
+                crate::verify::qp_trace::eclass(ctx, held.value_map.id)
+            )
+        });
+        held.value_map.clone()
+    }
+
+    /// The values of a demand only all holders of `kind` cover together: a
+    /// map made for this demand alone (`spread`); a fresh map where a holder
+    /// cannot be described.
+    fn spread_map(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        pc: &[(egg::Id, Polarity)],
+    ) -> Result<Value, VerifyError> {
+        let value = crate::verify::heap::spread::spread_value(ctx, self, kind, pc)?;
+        crate::verify::qp_trace::note(|| match &value {
+            Some(v) => format!(
+                "values: a spread map over all holders{}",
+                if v.recipe.is_some() {
+                    ", with a recipe"
+                } else {
+                    ""
+                }
+            ),
+            None => "values: a fresh map (a holder cannot be described)".to_string(),
+        });
+        Ok(value.unwrap_or_else(|| {
+            Value::plain(ctx.fresh_symbolic_value(Type::ValueMap(Box::new(kind.addr_type()))))
+        }))
     }
 
     /// `loc := value`: needs write permission at `loc`, summed over its

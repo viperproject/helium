@@ -1,0 +1,23 @@
+// A heap-dependent call whose precondition holds a quantified permission,
+// inside a `forall` in a method postcondition: the set's value map is captured
+// by its certificate recipe.
+//
+// Must VERIFY.
+field f: Int
+
+function total(s: Set[Ref]): Int
+    requires forall x: Ref :: x in s ==> acc(x.f)
+
+function to_int(i: Int): Int
+
+method produce(s: Set[Ref])
+    requires forall x: Ref :: x in s ==> acc(x.f)
+    ensures forall x: Ref :: x in s ==> acc(x.f)
+    ensures forall i: Int :: { to_int(i) } total(s) == to_int(i)
+
+method client(s: Set[Ref])
+    requires forall x: Ref :: x in s ==> acc(x.f)
+{
+    produce(s)
+    assert total(s) == to_int(3)
+}

@@ -53,7 +53,7 @@ use crate::vmir;
 
 use crate::verify::analysis::ConstFold;
 use crate::verify::context::VerifyContext;
-use crate::verify::declaration::{SnapshotFrom, frame_snapshot};
+use crate::verify::declaration::{SlotFrame, SnapshotFrom, frame_snapshot};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::ChunkPerm;
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
@@ -662,15 +662,19 @@ fn spread_stand(
 /// the location's is for every binding. Its recipe in a certificate walk.
 fn stand_of(h: &Heap, kind: &LocationKind, at: HolderAt, value: Id) -> (Stand, Option<Val>) {
     match at {
-        HolderAt::Set(i) => {
-            let set = &h.qp_chunks_of(kind)[i];
-            (Stand::Map(set.value_map.id), set.value_map.recipe.clone())
-        }
+        HolderAt::Set(i) => set_stand(h, kind, i),
         HolderAt::Chunk(at) => {
             let chunk = h.chunks_of(kind).iter().find(|c| c.addr == at);
             (Stand::Value(value), chunk.and_then(|c| c.recipe().cloned()))
         }
     }
+}
+
+/// What stands for locations the held set `i` of `h` frames by itself: its
+/// value map, with its recipe in a certificate walk.
+fn set_stand(h: &Heap, kind: &LocationKind, i: usize) -> (Stand, Option<Val>) {
+    let set = &h.qp_chunks_of(kind)[i];
+    (Stand::Map(set.value_map.id), set.value_map.recipe.clone())
 }
 
 impl<F> BodyReads for ReadResolver<F>
@@ -712,23 +716,32 @@ where
             SnapshotFrom::Check(h.clone()),
             pc,
         )?;
-        let mut slots = Vec::with_capacity(here.locs.len());
-        for loc in &here.locs {
-            let Some(loc) = loc else {
-                return Err(VerifyError::Unimplemented(
-                    "heap-dependent call in a quantifier whose precondition holds a quantified permission",
-                ));
+        let mut slots = Vec::with_capacity(here.frames.len());
+        for frame in &here.frames {
+            let frame = frame
+                .as_ref()
+                .expect("a checked frame-only exhale frames every slot");
+            // The one holder that frames the slot for every binding: of its
+            // location for a single slot, of its whole set for a quantified
+            // one (whose value is then that holder's map, not a lookup in it).
+            let (kind, one) = match frame {
+                SlotFrame::Single(loc) => (
+                    &loc.kind,
+                    h.covering_holder(ctx, loc, pc)?
+                        .map(|(at, value)| stand_of(&h, &loc.kind, at, value)),
+                ),
+                SlotFrame::Set { kind, cover } => (kind, cover.0.map(|i| set_stand(&h, kind, i))),
             };
-            let (stand, recipe) = match h.covering_holder(ctx, loc, pc)? {
-                Some((at, value)) => stand_of(&h, &loc.kind, at, value),
+            let (stand, recipe) = match one {
+                Some(stand) => stand,
                 None => {
                     let at = Some(slots.len());
                     self.spreads.push((self.calls.len(), at, h.clone()));
-                    spread_stand(ctx, &h, &loc.kind, pc)?
+                    spread_stand(ctx, &h, kind, pc)?
                 }
             };
             slots.push(ResolvedSlot {
-                kind: loc.kind.clone(),
+                kind: kind.clone(),
                 stand,
                 recipe,
             });

@@ -856,9 +856,21 @@ fn snapshot_steps(
     let mut members = Vec::new();
     for (i, slot) in def.footprint.iter().enumerate() {
         let SlotShape::Single { addr, perm } = &slot.shape else {
-            return Err(VerifyError::Unimplemented(
-                "heap-dependent call in a quantifier whose precondition holds a quantified permission",
-            ));
+            // A quantified slot: its value is the captured map itself, always
+            // present (`declaration::walk_qp_slot`).
+            let map = caps[i].clone();
+            let some = push(
+                &mut out,
+                first,
+                AxiomPure::App {
+                    func: alloc.option_some(),
+                    type_args: vec![slot.elem.clone()],
+                    args: vec![map.clone()],
+                },
+            );
+            values.push(map);
+            members.push(some);
+            continue;
         };
         let addr = splice(&mut out, first, addr, args, &values)?;
         let value = match &slots[i] {
