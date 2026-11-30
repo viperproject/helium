@@ -1965,12 +1965,18 @@ fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result
 /// mapping [`prepare_body`] applies to the corresponding `PureInst`, so a pattern
 /// matches exactly the nodes a body would build — and canonicalize its variables
 /// into recipe space: at or above `binder_base` a variable is a binder (`Bound`),
-/// below it a free enclosing value whose capture slot is `slot`.
+/// below it a free enclosing value whose capture slot is `slot`. A field read
+/// (`TrigTerm::Read`) becomes what `read` says the body's read of that heap
+/// and (prepared) location resolved to.
 pub(crate) fn prepare_trig_term(
     alloc: &mut crate::verify::func_registry::FuncRegistry,
     term: &vmir::TrigTerm,
     binder_base: usize,
     slot: &crate::dhash::HashMap<usize, usize>,
+    read: &dyn Fn(
+        &vmir::HeapVal,
+        crate::verify::rewrite::PreparedTerm,
+    ) -> Result<crate::verify::rewrite::PreparedTerm, VerifyError>,
 ) -> Result<crate::verify::rewrite::PreparedTerm, VerifyError> {
     use crate::verify::rewrite::{PreparedTerm, TermHead};
     Ok(match term {
@@ -1978,6 +1984,9 @@ pub(crate) fn prepare_trig_term(
         vmir::TrigTerm::Var(k) => PreparedTerm::Capture(slot[k]),
         vmir::TrigTerm::Lit(lit) => PreparedTerm::Lit(lit.clone()),
         vmir::TrigTerm::Wild => PreparedTerm::Wild,
+        vmir::TrigTerm::Read { heap, loc } => {
+            read(heap, prepare_trig_term(alloc, loc, binder_base, slot, read)?)?
+        }
         vmir::TrigTerm::App {
             head,
             type_args,
@@ -2019,7 +2028,7 @@ pub(crate) fn prepare_trig_term(
                 head,
                 args: args
                     .iter()
-                    .map(|a| prepare_trig_term(alloc, a, binder_base, slot))
+                    .map(|a| prepare_trig_term(alloc, a, binder_base, slot, read))
                     .collect::<Result<_, _>>()?,
             }
         }

@@ -41,7 +41,7 @@ upper bounds.
 | `inhale_exhale_expression.vpr` | inhale-exhale expression `[A, B]` | 178 | 38 | 218 | Nagini, Ru1 Prusti, Voila |
 | *(no case: timeouts)* | over 180 s | 61 | 61 | 279 | Ru2 Prusti (30), Nagini (28), Gobra Dafny-book chap05 / chap10 |
 | *(no case: see below)* | cannot find callable | 40 | 14 | 294 | reachability and flow preambles |
-| `9_field_read_argument_in_trigger.vpr` | a trigger may only contain variables, literals and nested applications | 37 | 4 | 299 | Flow framework, Voila, Ru1 Prusti |
+| *(fixed: `passing/qp/trigger_field_read_binder_free.vpr`)* | a trigger may only contain variables, literals and nested applications | 37 | 4 | 299 | Flow framework, Voila, Ru1 Prusti |
 | `exists.vpr` | unsupported construct: `exists` | 31 | 1 | 311 | Voila, reachability, Nagini, Mendel |
 | *(no case: Ru2 lifetime tokens)* | insufficient permission | 27 | 27 | 338 | Ru2 Prusti |
 | *(no case: see below)* | assertion failed | 26 | 6 | 362 | Nagini, Ru2 Prusti, single files |

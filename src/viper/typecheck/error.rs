@@ -270,7 +270,7 @@ impl std::fmt::Display for TypeError {
             ),
             TypeError::TriggerBadSubterm => write!(
                 f,
-                "a trigger may only contain variables, literals and nested applications"
+                "a trigger may only contain variables, literals, field reads and nested applications"
             ),
             TypeError::TriggerNotCovering(name) => write!(
                 f,

@@ -1,7 +1,9 @@
-// KNOWN LIMITATION: the `forall` in `nat_stack` reads the heap (`this.elems[i]`),
-// which a quantifier body may not do yet (FieldAccessInAxiom).
 // Seq stored in the heap: a field of sequence type, a stack built on it, and
-// a predicate whose body constrains the stored sequence.
+// a predicate whose body constrains the stored sequence. The `forall` in
+// `nat_stack` triggers on `this.elems[i]`, a field read below the trigger's
+// root (formerly a known limitation).
+//
+// Must VERIFY.
 
 field elems: Seq[Int]
 

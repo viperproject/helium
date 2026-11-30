@@ -475,6 +475,21 @@ impl Resolved {
     }
 }
 
+/// Whether a prepared trigger group mentions every one of the `n_bound`
+/// binders, so that a match of it determines an instance.
+fn covers(group: &[PreparedTerm], n_bound: usize) -> bool {
+    fn mark(t: &PreparedTerm, seen: &mut [bool]) {
+        match t {
+            PreparedTerm::Bound(i) => seen[*i] = true,
+            PreparedTerm::App { args, .. } => args.iter().for_each(|a| mark(a, seen)),
+            PreparedTerm::Capture(_) | PreparedTerm::Lit(_) | PreparedTerm::Wild => {}
+        }
+    }
+    let mut seen = vec![false; n_bound];
+    group.iter().for_each(|t| mark(t, &mut seen));
+    seen.iter().all(|&b| b)
+}
+
 /// How a quantifier body compiles, given how its heap reads and calls were
 /// resolved ([`Resolved::shape`]): read `j` is captured by value iff
 /// `by_value[j]`, and each call as [`CallShape`] says.
@@ -735,15 +750,71 @@ impl Canonical {
             &read,
             &spliced,
         )?;
-        c.groups = triggers
+        // A trigger's field read names the body's read of the same heap and
+        // location, and matches what that read compiled to: its captured
+        // value, or `lookup(map, loc)` of its captured map. Every read's
+        // address as a pattern (`None` if it is no pattern), and the `lookup`
+        // of the map it reads (`None` for a read captured by value).
+        let addrs: Vec<Option<PreparedTerm>> = if triggers.is_empty() {
+            Vec::new()
+        } else {
+            reads
+                .iter()
+                .map(|r| c.term_of(&c.rename(&r.addr), n_bound, &mut vec![false; n_bound]))
+                .collect()
+        };
+        let lookups: Vec<Option<crate::verify::lang::FuncId>> = reads
             .iter()
-            .map(|g| {
-                g.terms
-                    .iter()
-                    .map(|t| prepare_trig_term(alloc, t, binder_base, &c.slot))
-                    .collect::<Result<_, _>>()
+            .zip(by_value)
+            .map(|(r, &by_value)| {
+                (!by_value).then(|| {
+                    let kind = crate::verify::heap::LocationKind::from_addr_type(&r.addr_ty)
+                        .expect("a heap read's address is an address");
+                    alloc.value_map(&kind).lookup
+                })
             })
-            .collect::<Result<_, _>>()?;
+            .collect();
+        let read_trig = |heap: &vmir::HeapVal, loc: PreparedTerm| {
+            let j = reads
+                .iter()
+                .zip(&addrs)
+                .position(|(r, addr)| r.heap == *heap && addr.as_ref() == Some(&loc))
+                .ok_or(VerifyError::Unimplemented(
+                    "a trigger reads a location its quantifier's body does not read",
+                ))?;
+            let stand = PreparedTerm::Capture(free.len() + j);
+            Ok(match lookups[j] {
+                None => stand,
+                Some(lookup) => PreparedTerm::App {
+                    head: crate::verify::rewrite::TermHead::Func {
+                        func: lookup,
+                        type_args: Box::new([]),
+                    },
+                    args: vec![stand, loc],
+                },
+            })
+        };
+        let mut groups = Vec::with_capacity(triggers.len());
+        for g in triggers {
+            let group: Vec<PreparedTerm> = g
+                .terms
+                .iter()
+                .map(|t| prepare_trig_term(alloc, t, binder_base, &c.slot, &read_trig))
+                .collect::<Result<_, _>>()?;
+            // A read captured by value stands for its value at every binding,
+            // so a binder its address names is gone from the pattern. Such a
+            // group binds no instance; it is dropped (typecheck guarantees
+            // coverage of every group that reads no binder-dependent value).
+            if covers(&group, n_bound) {
+                groups.push(group);
+            } else {
+                crate::verify::qp_trace::note(|| {
+                    "trigger group dropped: a field read resolved to one value,                      losing a binder"
+                        .to_string()
+                });
+            }
+        }
+        c.groups = groups;
         Ok(c)
     }
 
@@ -784,12 +855,20 @@ impl Canonical {
     /// receiver reads the heap: the read is a `lookup` of a captured map here,
     /// which a VMIR trigger cannot name.
     pub(crate) fn pattern_of(&self, v: &Val, n_bound: usize) -> Option<PreparedTerm> {
+        let mut seen = vec![false; n_bound];
+        let pattern = self.term_of(v, n_bound, &mut seen)?;
+        seen.iter().all(|&b| b).then_some(pattern)
+    }
+
+    /// The pattern the canonical value `v` is built as (see
+    /// [`Self::pattern_of`]), recording in `seen` the binders it mentions.
+    fn term_of(&self, v: &Val, n_bound: usize, seen: &mut [bool]) -> Option<PreparedTerm> {
         debug_assert_eq!(self.lead, 0, "a body at a computed binding binds no binder");
         fn build(
             c: &Canonical,
             v: &Val,
             n_bound: usize,
-            seen: &mut Vec<bool>,
+            seen: &mut [bool],
         ) -> Option<PreparedTerm> {
             let n_caps = c.n_caps();
             Some(match v {
@@ -823,9 +902,7 @@ impl Canonical {
                 }
             })
         }
-        let mut seen = vec![false; n_bound];
-        let pattern = build(self, v, n_bound, &mut seen)?;
-        seen.iter().all(|&b| b).then_some(pattern)
+        build(self, v, n_bound, seen)
     }
 
     /// Append a step (operands already canonical) and return its temp.
@@ -1020,13 +1097,7 @@ pub(crate) fn presence(
 /// `deep`.
 fn forall_generics(q: &vmir::Forall, deep: bool, out: &mut crate::dhash::HashSet<usize>) {
     fn trig(t: &vmir::TrigTerm, out: &mut crate::dhash::HashSet<usize>) {
-        if let vmir::TrigTerm::App {
-            type_args, args, ..
-        } = t
-        {
-            type_args.iter().for_each(|ty| ty.collect_generics(out));
-            args.iter().for_each(|a| trig(a, out));
-        }
+        t.collect_generics(out);
     }
     q.bound.iter().for_each(|ty| ty.collect_generics(out));
     q.triggers

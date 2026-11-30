@@ -427,27 +427,34 @@ impl TrigTerm {
             TrigTerm::Var(k) => f(&Val::Temp(*k)),
             TrigTerm::Lit(_) | TrigTerm::Wild => {}
             TrigTerm::App { args, .. } => args.iter().for_each(|a| a.for_each_var(f)),
+            TrigTerm::Read { loc, .. } => loc.for_each_var(f),
         }
     }
 
     /// Visit the type arguments of every application in the pattern.
     pub fn for_each_type(&self, f: &mut impl FnMut(&Type)) {
-        if let TrigTerm::App {
-            type_args, args, ..
-        } = self
-        {
-            type_args.iter().for_each(&mut *f);
-            args.iter().for_each(|a| a.for_each_type(f));
+        match self {
+            TrigTerm::App {
+                type_args, args, ..
+            } => {
+                type_args.iter().for_each(&mut *f);
+                args.iter().for_each(|a| a.for_each_type(f));
+            }
+            TrigTerm::Read { loc, .. } => loc.for_each_type(f),
+            TrigTerm::Var(_) | TrigTerm::Lit(_) | TrigTerm::Wild => {}
         }
     }
 
     fn for_each_type_mut(&mut self, f: &mut impl FnMut(&mut Type)) {
-        if let TrigTerm::App {
-            type_args, args, ..
-        } = self
-        {
-            type_args.iter_mut().for_each(&mut *f);
-            args.iter_mut().for_each(|a| a.for_each_type_mut(f));
+        match self {
+            TrigTerm::App {
+                type_args, args, ..
+            } => {
+                type_args.iter_mut().for_each(&mut *f);
+                args.iter_mut().for_each(|a| a.for_each_type_mut(f));
+            }
+            TrigTerm::Read { loc, .. } => loc.for_each_type_mut(f),
+            TrigTerm::Var(_) | TrigTerm::Lit(_) | TrigTerm::Wild => {}
         }
     }
 
@@ -478,10 +485,21 @@ pub struct QuantTrigger {
 pub enum TrigTerm {
     Var(usize),
     Lit(crate::vmir::Literal),
-    /// Any value. Only in an inferred trigger of a quantifier that binds only
-    /// types: it has no value binders to bind, and its trigger needs only the
-    /// head and type arguments of an application to fix its types. Printed `_`.
+    /// Any value: an inferred trigger's argument of a quantifier that binds
+    /// only types (its trigger needs only the head and type arguments of an
+    /// application to fix its types), or the snapshot argument of a
+    /// heap-dependent call. Printed `_`.
     Wild,
+    /// The value read from `heap` at the location `loc` (a [`TrigHead::Loc`]
+    /// application): a field read below a trigger's root, `{ f(x.r, i) }`.
+    /// It names the body's own read of that location (a [`HeapRead`] whose
+    /// address builds the same term), and matches whatever the verifier
+    /// resolved that read to: the read chunk's value, or `lookup(map, loc)`
+    /// of the chunk set's value map. Printed `*[heap] loc`.
+    Read {
+        heap: HeapVal,
+        loc: Box<TrigTerm>,
+    },
     App {
         head: TrigHead,
         type_args: Vec<Type>,
@@ -534,6 +552,7 @@ impl<'a> Display for VmirDisplay<'a, &'a TrigTerm> {
             TrigTerm::Var(k) => write!(f, "e{k}"),
             TrigTerm::Lit(lit) => write!(f, "{lit}"),
             TrigTerm::Wild => write!(f, "_"),
+            TrigTerm::Read { heap, loc } => write!(f, "*[{heap}] {}", self.with(&**loc)),
             TrigTerm::App {
                 head,
                 type_args,

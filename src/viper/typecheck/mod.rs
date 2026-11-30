@@ -392,16 +392,17 @@ trait PureExt: Sized + Clone {
 enum TriggerShape<'a, Ext> {
     /// An application with these operands.
     App(Vec<&'a TypedPureExp<Ext>>),
-    /// Not matchable (a nested `forall`, `old`, `unfolding`, `perm`, `result`,
-    /// or a field read below a trigger's root: at the root it is a
-    /// [`TriggerTerm::Location`], below it would stand for the read's value).
+    /// A field read of this receiver, below a trigger's root (at the root it
+    /// is a [`TriggerTerm::Location`]): it stands for the read's value.
+    Read(&'a TypedPureExp<Ext>),
+    /// Not matchable (a nested `forall`, `old`, `unfolding`, `perm`, `result`).
     NotMatchable,
 }
 
 /// [`PureExt::trigger_shape`] of a heap node, shared by every heap-bearing host.
 fn heap_node_trigger_shape<Ext>(node: &typed::HeapNode<Ext>) -> TriggerShape<'_, Ext> {
     match node {
-        typed::HeapNode::Field(..) => TriggerShape::NotMatchable,
+        typed::HeapNode::Field(base, _) => TriggerShape::Read(base),
         typed::HeapNode::FunctionCall(call) => TriggerShape::App(call.args.iter().collect()),
         typed::HeapNode::Unfolding(..) => TriggerShape::NotMatchable,
     }
@@ -2834,11 +2835,11 @@ fn check_triggers<Ext: PureExt>(
                     if !is_trigger_application(e) {
                         return Err(TypeError::TriggerNotAnApplication);
                     }
-                    check_trigger_subterms(e, &mut covered)?
+                    check_trigger_subterms(e, Reads::Allowed, &mut covered)?
                 }
                 TriggerTerm::Location(res) => {
                     for a in location_args(res) {
-                        check_trigger_subterms(a, &mut covered)?;
+                        check_trigger_subterms(a, Reads::Allowed, &mut covered)?;
                     }
                 }
             }
@@ -2856,12 +2857,15 @@ fn check_triggers<Ext: PureExt>(
 /// trigger (used when it has none, see `translate::spatial::lower_quant_chunks`):
 /// its arguments are matchable and cover every binder, as a trigger's must.
 /// Not an error when it cannot: e.g. a constant receiver must still reach the
-/// verifier's injectivity check.
+/// verifier's injectivity check. A receiver that reads the heap does not
+/// qualify: the verifier derives its pattern from the compiled location
+/// instead (`Canonical::pattern_of`), which also knows when a read resolved
+/// to a single value and so binds no binder.
 fn location_can_trigger<Ext: PureExt>(bound: &[TypedIdent], res: &ResourceExp<Ext>) -> bool {
     let mut covered: HashSet<Spur> = HashSet::default();
     location_args(res)
         .iter()
-        .all(|a| check_trigger_subterms(a, &mut covered).is_ok())
+        .all(|a| check_trigger_subterms(a, Reads::Rejected, &mut covered).is_ok())
         && bound.iter().all(|bv| covered.contains(&bv.name.0))
 }
 
@@ -2882,7 +2886,7 @@ fn is_trigger_application<Ext: PureExt>(term: &TypedPureExp<Ext>) -> bool {
         | P::AdtConstructor(_)
         | P::AdtDestructor(..)
         | P::AdtDiscriminator(..) => true,
-        P::Ext(ext) => !matches!(ext.trigger_shape(), TriggerShape::NotMatchable),
+        P::Ext(ext) => matches!(ext.trigger_shape(), TriggerShape::App(_)),
         _ => coll_trigger_operands(term).is_some(),
     }
 }
@@ -2924,11 +2928,21 @@ fn coll_trigger_operands<Ext>(term: &TypedPureExp<Ext>) -> Option<Vec<&TypedPure
     }
 }
 
-/// Walk a trigger term, rejecting any subterm that is not a variable, a literal
-/// or an application, and recording every variable it mentions in `seen` (the
-/// bound ones among these are what the group covers).
+/// Whether [`check_trigger_subterms`] admits a field read (`x.r` in
+/// `{ f(x.r) }`, standing for the read's value).
+#[derive(Clone, Copy)]
+enum Reads {
+    Allowed,
+    Rejected,
+}
+
+/// Walk a trigger term, rejecting any subterm that is not a variable, a literal,
+/// an application or (if `reads` allows) a field read, and recording every
+/// variable it mentions in `seen` (the bound ones among these are what the
+/// group covers).
 fn check_trigger_subterms<Ext: PureExt>(
     term: &TypedPureExp<Ext>,
+    reads: Reads,
     seen: &mut HashSet<Spur>,
 ) -> Result<(), TypeError> {
     use PureExpKind as P;
@@ -2940,25 +2954,32 @@ fn check_trigger_subterms<Ext: PureExt>(
         P::Const(_) => Ok(()),
         _ if let Some(operands) = coll_trigger_operands(term) => {
             for e in operands {
-                check_trigger_subterms(e, seen)?;
+                check_trigger_subterms(e, reads, seen)?;
             }
             Ok(())
         }
-        P::AdtDestructor(e, _) | P::AdtDiscriminator(e, _) => check_trigger_subterms(e, seen),
+        P::AdtDestructor(e, _) | P::AdtDiscriminator(e, _) => {
+            check_trigger_subterms(e, reads, seen)
+        }
         P::DomainFunctionCall(call) | P::AdtConstructor(call) => {
             for a in &call.args {
-                check_trigger_subterms(a, seen)?;
+                check_trigger_subterms(a, reads, seen)?;
             }
             Ok(())
         }
         P::Ext(ext) => match ext.trigger_shape() {
             TriggerShape::App(operands) => {
                 for a in operands {
-                    check_trigger_subterms(a, seen)?;
+                    check_trigger_subterms(a, reads, seen)?;
                 }
                 Ok(())
             }
-            TriggerShape::NotMatchable => Err(TypeError::TriggerBadSubterm),
+            TriggerShape::Read(base) if matches!(reads, Reads::Allowed) => {
+                check_trigger_subterms(base, reads, seen)
+            }
+            TriggerShape::Read(_) | TriggerShape::NotMatchable => {
+                Err(TypeError::TriggerBadSubterm)
+            }
         },
         P::Unary(..)
         | P::Binary(..)
@@ -3440,10 +3461,10 @@ domain D { function h(x: Ref): Bool axiom a { forall x: Ref :: {P(x)} h(x) } }
     }
 
     #[test]
-    fn location_below_trigger_root_rejected() {
-        // A predicate is no value, so it cannot be an argument; a field read
-        // below the root would stand for the read's value, which no pattern
-        // names.
+    fn location_below_trigger_root() {
+        // A predicate is no value, so it cannot be an argument. A field read
+        // below the root stands for the read's value, which the verifier
+        // resolves as it resolves the body's read of that location.
         let pred = run_pipeline(
             r#"
 predicate P(x: Ref)
@@ -3464,12 +3485,7 @@ function g(i: Int): Bool
 method m(s: Set[Ref]) { assert forall x: Ref :: {g(x.f)} x in s ==> true }
 "#,
         );
-        assert!(
-            field
-                .as_ref()
-                .is_err_and(|es| es.iter().any(|e| matches!(e, TypeError::TriggerBadSubterm))),
-            "expected TriggerBadSubterm, got: {field:?}"
-        );
+        assert!(field.is_ok(), "expected a field-read trigger argument, got: {field:?}");
     }
 
     #[test]
