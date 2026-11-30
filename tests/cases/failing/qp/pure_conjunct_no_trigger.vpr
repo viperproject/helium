@@ -1,0 +1,8 @@
+// Without an explicit trigger the split-off pure `forall` has none, and a pure
+// `forall` needs one (Helium does not infer triggers). Rejected.
+field f: Int
+
+method m(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.f) && x.f == 1
+{
+}

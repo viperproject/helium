@@ -1,0 +1,10 @@
+// A write invalidates the pure half.
+field f: Int
+
+method m(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 1
+  requires y in s
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 1
+{
+  y.f := 2
+}

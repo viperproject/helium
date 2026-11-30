@@ -1,0 +1,8 @@
+// The pure half of a split QP is checked on exhale.
+field f: Int
+
+method m(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 1
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 2
+{
+}

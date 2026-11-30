@@ -1,5 +1,6 @@
-// KNOWN LIMITATION: "unsupported construct: pure conjunct inside a quantified
-// permission" for `forall x :: x in s ==> acc(x.f) && x.f == 1`.
+// A pure conjunct inside a quantified permission is split off into a pure
+// `forall` over the same binders and triggers, after the QP that grants its
+// reads (Silver's `desugarSourceQuantifiedPermissionSyntax`).
 //
 // The flow-framework examples (`Flo/acyclic`, `Flo/last-edge`, method `sync`:
 // `x1 in dirty ==> acc(x1.intf) && dom(x1.intf) == Set(x1)`) have this shape.

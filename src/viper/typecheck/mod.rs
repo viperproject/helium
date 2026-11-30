@@ -1541,7 +1541,18 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             }
         }
 
+        // An `acc`-free subtree is one pure fact: constrain it whole, so each
+        // of its nodes gets a key. A quantified permission's pure leaf (e.g. a
+        // pure `c ==> e` or `a && b`) is lowered whole by `flatten_qp`, not
+        // walked like the spatial `==>` / `&&` below.
+        let pure = !crate::viper::unsupported::mentions_acc(exp);
         match exp.kind.as_mut() {
+            _ if pure => {
+                let pure_key = self.constrain_pure(exp)?;
+                self.tc
+                    .impose(pure_key.concretizes_explicit(ViperTcType::Bool))?;
+                Ok(())
+            }
             ExpKind::Acc(acc_exp) => {
                 self.constrain_resource(&mut acc_exp.loc)?;
                 let perm_key = self.constrain_pure(&mut acc_exp.perm)?;
@@ -1938,26 +1949,31 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         ))))
     }
 
-    /// Flatten the body of a quantified permission into its `acc` leaves, each
-    /// paired with the conjunction of the guards on its path:
+    /// Flatten the body of a quantified permission into its leaves, each
+    /// paired with the conjunction of the guards on its path. This is Silver's
+    /// `desugarSourceQuantifiedPermissionSyntax` (its `&&`, `==>` and `? :`
+    /// cases):
     ///
     /// | body | action |
     /// |---|---|
+    /// | `acc`-free `e` | one [`QpLeaf::Pure`], `⋀conds ==> e` (just `e` if none) |
     /// | `c ==> r` | push `c`, recurse into `r` |
     /// | `c ? t : e` | push `c` for `t`, push `!c` for `e` |
     /// | `l && r` | recurse into both |
-    /// | `acc(R, p)` / bare `P(..)` | one leaf, `cond = ⋀conds` (`true` if none) |
-    /// | anything else | rejected: pure conjuncts in a QP are not supported yet |
+    /// | `acc(R, p)` / bare `P(..)` | one [`QpLeaf::Perm`], `cond = ⋀conds` (`true` if none) |
+    /// | anything else | rejected (e.g. a nested quantified permission) |
+    ///
+    /// Leaves come out in source order, so a pure leaf that reads a location
+    /// follows the leaf that grants it, as in `acc(x.f) && x.f == 1`.
     ///
     /// Everything is lowered with the host's extension `A`, so a heap read in
     /// the condition, receiver or amount (e.g. `n.next.f`) is legal wherever
     /// the host allows one; translation decides whether it can be lowered.
-    #[allow(clippy::type_complexity)]
     fn flatten_qp<A: PureExt>(
         &self,
         exp: &viper::Exp,
         conds: &mut Vec<TypedPureExp<A>>,
-        out: &mut Vec<(TypedPureExp<A>, ResourceExp<A>, TypedPureExp<A>)>,
+        out: &mut Vec<QpLeaf<A>>,
     ) -> Result<(), TypeError> {
         use viper::ExpKind;
         let conj = |conds: &[TypedPureExp<A>]| -> TypedPureExp<A> {
@@ -1973,18 +1989,31 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                     exp: Box::new(PureExpKind::Const(Literal::Bool(true))),
                 })
         };
+        if !crate::viper::unsupported::mentions_acc(exp) {
+            let body = self.lower_pure::<A>(exp)?;
+            let body = if conds.is_empty() {
+                body
+            } else {
+                TypedPureExp {
+                    ty: Type::Bool,
+                    exp: Box::new(PureExpKind::Binary(BinOp::Implies, conj(conds), body)),
+                }
+            };
+            out.push(QpLeaf::Pure(body));
+            return Ok(());
+        }
         if let ExpKind::Call(call) = &*exp.kind
             && matches!(call.kind, Some(viper::ExpCallKind::Predicate))
         {
             let res = self.lower_predicate_resource::<A>(call)?;
-            out.push((conj(conds), res, write_perm()));
+            out.push(QpLeaf::Perm(conj(conds), res, write_perm()));
             return Ok(());
         }
         match &*exp.kind {
             ExpKind::Acc(acc_exp) => {
                 let res = self.lower_resource::<A>(&acc_exp.loc)?;
                 let perm = self.lower_pure::<A>(&acc_exp.perm)?;
-                out.push((conj(conds), res, perm));
+                out.push(QpLeaf::Perm(conj(conds), res, perm));
                 Ok(())
             }
             ExpKind::BinOp(viper::BinOp::And, l, r) => {
@@ -2012,7 +2041,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 res
             }
             _ => Err(TypeError::Unsupported(
-                "pure conjunct inside a quantified permission",
+                "this `acc`-holding shape inside a quantified permission",
             )),
         }
     }
@@ -2081,11 +2110,11 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 }
                 let mut leaves = Vec::new();
                 self.flatten_qp(body, &mut Vec::new(), &mut leaves)?;
-                leaves
+                let parts = leaves
                     .into_iter()
-                    .map(|(cond, res, perm)| {
-                        SpatialExp(Box::new(SpatialExpKind::Forall(Box::new(
-                            typed::QuantPerm {
+                    .map(|leaf| match leaf {
+                        QpLeaf::Perm(cond, res, perm) => Ok(SpatialExp(Box::new(
+                            SpatialExpKind::Forall(Box::new(typed::QuantPerm {
                                 bound: bound.clone(),
                                 location_trigger: lowered_triggers.is_empty()
                                     && location_can_trigger(&bound, &res),
@@ -2093,9 +2122,31 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                                 cond,
                                 res,
                                 perm,
-                            },
-                        ))))
+                            })),
+                        ))),
+                        // A pure leaf is a pure `forall` over the same binders
+                        // and triggers. Like any pure `forall` it needs an
+                        // explicit trigger: the QP's location is not borrowed.
+                        QpLeaf::Pure(body) => {
+                            check_triggers(&bound, &lowered_triggers, self.env.interner)?;
+                            let forall = Ext::build_forall(
+                                QuantifierKind::Forall,
+                                bound.clone(),
+                                lowered_triggers.clone(),
+                                body,
+                            )?;
+                            Ok(SpatialExp(Box::new(SpatialExpKind::Pure(TypedPureExp {
+                                ty: Type::Bool,
+                                exp: Box::new(forall),
+                            }))))
+                        }
                     })
+                    .collect::<Result<Vec<_>, TypeError>>()?;
+                // `mentions_acc(body)` held, so a leaf without an `acc` means
+                // the `acc` hid in a shape `flatten_qp` rejects; it never gets
+                // here. `ok_or` keeps the old error should that change.
+                parts
+                    .into_iter()
                     .tree_reduce(|l, r| SpatialExp(Box::new(SpatialExpKind::Conj(l, r))))
                     .ok_or(TypeError::Unsupported(
                         "quantified permission without an `acc`",
@@ -2108,6 +2159,15 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
             }
         }
     }
+}
+
+/// One leaf of a quantified permission's body (see `LoweringCtx::flatten_qp`).
+enum QpLeaf<A> {
+    /// `cond ==> acc(res, perm)`: becomes a [`typed::QuantPerm`].
+    Perm(TypedPureExp<A>, ResourceExp<A>, TypedPureExp<A>),
+    /// An `acc`-free conjunct, already guarded by its path's conditions:
+    /// becomes a pure `forall` over the QP's binders and triggers.
+    Pure(TypedPureExp<A>),
 }
 
 // ==========================================
