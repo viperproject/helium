@@ -3038,9 +3038,7 @@ fn check_trigger_subterms<Ext: PureExt>(
             TriggerShape::Read(base) if matches!(reads, Reads::Allowed) => {
                 check_trigger_subterms(base, reads, seen)
             }
-            TriggerShape::Read(_) | TriggerShape::NotMatchable => {
-                Err(TypeError::TriggerBadSubterm)
-            }
+            TriggerShape::Read(_) | TriggerShape::NotMatchable => Err(TypeError::TriggerBadSubterm),
         },
         P::Unary(..)
         | P::Binary(..)
@@ -3560,7 +3558,10 @@ function g(i: Int): Bool
 method m(s: Set[Ref]) { assert forall x: Ref :: {g(x.f)} x in s ==> true }
 "#,
         );
-        assert!(field.is_ok(), "expected a field-read trigger argument, got: {field:?}");
+        assert!(
+            field.is_ok(),
+            "expected a field-read trigger argument, got: {field:?}"
+        );
     }
 
     #[test]
@@ -4983,7 +4984,8 @@ method m(a: A) {
     /// paired with the error Silver reports, or `None` where it accepts.
     #[test]
     fn wildcard_placement_mirrors_silver() {
-        const PRELUDE: &str = "field f: Int\npredicate P(x: Ref) { acc(x.f) }\nfunction g(p: Perm): Ref\n";
+        const PRELUDE: &str =
+            "field f: Int\npredicate P(x: Ref) { acc(x.f) }\nfunction g(p: Perm): Ref\n";
         let compound = Some("compound");
         let outside = Some("outside");
         let cases: &[(&str, Option<&str>)] = &[
@@ -5004,31 +5006,54 @@ method m(a: A) {
                 "method m(s: Set[Ref]) { exhale forall x: Ref :: { x.f } x in s ==> acc(x.f, wildcard + 1/2) }",
                 compound,
             ),
-            ("method m(x: Ref) requires acc(x.f, 1/2 * wildcard)", compound),
+            (
+                "method m(x: Ref) requires acc(x.f, 1/2 * wildcard)",
+                compound,
+            ),
             ("predicate Q(x: Ref) { acc(x.f, wildcard - 1/2) }", compound),
-            ("method m(x: Ref) { unfold acc(P(x), wildcard / 2) }", compound),
+            (
+                "method m(x: Ref) { unfold acc(P(x), wildcard / 2) }",
+                compound,
+            ),
             // ...which Silver skips in a function (silver#816).
-            ("function h(x: Ref, b: Bool): Int requires acc(x.f, b ? wildcard : none) { 0 }", None),
+            (
+                "function h(x: Ref, b: Bool): Int requires acc(x.f, b ? wildcard : none) { 0 }",
+                None,
+            ),
             (
                 "function h(x: Ref): Int requires acc(P(x), wildcard) { unfolding acc(P(x), wildcard + 1/2) in 0 }",
                 None,
             ),
             // Rule A: outside every access predicate, in any declaration.
-            ("method m(x: Ref) requires acc(x.f) { assert perm(x.f) >= wildcard }", outside),
+            (
+                "method m(x: Ref) requires acc(x.f) { assert perm(x.f) >= wildcard }",
+                outside,
+            ),
             ("method m() { assert wildcard > none }", outside),
             ("method m() { var p: Perm := wildcard }", outside),
             ("function h(): Perm { wildcard }", outside),
-            ("method m(x: Ref) { assert perm(P(g(wildcard))) == none }", outside),
+            (
+                "method m(x: Ref) { assert perm(P(g(wildcard))) == none }",
+                outside,
+            ),
             // Inside an access predicate but outside its amount: Silver accepts.
             ("method m() requires acc(g(wildcard).f, 1/2)", None),
         ];
         for (src, want) in cases {
             let res = run_pipeline(&format!("{PRELUDE}{src}"));
             let got = match &res {
-                Err(es) if es.iter().any(|e| matches!(e, TypeError::WildcardInCompoundPermission)) => {
+                Err(es)
+                    if es
+                        .iter()
+                        .any(|e| matches!(e, TypeError::WildcardInCompoundPermission)) =>
+                {
                     compound
                 }
-                Err(es) if es.iter().any(|e| matches!(e, TypeError::WildcardOutsideAccessPredicate)) => {
+                Err(es)
+                    if es
+                        .iter()
+                        .any(|e| matches!(e, TypeError::WildcardOutsideAccessPredicate)) =>
+                {
                     outside
                 }
                 Err(es) => panic!("{src}: unexpected errors {es:?}"),

@@ -1132,7 +1132,13 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
     {
         return Ok(vmir::TrigTerm::Read {
             heap,
-            loc: Box::new(loc_trig_term(b, field, std::slice::from_ref(base), env, heap)?),
+            loc: Box::new(loc_trig_term(
+                b,
+                field,
+                std::slice::from_ref(base),
+                env,
+                heap,
+            )?),
         });
     }
     // Otherwise an extension node is a trigger application only as a Silver
@@ -1254,7 +1260,10 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
             let (_, tys) = coll_tys(b, &term.ty);
             let mut map = coll_trig(&tys, MapOp::Empty, []);
             for (k, v) in entries {
-                let (k, v) = (lower_trig_term(b, k, env, heap)?, lower_trig_term(b, v, env, heap)?);
+                let (k, v) = (
+                    lower_trig_term(b, k, env, heap)?,
+                    lower_trig_term(b, v, env, heap)?,
+                );
                 map = coll_trig(&tys, MapOp::Update, [map, k, v]);
             }
             Ok(map)

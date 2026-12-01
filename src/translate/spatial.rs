@@ -385,7 +385,9 @@ fn lower_quant_chunks<Ext: PureExt>(
     // matchable (`location_can_trigger`); otherwise there is none.
     if q.location_trigger {
         triggers.push(vmir::QuantTrigger {
-            terms: Box::new([pure_exp::location_trig_term(b, &q.res, &inner_env, hctx.value)?]),
+            terms: Box::new([pure_exp::location_trig_term(
+                b, &q.res, &inner_env, hctx.value,
+            )?]),
         });
     }
 
