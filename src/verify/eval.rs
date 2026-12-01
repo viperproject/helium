@@ -603,12 +603,12 @@ pub(crate) fn eval_body_checked(
                 // binders, then built like any other step.
                 if let PureInst::Forall(inner) = pi {
                     // Its maps would have to be resolved against heaps this
-                    // frame does not hold.
-                    if !inner.heap_reads().is_empty() || !inner.heap_calls().is_empty() {
-                        return Err(VerifyError::Unimplemented(
-                            "heap read in a nested quantifier",
-                        ));
-                    }
+                    // frame does not hold; translation rejects such a body
+                    // (`translate::pure_exp::lower_forall`).
+                    assert!(
+                        inner.heap_reads().is_empty() && inner.heap_calls().is_empty(),
+                        "a nested quantifier reads the heap: translation rejects it"
+                    );
                     check_forall_wd(ctx, inner, state, &pc_lits)?;
                 }
                 let (id, _) = eval_pure_inst(ctx, state, ty, pi, &pc_lits, None)?;

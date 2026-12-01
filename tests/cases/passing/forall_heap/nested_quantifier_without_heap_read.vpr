@@ -1,0 +1,18 @@
+// Must VERIFY: a quantifier nested in another one is supported as long as its
+// own body reads no heap. Only a nested body that reads one is rejected
+// (`known_limitations/qp/3_nested_quantifier_heap_read.vpr`); the outer body
+// may read the heap.
+field f: Int
+
+domain D {
+  function t(i: Int): Bool
+  function u(j: Int): Bool
+}
+
+method m(x: Ref)
+  requires acc(x.f) && x.f == 0
+  requires forall j: Int :: { u(j) } u(j)
+{
+  assert forall i: Int :: { t(i) } t(i) ==>
+    (x.f == 0 && (forall j: Int :: { u(j) } u(j)))
+}

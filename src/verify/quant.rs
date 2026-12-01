@@ -251,12 +251,12 @@ fn intern_insts(
     for inst in insts {
         if let InstKind::Pure(_, PureInst::Forall(q)) = &inst.kind {
             // Its maps would have to be capture children of the enclosing
-            // recipe's `AxiomInst::Forall`, which carries only its temps.
-            if !q.heap_reads().is_empty() || !q.heap_calls().is_empty() {
-                return Err(VerifyError::Unimplemented(
-                    "heap read in a nested quantifier",
-                ));
-            }
+            // recipe's `AxiomInst::Forall`, which carries only its temps;
+            // translation rejects such a body (`lower_forall`).
+            assert!(
+                q.heap_reads().is_empty() && q.heap_calls().is_empty(),
+                "a nested quantifier reads the heap: translation rejects it"
+            );
             intern(alloc, table, names, q, &Shape::default(), None)?;
         }
     }

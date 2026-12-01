@@ -1028,6 +1028,7 @@ fn lower_forall<Ext: PureExt>(
     // Lower the body in an inner sink whose params (everything up to and including
     // the binders) occupy `Val::Temp(0..binder_base + n)`.
     let mut inner = Sink::new(binder_base + n, 0);
+    let nested = hctx.in_quantifier;
     let hctx = HeapCtx {
         in_quantifier: true,
         ..hctx
@@ -1037,18 +1038,26 @@ fn lower_forall<Ext: PureExt>(
         insts: inner.insts,
         res,
     };
+    let forall = vmir::Forall {
+        binder_base,
+        ty_binders: 0.into(),
+        bound: bound.into(),
+        triggers: triggers.into(),
+        body,
+    };
 
-    sink.emit_pure_at(
-        &step,
-        vmir::Type::Bool,
-        PureInst::Forall(Box::new(vmir::Forall {
-            binder_base,
-            ty_binders: 0.into(),
-            bound: bound.into(),
-            triggers: triggers.into(),
-            body,
-        })),
-    );
+    // A quantifier inside another one (a body, or a quantified permission's
+    // condition) whose own body reads a heap: its reads would be resolved per
+    // binding of the enclosing binders, which the verifier does not do. It
+    // rejects such a body when it walks it (`eval`, `quant`); naming it here
+    // reports the declaration as unsupported instead of as a failed check.
+    if nested && (!forall.heap_reads().is_empty() || !forall.heap_calls().is_empty()) {
+        return Err(TranslationError::Unsupported(
+            "heap read in a nested quantifier",
+        ));
+    }
+
+    sink.emit_pure_at(&step, vmir::Type::Bool, PureInst::Forall(Box::new(forall)));
     Ok(step)
 }
 

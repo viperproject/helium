@@ -1,10 +1,14 @@
-// KNOWN LIMITATION: "heap read in a nested quantifier".
+// KNOWN LIMITATION: "unsupported: heap read in a nested quantifier".
 //
 // The inner body's reads are resolved fine during the outer walk; what is
 // missing is getting their stand-ins into the recipe: they would have to be
 // captures of the outer recipe, the inner body would need its own `Shape`, and
 // `EvalState::forall_reads` holds one level only (qp_limitations: "Nested
 // quantifiers that read the heap").
+//
+// Rejected at translation (`lower_forall`), so the declaration is reported
+// unsupported rather than failing a check, and its dependents are not skipped
+// as depending on a failed resource.
 //
 // Should VERIFY.
 field f: Int
