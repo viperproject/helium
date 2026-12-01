@@ -1,0 +1,14 @@
+// A `wildcard` may only be the whole amount of an accessibility predicate.
+// Silver rejects both exhales with a consistency error ("Wildcard occurs inside
+// compound expression"), so this program is malformed, not merely unsupported.
+// Helium reports the same through `typecheck::wildcard`. Silver lifts the rule
+// only inside a function (silver#816), where Helium reports such an amount as
+// unsupported instead of rewriting the wildcard.
+field f: Int
+
+method m(s: Set[Ref], b: Bool)
+  requires forall x: Ref :: x in s ==> acc(x.f)
+{
+  exhale forall x: Ref :: x in s ==> acc(x.f, b ? wildcard : none)
+  exhale forall x: Ref :: x in s ==> acc(x.f, wildcard + 1/2)
+}

@@ -1092,19 +1092,20 @@ method m() {
 
 #[test]
 fn translation_error_returns_err_without_panicking() {
-    // A bare `wildcard` permission is now lowerable (→ `PermVal::Wildcard`), but a
-    // `wildcard` used *arithmetically* (not directly as the permission amount) is
-    // still rejected — `lower_acc`'s `is_wildcard` sees a `Binary`, not a bare
-    // `wildcard`, so it routes through `pure_exp::lower` →
+    // A bare `wildcard` permission is lowerable (→ `PermVal::Wildcard`), but a
+    // `wildcard` that is not the amount itself is rejected. Here it is an argument
+    // of the location, which Silver's consistency rules allow (it is inside an
+    // access predicate). It routes through `pure_exp::lower` →
     // `TranslationError::Unsupported("wildcard literal")` in `lower_literal`.
     // `PredicateTranslator::define` bails with `?`, leaving its
     // `DeclSlot<vmir::Resource>` unfilled; the slot is simply dropped and the
     // whole `Builder` discarded as the error propagates — no panic, no cleanup.
     let input = r#"
 field f: Int
+function g(p: Perm): Ref
 
 predicate broken(this: Ref) {
-    acc(this.f, wildcard + 1/2)
+    acc(g(wildcard).f, 1/2)
 }
 "#;
     let mut program = viper_parser::vpr_program(input).expect("parse failed");

@@ -1,0 +1,18 @@
+// Inside a function, Silver accepts a `wildcard` within a compound amount
+// (silver#816 skips its "whole amount" rule there; outside a function it is a
+// consistency error, see failing/permissions/wildcard_in_compound_amount.vpr).
+// Helium lowers only the bare `wildcard` and never rewrites one into another
+// amount, so these functions are reported as unsupported ("wildcard literal").
+field f: Int
+
+function cond(x: Ref, b: Bool): Int
+  requires acc(x.f, b ? wildcard : none)
+{ 0 }
+
+function sum(x: Ref): Int
+  requires acc(x.f, wildcard + 1/2)
+{ x.f }
+
+method still_verified(x: Ref)
+  requires acc(x.f, wildcard)
+{ assert x.f == x.f }

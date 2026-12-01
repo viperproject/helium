@@ -16,6 +16,7 @@ use crate::viper::{
 
 mod error;
 mod lattice;
+mod wildcard;
 
 use crate::viper::typed::BuiltinCollection;
 pub use error::TypeError;
@@ -3153,6 +3154,16 @@ pub fn typecheck_program_reporting(
     let mut decls = Vec::new();
     let mut errors: Vec<(String, TypeError)> = Vec::new();
 
+    // Silver's `wildcard` placement rules come first: a declaration that breaks
+    // them is malformed, whatever else typechecking would say about it.
+    let mut wildcard_bad: HashSet<usize> = HashSet::default();
+    for (i, decl) in program.0.iter().enumerate() {
+        if let Err(e) = wildcard::check_wildcard_usage(decl) {
+            errors.push((decl_name(decl, &interner), e));
+            wildcard_bad.insert(i);
+        }
+    }
+
     // Domain functions/axioms are separate `DomainElement` decls; gather the
     // functions and axioms per owning domain so each `Domain` can carry them.
     let mut domain_fns: crate::dhash::HashMap<lasso::Spur, Vec<typed::DomainFunction>> =
@@ -3202,9 +3213,10 @@ pub fn typecheck_program_reporting(
     // function it calls.
     let mut domain_axioms: crate::dhash::HashMap<lasso::Spur, Vec<typed::Axiom>> =
         crate::dhash::HashMap::default();
-    for decl in &mut program.0 {
+    for (i, decl) in program.0.iter_mut().enumerate() {
         if let viper::Declaration::DomainElement(de) = decl
             && let viper::DomainElementKind::Axiom(ax) = &mut de.kind
+            && !wildcard_bad.contains(&i)
         {
             let params = domain_params
                 .get(&de.domain.id())
@@ -3225,7 +3237,10 @@ pub fn typecheck_program_reporting(
         }
     }
 
-    for decl in &mut program.0 {
+    for (i, decl) in program.0.iter_mut().enumerate() {
+        if wildcard_bad.contains(&i) {
+            continue;
+        }
         let result = match decl {
             viper::Declaration::Field(field) => {
                 typecheck_field(field, globals, &interner).map(Some)
@@ -4962,5 +4977,64 @@ method m(a: A) {
 "#,
         );
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    }
+
+    /// Silver's `wildcard` placement rules (`Consistency.scala`): each source is
+    /// paired with the error Silver reports, or `None` where it accepts.
+    #[test]
+    fn wildcard_placement_mirrors_silver() {
+        const PRELUDE: &str = "field f: Int\npredicate P(x: Ref) { acc(x.f) }\nfunction g(p: Perm): Ref\n";
+        let compound = Some("compound");
+        let outside = Some("outside");
+        let cases: &[(&str, Option<&str>)] = &[
+            // The bare amount is fine everywhere.
+            ("method m(x: Ref) { exhale acc(x.f, wildcard) }", None),
+            ("method m(x: Ref) { unfold acc(P(x), wildcard) }", None),
+            ("predicate Q(x: Ref) { acc(x.f, wildcard) }", None),
+            (
+                "method m(s: Set[Ref]) { exhale forall x: Ref :: { x.f } x in s ==> acc(x.f, wildcard) }",
+                None,
+            ),
+            // Rule B: a compound amount outside a function.
+            (
+                "method m(s: Set[Ref], b: Bool) { exhale forall x: Ref :: { x.f } x in s ==> acc(x.f, b ? wildcard : none) }",
+                compound,
+            ),
+            (
+                "method m(s: Set[Ref]) { exhale forall x: Ref :: { x.f } x in s ==> acc(x.f, wildcard + 1/2) }",
+                compound,
+            ),
+            ("method m(x: Ref) requires acc(x.f, 1/2 * wildcard)", compound),
+            ("predicate Q(x: Ref) { acc(x.f, wildcard - 1/2) }", compound),
+            ("method m(x: Ref) { unfold acc(P(x), wildcard / 2) }", compound),
+            // ...which Silver skips in a function (silver#816).
+            ("function h(x: Ref, b: Bool): Int requires acc(x.f, b ? wildcard : none) { 0 }", None),
+            (
+                "function h(x: Ref): Int requires acc(P(x), wildcard) { unfolding acc(P(x), wildcard + 1/2) in 0 }",
+                None,
+            ),
+            // Rule A: outside every access predicate, in any declaration.
+            ("method m(x: Ref) requires acc(x.f) { assert perm(x.f) >= wildcard }", outside),
+            ("method m() { assert wildcard > none }", outside),
+            ("method m() { var p: Perm := wildcard }", outside),
+            ("function h(): Perm { wildcard }", outside),
+            ("method m(x: Ref) { assert perm(P(g(wildcard))) == none }", outside),
+            // Inside an access predicate but outside its amount: Silver accepts.
+            ("method m() requires acc(g(wildcard).f, 1/2)", None),
+        ];
+        for (src, want) in cases {
+            let res = run_pipeline(&format!("{PRELUDE}{src}"));
+            let got = match &res {
+                Err(es) if es.iter().any(|e| matches!(e, TypeError::WildcardInCompoundPermission)) => {
+                    compound
+                }
+                Err(es) if es.iter().any(|e| matches!(e, TypeError::WildcardOutsideAccessPredicate)) => {
+                    outside
+                }
+                Err(es) => panic!("{src}: unexpected errors {es:?}"),
+                Ok(_) => None,
+            };
+            assert_eq!(&got, want, "{src}");
+        }
     }
 }
