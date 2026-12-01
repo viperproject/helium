@@ -273,4 +273,19 @@ fn print_breakdown(member_times: &[(String, Duration)], stats: &VerifyStats) {
         z3.build * 1e3,
         z3.solve * 1e3
     );
+    let mut origins: Vec<_> = stats.z3_by_origin.0.iter().collect();
+    origins.sort_by(|a, b| b.1.seconds.total_cmp(&a.1.seconds));
+    eprintln!("[Z3-BY-ORIGIN] (unit/construct/obligation, slowest first)");
+    for ((unit, construct, obligation), c) in origins {
+        eprintln!(
+            "  {:<48} {:>5} queries  unsat {:>5}  sat {:>5}  unknown {:>5}  retried {:>5}  {:>8.1}ms",
+            format!("{unit}/{construct}/{obligation}"),
+            c.queries,
+            c.unsat,
+            c.sat,
+            c.unknown,
+            c.retried,
+            c.seconds * 1e3
+        );
+    }
 }

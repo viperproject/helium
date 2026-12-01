@@ -434,7 +434,7 @@ fn eval_resource_body_inst(
                 .iter()
                 .map(|(v, p)| (state.get_val(ctx, v), *p))
                 .collect();
-            if !ctx.prove_under_pc(id, &pc_lits, Effort::Obligation) {
+            if !ctx.prove_under_pc(id, &pc_lits, Effort::Obligation, crate::verify::origin::Obligation::Assert) {
                 if std::env::var_os("SILVER_OXIDE_TRACE_ASSERT").is_some() {
                     eprintln!(
                         "[assert-fail] Assert inst, pc={} lits:\n{}",
@@ -511,7 +511,7 @@ fn eval_method_inst(
             // For an opaque heap-free `#requires` token this proves the callee-cert
             // formula and releases the token (mirrors `eval_snap`); otherwise a
             // plain `prove_under_pc`.
-            if !ctx.prove_under_pc(id, &pc_lits, Effort::Obligation) {
+            if !ctx.prove_under_pc(id, &pc_lits, Effort::Obligation, crate::verify::origin::Obligation::Assert) {
                 if std::env::var_os("SILVER_OXIDE_TRACE_ASSERT").is_some() {
                     eprintln!(
                         "[assert-fail] Assert inst, pc={} lits:\n{}",
@@ -538,7 +538,7 @@ fn eval_method_inst(
                 .iter()
                 .map(|(v, p)| (state.get_val(ctx, v), *p))
                 .collect();
-            if ctx.prove_under_pc(id, &pc_lits, Effort::Obligation) {
+            if ctx.prove_under_pc(id, &pc_lits, Effort::Obligation, crate::verify::origin::Obligation::Refute) {
                 return Err(VerifyError::RefuteFailed);
             }
         }
@@ -699,7 +699,7 @@ fn walk_footprint(
                 let qp_scale = walk.scale.filter(|s| {
                     let pm = s.amount();
                     let is_one = expr!(ctx, { pm } == (1 / 1));
-                    !ctx.prove_under_pc(is_one, walk.pc_lits, Effort::Obligation)
+                    !ctx.prove_under_pc(is_one, walk.pc_lits, Effort::Obligation, crate::verify::origin::Obligation::QpScale)
                 });
                 walk_qp_slot(
                     ctx,
@@ -735,7 +735,7 @@ fn walk_footprint(
     match direction {
         // The precondition/predicate body must hold over the consumed values.
         Direction::Consume => {
-            if !ctx.prove_under_pc(bool_id, bool_guard, Effort::Obligation) {
+            if !ctx.prove_under_pc(bool_id, bool_guard, Effort::Obligation, crate::verify::origin::Obligation::ResourceBool) {
                 if std::env::var_os("SILVER_OXIDE_TRACE_ASSERT").is_some() {
                     eprintln!(
                         "[assert-fail] resource-bool consume, pc={} lits:\n{}",
@@ -1519,7 +1519,7 @@ fn snapshot_recipe(
     // is that unspecified value, as a term the certificate can carry.
     let dead_path = slot_recipes.iter().any(|r| r.is_none()) && {
         let f = expr!(ctx, false);
-        ctx.is_inconsistent() || ctx.prove_under_pc(f, pc_lits, Effort::Obligation)
+        ctx.is_inconsistent() || ctx.prove_under_pc(f, pc_lits, Effort::Obligation, crate::verify::origin::Obligation::DeadPath)
     };
     let (none_id, value_id) = (ctx.alloc.option_none(), ctx.alloc.option_value());
     let rb = ctx.recipe.as_mut().unwrap();
@@ -2340,6 +2340,7 @@ fn walk_body(
     mut footprint_ops: Option<&mut Vec<(Val, vmir::PermVal)>>,
 ) -> Result<(), VerifyError> {
     for (inst_idx, inst) in insts.iter().enumerate() {
+        crate::verify::origin::at_inst(inst.origin);
         assert_statement_pc_is_block_cube(ctx, inst);
         if let (
             Some(ops),
@@ -2366,7 +2367,7 @@ fn walk_body(
         crate::verify::qp_trace::at_inst(inst_idx, insts.len(), || inst_text(program));
         let pc_lits = collect_pc_lits(ctx, state, &inst.pc);
         for (goal, err) in inst_obligations(ctx, state, &inst.kind, &pc_lits) {
-            if !ctx.prove_under_pc(goal, &pc_lits, Effort::Obligation) {
+            if !ctx.prove_under_pc(goal, &pc_lits, Effort::Obligation, side_condition_kind(&inst.kind)) {
                 if crate::verify::viz::dump_perm_enabled() {
                     eprintln!(
                         "[perm-dump] failed obligation goal:\n{}",
@@ -2436,6 +2437,7 @@ pub(crate) fn verify_method(
     fn_certs: &HashMap<MemberId, std::sync::Arc<FunctionDefinition>>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<(), VerifyError> {
+    let _origin = crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Method);
     let mut ctx = VerifyContext::new(&program.interner, &program.decls, &program.groups, alloc);
     ctx.fn_certs = Some(fn_certs);
     ctx.certs = Some(certs);
@@ -2554,6 +2556,7 @@ pub(crate) fn verify_resource(
 ) -> Result<ResourceDefinition, VerifyError> {
     let body = &resource.body;
 
+    let _origin = crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Resource);
     let mut ctx = VerifyContext::new(&program.interner, &program.decls, &program.groups, alloc);
     ctx.fn_certs = Some(fn_certs);
     ctx.certs = Some(certs);
@@ -2683,6 +2686,7 @@ pub(crate) fn verify_function(
         ));
     };
 
+    let _origin = crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Function);
     let mut ctx = VerifyContext::new(&program.interner, &program.decls, &program.groups, alloc);
     ctx.fn_certs = Some(fn_certs);
     ctx.certs = Some(certs);
@@ -2906,6 +2910,20 @@ fn contract_post_definition(
     }))
 }
 
+/// The [`Obligation`](crate::verify::origin::Obligation) every goal
+/// [`inst_obligations`] returns for `kind` is: a pure instruction's are its
+/// well-definedness, a heap instruction's its permission amount.
+fn side_condition_kind(kind: &InstKind) -> crate::verify::origin::Obligation {
+    use crate::verify::origin::Obligation;
+    match kind {
+        InstKind::Pure(..) => Obligation::WellDefinedness,
+        InstKind::Heap(_) | InstKind::Perm(_) => Obligation::PermAmount,
+        InstKind::Assume(_) | InstKind::Assert(_) | InstKind::Refute(_) => {
+            unreachable!("inst_obligations returns no goal for {kind:?}")
+        }
+    }
+}
+
 /// Proof obligations implied by an instruction's kind, as `(goal, error)` pairs
 /// that must each be proven `true` under the instruction's path condition. A
 /// `Deref` requires a positive permission for the location it reads; `acc`
@@ -3018,7 +3036,7 @@ mod tests {
         ctx.egraph.rebuild();
 
         // Goal already in the `true` eclass → proven under the empty PC.
-        assert!(ctx.prove_under_pc(g, &[], Effort::Obligation));
+        assert!(ctx.prove_under_pc(g, &[], Effort::Obligation, crate::verify::origin::Obligation::Assert));
     }
 
     #[test]
@@ -3028,7 +3046,7 @@ mod tests {
 
         // A free boolean never driven to `true` is not provable.
         let g = ctx.add(Symbolic::Fresh(0));
-        assert!(!ctx.prove_under_pc(g, &[], Effort::Obligation));
+        assert!(!ctx.prove_under_pc(g, &[], Effort::Obligation, crate::verify::origin::Obligation::Assert));
     }
 
     #[test]
@@ -3041,7 +3059,7 @@ mod tests {
         let true_ = ctx.add(Symbolic::Lit(Literal::Bool(true)));
         let false_lit = ctx.add(Symbolic::Lit(Literal::Bool(false)));
 
-        assert!(ctx.prove_under_pc(g, &[(false_lit, Polarity::Positive)], Effort::Obligation));
+        assert!(ctx.prove_under_pc(g, &[(false_lit, Polarity::Positive)], Effort::Obligation, crate::verify::origin::Obligation::Assert));
         // The vacuous proof must NOT fuse the goal into `true` unconditionally.
         ctx.saturate();
         assert_ne!(ctx.egraph.find(g), ctx.egraph.find(true_));
@@ -3059,7 +3077,7 @@ mod tests {
         let goal = ctx.add(Symbolic::Ite([c, true_, x]));
 
         // Provable under PC `<c>`; commits `c ==> goal` into the live graph.
-        assert!(ctx.prove_under_pc(goal, &[(c, Polarity::Positive)], Effort::Obligation));
+        assert!(ctx.prove_under_pc(goal, &[(c, Polarity::Positive)], Effort::Obligation, crate::verify::origin::Obligation::Assert));
 
         // Not leaked unconditionally: `c` still unknown ⇒ goal not yet true.
         ctx.saturate();

@@ -417,9 +417,9 @@ fn sufficient_leaf(
         .filter(|[_, t, e]| known_real(ctx, *t).is_some() && known_real(ctx, *e).is_some())
         .collect();
     if ites.is_empty() || seen.contains(&cls) {
-        return ctx.prove_under_pc(goal, pc, effort);
+        return ctx.prove_under_pc(goal, pc, effort, crate::verify::origin::Obligation::PermSufficient);
     }
-    if ctx.prove_under_pc(goal, pc, Effort::Probe) {
+    if ctx.prove_under_pc(goal, pc, Effort::Probe, crate::verify::origin::Obligation::PermSufficient) {
         return true;
     }
     seen.push(cls);
@@ -434,7 +434,7 @@ fn sufficient_leaf(
             && sufficient_leaf(ctx, e, needed, &pc_e, seen, effort)
     });
     seen.pop();
-    proved || (effort == Effort::Obligation && ctx.prove_under_pc(goal, pc, effort))
+    proved || (effort == Effort::Obligation && ctx.prove_under_pc(goal, pc, effort, crate::verify::origin::Obligation::PermSufficient))
 }
 
 /// `0 < held` over a structured `held`, per leaf.
@@ -452,7 +452,7 @@ pub(in crate::verify::heap) fn prove_perm_positive(
         }
         let zero = expr!(ctx, 0 / 1);
         let goal = expr!(ctx, { zero } < r { h });
-        ctx.prove_under_pc(goal, pc, effort)
+        ctx.prove_under_pc(goal, pc, effort, crate::verify::origin::Obligation::PermPositive)
     })
 }
 
@@ -481,7 +481,7 @@ pub(in crate::verify::heap) fn prove_perm_write(
         let write = ctx.add(Symbolic::Lit(Literal::Real(cap.clone())));
         // Write permission at this leaf: not (held < cap).
         let goal = expr!(ctx, not({ h } < r { write }));
-        ctx.prove_under_pc(goal, pc, effort)
+        ctx.prove_under_pc(goal, pc, effort, crate::verify::origin::Obligation::PermWrite)
     })
 }
 

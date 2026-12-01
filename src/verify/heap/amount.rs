@@ -287,7 +287,7 @@ impl Builder {
         {
             let s = s.amount();
             let pos = expr!(ctx, (0 / 1) < r { s });
-            if ctx.prove_under_pc(pos, pc, Effort::Obligation) {
+            if ctx.prove_under_pc(pos, pc, Effort::Obligation, crate::verify::origin::Obligation::PermAmount) {
                 let body = self.unscaled(ctx, set)?;
                 return Ok(Self::positive(self.gate(ctx, set.presence(), body)));
             }
@@ -671,7 +671,7 @@ pub(super) fn check(
         let e = b.set_amount(ctx, set)?;
         let g = b.ground(ctx, &e, addr, false)?;
         let eq = expr!(ctx, { g } == { perm });
-        if !ctx.prove_under_pc(eq, &pc, Effort::Obligation) {
+        if !ctx.prove_under_pc(eq, &pc, Effort::Obligation, crate::verify::origin::Obligation::AmountCheck) {
             return Ok::<_, VerifyError>(false);
         }
         let args = b.args();
@@ -681,7 +681,7 @@ pub(super) fn check(
         }
         let d = b.ground(ctx, &e, addr, true)?;
         let eq = expr!(ctx, { d } == { perm });
-        Ok(ctx.prove_under_pc(eq, &pc, Effort::Obligation))
+        Ok(ctx.prove_under_pc(eq, &pc, Effort::Obligation, crate::verify::origin::Obligation::AmountCheck))
     });
     match ok {
         Ok(true) => {

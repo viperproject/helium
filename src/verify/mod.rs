@@ -14,6 +14,7 @@ mod error;
 mod eval;
 mod func_registry;
 mod heap;
+mod origin;
 pub mod lang;
 mod qp_trace;
 mod quant;

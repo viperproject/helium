@@ -199,7 +199,7 @@ fn heap_subtract_inner(
         {
             let nonpos = expr!(ctx, not((0 / 1) < r { chunk2_perm }));
             // A probe: on `false` the summarized fallbacks below still run.
-            if ctx.prove_under_pc(nonpos, pc_lits, Effort::Probe) {
+            if ctx.prove_under_pc(nonpos, pc_lits, Effort::Probe, crate::verify::origin::Obligation::PermEmpty) {
                 return Ok((out, nothing_taken(ctx, kind)));
             }
         }
@@ -337,12 +337,12 @@ fn debit_wildcard_walk(
             // A probe: on `false` the arm is treated as demanded, which only
             // costs the `held > 0` obligation below.
             let nonpos = expr!(ctx, not((0 / 1) < r { id }));
-            if ctx.prove_under_pc(nonpos, pc_lits, Effort::Probe) {
+            if ctx.prove_under_pc(nonpos, pc_lits, Effort::Probe, crate::verify::origin::Obligation::PermEmpty) {
                 return (held.clone(), None);
             }
             let held_id = held.to_id(ctx);
             let held_pos = expr!(ctx, (0 / 1) < r { held_id });
-            if !ctx.prove_under_pc(held_pos, pc_lits, Effort::Obligation) {
+            if !ctx.prove_under_pc(held_pos, pc_lits, Effort::Obligation, crate::verify::origin::Obligation::PermHeld) {
                 return (held.clone(), Some(VerifyError::InsufficientPermission));
             }
             let remainder = ctx.fresh_wildcard();

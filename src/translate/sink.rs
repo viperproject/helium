@@ -102,6 +102,9 @@ pub(crate) struct Sink {
     /// setting one would make the IR dump claim a propagation that cannot
     /// happen. Same shape as `read_only` above.
     pub(crate) in_method_body: bool,
+    /// The Viper construct being lowered, stamped onto every emitted `Inst`
+    /// ([`Inst::origin`]). Set for a region via [`Sink::with_origin`].
+    origin: vmir::Origin,
 }
 
 impl Sink {
@@ -119,7 +122,32 @@ impl Sink {
             read_only: false,
             in_resource_body: false,
             in_method_body: false,
+            origin: vmir::Origin::Body,
         }
+    }
+
+    /// Run `f` with `origin` as the construct stamped on every emitted `Inst`,
+    /// restoring the prior one afterwards (also when `f` returns `Err`).
+    pub(crate) fn with_origin<R>(
+        &mut self,
+        origin: vmir::Origin,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let prev = std::mem::replace(&mut self.origin, origin);
+        let r = f(self);
+        self.origin = prev;
+        r
+    }
+
+    /// Set the construct stamped from here on, returning the previous one. For a
+    /// straight-line region too tangled for [`Sink::with_origin`]'s closure.
+    pub(crate) fn set_origin(&mut self, origin: vmir::Origin) -> vmir::Origin {
+        std::mem::replace(&mut self.origin, origin)
+    }
+
+    fn push_inst(&mut self, mut inst: Inst) {
+        inst.origin = self.origin;
+        self.insts.push(inst);
     }
 
     /// Run `f` with `heap` as the current obligation check-in heap, restoring the
@@ -254,8 +282,7 @@ impl Sink {
     /// under one branch) must stay two temps: a `p` temp denotes *one* share, so
     /// sharing the temp would hand two distinct locations the same wildcard.
     pub(crate) fn emit_perm(&mut self, inst: PermInst) -> PermVal {
-        self.insts
-            .push(Inst::new(PathConds::default(), InstKind::Perm(inst)));
+        self.push_inst(Inst::new(PathConds::default(), InstKind::Perm(inst)));
         self.next_perm_temp()
     }
 
@@ -409,7 +436,7 @@ impl Sink {
     ) -> Val {
         if inst == PureInst::Fresh {
             let v = self.next_val_temp();
-            self.insts.push(Inst::new(pc, InstKind::Pure(ty, inst)));
+            self.push_inst(Inst::new(pc, InstKind::Pure(ty, inst)));
             return v;
         }
         if let Some(v) = self.memo.get(&(ty.clone(), inst.clone(), key_pc.clone())) {
@@ -418,7 +445,7 @@ impl Sink {
         let v = self.next_val_temp();
         self.memo
             .insert((ty.clone(), inst.clone(), key_pc), v.clone());
-        self.insts.push(Inst::new(pc, InstKind::Pure(ty, inst)));
+        self.push_inst(Inst::new(pc, InstKind::Pure(ty, inst)));
         v
     }
 
@@ -443,7 +470,7 @@ impl Sink {
             "emit_pure_at must fill the most recently allocated temp"
         );
         let pc = self.guard();
-        self.insts.push(Inst::new(pc, InstKind::Pure(ty, inst)));
+        self.push_inst(Inst::new(pc, InstKind::Pure(ty, inst)));
     }
 
     /// Emit a pure instruction whose side condition (e.g. `Deref` permission,
@@ -465,15 +492,14 @@ impl Sink {
         } else {
             Inst::new(pc, kind)
         };
-        self.insts.push(node);
+        self.push_inst(node);
         v
     }
 
     /// Emit a **total** heap instruction (no side condition) — e.g. `Add`.
     pub fn emit_heap(&mut self, inst: HeapInst) -> HeapVal {
         let h = self.next_heap_temp();
-        self.insts
-            .push(Inst::new(PathConds::default(), InstKind::Heap(inst)));
+        self.push_inst(Inst::new(PathConds::default(), InstKind::Heap(inst)));
         h
     }
 
@@ -482,25 +508,25 @@ impl Sink {
     pub fn emit_heap_guarded(&mut self, inst: HeapInst) -> HeapVal {
         let h = self.next_heap_temp();
         let pc = self.guard();
-        self.insts.push(Inst::new(pc, InstKind::Heap(inst)));
+        self.push_inst(Inst::new(pc, InstKind::Heap(inst)));
         h
     }
 
     pub fn emit_assume(&mut self, v: Val) {
         let pc = self.guard();
-        self.insts.push(Inst::new(pc, InstKind::Assume(v)));
+        self.push_inst(Inst::new(pc, InstKind::Assume(v)));
     }
 
     pub fn emit_assert(&mut self, v: Val) {
         let pc = self.guard();
         let node = self.checked_inst(pc, InstKind::Assert(v));
-        self.insts.push(node);
+        self.push_inst(node);
     }
 
     pub fn emit_refute(&mut self, v: Val) {
         let pc = self.guard();
         let node = self.checked_inst(pc, InstKind::Refute(v));
-        self.insts.push(node);
+        self.push_inst(node);
     }
 
     /// Emit a resource inhale (`base inhale call perm`, assumes the bool) or
@@ -558,7 +584,7 @@ impl Sink {
         // NOT `emit_heap_guarded`: that mints a heap temp, and this instruction
         // produces no heap. Only the `Val` counter advances.
         let pc = self.guard();
-        self.insts.push(Inst::new(
+        self.push_inst(Inst::new(
             pc,
             InstKind::Heap(HeapInst::Exhale {
                 frame_only: true,

@@ -22,6 +22,8 @@ use crate::{
 };
 use z3::SatResult;
 
+pub(crate) use crate::verify::origin::Obligation;
+
 /// How hard a decomposition's working graph has been run since its last
 /// assumption — the escalation ladder [`VerifyContext::prove_by_ite_decomposition`]
 /// climbs when its chain stalls, cheapest rung first.
@@ -110,6 +112,7 @@ impl<'a> VerifyContext<'a> {
         goal: egg::Id,
         pc_lits: &[(egg::Id, Polarity)],
         effort: Effort,
+        obligation: Obligation,
     ) -> bool {
         stats::bump(|s| s.prove_calls += 1);
         // Inconsistent: the held facts are contradictory (e.g. a field location
@@ -164,7 +167,7 @@ impl<'a> VerifyContext<'a> {
             // Z3 is the last rung: it runs on ground plus the cube, never on the
             // scratch (translation.typ, "Inputs").
             let proven =
-                self.prove_via_scratch(goal, pc_lits) || self.prove_by_z3(goal, pc_lits, effort);
+                self.prove_via_scratch(goal, pc_lits) || self.prove_by_z3(goal, pc_lits, effort, obligation);
             if proven {
                 // Export under the **full** path condition. `pc_lits` is only the
                 // instruction's delta; the block's cube is ambient — assumed by the
@@ -200,7 +203,7 @@ impl<'a> VerifyContext<'a> {
         }) {
             let probe = self.egraph.clone();
             let proven = self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated)
-                || self.prove_by_z3(goal, pc_lits, effort);
+                || self.prove_by_z3(goal, pc_lits, effort, obligation);
             if proven {
                 self.record_proven(imp, true_, pc_lits.is_empty());
             }
@@ -236,7 +239,7 @@ impl<'a> VerifyContext<'a> {
             // adds arithmetic and real case splits.
             probe.find(goal) == probe.find(true_p)
                 || self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated)
-                || self.prove_by_z3(goal, pc_lits, effort)
+                || self.prove_by_z3(goal, pc_lits, effort, obligation)
         };
 
         // Persist the result so future identical obligations hit the `memo` tier.
@@ -637,6 +640,7 @@ impl<'a> VerifyContext<'a> {
         goal: egg::Id,
         pc_lits: &[(egg::Id, Polarity)],
         effort: Effort,
+        obligation: Obligation,
     ) -> bool {
         if !crate::verify::z3::enabled() {
             return false;
@@ -668,11 +672,12 @@ impl<'a> VerifyContext<'a> {
         // is no counterexample, and a quantifier that loops costs only this
         // query.
         let first = (!needs_foralls).then(|| self.check_z3(&query));
+        let has_retry = crate::verify::z3::has_program_foralls(self);
         let res = match first {
             Some(SatResult::Unsat) => SatResult::Unsat,
-            _ if crate::verify::z3::has_program_foralls(self) => {
+            _ if has_retry => {
                 stats::bump(|s| s.z3_timing.0.retries += u64::from(first.is_some()));
-                let t_build = std::time::Instant::now();
+                let t_retry = std::time::Instant::now();
                 self.z3translator.solver.push();
                 crate::verify::z3::assert_program_foralls(self);
                 // The scope is this query's alone, so the path condition and the
@@ -683,7 +688,7 @@ impl<'a> VerifyContext<'a> {
                 for fact in &query {
                     crate::verify::z3::assert_fact(&self.z3translator.solver, fact);
                 }
-                stats::bump(|s| s.z3_timing.0.build += t_build.elapsed().as_secs_f64());
+                stats::bump(|s| s.z3_timing.0.build += t_retry.elapsed().as_secs_f64());
                 let res = self.check_z3(&[]);
                 self.z3translator.solver.pop(1);
                 res
@@ -691,6 +696,17 @@ impl<'a> VerifyContext<'a> {
             Some(res) => res,
             None => self.check_z3(&query),
         };
+        // Attribute the query to its origin (`verify::origin`): which unit,
+        // construct and obligation sent it, what Z3 answered, at what cost.
+        let key = crate::verify::origin::key(obligation);
+        let retried = first.is_some_and(|r| r != SatResult::Unsat) && has_retry;
+        stats::bump(|s| {
+            s.z3_by_origin
+                .0
+                .entry(key)
+                .or_default()
+                .record(res, retried, t_build.elapsed().as_secs_f64())
+        });
         res == SatResult::Unsat
     }
 
