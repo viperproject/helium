@@ -286,11 +286,41 @@ impl EvalState {
     /// Whether a permission operand is wildcard-derived, without evaluating it.
     /// A `Temp` answers from its already-evaluated `ChunkPerm`, whose `wild` flag
     /// carries the provenance the e-graph cannot.
+    ///
+    /// A wildcard-derived amount is taken as `wildcard` on every arm (a scale
+    /// by it marks every leaf wild), so a `Temp` must not also have a fixed
+    /// non-zero arm: `b ? wildcard : 1/2` would make the `1/2` arm demand only
+    /// a positive share. Typecheck (`typecheck::wildcard`, rule B) and lowering
+    /// (a compound amount in a function is unsupported) keep such a temp out;
+    /// the translator pairs a wildcard arm only with `none`. Panics if one
+    /// gets through anyway.
     pub(crate) fn perm_is_wild(&self, pv: &vmir::PermVal) -> bool {
         match pv {
             vmir::PermVal::Amount(_) => false,
             vmir::PermVal::Wildcard => true,
-            vmir::PermVal::Temp(i) => self.perms[*i].has_wild(),
+            vmir::PermVal::Temp(i) => {
+                let wild = self.perms[*i].has_wild();
+                if wild {
+                    assert!(
+                        !self.has_fixed_arm(pv),
+                        "permission temp p{i} mixes a `wildcard` arm with a fixed non-zero amount"
+                    );
+                }
+                wild
+            }
+        }
+    }
+
+    /// Whether `pv` has an arm that is neither `wildcard` nor the literal
+    /// `none`, by its IR definition (`perm_defs`).
+    fn has_fixed_arm(&self, pv: &vmir::PermVal) -> bool {
+        match pv {
+            vmir::PermVal::Amount(v) => *v != vmir::none(),
+            vmir::PermVal::Wildcard => false,
+            vmir::PermVal::Temp(i) => {
+                let vmir::PermInst::Ite(_, t, e) = &self.perm_defs[*i];
+                self.has_fixed_arm(t) || self.has_fixed_arm(e)
+            }
         }
     }
 }
@@ -1319,4 +1349,48 @@ pub(crate) fn perm_recipe(
     let mut memo = HashMap::default();
     let res = leaf(state, perm, &mut steps, &mut memo)?;
     Ok(PermRecipe { steps, res })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `p0 := c ? <inner> : none`, evaluated as a select over a wild `then`.
+    fn state_with(inner: vmir::PermVal) -> EvalState {
+        let mut state = EvalState::new();
+        let id = egg::Id::from(0usize);
+        let perm = ChunkPerm::Select {
+            cond: id,
+            then: Box::new(ChunkPerm::wild_leaf(id)),
+            els: Box::new(ChunkPerm::leaf(id)),
+        };
+        state.push_perm(
+            perm,
+            vmir::PermInst::Ite(vmir::TRUE, inner, vmir::PermVal::none()),
+        );
+        state
+    }
+
+    #[test]
+    fn gated_wildcard_is_wild() {
+        let state = state_with(vmir::PermVal::Wildcard);
+        assert!(state.perm_is_wild(&vmir::PermVal::Temp(0)));
+    }
+
+    #[test]
+    #[should_panic(expected = "mixes a `wildcard` arm with a fixed non-zero amount")]
+    fn wildcard_mixed_with_fixed_amount_panics() {
+        let mut state = state_with(vmir::PermVal::Wildcard);
+        // `p1 := c ? p0 : 1/2`
+        let p1 = ChunkPerm::Select {
+            cond: egg::Id::from(0usize),
+            then: Box::new(state.perms[0].clone()),
+            els: Box::new(ChunkPerm::leaf(egg::Id::from(0usize))),
+        };
+        state.push_perm(
+            p1,
+            vmir::PermInst::Ite(vmir::TRUE, vmir::PermVal::Temp(0), vmir::PermVal::write()),
+        );
+        state.perm_is_wild(&vmir::PermVal::Temp(1));
+    }
 }
