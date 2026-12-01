@@ -30,7 +30,7 @@
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
-use crate::verify::context::VerifyContext;
+use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::heap::algebra::{perm_add, perm_add_wildcard, prove_perm_positive};
 use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::interface::Value;
@@ -225,7 +225,7 @@ impl Cell {
 
     /// Whether the amount is positive under `pc` (proven per leaf).
     pub(super) fn positive(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit]) -> bool {
-        prove_perm_positive(ctx, &self.perm, pc)
+        prove_perm_positive(ctx, &self.perm, pc, Effort::Obligation)
     }
 }
 

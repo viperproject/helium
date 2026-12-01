@@ -12,7 +12,7 @@ use crate::verify::quant::{Resolved, ResolvedRead, Stand};
 use crate::vmir::display::VmirDisplay;
 use crate::{
     verify::{
-        context::VerifyContext,
+        context::{Effort, VerifyContext},
         error::VerifyError,
         heap::{ChunkPerm, Heap, LocationKind},
         lang::Symbolic,
@@ -595,7 +595,7 @@ pub(crate) fn eval_body_checked(
             }
             InstKind::Pure(ty, pi) => {
                 for (goal, err) in pure_obligations(ctx, state, ty, pi) {
-                    if !ctx.prove_under_pc(goal, &pc_lits) {
+                    if !ctx.prove_under_pc(goal, &pc_lits, Effort::Obligation) {
                         return Err(err);
                     }
                 }
@@ -627,7 +627,7 @@ pub(crate) fn eval_body_checked(
             // implication, or a fact the host already knows.
             InstKind::Assert(val) => {
                 let id = state.get_val(ctx, val);
-                if !ctx.prove_under_pc(id, &pc_lits) {
+                if !ctx.prove_under_pc(id, &pc_lits, Effort::Obligation) {
                     return Err(VerifyError::AssertionFailed);
                 }
             }

@@ -48,7 +48,7 @@
 use std::rc::Rc;
 
 use crate::dhash::HashMap;
-use crate::verify::context::VerifyContext;
+use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::cond::Lit;
 use crate::verify::heap::holder::Holder;
@@ -287,7 +287,7 @@ impl Builder {
         {
             let s = s.amount();
             let pos = expr!(ctx, (0 / 1) < r { s });
-            if ctx.prove_under_pc(pos, pc) {
+            if ctx.prove_under_pc(pos, pc, Effort::Obligation) {
                 let body = self.unscaled(ctx, set)?;
                 return Ok(Self::positive(self.gate(ctx, set.presence(), body)));
             }
@@ -671,7 +671,7 @@ pub(super) fn check(
         let e = b.set_amount(ctx, set)?;
         let g = b.ground(ctx, &e, addr, false)?;
         let eq = expr!(ctx, { g } == { perm });
-        if !ctx.prove_under_pc(eq, &pc) {
+        if !ctx.prove_under_pc(eq, &pc, Effort::Obligation) {
             return Ok::<_, VerifyError>(false);
         }
         let args = b.args();
@@ -681,7 +681,7 @@ pub(super) fn check(
         }
         let d = b.ground(ctx, &e, addr, true)?;
         let eq = expr!(ctx, { d } == { perm });
-        Ok(ctx.prove_under_pc(eq, &pc))
+        Ok(ctx.prove_under_pc(eq, &pc, Effort::Obligation))
     });
     match ok {
         Ok(true) => {

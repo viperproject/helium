@@ -52,7 +52,7 @@ use crate::verify::heap::view::HolderAt;
 use crate::verify::heap::{Heap, LocationKind, QuantChunk, SetId, Taken, holder::SetBody};
 use crate::vmir;
 
-use crate::verify::context::VerifyContext;
+use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::declaration::{SlotFrame, SnapshotFrom, frame_snapshot};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::ChunkPerm;
@@ -120,7 +120,7 @@ fn check_well_formed_in_scratch(
             let lits: Vec<_> = pc.iter().chain(&path).copied().collect();
             let zero = expr!(ctx, 0 / 1);
             let goal = expr!(ctx, not({ p } < r { zero }));
-            if !ctx.prove_under_pc(goal, &lits) {
+            if !ctx.prove_under_pc(goal, &lits, Effort::Obligation) {
                 return Err(VerifyError::SideCondition("permission may be negative"));
             }
         }
@@ -151,7 +151,7 @@ fn check_well_formed_in_scratch(
             // One goal per binder: `xs1 = xs2` component-wise.
             for (&b1, &b2) in x1.iter().zip(&x2) {
                 let goal = expr!(ctx, { b1 } == { b2 });
-                if !ctx.prove_under_pc(goal, &lits) {
+                if !ctx.prove_under_pc(goal, &lits, Effort::Obligation) {
                     return Err(VerifyError::SideCondition(
                         "quantified permission might not be injective",
                     ));
@@ -175,7 +175,7 @@ fn arms(perm: &ChunkPerm) -> Vec<(Id, Vec<(Id, Polarity)>)> {
 /// lets a `wildcard` demand ask for a positive share only, for a consume's
 /// demand that a frame checks. A *held* set's wildcard is a real amount
 /// (`Captures::wildcard`), so comparing two held sets compares amounts.
-type Covers = fn(&mut VerifyContext<'_>, &ChunkPerm, &ChunkPerm, &[(Id, Polarity)]) -> bool;
+type Covers = fn(&mut VerifyContext<'_>, &ChunkPerm, &ChunkPerm, &[(Id, Polarity)], Effort) -> bool;
 
 /// The permission held at an address, guards folded in. Supplied by the caller,
 /// which owns the lookup (`qp_perm_at`, or a sum over all holders).
@@ -202,13 +202,14 @@ fn check_qp_contained(
     instantiate: &mut Instantiate<'_>,
     held_at: &mut HeldAt<'_>,
     covers: Covers,
+    effort: Effort,
 ) -> Result<bool, VerifyError> {
     ctx.pause_recipe(|ctx| {
         ctx.with_scratch_graph(|ctx| {
             let ys = fresh_binders(ctx, q);
             let inst = instantiate(ctx, &ys)?;
             let avail = held_at(ctx, inst.addr)?;
-            Ok(covers(ctx, &avail, &inst.perm, pc))
+            Ok(covers(ctx, &avail, &inst.perm, pc, effort))
         })
     })
 }
@@ -957,6 +958,7 @@ fn set_within(
     extra_pc: &[(Id, Polarity)],
     held_at: &mut HeldAt<'_>,
     covers: Covers,
+    effort: Effort,
 ) -> Result<bool, VerifyError> {
     let pc: Vec<_> = sub
         .eval_pc()
@@ -970,6 +972,7 @@ fn set_within(
         &mut |ctx, binders| eval_qp_instance(ctx, &sub.caps, &sub.q, binders, &pc),
         held_at,
         covers,
+        effort,
     )
 }
 
@@ -980,6 +983,7 @@ fn set_within_set(
     extra_pc: &[(Id, Polarity)],
     held: &QuantChunk,
     covers: Covers,
+    effort: Effort,
 ) -> Result<bool, VerifyError> {
     set_within(
         ctx,
@@ -987,10 +991,14 @@ fn set_within_set(
         extra_pc,
         &mut |ctx, addr| qp_perm_at(ctx, held, addr),
         covers,
+        effort,
     )
 }
 
 /// Index of the first held set of `kind` that covers `exhaled` by itself.
+///
+/// Each set is asked as an [`Effort::Probe`]: all but the covering one are
+/// expected to fail, and with none [`covered_by_sum`] decides.
 pub(super) fn find_covering_qp(
     ctx: &mut VerifyContext<'_>,
     heap: &Heap,
@@ -998,7 +1006,7 @@ pub(super) fn find_covering_qp(
     exhaled: &QuantChunk,
 ) -> Result<Option<usize>, VerifyError> {
     for (i, held) in heap.qp_chunks_of(kind).iter().enumerate() {
-        if set_within_set(ctx, exhaled, &[], held, prove_framed_aligned)? {
+        if set_within_set(ctx, exhaled, &[], held, prove_framed_aligned, Effort::Probe)? {
             return Ok(Some(i));
         }
     }
@@ -1008,9 +1016,14 @@ pub(super) fn find_covering_qp(
 /// Whether `a` and `b` name the same locations with the same amounts, each
 /// within the other. What was taken from either counts, so a set that gave
 /// something away is not the same as its origin.
-pub(super) fn same_footprint(ctx: &mut VerifyContext<'_>, a: &QuantChunk, b: &QuantChunk) -> bool {
+pub(super) fn same_footprint(
+    ctx: &mut VerifyContext<'_>,
+    a: &QuantChunk,
+    b: &QuantChunk,
+    effort: Effort,
+) -> bool {
     let within = |ctx: &mut VerifyContext<'_>, sub, held| {
-        set_within_set(ctx, sub, &[], held, prove_sufficient_aligned)
+        set_within_set(ctx, sub, &[], held, prove_sufficient_aligned, effort)
             // The bodies evaluated once already, at their inhales.
             .unwrap_or_else(|e| panic!("chunk set body failed to re-evaluate: {e:?}"))
     };
@@ -1030,7 +1043,14 @@ pub(super) fn covered_by_sum(
     let mut held_at = |ctx: &mut VerifyContext<'_>, addr| {
         Ok(heap.view(&pc).all_shares(ctx, kind, addr)?.total(ctx))
     };
-    set_within(ctx, exhaled, &[], &mut held_at, prove_framed_aligned)
+    set_within(
+        ctx,
+        exhaled,
+        &[],
+        &mut held_at,
+        prove_framed_aligned,
+        Effort::Obligation,
+    )
 }
 
 /// What the holder `at` of `before` gives up at `addr` when `demand` is split
@@ -1133,7 +1153,8 @@ pub(super) fn take_from_qp(
 /// `held` still holds is contained in `exhaled`. The other direction is what
 /// made `held` the covering set ([`find_covering_qp`]). Only the exhale's path
 /// matters, as the heap is dropped from only there on, so the containment is
-/// proven under both guards.
+/// proven under both guards. A probe: on `false` the set stays, with the take
+/// recorded.
 fn emptied_by(ctx: &mut VerifyContext<'_>, held: &QuantChunk, exhaled: &QuantChunk) -> bool {
     set_within_set(
         ctx,
@@ -1141,6 +1162,7 @@ fn emptied_by(ctx: &mut VerifyContext<'_>, held: &QuantChunk, exhaled: &QuantChu
         &exhaled.eval_pc(),
         exhaled,
         prove_sufficient_aligned,
+        Effort::Probe,
     )
     // The body evaluated once already, at its inhale.
     .unwrap_or_else(|e| panic!("chunk set body failed to re-evaluate: {e:?}"))

@@ -50,7 +50,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::verify::cert::BodyRecipe;
-use crate::verify::context::VerifyContext;
+use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::func_registry::Restriction;
 use crate::verify::heap::LocationKind;
@@ -328,6 +328,12 @@ pub(crate) fn relate_call_snapshot(
 /// Whether every member in which `old` and `new` differ is a quantified slot
 /// whose two maps provably agree under `pc`: on its footprint, restricted; at
 /// every location, bare.
+///
+/// The snapshots differ whenever the heap did, so these fail routinely, and a
+/// `false` only leaves the call unrelated. Agreement at every location is
+/// therefore asked as an [`Effort::Probe`]; agreement on a footprint is not,
+/// since it holds through the slot's positive amount, which the e-graph tiers
+/// alone do not reach (`passing/qp/call_snapshot_after_*.vpr`).
 fn agree_on_footprints(
     ctx: &mut VerifyContext<'_>,
     old: &CallSnap,
@@ -403,7 +409,7 @@ fn agree_on_footprint(
         let eq = expr!(ctx, { v1 } == { v2 });
         let mut pc = pc.to_vec();
         pc.push((held, Polarity::Positive));
-        ctx.prove_under_pc(eq, &pc)
+        ctx.prove_under_pc(eq, &pc, Effort::Obligation)
     })
 }
 
@@ -421,7 +427,7 @@ fn agree_everywhere(
         let map = Map(&kind);
         let (v1, v2) = (map.read_at(ctx, m1, at), map.read_at(ctx, m2, at));
         let eq = expr!(ctx, { v1 } == { v2 });
-        ctx.prove_under_pc(eq, pc)
+        ctx.prove_under_pc(eq, pc, Effort::Probe)
     })
 }
 

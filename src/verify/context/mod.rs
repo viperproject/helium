@@ -1,5 +1,6 @@
 mod graph_utils;
 pub(crate) mod prove;
+pub(crate) use prove::Effort;
 mod scratch;
 
 use scratch::BlockScratch;

@@ -39,7 +39,7 @@
 
 use std::rc::Rc;
 
-use crate::verify::context::VerifyContext;
+use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::algebra::{
     Demand, find_chunk_consolidated, heap_union, merge_heaps, perm_value, prove_perm_positive,
@@ -180,8 +180,9 @@ impl ChunkPerm {
         &self,
         ctx: &mut VerifyContext<'_>,
         pc: &[(egg::Id, Polarity)],
+        effort: Effort,
     ) -> bool {
-        prove_perm_positive(ctx, self, pc)
+        prove_perm_positive(ctx, self, pc, effort)
     }
 }
 
@@ -332,13 +333,18 @@ impl Heap {
     ) -> Result<Option<(HolderAt, egg::Id)>, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
         let shares = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
+        // A probe per share: all but the covering one are expected to fail,
+        // and with none the spread map stands for the value.
         if let Some(s) = shares
             .iter()
-            .find(|s| prove_perm_positive(ctx, &s.perm, pc))
+            .find(|s| prove_perm_positive(ctx, &s.perm, pc, Effort::Probe))
         {
             return Ok(Some((s.at, s.value)));
         }
-        match shares.total(ctx).prove_positive(ctx, pc) {
+        match shares
+            .total(ctx)
+            .prove_positive(ctx, pc, Effort::Obligation)
+        {
             true => Ok(None),
             false => Err(VerifyError::InsufficientPermission),
         }
@@ -607,7 +613,8 @@ impl Heap {
         // The common case: one chunk sits exactly at `loc` with write permission.
         if let Some(mut c) = self.chunk(&loc.kind, loc.addr).cloned() {
             let perm = c.gated_perm(ctx);
-            if prove_perm_write(ctx, &perm, &loc.kind.bound, pc) {
+            // A probe: on `false` the sum over every holder is asked below.
+            if prove_perm_write(ctx, &perm, &loc.kind.bound, pc, Effort::Probe) {
                 let new = c
                     .value()
                     .written(ctx, &Scalar { addr: c.addr }, loc.addr, value);
@@ -617,7 +624,7 @@ impl Heap {
         }
         let holders = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
         let total = holders.total(ctx);
-        if !prove_perm_write(ctx, &total, &loc.kind.bound, pc) {
+        if !prove_perm_write(ctx, &total, &loc.kind.bound, pc, Effort::Obligation) {
             return Err(VerifyError::InsufficientPermission);
         }
         // Every holder of the location stores the new value at it, in its own
@@ -749,12 +756,13 @@ impl Heap {
         let framed = match existing {
             Some(c) => {
                 let held = c.gated_perm(ctx);
-                prove_perm_positive(ctx, &held, &under_guard)
+                // A probe: on `false` the last resort below sums every holder.
+                prove_perm_positive(ctx, &held, &under_guard, Effort::Probe)
             }
             // Nothing held there on ground: fine where it is not demanded.
             None => {
                 let not_guard = expr!(ctx, not { guard });
-                ctx.prove_under_pc(not_guard, pc)
+                ctx.prove_under_pc(not_guard, pc, Effort::Obligation)
             }
         };
         // Last resort: every holder that may sit at the address, chunk sets
@@ -762,7 +770,8 @@ impl Heap {
         let framed = framed || {
             let holders = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
             let total = holders.total(ctx);
-            !holders.is_empty() && prove_perm_positive(ctx, &total, &under_guard)
+            !holders.is_empty()
+                && prove_perm_positive(ctx, &total, &under_guard, Effort::Obligation)
         };
         if !framed {
             return Err(VerifyError::InsufficientPermission);

@@ -12,7 +12,7 @@
 use std::ops::Deref;
 use std::rc::Rc;
 
-use crate::verify::context::VerifyContext;
+use crate::verify::context::{Effort, VerifyContext};
 use crate::vmir::Polarity;
 
 /// One literal of a cube: an e-class and the polarity it is assumed with.
@@ -78,8 +78,14 @@ impl Cube {
     /// Whether this cube holds wherever `pc` does: each literal is in `pc` or
     /// proven under it. The semantic counterpart of [`Cube::entailed_by`], for
     /// cubes `reach.rs` minimised differently.
-    pub(crate) fn holds_under(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit]) -> bool {
-        self.iter().all(|&lit| lit_holds_under(ctx, pc, lit))
+    pub(crate) fn holds_under(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        pc: &[Lit],
+        effort: Effort,
+    ) -> bool {
+        self.iter()
+            .all(|&lit| lit_holds_under(ctx, pc, lit, effort))
     }
 
     /// `pc ∧ self`, `pc`'s literals first (the order the block scratch's prefix
@@ -102,7 +108,12 @@ fn entails(ctx: &VerifyContext<'_>, cube: &[Lit], sub: &[Lit]) -> bool {
 }
 
 /// Whether the single literal `lit` holds wherever `pc` does.
-pub(crate) fn lit_holds_under(ctx: &mut VerifyContext<'_>, pc: &[Lit], (id, pol): Lit) -> bool {
+pub(crate) fn lit_holds_under(
+    ctx: &mut VerifyContext<'_>,
+    pc: &[Lit],
+    (id, pol): Lit,
+    effort: Effort,
+) -> bool {
     if contains(ctx, pc, (id, pol)) {
         return true;
     }
@@ -110,7 +121,7 @@ pub(crate) fn lit_holds_under(ctx: &mut VerifyContext<'_>, pc: &[Lit], (id, pol)
         Polarity::Positive => id,
         Polarity::Negative => expr!(ctx, { id } == false),
     };
-    ctx.prove_under_pc(goal, pc)
+    ctx.prove_under_pc(goal, pc, effort)
 }
 
 /// The conjunction `a ∧ b` (`a`'s literals first), or `None` when they are

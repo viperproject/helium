@@ -27,7 +27,7 @@
 //! and every fact it states is stated under that pc: the holders exist only on
 //! paths where it holds.
 
-use crate::verify::context::VerifyContext;
+use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::agree::assume_agree;
 use crate::verify::heap::algebra::{
@@ -177,7 +177,7 @@ impl<'a> View<'a> {
                 Cube::from(self.pc)
             };
             let perm = c.gated_perm(ctx);
-            if prove_perm_positive(ctx, &perm, self.pc) {
+            if prove_perm_positive(ctx, &perm, self.pc, Effort::Obligation) {
                 let hold = c.perm_under(ctx, self.pc);
                 let mut share = chunk_share(c, perm, hold, when);
                 share.positivity = Positivity::Proven;
@@ -453,7 +453,7 @@ impl Shares {
         if let [s] = &self.shares[..]
             && s.when.is_empty()
         {
-            if !prove_sufficient_aligned(ctx, &s.hold, needed, pc) {
+            if !prove_sufficient_aligned(ctx, &s.hold, needed, pc, Effort::Obligation) {
                 return Err(VerifyError::InsufficientPermission);
             }
             // `held ≥ needed > 0`: the holder holds a positive share.
@@ -480,7 +480,7 @@ impl Shares {
 
         let needed = needed.to_id(ctx);
         let total = self.total(ctx);
-        if !prove_sufficient(ctx, &total, needed, pc) {
+        if !prove_sufficient(ctx, &total, needed, pc, Effort::Obligation) {
             if crate::verify::viz::dump_perm_enabled() {
                 let total = total.to_id(ctx);
                 eprintln!(
@@ -607,7 +607,7 @@ impl Shares {
             [s] if s.positivity == Positivity::Unproven => false,
             _ => {
                 let total = self.total(ctx);
-                prove_perm_positive(ctx, &total, &self.pc)
+                prove_perm_positive(ctx, &total, &self.pc, Effort::Obligation)
             }
         }
     }
@@ -700,7 +700,7 @@ impl Share {
         match self.positivity {
             Positivity::Proven => true,
             Positivity::Unproven => false,
-            Positivity::Open => prove_perm_positive(ctx, &self.perm, pc),
+            Positivity::Open => prove_perm_positive(ctx, &self.perm, pc, Effort::Obligation),
         }
     }
 }
@@ -720,11 +720,13 @@ fn wildcard_debit(
     match needed.shape() {
         Shape::Zero => Ok(ChunkPerm::Zero),
         Shape::Leaf { id, .. } => {
+            // A probe: on `false` the arm is treated as demanded, which only
+            // costs the `held > 0` obligation below.
             let nonpos = expr!(ctx, not((0 / 1) < r { id }));
-            if ctx.prove_under_pc(nonpos, pc) {
+            if ctx.prove_under_pc(nonpos, pc, Effort::Probe) {
                 return Ok(ChunkPerm::Zero);
             }
-            if !prove_perm_positive(ctx, held, pc) {
+            if !prove_perm_positive(ctx, held, pc, Effort::Obligation) {
                 return Err(VerifyError::InsufficientPermission);
             }
             let held = held.to_id(ctx);

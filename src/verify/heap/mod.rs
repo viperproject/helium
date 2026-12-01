@@ -27,7 +27,7 @@ use std::rc::Rc;
 
 use lasso::Spur;
 
-use crate::verify::context::VerifyContext;
+use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::lang::Symbolic;
 use crate::vmir::{Bound, Literal, Polarity, Type};
@@ -742,7 +742,7 @@ impl Heap {
     /// that need a chunk (a value), and let those an empty heap satisfies
     /// (`perm(x.f) == none`) hold vacuously.
     pub(crate) fn at(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit]) -> Result<Heap, VerifyError> {
-        if !self.region.holds_under(ctx, pc) {
+        if !self.region.holds_under(ctx, pc, Effort::Obligation) {
             return Err(VerifyError::SideCondition(
                 "label may not have been reached",
             ));

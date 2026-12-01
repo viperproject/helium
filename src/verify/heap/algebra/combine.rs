@@ -9,7 +9,7 @@ use crate::verify::heap::interface::Value;
 use crate::verify::heap::quantified_permissions::same_footprint;
 use crate::verify::heap::value::{Map, assert_no_recipe_walk};
 use crate::verify::{
-    context::VerifyContext,
+    context::{Effort, VerifyContext},
     heap::{Chunk, Heap, LocationKind},
 };
 use crate::vmir::Polarity;
@@ -303,11 +303,16 @@ fn give_back(
     y: &QuantChunk,
     pc: &[(egg::Id, Polarity)],
 ) -> Option<QuantChunk> {
-    if !y.taken.is_empty() || !y.presence().holds_under(ctx, pc) {
+    // Probes: asked of every pair of sets in both directions, and a `false`
+    // only keeps `y` beside `x` instead of cancelling the take.
+    if !y.taken.is_empty() || !y.presence().holds_under(ctx, pc, Effort::Probe) {
         return None;
     }
     let k = x.taken.iter().position(|t| match t.as_set() {
-        Some(s) => s.presence().holds_under(ctx, pc) && same_footprint(ctx, &s, y),
+        Some(s) => {
+            s.presence().holds_under(ctx, pc, Effort::Probe)
+                && same_footprint(ctx, &s, y, Effort::Probe)
+        }
         None => false,
     })?;
     let region = x.taken[k].as_set().expect("matched a taken set above");
@@ -317,7 +322,7 @@ fn give_back(
     own.taken = Rc::from([]);
     let value_map = if ctx.egraph.find(x.value_map.id) == ctx.egraph.find(y.value_map.id) {
         x.value_map.clone()
-    } else if same_footprint(ctx, &own, &region) {
+    } else if same_footprint(ctx, &own, &region, Effort::Probe) {
         // `x` gave all it was inhaled with: every value it can name is `y`'s,
         // and outside its domain its map is never read. No map to define,
         // which also keeps the map whole where it leaves as a snapshot.

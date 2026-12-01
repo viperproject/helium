@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::verify::{
-    context::VerifyContext,
+    context::{Effort, VerifyContext},
     error::VerifyError,
     heap::interface::Value,
     heap::view::Shares,
@@ -195,7 +195,8 @@ fn heap_subtract_inner(
             )
         {
             let nonpos = expr!(ctx, not((0 / 1) < r { chunk2_perm }));
-            if ctx.prove_under_pc(nonpos, pc_lits) {
+            // A probe: on `false` the summarized fallbacks below still run.
+            if ctx.prove_under_pc(nonpos, pc_lits, Effort::Probe) {
                 return Ok((out, nothing_taken(ctx, kind)));
             }
         }
@@ -330,13 +331,15 @@ fn debit_wildcard_walk(
         Shape::Leaf { id, .. } => {
             // A demand that is provably not positive on this arm is nothing
             // demanded: no obligation, no fact, no debit.
+            // A probe: on `false` the arm is treated as demanded, which only
+            // costs the `held > 0` obligation below.
             let nonpos = expr!(ctx, not((0 / 1) < r { id }));
-            if ctx.prove_under_pc(nonpos, pc_lits) {
+            if ctx.prove_under_pc(nonpos, pc_lits, Effort::Probe) {
                 return (held.clone(), None);
             }
             let held_id = held.to_id(ctx);
             let held_pos = expr!(ctx, (0 / 1) < r { held_id });
-            if !ctx.prove_under_pc(held_pos, pc_lits) {
+            if !ctx.prove_under_pc(held_pos, pc_lits, Effort::Obligation) {
                 return (held.clone(), Some(VerifyError::InsufficientPermission));
             }
             let remainder = ctx.fresh_wildcard();
