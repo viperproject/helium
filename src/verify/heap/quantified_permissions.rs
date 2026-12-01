@@ -1032,6 +1032,12 @@ pub(super) fn covered_by_sum(
 /// greedily over all holders there (`Shares::greedy_takes`); `0` when `demand` does
 /// not name `addr` or `at` does not hold it. Evaluated under `guard`, the
 /// exhale's path condition.
+///
+/// A wildcard demand's amount is a fresh `D(addr)`: it is bounded here by
+/// what all holders held together ([`bound_wildcard_take`]), so the greedy
+/// split covers it and the location keeps a positive remainder. Consistent
+/// because [`covered_by_sum`] proved that total positive wherever `D` is
+/// demanded, under the exhale's path condition, which `guard` extends.
 fn share_at(
     ctx: &mut VerifyContext<'_>,
     demand: &QuantChunk,
@@ -1041,9 +1047,14 @@ fn share_at(
     guard: &[(Id, Polarity)],
 ) -> Result<Id, VerifyError> {
     let zero = expr!(ctx, 0 / 1);
-    let d = qp_perm_at(ctx, demand, addr)?.to_id(ctx);
+    let d = qp_perm_at(ctx, demand, addr)?;
     let kind = LocationKind::from_addr_type(&demand.q.loc_ty).expect("QP loc_ty must be Addr");
     let shares = before.view(guard).all_shares(ctx, &kind, addr)?;
+    if demand.caps.wildcard.is_some() {
+        let total = shares.total(ctx);
+        bound_wildcard_take(ctx, &d, &total, guard);
+    }
+    let d = d.to_id(ctx);
     let takes = shares.greedy_takes(ctx, d);
     Ok(shares
         .iter()

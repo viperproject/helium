@@ -1,0 +1,18 @@
+// `wildcard_exhale_bound_sibling`, spread over several holders (no single
+// one covers both `s` and `b`): the bound on the take inside `if (c)` must
+// not make `!c` unreachable.
+//
+// Must FAIL (assertion).
+field f: Int
+
+method wildcard_exhale_across_holders_bound_off_path(s: Set[Ref], a: Ref, b: Ref, c: Bool)
+  requires acc(b.f, 1/2) && !(b in s)
+{
+  inhale forall x: Ref :: { x.f } x in s ==> acc(x.f, c ? 1/2 : none)
+  inhale a in s
+  if (c) {
+    exhale forall x: Ref :: { x.f } x in s || x == b ==> acc(x.f, wildcard)
+    var v: Int := a.f
+  }
+  if (!c) { assert false }
+}

@@ -1,0 +1,12 @@
+// A wildcard exhale of one location needs a positive amount there from the
+// holders together: with `a` possibly in neither, it is not covered.
+//
+// Must FAIL (insufficient permission).
+field f: Int
+
+method wildcard_exhale_location_across_holders_unheld(s: Set[Ref], a: Ref, b: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f)
+  requires acc(b.f)
+{
+  exhale acc(a.f, wildcard)
+}

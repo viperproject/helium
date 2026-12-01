@@ -1,0 +1,12 @@
+// A wildcard exhale spread over several holders takes a positive amount at
+// every location it names: the full permission is no longer held.
+//
+// Must FAIL (assertion).
+field f: Int
+
+method wildcard_exhale_across_holders_full_perm(a: Ref, b: Ref)
+  requires acc(a.f) && acc(b.f)
+{
+  exhale forall x: Ref :: x in Set(a, b) ==> acc(x.f, wildcard)
+  assert perm(a.f) == write
+}

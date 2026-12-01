@@ -512,8 +512,8 @@ pub(in crate::verify::heap) fn subtract_location(
     let view = heap.view(pc_lits);
     if demand == Demand::Wildcard {
         // One set that holds a positive share by itself gives a fresh smaller
-        // one ([`Shares::take_wildcard`]); spread over several holders, a
-        // wildcard take is not supported.
+        // one; otherwise all holders together, split greedily
+        // ([`Shares::take_wildcard`]).
         for i in 0..heap.qp_chunks_of(kind).len() {
             let one = view.set_shares(ctx, kind, i, addr)?;
             match one.take_wildcard(ctx, heap.clone(), addr, &needed) {
@@ -521,14 +521,9 @@ pub(in crate::verify::heap) fn subtract_location(
                 done => return done,
             }
         }
-        // Nothing holds a positive share there, even together: the
-        // demand is not covered. Otherwise only several holders together do.
-        if !view.all_shares(ctx, kind, addr)?.frames(ctx) {
-            return Err(VerifyError::InsufficientPermission);
-        }
-        return Err(VerifyError::Unimplemented(
-            "wildcard exhale of a location only several holders hold together",
-        ));
+        return view
+            .all_shares(ctx, kind, addr)?
+            .take_wildcard(ctx, heap.clone(), addr, &needed);
     }
     // One set by itself first: it costs one `qp_perm_at` per set, where every
     // holder together costs an alias probe per chunk as well.

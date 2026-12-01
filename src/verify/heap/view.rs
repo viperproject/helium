@@ -523,18 +523,21 @@ impl Shares {
         Ok((out, value))
     }
 
-    /// Take a `wildcard` share at `addr` from the one chunk set these shares
-    /// are ([`View::set_shares`]), held there outright. The rule is the one
-    /// `debit_wildcard` applies to a single chunk, per arm of the demand
-    /// ([`wildcard_debit`]): where something is demanded the set must hold a
-    /// positive amount, and a fresh `d` leaves it, `0 < d` (from its minting)
-    /// and `d < held` (assumed there), so what stays is positive and smaller.
-    /// It is recorded as a debit at `addr` ([`Taken::Single`]), which
-    /// [`qp_perm_at`] subtracts from then on.
+    /// Take a `wildcard` share at `addr` from these holders. The rule is the
+    /// one `debit_wildcard` applies to a single chunk, per arm of the demand
+    /// ([`wildcard_debit`]): where something is demanded the holders must hold
+    /// a positive amount, and a fresh `d` leaves them, `0 < d` (from its
+    /// minting) and `d < held` (assumed there), so what stays is positive and
+    /// smaller.
     ///
-    /// `Err(InsufficientPermission)` when the set is not shown to hold a
-    /// positive amount where one is demanded; `Unimplemented` for a share with
-    /// a `when` (none today, see below).
+    /// - **One chunk set** ([`View::set_shares`]), held there outright: `d` is
+    ///   recorded as a debit at `addr` ([`Taken::Single`]), which
+    ///   [`qp_perm_at`] subtracts from then on.
+    /// - **Otherwise**: `held` is their total, and `d` is taken by
+    ///   [`Shares::take`], split greedily over them.
+    ///
+    /// `Err(InsufficientPermission)` when the holders are not shown to hold a
+    /// positive amount where one is demanded.
     pub(super) fn take_wildcard(
         &self,
         ctx: &mut VerifyContext<'_>,
@@ -543,7 +546,12 @@ impl Shares {
         needed: &ChunkPerm,
     ) -> Result<(Heap, Value), VerifyError> {
         let [s] = &self.shares[..] else {
-            unreachable!("a wildcard take asks one chunk set at a time")
+            let total = self.total(ctx);
+            let debit = wildcard_debit(ctx, &total, needed, &mut self.pc.clone())?;
+            if matches!(debit, ChunkPerm::Zero) {
+                return Ok((out, self.resolve(ctx, None)));
+            }
+            return self.take(ctx, out, addr, &debit);
         };
         debug_assert!(matches!(s.source, ShareSource::Set(_)));
         // A set's condition, its address gate and its debits are all inside

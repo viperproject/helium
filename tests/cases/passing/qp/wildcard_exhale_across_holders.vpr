@@ -1,0 +1,54 @@
+// A wildcard exhale that no single holder covers is taken from all holders
+// together: a fresh positive `D(l)` below what they hold there in total,
+// split greedily over them. A share always remains, and values are kept. The
+// same holds for a single wildcard location several holders hold together.
+//
+// Must VERIFY.
+field f: Int
+
+method wildcard_exhale_across_holders(a: Ref, b: Ref)
+  requires acc(a.f) && acc(b.f)
+{
+  exhale forall x: Ref :: x in Set(a, b) ==> acc(x.f, wildcard)
+}
+
+method still_readable(a: Ref, b: Ref)
+  requires acc(a.f) && acc(b.f)
+{
+  inhale a.f == 1 && b.f == 2
+  exhale forall x: Ref :: x in Set(a, b) ==> acc(x.f, wildcard)
+  assert perm(a.f) > none && perm(b.f) > none
+  assert perm(a.f) < write && perm(b.f) < write
+  assert a.f == 1 && b.f == 2
+}
+
+method set_and_chunk(s: Set[Ref], a: Ref, b: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f)
+  requires acc(b.f) && a in s && !(b in s)
+{
+  inhale a.f == 1 && b.f == 2
+  exhale forall x: Ref :: x in s || x == b ==> acc(x.f, wildcard)
+  assert perm(a.f) > none && perm(b.f) > none
+  assert a.f == 1 && b.f == 2
+}
+
+method two_halves(s: Set[Ref], t: Set[Ref], a: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires forall x: Ref :: x in t ==> acc(x.f, 1/2)
+  requires a in s && a in t
+{
+  inhale a.f == 4
+  exhale forall x: Ref :: x in (s union t) ==> acc(x.f, wildcard)
+  assert perm(a.f) > none
+  assert a.f == 4
+}
+
+method single_location(s: Set[Ref], a: Ref, b: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f)
+  requires acc(b.f) && (a == b || a in s)
+{
+  inhale a.f == 5
+  exhale acc(a.f, wildcard)
+  assert perm(a.f) > none
+  assert a.f == 5
+}

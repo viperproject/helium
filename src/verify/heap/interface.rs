@@ -461,12 +461,13 @@ impl Heap {
             wild,
             cover,
         } = self.demand(ctx, spec, ConsumeMode::Take, pc)?;
+        if wild {
+            // What leaves: `D(l)`, fresh and positive, bounded by what the
+            // covering set (`qp_perm_at`) or all holders together (`share_at`)
+            // held where it is read.
+            exhaled.caps.wildcard = Some(mint_wildcard(ctx, &exhaled.q));
+        }
         let Some(i) = cover else {
-            if wild {
-                return Err(VerifyError::Unimplemented(
-                    "wildcard exhale of a quantified permission across several holders",
-                ));
-            }
             let value = self.spread_map(ctx, &kind, pc)?;
             // Every set may give: each is tied to the others before the take.
             // Its debits record the heap before it.
@@ -479,11 +480,6 @@ impl Heap {
         // Before the take: it may drop set `i` and shift the indices of the
         // others.
         self.hand_over(ctx, &kind, i..i + 1, pc)?;
-        if wild {
-            // What leaves: `D(l)`, fresh and positive, bounded by what set `i`
-            // held where it is read (`qp_perm_at`).
-            exhaled.caps.wildcard = Some(mint_wildcard(ctx, &exhaled.q));
-        }
         Ok((take_from_qp(ctx, self, &kind, i, exhaled), value))
     }
 
