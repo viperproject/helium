@@ -682,27 +682,18 @@ fn walk_footprint(
                 &mut changed,
             )?,
             SlotShape::Quant { q, caps } => {
-                // The amount the produced set holds per binding is scaled by
-                // `qp_scale`: `None` where the walk's scale is provably `1`.
-                // Only a produce is scaled (`unfold acc(P(..), s)`, and an
-                // `unfolding` in a function at `wildcard`). A wildcard body's
-                // `W(l)` is scaled like a fixed amount: `s · W(l)` is again an
-                // unknown positive amount. A consume at a scale (`fold`) is
-                // not supported yet.
-                let qp_scale = match walk.scale {
-                    None => None,
-                    Some(s) => {
-                        let pm = s.amount();
-                        let is_one = expr!(ctx, { pm } == (1 / 1));
-                        if ctx.prove_under_pc(is_one, walk.pc_lits) {
-                            None
-                        } else if matches!(walk.direction, Direction::Produce) {
-                            Some(s)
-                        } else {
-                            return Err(VerifyError::Unimplemented("scale not equal to 1/1 in QP"));
-                        }
-                    }
-                };
+                // The amount the set holds (produce: `unfold acc(P(..), s)`,
+                // an `unfolding` at `wildcard`) or demands (consume:
+                // `fold acc(P(..), s)`) per binding is scaled by `qp_scale`:
+                // `None` where the walk's scale is provably `1`. A wildcard
+                // body's `W(l)` is scaled like a fixed amount: `s · W(l)` is
+                // again an unknown positive amount. A consume at a `wildcard`
+                // scale demands a positive share (`Heap::consume`).
+                let qp_scale = walk.scale.filter(|s| {
+                    let pm = s.amount();
+                    let is_one = expr!(ctx, { pm } == (1 / 1));
+                    !ctx.prove_under_pc(is_one, walk.pc_lits)
+                });
                 walk_qp_slot(
                     ctx,
                     &walk,
@@ -927,7 +918,7 @@ fn walk_qp_slot(
     elem: &Type,
     q: &Rc<vmir::QuantChunks>,
     caps_r: &[(usize, BodyRecipe)],
-    // The set's `Captures::scale`; `Some` only on a produce.
+    // The set's `Captures::scale`.
     scale: Option<Scale>,
     values: &[egg::Id],
     recipes: &[Option<Val>],

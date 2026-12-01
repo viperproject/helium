@@ -122,9 +122,10 @@ pub(crate) struct Captures {
     /// per location, not one shared by all. `None` for a set without a
     /// wildcard, and for a demand.
     pub(crate) wildcard: Option<FuncId>,
-    /// A set produced by an `unfold` (or an `unfolding`) at an amount `s`
-    /// other than `1` of a predicate whose body holds it: its amount at a
-    /// binding is `s · p(xs)`. `None` is `1`. Never set on a demand.
+    /// A set produced by an `unfold` (or an `unfolding`), or demanded by a
+    /// `fold`, at an amount `s` other than `1` of a predicate whose body holds
+    /// it: its amount at a binding is `s · p(xs)`. `None` is `1`. A demand at
+    /// a `wildcard` scale is a wildcard take ([`Self::wildcard`]).
     pub(crate) scale: Option<Scale>,
 }
 
@@ -501,8 +502,11 @@ impl Heap {
         );
         // A wildcard demand asks for a positive share
         // (`prove_framed_aligned`); a take then debits a fresh amount below
-        // what the covering set held (`Captures::wildcard`).
-        let wild = spec.q.body.contains_wc_permission();
+        // what the covering set held (`Captures::wildcard`). A body at a
+        // `wildcard` scale (`fold acc(P(..), wildcard)`) is one too: `scaled`
+        // marks its every leaf wild, and the take is bounded the same way.
+        let wild = spec.q.body.contains_wc_permission()
+            || spec.caps.scale.is_some_and(Scale::is_wildcard);
         let kind = spec.kind();
         // The exhaled set's values are the covering set's (an exhale changes
         // no value), known only once one is found below; until then it

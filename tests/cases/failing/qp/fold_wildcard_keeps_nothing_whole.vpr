@@ -1,0 +1,13 @@
+// A wildcard fold takes a positive share of each element: full permission is
+// no longer held, so the element cannot be written.
+field f: Int
+predicate P(xs: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f)
+}
+
+method m(xs: Set[Ref], y: Ref)
+  requires (forall x: Ref :: x in xs ==> acc(x.f)) && y in xs
+{
+  fold acc(P(xs), wildcard)
+  y.f := 1
+}

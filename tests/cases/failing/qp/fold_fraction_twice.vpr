@@ -1,0 +1,14 @@
+// One `unfold` at 1/2 gives 1/2 of each element: it can be folded back at
+// 1/2 once, not twice.
+field f: Int
+predicate P(xs: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f)
+}
+
+method m(xs: Set[Ref], y: Ref)
+  requires acc(P(xs), 1/2) && y in xs
+{
+  unfold acc(P(xs), 1/2)
+  fold acc(P(xs), 1/2)
+  fold acc(P(xs), 1/2)
+}

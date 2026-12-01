@@ -1,0 +1,22 @@
+// The folded half takes the elements' current values; a half folded before
+// a change is not the half folded after it, so their values need not agree.
+field f: Int
+predicate P(xs: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f)
+}
+
+function get(xs: Set[Ref], y: Ref): Int
+  requires acc(P(xs), wildcard)
+  requires y in xs
+{
+  unfolding acc(P(xs), wildcard) in y.f
+}
+
+method m(xs: Set[Ref], y: Ref)
+  requires acc(P(xs), 1/2) && y in xs
+{
+  unfold acc(P(xs), 1/2)
+  var v: Int := y.f
+  fold acc(P(xs), 1/2)
+  assert v == get(xs, y) + 1
+}

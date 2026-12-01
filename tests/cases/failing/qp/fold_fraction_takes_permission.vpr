@@ -1,0 +1,13 @@
+// A fold at 1/2 takes 1/2 of every element: what remains of an element held
+// at 3/4 is 1/4, not enough to write.
+field f: Int
+predicate P(xs: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f)
+}
+
+method m(xs: Set[Ref], y: Ref)
+  requires (forall x: Ref :: x in xs ==> acc(x.f, 3/4)) && y in xs
+{
+  fold acc(P(xs), 1/2)
+  y.f := 1
+}
