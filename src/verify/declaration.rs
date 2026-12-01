@@ -685,8 +685,10 @@ fn walk_footprint(
                 // The amount the produced set holds per binding is scaled by
                 // `qp_scale`: `None` where the walk's scale is provably `1`.
                 // Only a produce is scaled (`unfold acc(P(..), s)`, and an
-                // `unfolding` in a function at `wildcard`); a wildcard body and
-                // a consume at a scale (`fold`) are not supported yet.
+                // `unfolding` in a function at `wildcard`). A wildcard body's
+                // `W(l)` is scaled like a fixed amount: `s · W(l)` is again an
+                // unknown positive amount. A consume at a scale (`fold`) is
+                // not supported yet.
                 let qp_scale = match walk.scale {
                     None => None,
                     Some(s) => {
@@ -694,9 +696,7 @@ fn walk_footprint(
                         let is_one = expr!(ctx, { pm } == (1 / 1));
                         if ctx.prove_under_pc(is_one, walk.pc_lits) {
                             None
-                        } else if matches!(walk.direction, Direction::Produce)
-                            && !q.body.contains_wc_permission()
-                        {
+                        } else if matches!(walk.direction, Direction::Produce) {
                             Some(s)
                         } else {
                             return Err(VerifyError::Unimplemented("scale not equal to 1/1 in QP"));

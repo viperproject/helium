@@ -1,0 +1,15 @@
+// A predicate body at `wildcard` unfolded at `1/2` gives no write access.
+//
+// Must FAIL (insufficient permission).
+field f: Int
+
+predicate P(xs: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f, wildcard)
+}
+
+method m(xs: Set[Ref], y: Ref)
+  requires acc(P(xs), 1/2) && y in xs
+{
+  unfold acc(P(xs), 1/2)
+  y.f := 3
+}

@@ -1,0 +1,16 @@
+// A predicate body at `wildcard` unfolded at `1/2` holds `1/2 · W(l)`, an
+// unknown positive amount: not known to be at least `1/2`.
+//
+// Must FAIL (assertion failed).
+field f: Int
+
+predicate P(xs: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f, wildcard)
+}
+
+method m(xs: Set[Ref], y: Ref)
+  requires acc(P(xs), 1/2) && y in xs
+{
+  unfold acc(P(xs), 1/2)
+  assert perm(y.f) >= 1/2
+}
