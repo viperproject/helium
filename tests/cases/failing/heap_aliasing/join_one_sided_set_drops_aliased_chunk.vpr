@@ -1,0 +1,14 @@
+// Must FAIL: `perm(y.f)` is at least `write`. Silicon rejects.
+//
+// As `join_drops_aliased_chunk.vpr`, with the join's arms differing by a
+// quantified permission inhaled on one of them: the join dropped one of the two
+// aliased halves, so the bound below held.
+field f: Int
+
+method join_one_sided_set_drops_aliased_chunk(s: Set[Ref], x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && x == y
+{
+  assert x == y
+  if (b) { inhale forall r: Ref :: r in s ==> acc(r.f, 1/4) }
+  assert perm(y.f) <= 1/2 + (x in s && b ? 1/4 : none)
+}

@@ -45,6 +45,14 @@ pub(in crate::verify::heap) fn merge_heaps(
     region: &[(egg::Id, Polarity)],
 ) -> Heap {
     assert_no_recipe_walk(ctx, "a heap join");
+    // Chunks are paired across the arms by address class, so each arm must hold
+    // one chunk per class (`consolidate`): otherwise only the first of two
+    // aliased chunks is paired and the other is dropped. Each arm is folded
+    // under its own region, where its chunks are held.
+    let pc_then = h_then.effective_pc(ctx, &[]);
+    let pc_els = h_els.effective_pc(ctx, &[]);
+    let h_then = &consolidate(ctx, h_then, &pc_then);
+    let h_els = &consolidate(ctx, h_els, &pc_els);
     let mut out = Heap::empty_in(region);
     let mut kinds: Vec<LocationKind> = h_then.kinds().cloned().collect();
     for k in h_els.kinds() {
@@ -53,16 +61,21 @@ pub(in crate::verify::heap) fn merge_heaps(
         }
     }
     for kind in &kinds {
+        // Pair every class up front: joining two chunks adds terms, and a class
+        // must not change between pairing one address and the next.
+        let mut pairs: Vec<(Option<Chunk>, Option<Chunk>)> = Vec::new();
         let mut addrs: Vec<egg::Id> = Vec::new();
         for c in h_then.chunks_of(kind).iter().chain(h_els.chunks_of(kind)) {
             let canon = ctx.egraph.find(c.addr);
-            if !addrs.iter().any(|a| ctx.egraph.find(*a) == canon) {
+            if !addrs.contains(&canon) {
                 addrs.push(canon);
+                pairs.push((
+                    h_then.chunk_canon(ctx, kind, canon).cloned(),
+                    h_els.chunk_canon(ctx, kind, canon).cloned(),
+                ));
             }
         }
-        for addr in addrs {
-            let ct = h_then.chunk_canon(ctx, kind, addr).cloned();
-            let ce = h_els.chunk_canon(ctx, kind, addr).cloned();
+        for (ct, ce) in pairs {
             let chunk = match (ct, ce) {
                 (Some(a), Some(b)) => {
                     // Same presence on both arms → kept, and the amounts are
@@ -236,14 +249,24 @@ pub(in crate::verify::heap) fn union_heaps(
     pc_lits: &[(egg::Id, Polarity)],
 ) -> Heap {
     assert_no_recipe_walk(ctx, "a heap sum");
+    // Chunks of `b` are paired with `a`'s by address class, so both must hold one
+    // chunk per class (`consolidate`), and the pairs are fixed before any sum adds
+    // terms. Two chunks of `b` that meet one of `a`'s (their classes merged by
+    // an earlier sum) both add to it: it is read back from `out`, by key.
+    let a = &consolidate(ctx, a, pc_lits);
+    let b = &consolidate(ctx, b, pc_lits);
+    let pairs: Vec<(LocationKind, Chunk, Option<egg::Id>)> = b
+        .entries()
+        .map(|(kind, cb)| {
+            let at = a.chunk_canon(ctx, kind, cb.addr).map(|ca| ca.addr);
+            (kind.clone(), cb.clone(), at)
+        })
+        .collect();
     let mut out = a.clone();
-    for (kind, cb) in b.entries() {
-        let existing = a
-            .chunks_of(kind)
-            .iter()
-            .find(|ca| ctx.egraph.find(ca.addr) == ctx.egraph.find(cb.addr))
-            .cloned();
-        let Some(ca) = existing else {
+    for (kind, cb, at) in pairs {
+        let kind = &kind;
+        let cb = &cb;
+        let Some(ca) = at.and_then(|at| out.chunk(kind, at).cloned()) else {
             out = out.with_chunk(kind, cb.clone());
             continue;
         };

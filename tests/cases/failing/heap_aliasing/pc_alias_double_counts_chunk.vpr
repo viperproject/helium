@@ -1,0 +1,16 @@
+// Must FAIL: only `1/2 + 1/4` is held at `x.f`, so `acc(z.f, 1/1)` cannot be
+// exhaled under `z == x`. Silicon rejects.
+//
+// `x.f` and `y.f` are one class once the `assert` saturates, but still two
+// chunks. Under `z == x` both are pc-alias partners of `z.f`; looking each up
+// by class found the `1/2` chunk twice and the `1/4` chunk never, so the
+// consume saw `1/2 + 1/2` and took a full permission. Partners are now looked
+// up by their stored key, in a consolidated group.
+field f: Int
+
+method pc_alias_double_counts_chunk(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/4) && x == y
+{
+  assert x == y
+  if (z == x) { exhale acc(z.f, 1/1) }
+}

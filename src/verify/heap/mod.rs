@@ -882,8 +882,12 @@ impl Heap {
 
     /// The chunk at `addr` within `kind`'s group, matched by **canonical**
     /// e-class (`ctx.egraph.find`) so an address that only aliases the stored
-    /// key under the currently-assumed context still resolves. Used by the
-    /// join merge (a chunk held on both arms must line up by identity).
+    /// key under the currently-assumed context still resolves. Used where chunks
+    /// are paired by identity (the join merge, the consolidating lookup).
+    ///
+    /// The group must be consolidated against the current graph
+    /// (`algebra::consolidate_kind`): with two chunks in the class, the first
+    /// alone is not what the heap holds there, so this panics.
     fn chunk_canon(
         &self,
         ctx: &VerifyContext<'_>,
@@ -891,9 +895,16 @@ impl Heap {
         addr: egg::Id,
     ) -> Option<&Chunk> {
         let canon = ctx.egraph.find(addr);
-        self.chunks_of(kind)
+        let mut at = self
+            .chunks_of(kind)
             .iter()
-            .find(|c| ctx.egraph.find(c.addr) == canon)
+            .filter(|c| ctx.egraph.find(c.addr) == canon);
+        let found = at.next();
+        assert!(
+            at.next().is_none(),
+            "two chunks of one kind at one address class: the group was not consolidated"
+        );
+        found
     }
 }
 

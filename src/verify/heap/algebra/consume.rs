@@ -132,6 +132,9 @@ fn heap_subtract_inner(
     pass: ConsumePass,
 ) -> Result<(Heap, Value), VerifyError> {
     let (out, existing) = find_chunk_consolidated(ctx, h1, kind, addr, pc_lits, true);
+    // Every rung below pairs `addr` with the group's chunks by class, so it reads
+    // the group as consolidated (one chunk per class), not as it came in.
+    let held = &out.clone();
     // In the form the consume works on: presence kept flat when the pc entails it,
     // folded into the amount otherwise (see `Chunk::normalized_for`).
     let existing = existing.map(|c| c.normalized_for(ctx, pc_lits));
@@ -168,7 +171,7 @@ fn heap_subtract_inner(
         if demand_positive
             && let Ok(h) = heap_subtract_summarized_fallbacks(
                 ctx,
-                h1,
+                held,
                 out.clone(),
                 kind,
                 None,
@@ -221,7 +224,7 @@ fn heap_subtract_inner(
         // pc-guarded fact ground e-class matching cannot see), or under an equality
         // the pc does not mention.
         return heap_subtract_summarized_fallbacks(
-            ctx, h1, out, kind, None, addr, &needed, pc_lits,
+            ctx, held, out, kind, None, addr, &needed, pc_lits,
         );
     };
 
@@ -250,7 +253,7 @@ fn heap_subtract_inner(
         // that need it are recorded in `expected_failures.txt`.
         return heap_subtract_summarized_fallbacks(
             ctx,
-            h1,
+            held,
             out,
             kind,
             Some(&existing),
@@ -407,7 +410,7 @@ fn heap_subtract_summarized_fallbacks(
     //    two chunks that are only conditionally equal.
     let partners = pc_alias_partners(ctx, h1.chunks_of(kind), addr, pc_lits);
     if !partners.is_empty() {
-        let members = pc_alias_members(ctx, h1, kind, existing, &partners);
+        let members = pc_alias_members(h1, kind, existing, &partners);
         if !members.is_empty() {
             return Shares::pc_aliased(ctx, kind, &members, pc_lits).take(ctx, out, addr, needed);
         }
@@ -468,8 +471,11 @@ fn subtract_miss_trace(
 
 /// The pc-alias holders of a consume: `existing` (when a chunk did match on
 /// ground) followed by the chunks at the pc-alias `partners` addresses.
+///
+/// `partners` are stored keys of `h1`'s chunks (`pc_alias_partners`), so each is
+/// looked up by key: by class, two partners in one class both resolved to the
+/// first of them, which was counted twice and the other never.
 fn pc_alias_members(
-    ctx: &VerifyContext<'_>,
     h1: &Heap,
     kind: &LocationKind,
     existing: Option<&Chunk>,
@@ -478,12 +484,10 @@ fn pc_alias_members(
     existing
         .cloned()
         .into_iter()
-        .chain(partners.iter().filter_map(|a| {
-            let canon = ctx.egraph.find(*a);
-            h1.chunks_of(kind)
-                .iter()
-                .find(|c| ctx.egraph.find(c.addr) == canon)
-                .cloned()
+        .chain(partners.iter().map(|&a| {
+            h1.chunk(kind, a)
+                .expect("a pc-alias partner is a chunk of the heap it was found in")
+                .clone()
         }))
         .collect()
 }
