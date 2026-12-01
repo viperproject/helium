@@ -4,7 +4,9 @@ use crate::verify::eval::{
     eval_perm_inst, eval_perm_structural, eval_pure_inst, format_inst, get_heap,
     get_heap_unrehomed, pc_lits_raw, perm_recipe, pure_obligations,
 };
-use crate::verify::heap::{Access, ConsumeMode, Loc, QpCheck, QuantSpec, ReadRecipe, Value};
+use crate::verify::heap::{
+    Access, ConsumeMode, Loc, QpCheck, QuantSpec, ReadRecipe, SnapSlot, Value,
+};
 use std::rc::Rc;
 
 use crate::verify::cert::{BodyRecipe, PermRecipe, SeedRef, SlotShape};
@@ -588,6 +590,9 @@ struct FootprintResult {
     /// How a frame-only walk framed each slot, in slot order; `None` for a
     /// quantified slot of any other walk.
     slot_frames: Vec<Option<SlotFrame>>,
+    /// What each slot's snapshot member was built from, in slot order
+    /// (frame-only walks; [`SnapSlot::Untracked`] otherwise).
+    slot_snaps: Vec<SnapSlot>,
 }
 
 /// How a frame-only exhale framed one footprint slot: the location of a single
@@ -648,6 +653,7 @@ fn walk_footprint(
     let mut values: Vec<egg::Id> = Vec::with_capacity(def.footprint.len());
     let mut recipes: Vec<Option<Val>> = Vec::with_capacity(def.footprint.len());
     let mut frames: Vec<Option<SlotFrame>> = Vec::with_capacity(def.footprint.len());
+    let mut snaps: Vec<SnapSlot> = Vec::with_capacity(def.footprint.len());
     let mut members = Vec::with_capacity(def.footprint.len());
     let mut changed = Vec::new();
     let walk = SlotWalk {
@@ -667,6 +673,7 @@ fn walk_footprint(
             recipe,
             member,
             frame,
+            snap,
         } = match &slot.shape {
             SlotShape::Single { addr, perm } => walk_single_slot(
                 ctx,
@@ -713,6 +720,7 @@ fn walk_footprint(
         values.push(value);
         recipes.push(recipe);
         frames.push(frame);
+        snaps.push(snap);
     }
     // The body boolean over params ++ all slot values.
     // `bool_guard`, not `pc_lits`: it is the path condition at every call site
@@ -752,6 +760,7 @@ fn walk_footprint(
         members,
         slot_recipes: recipes,
         slot_frames: frames,
+        slot_snaps: snaps,
     })
 }
 
@@ -782,6 +791,8 @@ struct SlotOut {
     /// How a frame-only walk framed the slot; always the location of a single
     /// slot (see [`FootprintResult::slot_frames`]).
     frame: Option<SlotFrame>,
+    /// What the member was built from (see [`FootprintResult::slot_snaps`]).
+    snap: SnapSlot,
 }
 
 /// Walk footprint slot `i`, a single `acc(addr, perm)`: rebuild its address and
@@ -908,6 +919,11 @@ fn walk_single_slot(
         recipe,
         member,
         frame: Some(SlotFrame::Single(slot_loc)),
+        snap: if w.frame_only {
+            SnapSlot::Single
+        } else {
+            SnapSlot::Untracked
+        },
     })
 }
 
@@ -929,24 +945,6 @@ fn walk_qp_slot(
         matches!(elem, Type::ValueMap(..)),
         "element type of a qp must be a value map"
     );
-    // A rebuild takes the slot's value from what stands for it: the map of the
-    // holders that framed the set at the check, for every binding. Nothing is
-    // checked, so the body's captures and heap reads are not needed.
-    if let Direction::Build = w.direction {
-        let ValueSource::Stands(slots) = w.source else {
-            unreachable!("a rebuild reads stand-ins only")
-        };
-        let crate::verify::quant::Stand::Map(map) = slots[i].stand else {
-            panic!("a quantified footprint slot is stood for by a value map")
-        };
-        let present = expr!(ctx, true);
-        return Ok(SlotOut {
-            value: map,
-            recipe: None,
-            member: ctx.option_member(elem.clone(), present, map),
-            frame: None,
-        });
-    }
     let resolve = |r: &SeedRef| r.resolve(w.args, values);
     let before = ctx.egraph.total_number_of_nodes();
     let caps = caps_r
@@ -962,14 +960,39 @@ fn walk_qp_slot(
     if ctx.egraph.total_number_of_nodes() != before {
         ctx.reduce()
     }
-    let caps = caps
+    let caps: Rc<[(usize, egg::Id)]> = caps
         .iter()
         .map(|&(k, id)| (k, ctx.egraph.find(id)))
         .collect();
+    // A rebuild takes the slot's value from what stands for it: the map of the
+    // holders that framed the set at the check, for every binding. Nothing is
+    // checked, so the body's heap reads are not needed; its captures name the
+    // member's footprint, as at the check.
+    if let Direction::Build = w.direction {
+        let ValueSource::Stands(slots) = w.source else {
+            unreachable!("a rebuild reads stand-ins only")
+        };
+        let crate::verify::quant::Stand::Map(map) = slots[i].stand else {
+            panic!("a quantified footprint slot is stood for by a value map")
+        };
+        let cap_ids: Vec<egg::Id> = caps.iter().map(|&(_, id)| id).collect();
+        let restriction =
+            crate::verify::heap::restriction(ctx, w.resource, i, q, caps_r, &cap_ids)?;
+        let member_map = crate::verify::heap::member_map(ctx, restriction, &cap_ids, map);
+        let present = expr!(ctx, true);
+        return Ok(SlotOut {
+            value: map,
+            recipe: None,
+            member: ctx.option_member(elem.clone(), present, member_map),
+            frame: None,
+            snap: SnapSlot::Untracked,
+        });
+    }
     let cap_recipes = caps_r
         .iter()
         .map(|(_, r)| slot_term_recipe(ctx, w, r, recipes))
         .collect::<Option<Rc<[Val]>>>();
+    let member_cap_recipes = cap_recipes.clone();
     // The body's heap reads, resolved against the caller's heap, which is the
     // one heap every footprint heap of the resource body stands for here: as
     // produced so far on a produce, as before the walk on a consume (an exhale
@@ -982,6 +1005,7 @@ fn walk_qp_slot(
     let mut caps =
         crate::verify::heap::resolve_reads(ctx, q, caps, cap_recipes, &mut heap_of, w.pc_lits)?;
     caps.scale = scale;
+    let member_caps = caps.clone();
 
     let mut frame = None;
     let value = match w.direction {
@@ -1026,12 +1050,31 @@ fn walk_qp_slot(
     };
     let (map, recipe) = (value.id, value.recipe);
 
+    // A function's precondition slot is its values on its footprint only
+    // (`heap::restrict`); a predicate's is the map itself.
+    let (member_map, snap) = if w.frame_only {
+        let cap_ids = member_caps.cap_ids();
+        let restriction =
+            crate::verify::heap::restriction(ctx, w.resource, i, q, caps_r, &cap_ids)?;
+        let member_map = crate::verify::heap::member_map(ctx, restriction, &cap_ids, map);
+        let snap = SnapSlot::Set {
+            q: q.clone(),
+            caps: member_caps,
+            map,
+            restriction,
+            cap_recipes: member_cap_recipes,
+        };
+        (member_map, snap)
+    } else {
+        (map, SnapSlot::Untracked)
+    };
     let present = expr!(ctx, true);
     Ok(SlotOut {
         value: map,
         recipe,
-        member: ctx.option_member(elem.clone(), present, map),
+        member: ctx.option_member(elem.clone(), present, member_map),
         frame,
+        snap,
     })
 }
 
@@ -1377,6 +1420,7 @@ fn eval_resource_op(
         heap: out,
         members,
         slot_recipes,
+        slot_snaps,
         ..
     } = walk_footprint(
         ctx,
@@ -1407,15 +1451,36 @@ fn eval_resource_op(
         state.push_heap(out);
     }
     if let Some(res_id) = hi.snap_yield(&program.decls) {
-        let s = build_snapshot(ctx, res_id, members);
+        let s = build_snapshot(ctx, res_id, members.clone());
         // A certificate walk mirrors the snapshot member by member (see
         // [`snapshot_recipe`]). Only a frame-only exhale (a function's
         // precondition check) is ever reached during a recipe walk; a
         // consuming inhale/exhale is method-only, where no recipe is in
         // flight and this yields `None` as before.
         let arg_recipes: Vec<Option<Val>> = call.args.iter().map(|v| state.recipe_of(v)).collect();
-        let recipe = snapshot_recipe(ctx, certs, res_id, &arg_recipes, &slot_recipes, &pc_lits)?;
+        let recipe = snapshot_recipe(
+            ctx,
+            certs,
+            res_id,
+            &arg_recipes,
+            &slot_recipes,
+            &slot_snaps,
+            &pc_lits,
+        )?;
         state.push_val(s, Type::Snap(res_id), recipe);
+        // A call's snapshot shares an earlier call's where they agree on every
+        // footprint (`heap::restrict`). Method walks only: a certificate walk
+        // makes one call per position, and a scratch graph's terms die with it.
+        if frame_only && ctx.recipe.is_none() && !crate::verify::rewrite::memo::in_scratch_scope() {
+            let call = crate::verify::heap::CallSnap {
+                resource: res_id,
+                args: args.clone(),
+                snap: s,
+                members,
+                slots: slot_snaps,
+            };
+            crate::verify::heap::relate_call_snapshot(ctx, call, &pc_lits);
+        }
     }
     Ok(())
 }
@@ -1437,6 +1502,7 @@ fn snapshot_recipe(
     res_id: MemberId,
     arg_recipes: &[Option<Val>],
     slot_recipes: &[Option<Val>],
+    slot_snaps: &[SnapSlot],
     pc_lits: &[(egg::Id, Polarity)],
 ) -> Result<Option<Val>, VerifyError> {
     use crate::verify::rewrite::{AxiomInst, AxiomPure};
@@ -1459,7 +1525,7 @@ fn snapshot_recipe(
     let rb = ctx.recipe.as_mut().unwrap();
     let mut values: Vec<Val> = Vec::with_capacity(slot_recipes.len());
     let mut members_r = Vec::with_capacity(slot_recipes.len());
-    for (slot, r) in def.footprint.iter().zip(slot_recipes) {
+    for ((slot, r), snap) in def.footprint.iter().zip(slot_recipes).zip(slot_snaps) {
         let elem = slot.elem.clone();
         let v = match r.clone() {
             Some(v) => v,
@@ -1481,10 +1547,21 @@ fn snapshot_recipe(
                 ));
             }
         };
+        // A quantified slot's member is its restriction (see `walk_qp_slot`).
+        let member_v = crate::verify::heap::member_recipe(snap, v.clone(), |func, args| {
+            rb.emit(AxiomPure::App {
+                func,
+                type_args: Vec::new(),
+                args,
+            })
+        })
+        .ok_or(VerifyError::Unimplemented(
+            "purify: restricted snapshot member over a capture without recipe",
+        ))?;
         let some = rb.emit(AxiomPure::App {
             func: some_id,
             type_args: vec![elem.clone()],
-            args: vec![v.clone()],
+            args: vec![member_v],
         });
         // A quantified slot is always present (see `walk_qp_slot`).
         let present = match &slot.shape {
@@ -1885,6 +1962,10 @@ fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result
             ctx.union(q, true_);
         }
     }
+    // The definitions of the restriction functions earlier units minted
+    // (`heap::restrict`): closed, true on every path. A certificate or a
+    // call here may name one.
+    crate::verify::heap::assume_restriction_defs(ctx);
     if !qp_kinds.is_empty() {
         for (f, ret) in ctx.alloc.skolem_ret_types() {
             ctx.func_ret_types.entry(f).or_insert(ret);
@@ -1975,9 +2056,10 @@ pub(crate) fn prepare_trig_term(
         vmir::TrigTerm::Var(k) => PreparedTerm::Capture(slot[k]),
         vmir::TrigTerm::Lit(lit) => PreparedTerm::Lit(lit.clone()),
         vmir::TrigTerm::Wild => PreparedTerm::Wild,
-        vmir::TrigTerm::Read { heap, loc } => {
-            read(heap, prepare_trig_term(alloc, loc, binder_base, slot, read)?)?
-        }
+        vmir::TrigTerm::Read { heap, loc } => read(
+            heap,
+            prepare_trig_term(alloc, loc, binder_base, slot, read)?,
+        )?,
         vmir::TrigTerm::App {
             head,
             type_args,

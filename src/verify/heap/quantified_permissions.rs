@@ -214,7 +214,7 @@ fn check_qp_contained(
 }
 
 /// One fresh constant per binder of `q`.
-fn fresh_binders(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> Vec<Id> {
+pub(super) fn fresh_binders(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> Vec<Id> {
     q.bound
         .iter()
         .map(|ty| ctx.fresh_symbolic_value(ty.clone()))
@@ -457,7 +457,7 @@ pub(super) fn positive(c: &mut Canonical, p: &PermVal, perms: &[&PermInst]) -> V
 /// and panics. Its side conditions and `Assert`s are not checked here: a set
 /// exists only once [`check_qp_well_formed`] showed them for an arbitrary
 /// binding (or its resource's own check did, see [`QpCheck`]).
-fn eval_qp_instance(
+pub(super) fn eval_qp_instance(
     ctx: &mut VerifyContext<'_>,
     caps: &Captures,
     q: &vmir::QuantChunks,
@@ -620,6 +620,11 @@ where
                     self.calls[i].slots = slots.into();
                 }
             }
+        }
+        // A call checked on the scratch graph may have minted a restriction
+        // there (`heap::restrict`), whose definition this graph lacks.
+        if !self.calls.is_empty() {
+            crate::verify::heap::assume_restriction_defs(ctx);
         }
         Ok(Resolved {
             reads: self.covers.into(),

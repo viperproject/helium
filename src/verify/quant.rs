@@ -918,8 +918,9 @@ impl Canonical {
 /// stand for its footprint slots (`slots`, see [`CallShape`]). Per
 /// slot: its address (the slot's recipe over the arguments and earlier slot
 /// values), its value (`lookup` of the captured map, or the captured value),
-/// its presence (the permission, `wildcard` read as present), and its member;
-/// then the `cons`. Mirrors `declaration::frame_snapshot` over stand-ins. The
+/// its presence (the permission, `wildcard` read as present), and its member
+/// (for a quantified slot, the captured map restricted to its footprint,
+/// `heap::restrict`); then the `cons`. Mirrors `declaration::frame_snapshot` over stand-ins. The
 /// steps' temps count from `first`; the last is the snapshot.
 fn snapshot_steps(
     alloc: &mut FuncRegistry,
@@ -936,15 +937,41 @@ fn snapshot_steps(
     for (i, slot) in def.footprint.iter().enumerate() {
         let SlotShape::Single { addr, perm } = &slot.shape else {
             // A quantified slot: its value is the captured map itself, always
-            // present (`declaration::walk_qp_slot`).
+            // present, and its member that map's restriction to the slot's
+            // footprint (`declaration::walk_qp_slot`, `heap::restrict`).
+            let SlotShape::Quant { caps: caps_r, .. } = &slot.shape else {
+                unreachable!("a footprint slot is single or quantified")
+            };
             let map = caps[i].clone();
+            let member_map = match alloc.restriction(resource, i) {
+                None => panic!(
+                    "a call in a quantifier body is checked at a binding, which decides its slots' restrictions, before its snapshot is rebuilt"
+                ),
+                Some(crate::verify::func_registry::Restriction::Bare) => map.clone(),
+                Some(crate::verify::func_registry::Restriction::Map { func, .. }) => {
+                    let mut r_args = caps_r
+                        .iter()
+                        .map(|(_, r)| splice(&mut out, first, r, args, &values))
+                        .collect::<Result<Vec<Val>, VerifyError>>()?;
+                    r_args.push(map.clone());
+                    push(
+                        &mut out,
+                        first,
+                        AxiomPure::App {
+                            func,
+                            type_args: vec![],
+                            args: r_args,
+                        },
+                    )
+                }
+            };
             let some = push(
                 &mut out,
                 first,
                 AxiomPure::App {
                     func: alloc.option_some(),
                     type_args: vec![slot.elem.clone()],
-                    args: vec![map.clone()],
+                    args: vec![member_map],
                 },
             );
             values.push(map);

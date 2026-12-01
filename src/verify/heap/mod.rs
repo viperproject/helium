@@ -6,6 +6,7 @@ mod cond;
 mod holder;
 mod interface;
 mod quantified_permissions;
+mod restrict;
 mod spread;
 mod value;
 mod view;
@@ -14,6 +15,10 @@ pub(crate) use interface::{
     Access, Captures, ConsumeMode, Framing, Loc, QpCheck, QuantSpec, ReadRecipe, SetCover, Value,
 };
 pub(crate) use quantified_permissions::{InverseAxioms, ReadResolver, resolve_reads};
+pub(crate) use restrict::{
+    CallSnap, SnapSlot, assume_restriction_defs, member_map, member_recipe, relate_call_snapshot,
+    restriction,
+};
 pub(crate) use spread::SpreadFns;
 
 use std::borrow::Cow;

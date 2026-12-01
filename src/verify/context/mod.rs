@@ -68,6 +68,9 @@ pub(crate) struct VerifyContext<'a> {
     heap_id_counter: u32,
     /// The functions of spread value maps (`heap::spread`), with their definitions.
     pub(crate) spread_fns: crate::verify::heap::SpreadFns,
+    /// The snapshots of this unit's heap-dependent calls, for a later call of
+    /// the same resource to be related to (`heap::relate_call_snapshot`).
+    pub(crate) call_snaps: Vec<crate::verify::heap::CallSnap>,
     /// Cheap string repr for member/constructor names.
     pub(crate) interner: &'a Rodeo,
     /// Member names indexed by `MemberId` (for `member_name`/`func_name`).
@@ -202,6 +205,7 @@ impl<'a> VerifyContext<'a> {
             fresh_counter: 0,
             heap_id_counter: 0,
             spread_fns: Default::default(),
+            call_snaps: Vec::new(),
             interner,
             decls,
             groups,

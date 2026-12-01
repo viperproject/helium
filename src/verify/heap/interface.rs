@@ -505,8 +505,8 @@ impl Heap {
         // what the covering set held (`Captures::wildcard`). A body at a
         // `wildcard` scale (`fold acc(P(..), wildcard)`) is one too: `scaled`
         // marks its every leaf wild, and the take is bounded the same way.
-        let wild = spec.q.body.contains_wc_permission()
-            || spec.caps.scale.is_some_and(Scale::is_wildcard);
+        let wild =
+            spec.q.body.contains_wc_permission() || spec.caps.scale.is_some_and(Scale::is_wildcard);
         let kind = spec.kind();
         // The exhaled set's values are the covering set's (an exhale changes
         // no value), known only once one is found below; until then it
