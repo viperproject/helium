@@ -2340,7 +2340,6 @@ fn walk_body(
     mut footprint_ops: Option<&mut Vec<(Val, vmir::PermVal)>>,
 ) -> Result<(), VerifyError> {
     for (inst_idx, inst) in insts.iter().enumerate() {
-        crate::verify::origin::at_inst(inst.origin);
         assert_statement_pc_is_block_cube(ctx, inst);
         if let (
             Some(ops),
@@ -2365,6 +2364,7 @@ fn walk_body(
             )
         };
         crate::verify::qp_trace::at_inst(inst_idx, insts.len(), || inst_text(program));
+        crate::verify::origin::at_inst(inst.origin, inst_idx, || inst_text(program));
         let pc_lits = collect_pc_lits(ctx, state, &inst.pc);
         for (goal, err) in inst_obligations(ctx, state, &inst.kind, &pc_lits) {
             if !ctx.prove_under_pc(goal, &pc_lits, Effort::Obligation, side_condition_kind(&inst.kind)) {
@@ -2437,7 +2437,7 @@ pub(crate) fn verify_method(
     fn_certs: &HashMap<MemberId, std::sync::Arc<FunctionDefinition>>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<(), VerifyError> {
-    let _origin = crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Method);
+    let _origin = crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Method, method_name);
     let mut ctx = VerifyContext::new(&program.interner, &program.decls, &program.groups, alloc);
     ctx.fn_certs = Some(fn_certs);
     ctx.certs = Some(certs);
@@ -2480,6 +2480,7 @@ pub(crate) fn verify_method(
             _ => None,
         };
         state.block_cube = Some(block.cube.clone());
+        crate::verify::origin::at_block(|| format!("bb{} join", bid.0));
         walk_body(
             &mut ctx,
             program,
@@ -2494,6 +2495,7 @@ pub(crate) fn verify_method(
         // body insts share it (vmir::Block::cube), so the scratch assumes it once.
         let cube = pc_lits_raw(&mut ctx, &state, &block.cube);
         ctx.begin_block(cube);
+        crate::verify::origin::at_block(|| format!("bb{} body", bid.0));
         walk_body(
             &mut ctx,
             program,
@@ -2556,7 +2558,7 @@ pub(crate) fn verify_resource(
 ) -> Result<ResourceDefinition, VerifyError> {
     let body = &resource.body;
 
-    let _origin = crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Resource);
+    let _origin = crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Resource, resource_name);
     let mut ctx = VerifyContext::new(&program.interner, &program.decls, &program.groups, alloc);
     ctx.fn_certs = Some(fn_certs);
     ctx.certs = Some(certs);
@@ -2686,7 +2688,7 @@ pub(crate) fn verify_function(
         ));
     };
 
-    let _origin = crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Function);
+    let _origin = crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Function, function_name);
     let mut ctx = VerifyContext::new(&program.interner, &program.decls, &program.groups, alloc);
     ctx.fn_certs = Some(fn_certs);
     ctx.certs = Some(certs);

@@ -9,6 +9,8 @@ use crate::verify::stats;
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, MemberId, Polarity, Type, Val};
 use crate::{HashMap, vmir};
 use egg::Id;
+
+pub(crate) mod log;
 use std::borrow::Cow;
 use z3::ast::{Ast, Bool, Dynamic};
 use z3::datatype_builder::create_datatypes;
@@ -133,16 +135,23 @@ fn set_silicon_params() {
 /// which the rung treats as "not proven". Unlike a timeout, the limit gives the
 /// same verdict on every machine. Z3 applies `rlimit` to each check, although
 /// its `rlimit count` statistic keeps running over the solver's life.
+/// The per-check resource limit: `SILVER_OXIDE_Z3_RLIMIT`, default 1,500,000.
+pub(crate) fn rlimit() -> u32 {
+    static RLIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *RLIMIT.get_or_init(|| {
+        std::env::var("SILVER_OXIDE_Z3_RLIMIT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1_500_000)
+    })
+}
+
 pub(crate) fn new_solver() -> Solver {
     let t = std::time::Instant::now();
     set_silicon_params();
     let solver = Solver::new();
-    let rlimit = std::env::var("SILVER_OXIDE_Z3_RLIMIT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1_500_000);
     let mut params = z3::Params::new();
-    params.set_u32("rlimit", rlimit);
+    params.set_u32("rlimit", rlimit());
     solver.set_params(&params);
     crate::verify::stats::bump(|s| s.z3_timing.0.init += t.elapsed().as_secs_f64());
     solver

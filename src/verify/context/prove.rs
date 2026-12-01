@@ -650,6 +650,9 @@ impl<'a> VerifyContext<'a> {
             return false;
         }
         let t_build = std::time::Instant::now();
+        let solve_before = stats::with_stats(|s| s.z3_timing.0.solve);
+        let logging = crate::verify::z3::log::enabled();
+        let rlimit_before = logging.then(|| self.z3_rlimit_count()).flatten();
 
         // A goal that reaches a quantifier needs the program's quantifiers, so
         // it skips the try without them. One analysis read.
@@ -700,14 +703,42 @@ impl<'a> VerifyContext<'a> {
         // construct and obligation sent it, what Z3 answered, at what cost.
         let key = crate::verify::origin::key(obligation);
         let retried = first.is_some_and(|r| r != SatResult::Unsat) && has_retry;
+        let total_secs = t_build.elapsed().as_secs_f64();
         stats::bump(|s| {
             s.z3_by_origin
                 .0
                 .entry(key)
                 .or_default()
-                .record(res, retried, t_build.elapsed().as_secs_f64())
+                .record(res, retried, total_secs)
         });
+        if logging {
+            // `check_z3` adds each check's time to the stats sink, so the
+            // query's solve time is what the sink grew by.
+            let solve_secs = stats::with_stats(|s| s.z3_timing.0.solve) - solve_before;
+            let rlimit_used = rlimit_delta(rlimit_before, self.z3_rlimit_count());
+            crate::verify::z3::log::log_query(
+                self,
+                goal,
+                &pc,
+                crate::verify::z3::log::Outcome {
+                    obligation,
+                    verdict: res,
+                    needs_foralls,
+                    retried,
+                    build_secs: total_secs - solve_secs,
+                    solve_secs,
+                    rlimit_used,
+                },
+            );
+        }
         res == SatResult::Unsat
+    }
+
+    /// Z3's running `rlimit count` on the context's solver. It keeps counting
+    /// over the solver's life, so a query's cost is the difference around it
+    /// ([`rlimit_delta`]).
+    fn z3_rlimit_count(&self) -> Option<z3::StatisticsValue> {
+        self.z3translator.solver.get_statistics().value("rlimit count")
     }
 
     /// One `check_assumptions` of `query` on the context's solver, counted in
@@ -850,5 +881,18 @@ impl<'a> VerifyContext<'a> {
         self.egraph = live;
         self.clean = clean;
         out
+    }
+}
+
+/// The `rlimit count` spent between two readings. Z3 reports the running count
+/// as a `u32` while it fits, so the difference is taken wrapping: one query is
+/// capped far below 2³² by `rlimit`, while the count over a solver's life is not.
+fn rlimit_delta(before: Option<z3::StatisticsValue>, after: Option<z3::StatisticsValue>) -> Option<u64> {
+    use z3::StatisticsValue::{Double, UInt};
+    match (before?, after?) {
+        (UInt(b), UInt(a)) => Some(u64::from(a.wrapping_sub(b))),
+        (UInt(b), Double(a)) => Some((a - f64::from(b)).max(0.0) as u64),
+        (Double(b), Double(a)) => Some((a - b).max(0.0) as u64),
+        (Double(_), UInt(_)) => None,
     }
 }

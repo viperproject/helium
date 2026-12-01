@@ -265,6 +265,7 @@ pub fn run_file_timed(
 
     let (verified, member_times, stats) = {
         let start = Instant::now();
+        let _log = verify::log_queries_for_file(path);
         let out = verify::verify_with_stats(&analyzed);
         let elapsed = start.elapsed();
         match timings.phases.iter_mut().find(|(n, _)| *n == "verify") {

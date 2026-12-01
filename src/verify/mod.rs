@@ -29,6 +29,7 @@ mod z3;
 pub use error::VerifyError;
 pub use stats::VerifyStats;
 pub use z3::without_z3;
+pub(crate) use z3::log::for_file as log_queries_for_file;
 
 /// Result for one verification unit (method or resource): its name and whether
 /// verification succeeded.

@@ -15,7 +15,7 @@
 //!
 //! Nothing here influences a verdict.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 
 use crate::vmir::Origin;
 
@@ -108,17 +108,27 @@ impl Obligation {
     }
 }
 
-/// The ambient part of an origin: unit and construct.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Site {
-    unit: UnitKind,
-    construct: Origin,
+/// The ambient part of an origin: where the verifier is. The unit kind and the
+/// construct key the stats; the names and the instruction text are only for the
+/// query log (`z3::log`), and are rendered only while it is on.
+#[derive(Clone, Debug)]
+pub(crate) struct Site {
+    pub(crate) unit: UnitKind,
+    /// The unit's declaration name.
+    pub(crate) unit_name: String,
+    /// The method block phase being walked (`bb3 join`, `bb3 body`); `None`
+    /// outside a method.
+    pub(crate) block: Option<String>,
+    /// The instruction being walked: its index in the walked list, and its
+    /// text as `translate` prints it (only while the query log is on).
+    pub(crate) inst: Option<(usize, Option<String>)>,
+    pub(crate) construct: Origin,
 }
 
 thread_local! {
     /// Thread-local for the same reason the stats sink is: one verification
     /// runs on one thread, and parallel tests must not bleed into each other.
-    static SITE: Cell<Option<Site>> = const { Cell::new(None) };
+    static SITE: RefCell<Option<Site>> = const { RefCell::new(None) };
 }
 
 /// Restores the site it replaced when dropped, so an early `?` return out of a
@@ -127,39 +137,68 @@ pub(crate) struct UnitScope(Option<Site>);
 
 impl Drop for UnitScope {
     fn drop(&mut self) {
-        SITE.with(|s| s.set(self.0));
+        let prev = self.0.take();
+        SITE.with(|s| *s.borrow_mut() = prev);
     }
 }
 
-/// Enter a unit: until the returned scope drops, queries are attributed to it,
-/// at construct [`Origin::Body`] until the walk reaches an instruction.
+/// Enter unit `name`: until the returned scope drops, queries are attributed to
+/// it, at construct [`Origin::Body`] until the walk reaches an instruction.
 #[must_use]
-pub(crate) fn begin_unit(unit: UnitKind) -> UnitScope {
+pub(crate) fn begin_unit(unit: UnitKind, name: &str) -> UnitScope {
     let prev = SITE.with(|s| {
-        s.replace(Some(Site {
+        s.borrow_mut().replace(Site {
             unit,
+            unit_name: name.to_string(),
+            block: None,
+            inst: None,
             construct: Origin::Body,
-        }))
+        })
     });
     UnitScope(prev)
 }
 
-/// The walk reached an instruction lowered from `construct`.
-pub(crate) fn at_inst(construct: Origin) {
+/// The method walk entered a block phase. `label` is only rendered while the
+/// query log is on.
+pub(crate) fn at_block(label: impl FnOnce() -> String) {
+    let label = crate::verify::z3::log::enabled().then(label);
+    with_site(|site| {
+        site.block = label;
+        site.inst = None;
+        site.construct = Origin::Body;
+    });
+}
+
+/// The walk reached instruction `idx`, lowered from `construct`. `text` is only
+/// rendered while the query log is on.
+pub(crate) fn at_inst(construct: Origin, idx: usize, text: impl FnOnce() -> String) {
+    let text = crate::verify::z3::log::enabled().then(text);
+    with_site(|site| {
+        site.construct = construct;
+        site.inst = Some((idx, text));
+    });
+}
+
+fn with_site(f: impl FnOnce(&mut Site)) {
     SITE.with(|s| {
-        if let Some(site) = s.get() {
-            s.set(Some(Site { construct, ..site }));
+        if let Some(site) = s.borrow_mut().as_mut() {
+            f(site);
         }
     });
+}
+
+/// The current site, `None` outside any unit.
+pub(crate) fn current() -> Option<Site> {
+    SITE.with(|s| s.borrow().clone())
 }
 
 /// The full origin of a query asking `obligation` here, as stable names:
 /// `(unit, construct, obligation)`. Outside any unit (unit tests that drive
 /// `prove_under_pc` directly) the unit and construct are `"none"`.
 pub(crate) fn key(obligation: Obligation) -> (&'static str, &'static str, &'static str) {
-    let (unit, construct) = match SITE.with(Cell::get) {
+    let (unit, construct) = SITE.with(|s| match s.borrow().as_ref() {
         Some(site) => (site.unit.name(), site.construct.name()),
         None => ("none", "none"),
-    };
+    });
     (unit, construct, obligation.name())
 }
