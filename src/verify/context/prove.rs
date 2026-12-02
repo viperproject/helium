@@ -659,11 +659,20 @@ impl<'a> VerifyContext<'a> {
         let needs_foralls = self.egraph[goal].data.reaches_forall();
         crate::verify::z3::sync_facts(self);
 
-        let goal_z3 = crate::verify::z3::build_goal(self, goal);
-
         // The block's cube is ambient (assumed by the scratch, not in `pc_lits`),
         // so it has to be added here for its guarded facts to apply.
         let pc: Vec<_> = self.current_cube().iter().chain(pc_lits).copied().collect();
+
+        // Only successes are memoized in the graph, so a failed query comes back
+        // unchanged: a residue asked once per demand leaf, a value read once per
+        // holder. Z3 answers it the same way on the same facts.
+        let query_key = self.z3_query_key(goal, &pc);
+        if self.z3translator.failed_before(&query_key) {
+            stats::bump(|s| s.z3_timing.0.failed_memo_hits += 1);
+            return false;
+        }
+
+        let goal_z3 = crate::verify::z3::build_goal(self, goal);
         let pc_cond = crate::verify::z3::build_pc(self, &pc);
 
         let query = [pc_cond, vec![!goal_z3]].concat();
@@ -731,6 +740,9 @@ impl<'a> VerifyContext<'a> {
                 },
             );
         }
+        if res != SatResult::Unsat {
+            self.z3translator.record_failed(query_key);
+        }
         res == SatResult::Unsat
     }
 
@@ -742,6 +754,22 @@ impl<'a> VerifyContext<'a> {
             .solver
             .get_statistics()
             .value("rlimit count")
+    }
+
+    /// A Z3 query by canonical class: its goal, and its path condition sorted
+    /// and deduplicated (the same literals in another order ask the same).
+    fn z3_query_key(
+        &self,
+        goal: egg::Id,
+        pc: &[(egg::Id, Polarity)],
+    ) -> crate::verify::z3::QueryKey {
+        let mut lits: Vec<_> = pc
+            .iter()
+            .map(|(id, pol)| (self.egraph.find(*id), *pol))
+            .collect();
+        lits.sort_unstable_by_key(|(id, pol)| (*id, matches!(pol, Polarity::Positive)));
+        lits.dedup();
+        (self.egraph.find(goal), lits.into_boxed_slice())
     }
 
     /// One `check_assumptions` of `query` on the context's solver, counted in

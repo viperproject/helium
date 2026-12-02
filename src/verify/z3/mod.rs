@@ -45,7 +45,69 @@ pub(crate) struct Z3Translation {
     /// instances of them asserted so far ([`instantiate_coll_axioms`]).
     coll_axiom_nodes: Vec<usize>,
     coll_axiom_instances: crate::dhash::HashSet<(usize, Box<[Type]>)>,
+    /// The queries Z3 failed on the current facts ([`FailedQueries`]).
+    failed: FailedQueries,
     pub(crate) solver: Solver,
+}
+
+/// A query Z3 failed: its goal's class and its path condition (cube included),
+/// each by canonical class.
+pub(crate) type QueryKey = (Id, Box<[(Id, Polarity)]>);
+
+/// The queries Z3 failed on the facts it has now, so the same query is not
+/// sent again until the facts change.
+///
+/// Only unions, quantifiers and axiom instances change what the facts say: a
+/// new node only defines a fresh class constant (`c == f(..)`), which any model
+/// extends to, so it cannot turn a satisfiable query unsatisfiable. The
+/// generation counts those; the set is dropped whenever it moves. A new node
+/// can still give Z3's instantiation a term to match where none was, so a
+/// skipped query could in principle have been proven: a completeness loss,
+/// never a soundness one, since a skip answers "not proven".
+///
+/// Class ids name other terms once a throwaway graph's scope is left (see
+/// [`enter_scratch`]), so the set does not survive a scope change either way.
+#[derive(Default)]
+struct FailedQueries {
+    generation: (usize, usize, usize),
+    queries: crate::dhash::HashSet<QueryKey>,
+}
+
+impl Z3Translation {
+    /// What the facts say, up to new term definitions (see [`FailedQueries`]).
+    fn fact_generation(&self) -> (usize, usize, usize) {
+        (
+            self.max_merges_is,
+            self.program_foralls.len(),
+            self.coll_axiom_instances.len(),
+        )
+    }
+
+    /// Whether Z3 already failed `key` on the current facts. Call after
+    /// [`sync_facts`].
+    pub(crate) fn failed_before(&mut self, key: &QueryKey) -> bool {
+        let generation = self.fact_generation();
+        if self.failed.generation != generation {
+            self.failed = FailedQueries {
+                generation,
+                queries: Default::default(),
+            };
+            return false;
+        }
+        self.failed.queries.contains(key)
+    }
+
+    /// Record that Z3 failed `key` on the current facts.
+    pub(crate) fn record_failed(&mut self, key: QueryKey) {
+        let generation = self.fact_generation();
+        if self.failed.generation != generation {
+            self.failed = FailedQueries {
+                generation,
+                queries: Default::default(),
+            };
+        }
+        self.failed.queries.insert(key);
+    }
 }
 
 impl Default for Z3Translation {
@@ -63,6 +125,7 @@ impl Default for Z3Translation {
             program_foralls: vec![],
             coll_axiom_nodes: vec![],
             coll_axiom_instances: Default::default(),
+            failed: FailedQueries::default(),
             solver: new_solver(),
         }
     }
@@ -175,6 +238,7 @@ pub(crate) struct ScratchScope {
 /// about them has to go with the clone.
 pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
     ctxt.z3translator.solver.push();
+    ctxt.z3translator.failed = FailedQueries::default();
     let tr = &ctxt.z3translator;
     ScratchScope {
         max_node_id: tr.max_node_id,
@@ -195,6 +259,7 @@ pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
 pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, scope: ScratchScope) {
     let tr = &mut ctxt.z3translator;
     tr.solver.pop(1);
+    tr.failed = FailedQueries::default();
     if tr.max_node_id != scope.max_node_id || tr.max_merges_is != scope.max_merges_is {
         stats::bump(|s| s.z3_timing.0.scratch_scopes += 1);
     }

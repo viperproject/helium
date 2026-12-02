@@ -217,6 +217,9 @@ pub struct Z3Timing {
     /// Queries Z3 failed without the program's quantifiers and was asked
     /// again with them (`prove_by_z3`).
     pub retries: u64,
+    /// Queries not sent: Z3 already failed the same one, on the same facts
+    /// up to new term definitions (`z3::FailedQueries`).
+    pub failed_memo_hits: u64,
 }
 
 /// [`Z3Timing`] wrapper, `Eq`-transparent like [`TimingTrend`].
@@ -445,6 +448,7 @@ impl VerifyStats {
                     ("facts", n(&z3_timing.0.facts)),
                     ("scratch_scopes", n(&z3_timing.0.scratch_scopes)),
                     ("retries", n(&z3_timing.0.retries)),
+                    ("failed_memo_hits", n(&z3_timing.0.failed_memo_hits)),
                 ]),
             ),
             (
