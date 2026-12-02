@@ -124,6 +124,30 @@ impl<K: Eq + std::hash::Hash> Memo<K> {
         }))
     }
 
+    /// Whether [`Memo::insert`] would return `false` for `key` right now: the key
+    /// was already recorded in the scope `insert` consults (the base in a live
+    /// run, the active overlays in a scratch run). Records nothing, so a caller
+    /// can skip expensive work for a repeat before paying for the key's insert.
+    pub(super) fn contains(&self, key: &K) -> bool {
+        let unit = UNIT_GEN.with(|g| g.get());
+        let memo = self.0.lock().unwrap();
+        if memo.unit != unit {
+            return false;
+        }
+        SCRATCH_STACK.with(|s| {
+            let stack = s.borrow();
+            if stack.is_empty() {
+                return memo.base.contains(key);
+            }
+            // The overlays `insert` would keep: the prefix whose scope ids match.
+            stack
+                .iter()
+                .zip(memo.overlays.iter())
+                .take_while(|((id, _), (oid, _))| id == oid)
+                .any(|(_, (_, set))| set.contains(key))
+        })
+    }
+
     /// `true` when `key` has not been seen in the current scope — the caller
     /// should build the instance. Records the key in the base (live run) or
     /// the overlay (scratch run).
