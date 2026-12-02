@@ -182,7 +182,13 @@ impl ChunkPerm {
         pc: &[(egg::Id, Polarity)],
         effort: Effort,
     ) -> bool {
-        prove_perm_positive(ctx, self, pc, effort)
+        prove_perm_positive(
+            ctx,
+            self,
+            pc,
+            effort,
+            crate::verify::origin::Obligation::PermPositive,
+        )
     }
 }
 
@@ -335,10 +341,15 @@ impl Heap {
         let shares = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
         // A probe per share: all but the covering one are expected to fail,
         // and with none the spread map stands for the value.
-        if let Some(s) = shares
-            .iter()
-            .find(|s| prove_perm_positive(ctx, &s.perm, pc, Effort::Probe))
-        {
+        if let Some(s) = shares.iter().find(|s| {
+            prove_perm_positive(
+                ctx,
+                &s.perm,
+                pc,
+                Effort::Probe,
+                crate::verify::origin::Obligation::PermPositive,
+            )
+        }) {
             return Ok(Some((s.at, s.value)));
         }
         match shares
@@ -757,7 +768,13 @@ impl Heap {
             Some(c) => {
                 let held = c.gated_perm(ctx);
                 // A probe: on `false` the last resort below sums every holder.
-                prove_perm_positive(ctx, &held, &under_guard, Effort::Probe)
+                prove_perm_positive(
+                    ctx,
+                    &held,
+                    &under_guard,
+                    Effort::Probe,
+                    crate::verify::origin::Obligation::PermPositive,
+                )
             }
             // Nothing held there on ground: fine where it is not demanded.
             None => {
@@ -776,7 +793,13 @@ impl Heap {
             let holders = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
             let total = holders.total(ctx);
             !holders.is_empty()
-                && prove_perm_positive(ctx, &total, &under_guard, Effort::Obligation)
+                && prove_perm_positive(
+                    ctx,
+                    &total,
+                    &under_guard,
+                    Effort::Obligation,
+                    crate::verify::origin::Obligation::PermPositive,
+                )
         };
         if !framed {
             return Err(VerifyError::InsufficientPermission);
