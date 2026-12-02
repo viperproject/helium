@@ -388,6 +388,7 @@ mod tests {
         let inst = Inst {
             pc: PathConds::default(),
             heap: None,
+            origin: crate::vmir::Origin::Body,
             kind: InstKind::Pure(Type::Int, PureInst::FunctionCall(call)),
         };
         Declaration::Function(Function {
@@ -431,6 +432,7 @@ mod tests {
         let inst: Inst = Inst {
             pc: PathConds::default(),
             heap: None,
+            origin: crate::vmir::Origin::Body,
             kind: InstKind::Heap(HeapInst::Inhale {
                 bind: crate::vmir::Bind::Fresh,
                 base: HeapVal::Empty,

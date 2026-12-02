@@ -27,7 +27,7 @@ pub use domain::{Axiom, Domain};
 pub use function::{
     Args, ContractArg, ContractCall, Function, FunctionBody, FunctionCall, Params, Requires,
 };
-pub use inst::{Inst, InstKind, PathConds, Polarity};
+pub use inst::{Inst, InstKind, Origin, PathConds, Polarity};
 pub use method::{Block, BlockId, Method, Preds};
 pub use quant::{
     Forall, HeapCall, HeapRead, QuantBody, QuantChunks, QuantTrigger, TrigHead, TrigTerm,

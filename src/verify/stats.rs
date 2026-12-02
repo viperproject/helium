@@ -145,6 +145,9 @@ pub struct VerifyStats {
     pub graph_timing: GraphTimingTrend,
     /// Z3 rung wall clock: problem building vs solving.
     pub z3_timing: Z3TimingTrend,
+    /// Z3-rung queries by origin `(unit, construct, obligation)` — see
+    /// `verify::origin`. Holds a wall clock, so excluded from `Eq` like the rest.
+    pub z3_by_origin: Z3ByOriginTrend,
     /// Per-rule search/apply wall clock (excluded from `Eq` / the snapshot).
     pub rule_timing: RuleTimingTrend,
 }
@@ -226,6 +229,46 @@ impl PartialEq for Z3TimingTrend {
     }
 }
 impl Eq for Z3TimingTrend {}
+
+/// The Z3-rung queries of one origin: how many, what Z3 finally answered, how
+/// many needed the retry with the program's quantifiers, and the rung's wall
+/// clock for them (building and solving, retry included).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Z3OriginCounts {
+    pub queries: u64,
+    pub unsat: u64,
+    pub sat: u64,
+    pub unknown: u64,
+    pub retried: u64,
+    pub seconds: f64,
+}
+
+impl Z3OriginCounts {
+    pub(crate) fn record(&mut self, verdict: z3::SatResult, retried: bool, seconds: f64) {
+        self.queries += 1;
+        match verdict {
+            z3::SatResult::Unsat => self.unsat += 1,
+            z3::SatResult::Sat => self.sat += 1,
+            z3::SatResult::Unknown => self.unknown += 1,
+        }
+        self.retried += u64::from(retried);
+        self.seconds += seconds;
+    }
+}
+
+/// An origin's key: `(unit, construct, obligation)` names.
+pub type Z3OriginKey = (&'static str, &'static str, &'static str);
+
+/// Per-origin Z3 counts, `Eq`-transparent like [`TimingTrend`].
+#[derive(Debug, Clone, Default)]
+pub struct Z3ByOriginTrend(pub BTreeMap<Z3OriginKey, Z3OriginCounts>);
+
+impl PartialEq for Z3ByOriginTrend {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Z3ByOriginTrend {}
 
 /// Wall-clock seconds one rule spent in its searcher/applier over the whole
 /// run. Non-deterministic — a trend, never gated.
@@ -334,6 +377,7 @@ impl VerifyStats {
             timing,
             graph_timing,
             z3_timing,
+            z3_by_origin,
             rule_timing,
         } = self;
         let n = |v: &u64| Json::from(*v);
@@ -402,6 +446,28 @@ impl VerifyStats {
                     ("scratch_scopes", n(&z3_timing.0.scratch_scopes)),
                     ("retries", n(&z3_timing.0.retries)),
                 ]),
+            ),
+            (
+                "z3_by_origin",
+                Json::Arr(
+                    z3_by_origin
+                        .0
+                        .iter()
+                        .map(|((unit, construct, obligation), c)| {
+                            Json::obj([
+                                ("unit", Json::from(*unit)),
+                                ("construct", Json::from(*construct)),
+                                ("obligation", Json::from(*obligation)),
+                                ("queries", n(&c.queries)),
+                                ("unsat", n(&c.unsat)),
+                                ("sat", n(&c.sat)),
+                                ("unknown", n(&c.unknown)),
+                                ("retried", n(&c.retried)),
+                                ("seconds", Json::from(c.seconds)),
+                            ])
+                        })
+                        .collect(),
+                ),
             ),
             (
                 "rule_timing",

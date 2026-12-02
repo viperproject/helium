@@ -409,7 +409,12 @@ fn agree_on_footprint(
         let eq = expr!(ctx, { v1 } == { v2 });
         let mut pc = pc.to_vec();
         pc.push((held, Polarity::Positive));
-        ctx.prove_under_pc(eq, &pc, Effort::Obligation)
+        ctx.prove_under_pc(
+            eq,
+            &pc,
+            Effort::Obligation,
+            crate::verify::origin::Obligation::ValueAgree,
+        )
     })
 }
 
@@ -427,7 +432,12 @@ fn agree_everywhere(
         let map = Map(&kind);
         let (v1, v2) = (map.read_at(ctx, m1, at), map.read_at(ctx, m2, at));
         let eq = expr!(ctx, { v1 } == { v2 });
-        ctx.prove_under_pc(eq, pc, Effort::Probe)
+        ctx.prove_under_pc(
+            eq,
+            pc,
+            Effort::Probe,
+            crate::verify::origin::Obligation::ValueAgree,
+        )
     })
 }
 

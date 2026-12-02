@@ -762,7 +762,12 @@ impl Heap {
             // Nothing held there on ground: fine where it is not demanded.
             None => {
                 let not_guard = expr!(ctx, not { guard });
-                ctx.prove_under_pc(not_guard, pc, Effort::Obligation)
+                ctx.prove_under_pc(
+                    not_guard,
+                    pc,
+                    Effort::Obligation,
+                    crate::verify::origin::Obligation::GuardAbsent,
+                )
             }
         };
         // Last resort: every holder that may sit at the address, chunk sets

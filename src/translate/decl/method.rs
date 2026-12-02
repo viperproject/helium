@@ -282,6 +282,7 @@ pub(crate) fn lower_method(
     // there would be no handle to thread to the `#ensures` exhale.
     let mut current_heap: HeapVal = HeapVal::Empty;
     let mut req_snap: Option<Val> = None;
+    sink.set_origin(vmir::Origin::MethodPre);
     if let Some(req_id) = b.method_requires(m.name.0) {
         let s = sink.emit_pure(vmir::Type::Snap(req_id), PureInst::Fresh);
         current_heap = emit_resource_inhale(
@@ -343,6 +344,7 @@ pub(crate) fn lower_method(
         let is_entry = bid == cfg.entry;
 
         // --- join phase: reach/edge emissions ---
+        sink.set_origin(vmir::Origin::Join);
         let join_mark = sink.insts.len();
         let (pc, edges, level_pcs) = if is_entry {
             (PathConds::default(), Vec::new(), Vec::new())
@@ -606,7 +608,10 @@ pub(crate) fn lower_method(
                 // mention. It is an ordinary `HeapVal`, so any edge leaving this
                 // loop simply names it (Silicon needs an `invariantContexts`
                 // stack here only because its heap threads implicitly).
-                let frame = lower_invariant(b, &env, sink, h_in, &invs, true, &old)?;
+                let frame = sink.with_origin(vmir::Origin::LoopInvEntry, |sink| {
+                    lower_invariant(b, &env, sink, h_in, &invs, true, &old)
+                })?;
+                let prev = sink.set_origin(vmir::Origin::LoopInvHead);
                 for name in loop_written_vars(&cfg, l) {
                     if let Some(ty) = var_types.get(&name) {
                         let v = sink.emit_pure(ty.clone(), PureInst::Fresh);
@@ -615,8 +620,9 @@ pub(crate) fn lower_method(
                 }
                 // The body's heap *is* the invariant: an empty heap plus what the
                 // invariant grants, at the havoc'd values.
-                let h = lower_invariant(b, &env, sink, HeapVal::Empty, &invs, false, &old)?;
-                Ok::<_, TranslationError>((frame, h))
+                let h = lower_invariant(b, &env, sink, HeapVal::Empty, &invs, false, &old);
+                sink.set_origin(prev);
+                Ok::<_, TranslationError>((frame, h?))
             })?;
             real_join.extend(sink.take_since(mark));
             frame_of.insert(bid, frame);
@@ -637,13 +643,25 @@ pub(crate) fn lower_method(
             // a temp of this block (see `HeapInst::Label`): a read of it then
             // holds its chunks only where this block was reached.
             if let Some(l) = blk.label {
-                let h_l = sink.emit_heap(HeapInst::Label { base: h_in });
+                let h_l = sink.with_origin(vmir::Origin::Label, |sink| {
+                    sink.emit_heap(HeapInst::Label { base: h_in })
+                });
                 labeled.insert(l, h_l);
             }
             let mut heap = h_in;
             for stmt in &blk.stmts {
-                heap = lower_stmt(b, &mut env, sink, heap, baseline, &mut labeled, stmt)?;
+                heap = sink.with_origin(stmt_origin(stmt), |sink| {
+                    lower_stmt(b, &mut env, sink, heap, baseline, &mut labeled, stmt)
+                })?;
             }
+            sink.set_origin(match &blk.term {
+                Terminator::Branch { .. } => vmir::Origin::BranchCond,
+                Terminator::Return => vmir::Origin::MethodPost,
+                Terminator::Goto(t) if cfg.loops.is_back_edge(bid, *t) => {
+                    vmir::Origin::LoopInvPreserve
+                }
+                Terminator::Goto(_) => vmir::Origin::Join,
+            });
             let cond = match &blk.term {
                 Terminator::Branch { cond, .. } => {
                     let old = pure_exp::OldHeaps {
@@ -859,6 +877,32 @@ fn loop_written_vars(cfg: &cfg::Cfg, l: &cfg::Loop) -> HashSet<Spur> {
         }
     }
     out
+}
+
+/// The construct a straight-line statement's instructions are attributed to. A
+/// method call is [`vmir::Origin::Call`] here; `lower_method_call` moves its
+/// postcondition inhale to [`vmir::Origin::CallPost`].
+fn stmt_origin(stmt: &typed::Statement) -> vmir::Origin {
+    use typed::Statement as S;
+    use vmir::Origin as O;
+    match stmt {
+        S::Var(_, Some(typed::AssignRhs::MethodCall(_)))
+        | S::Assign(_, typed::AssignRhs::MethodCall(_)) => O::Call,
+        S::Var(_, Some(typed::AssignRhs::New(_))) | S::Assign(_, typed::AssignRhs::New(_)) => {
+            O::New
+        }
+        S::Var(..) | S::Assign(..) => O::Assign,
+        S::Fold(_) => O::Fold,
+        S::Unfold(_) => O::Unfold,
+        S::Assert(_) => O::Assert,
+        S::Refute(_) => O::Refute,
+        S::Assume(_) => O::Assume,
+        S::Inhale(_) => O::Inhale,
+        S::Exhale(_) => O::Exhale,
+        S::If(..) | S::While(..) | S::Block(..) | S::Label(..) | S::Goto(..) => {
+            unreachable!("control flow is resolved into blocks by viper::cfg: {stmt:?}")
+        }
+    }
 }
 
 fn lower_stmt(
@@ -1243,6 +1287,10 @@ fn lower_method_call(
         heap = h;
         req_snap = s;
     }
+
+    // Everything after the precondition exhale is the call's postcondition
+    // (`lower_stmt`'s caller restores the statement's origin).
+    sink.set_origin(vmir::Origin::CallPost);
 
     // Allocate fresh return values BEFORE the post-condition inhale.
     let mut ret_vals: Vec<Val> = Vec::with_capacity(ret_names.len());

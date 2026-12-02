@@ -40,6 +40,85 @@ pub struct Inst {
     /// obligations `Assert`, `Refute`, and `Div`/`Mod`.
     pub heap: Option<HeapVal>,
     pub kind: InstKind,
+    /// The Viper construct this instruction was lowered from. Diagnostic only:
+    /// no verifier decision reads it. A query the verifier issues while
+    /// evaluating this instruction is attributed to it (`verify::origin`).
+    pub origin: Origin,
+}
+
+/// The Viper construct an [`Inst`] was lowered from: the statement, or the part
+/// of a method's contract or control flow, whose lowering emitted it.
+/// Sub-expressions inherit their statement's construct — a field read inside an
+/// `assert` is an [`Origin::Assert`].
+///
+/// [`Origin::Body`] is the unit itself where its body has no finer structure: a
+/// function body, a predicate body, a contract resource, an axiom.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Origin {
+    #[default]
+    Body,
+    /// The function's postcondition, checked at the exit of its body.
+    FunctionPost,
+    /// The method's own precondition, inhaled at entry.
+    MethodPre,
+    /// The method's postcondition, exhaled at each `return`.
+    MethodPost,
+    /// A block's join phase: reach conditions, phis and the heap merge.
+    Join,
+    /// The condition of a branch, evaluated at the end of its block.
+    BranchCond,
+    /// A loop invariant exhaled on entry to the loop.
+    LoopInvEntry,
+    /// A loop invariant inhaled at the loop head, after the havoc.
+    LoopInvHead,
+    /// A loop invariant exhaled at the back edge (preservation).
+    LoopInvPreserve,
+    /// `x := e`, `e.f := e`, `var x := e`.
+    Assign,
+    /// `x := new(..)`.
+    New,
+    /// A method call: its arguments and the callee's precondition exhale.
+    Call,
+    /// A method call's postcondition inhale.
+    CallPost,
+    Fold,
+    Unfold,
+    Assert,
+    Refute,
+    Assume,
+    Inhale,
+    Exhale,
+    /// `label L`.
+    Label,
+}
+
+impl Origin {
+    /// A stable snake_case name, for stats keys and logs.
+    pub fn name(self) -> &'static str {
+        match self {
+            Origin::Body => "body",
+            Origin::FunctionPost => "function_post",
+            Origin::MethodPre => "method_pre",
+            Origin::MethodPost => "method_post",
+            Origin::Join => "join",
+            Origin::BranchCond => "branch_cond",
+            Origin::LoopInvEntry => "loop_inv_entry",
+            Origin::LoopInvHead => "loop_inv_head",
+            Origin::LoopInvPreserve => "loop_inv_preserve",
+            Origin::Assign => "assign",
+            Origin::New => "new",
+            Origin::Call => "call",
+            Origin::CallPost => "call_post",
+            Origin::Fold => "fold",
+            Origin::Unfold => "unfold",
+            Origin::Assert => "assert",
+            Origin::Refute => "refute",
+            Origin::Assume => "assume",
+            Origin::Inhale => "inhale",
+            Origin::Exhale => "exhale",
+            Origin::Label => "label",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -94,6 +173,7 @@ impl Inst {
             pc,
             heap: None,
             kind,
+            origin: Origin::Body,
         }
     }
 
@@ -104,6 +184,7 @@ impl Inst {
             pc,
             heap: Some(heap),
             kind,
+            origin: Origin::Body,
         }
     }
 

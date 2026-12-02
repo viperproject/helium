@@ -1709,6 +1709,7 @@ pub(crate) fn lower_function_body<Ext: PureExt>(
         let mut args = params.clone();
         args.push(res.clone());
         args.extend(snap.clone());
+        sink.set_origin(vmir::Origin::FunctionPost);
         let check = call_contract(&mut sink, *ens, args);
         sink.emit_assert(check);
     }
