@@ -121,7 +121,12 @@ pub(crate) fn lit_holds_under(
         Polarity::Positive => id,
         Polarity::Negative => expr!(ctx, { id } == false),
     };
-    ctx.prove_under_pc(goal, pc, effort, crate::verify::origin::Obligation::PcLiteral)
+    ctx.prove_under_pc(
+        goal,
+        pc,
+        effort,
+        crate::verify::origin::Obligation::PcLiteral,
+    )
 }
 
 /// The conjunction `a ∧ b` (`a`'s literals first), or `None` when they are

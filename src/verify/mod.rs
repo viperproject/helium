@@ -14,8 +14,8 @@ mod error;
 mod eval;
 mod func_registry;
 mod heap;
-mod origin;
 pub mod lang;
+mod origin;
 mod qp_trace;
 mod quant;
 mod rewrite;
@@ -28,8 +28,8 @@ mod z3;
 
 pub use error::VerifyError;
 pub use stats::VerifyStats;
-pub use z3::without_z3;
 pub(crate) use z3::log::for_file as log_queries_for_file;
+pub use z3::without_z3;
 
 /// Result for one verification unit (method or resource): its name and whether
 /// verification succeeded.

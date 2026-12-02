@@ -120,7 +120,12 @@ fn check_well_formed_in_scratch(
             let lits: Vec<_> = pc.iter().chain(&path).copied().collect();
             let zero = expr!(ctx, 0 / 1);
             let goal = expr!(ctx, not({ p } < r { zero }));
-            if !ctx.prove_under_pc(goal, &lits, Effort::Obligation, crate::verify::origin::Obligation::QpNonNegative) {
+            if !ctx.prove_under_pc(
+                goal,
+                &lits,
+                Effort::Obligation,
+                crate::verify::origin::Obligation::QpNonNegative,
+            ) {
                 return Err(VerifyError::SideCondition("permission may be negative"));
             }
         }
@@ -151,7 +156,12 @@ fn check_well_formed_in_scratch(
             // One goal per binder: `xs1 = xs2` component-wise.
             for (&b1, &b2) in x1.iter().zip(&x2) {
                 let goal = expr!(ctx, { b1 } == { b2 });
-                if !ctx.prove_under_pc(goal, &lits, Effort::Obligation, crate::verify::origin::Obligation::QpInjective) {
+                if !ctx.prove_under_pc(
+                    goal,
+                    &lits,
+                    Effort::Obligation,
+                    crate::verify::origin::Obligation::QpInjective,
+                ) {
                     return Err(VerifyError::SideCondition(
                         "quantified permission might not be injective",
                     ));

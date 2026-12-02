@@ -61,7 +61,10 @@ fn sink() -> Option<&'static Mutex<File>> {
             .append(true)
             .open(&path)
             .unwrap_or_else(|e| {
-                panic!("SILVER_OXIDE_Z3_LOG: cannot open {}: {e}", path.to_string_lossy())
+                panic!(
+                    "SILVER_OXIDE_Z3_LOG: cannot open {}: {e}",
+                    path.to_string_lossy()
+                )
             });
         Some(Mutex::new(file))
     })
@@ -137,12 +140,18 @@ pub(crate) fn log_query(
         ("commit", Json::from(env!("HELIUM_GIT_COMMIT"))),
         ("dirty", Json::from(env!("HELIUM_GIT_DIRTY") == "true")),
         ("file", s(file)),
-        ("unit_kind", s(site.as_ref().map(|s| s.unit.name().to_string()))),
+        (
+            "unit_kind",
+            s(site.as_ref().map(|s| s.unit.name().to_string())),
+        ),
         ("unit", s(site.as_ref().map(|s| s.unit_name.clone()))),
         ("block", s(site.as_ref().and_then(|s| s.block.clone()))),
         ("inst_idx", inst_idx),
         ("inst", inst),
-        ("construct", s(site.as_ref().map(|s| s.construct.name().to_string()))),
+        (
+            "construct",
+            s(site.as_ref().map(|s| s.construct.name().to_string())),
+        ),
         ("obligation", Json::from(out.obligation.name())),
         ("verdict", Json::from(verdict)),
         ("needs_foralls", Json::from(out.needs_foralls)),
@@ -206,7 +215,9 @@ fn shapes(ctx: &VerifyContext<'_>, goal: egg::Id, pc: &[(egg::Id, Polarity)]) ->
             )
         })
         .collect();
-    let roots: Vec<egg::Id> = std::iter::once(goal).chain(pc.iter().map(|(id, _)| *id)).collect();
+    let roots: Vec<egg::Id> = std::iter::once(goal)
+        .chain(pc.iter().map(|(id, _)| *id))
+        .collect();
     let best = smallest_terms(eg, &roots);
     let render = |level: Level| {
         let mut r = Renderer {
@@ -220,7 +231,11 @@ fn shapes(ctx: &VerifyContext<'_>, goal: egg::Id, pc: &[(egg::Id, Polarity)]) ->
         let mut lits: Vec<String> = pc
             .iter()
             .map(|(id, pol)| {
-                let mut s = String::from(if matches!(pol, Polarity::Negative) { "!" } else { "" });
+                let mut s = String::from(if matches!(pol, Polarity::Negative) {
+                    "!"
+                } else {
+                    ""
+                });
                 r.render(*id, 0, &mut s);
                 s
             })
@@ -264,7 +279,11 @@ fn smallest_terms(
         let mut changed = false;
         for &c in &reach {
             for node in &eg[c].nodes {
-                let leaf = if matches!(node, Symbolic::Fresh(_)) { 2 } else { 1 };
+                let leaf = if matches!(node, Symbolic::Fresh(_)) {
+                    2
+                } else {
+                    1
+                };
                 let cost = node.children().iter().try_fold(leaf, |acc: usize, ch| {
                     best.get(&eg.find(*ch)).map(|(k, _)| acc.saturating_add(*k))
                 });

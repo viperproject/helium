@@ -723,7 +723,12 @@ fn wildcard_debit(
             // A probe: on `false` the arm is treated as demanded, which only
             // costs the `held > 0` obligation below.
             let nonpos = expr!(ctx, not((0 / 1) < r { id }));
-            if ctx.prove_under_pc(nonpos, pc, Effort::Probe, crate::verify::origin::Obligation::PermEmpty) {
+            if ctx.prove_under_pc(
+                nonpos,
+                pc,
+                Effort::Probe,
+                crate::verify::origin::Obligation::PermEmpty,
+            ) {
                 return Ok(ChunkPerm::Zero);
             }
             if !prove_perm_positive(ctx, held, pc, Effort::Obligation) {

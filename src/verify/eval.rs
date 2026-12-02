@@ -595,7 +595,12 @@ pub(crate) fn eval_body_checked(
             }
             InstKind::Pure(ty, pi) => {
                 for (goal, err) in pure_obligations(ctx, state, ty, pi) {
-                    if !ctx.prove_under_pc(goal, &pc_lits, Effort::Obligation, crate::verify::origin::Obligation::WellDefinedness) {
+                    if !ctx.prove_under_pc(
+                        goal,
+                        &pc_lits,
+                        Effort::Obligation,
+                        crate::verify::origin::Obligation::WellDefinedness,
+                    ) {
                         return Err(err);
                     }
                 }
@@ -627,7 +632,12 @@ pub(crate) fn eval_body_checked(
             // implication, or a fact the host already knows.
             InstKind::Assert(val) => {
                 let id = state.get_val(ctx, val);
-                if !ctx.prove_under_pc(id, &pc_lits, Effort::Obligation, crate::verify::origin::Obligation::Assert) {
+                if !ctx.prove_under_pc(
+                    id,
+                    &pc_lits,
+                    Effort::Obligation,
+                    crate::verify::origin::Obligation::Assert,
+                ) {
                     return Err(VerifyError::AssertionFailed);
                 }
             }

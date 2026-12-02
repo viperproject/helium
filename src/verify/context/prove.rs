@@ -166,8 +166,8 @@ impl<'a> VerifyContext<'a> {
         if self.in_block {
             // Z3 is the last rung: it runs on ground plus the cube, never on the
             // scratch (translation.typ, "Inputs").
-            let proven =
-                self.prove_via_scratch(goal, pc_lits) || self.prove_by_z3(goal, pc_lits, effort, obligation);
+            let proven = self.prove_via_scratch(goal, pc_lits)
+                || self.prove_by_z3(goal, pc_lits, effort, obligation);
             if proven {
                 // Export under the **full** path condition. `pc_lits` is only the
                 // instruction's delta; the block's cube is ambient — assumed by the
@@ -738,7 +738,10 @@ impl<'a> VerifyContext<'a> {
     /// over the solver's life, so a query's cost is the difference around it
     /// ([`rlimit_delta`]).
     fn z3_rlimit_count(&self) -> Option<z3::StatisticsValue> {
-        self.z3translator.solver.get_statistics().value("rlimit count")
+        self.z3translator
+            .solver
+            .get_statistics()
+            .value("rlimit count")
     }
 
     /// One `check_assumptions` of `query` on the context's solver, counted in
@@ -887,7 +890,10 @@ impl<'a> VerifyContext<'a> {
 /// The `rlimit count` spent between two readings. Z3 reports the running count
 /// as a `u32` while it fits, so the difference is taken wrapping: one query is
 /// capped far below 2³² by `rlimit`, while the count over a solver's life is not.
-fn rlimit_delta(before: Option<z3::StatisticsValue>, after: Option<z3::StatisticsValue>) -> Option<u64> {
+fn rlimit_delta(
+    before: Option<z3::StatisticsValue>,
+    after: Option<z3::StatisticsValue>,
+) -> Option<u64> {
     use z3::StatisticsValue::{Double, UInt};
     match (before?, after?) {
         (UInt(b), UInt(a)) => Some(u64::from(a.wrapping_sub(b))),
