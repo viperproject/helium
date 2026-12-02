@@ -104,6 +104,13 @@ pub struct VerifyStats {
     /// Quantifier instances skipped because the recipe's guard (a collection
     /// axiom's) was not yet true (counted each time a match finds one).
     pub inst_guard_skips: u64,
+    /// Complete trigger matches the forall rule found within the generation
+    /// bound (counted each time a match finds one, so a match re-found on every
+    /// iteration counts every time).
+    pub inst_matches: u64,
+    /// Of [`VerifyStats::inst_matches`], those whose instance was already built
+    /// (a memo hit): pure re-matching work.
+    pub inst_memo_hits: u64,
     /// The deepest generation of a quantifier instance built.
     pub inst_generation_peak: u64,
     /// peak e-graph size observed in any iteration.
@@ -359,6 +366,8 @@ impl VerifyStats {
             sat_bound_stops,
             inst_deferred,
             inst_guard_skips,
+            inst_matches,
+            inst_memo_hits,
             inst_generation_peak,
             egraph_nodes_peak,
             egraph_classes_peak,
@@ -396,6 +405,8 @@ impl VerifyStats {
             ("sat_bound_stops", n(sat_bound_stops)),
             ("inst_deferred", n(inst_deferred)),
             ("inst_guard_skips", n(inst_guard_skips)),
+            ("inst_matches", n(inst_matches)),
+            ("inst_memo_hits", n(inst_memo_hits)),
             ("inst_generation_peak", n(inst_generation_peak)),
             ("egraph_nodes_peak", Json::from(*egraph_nodes_peak)),
             ("egraph_classes_peak", Json::from(*egraph_classes_peak)),
