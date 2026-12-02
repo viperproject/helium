@@ -177,7 +177,13 @@ impl<'a> View<'a> {
                 Cube::from(self.pc)
             };
             let perm = c.gated_perm(ctx);
-            if prove_perm_positive(ctx, &perm, self.pc, Effort::Obligation) {
+            if prove_perm_positive(
+                ctx,
+                &perm,
+                self.pc,
+                Effort::Obligation,
+                crate::verify::origin::Obligation::PermPositive,
+            ) {
                 let hold = c.perm_under(ctx, self.pc);
                 let mut share = chunk_share(c, perm, hold, when);
                 share.positivity = Positivity::Proven;
@@ -607,7 +613,13 @@ impl Shares {
             [s] if s.positivity == Positivity::Unproven => false,
             _ => {
                 let total = self.total(ctx);
-                prove_perm_positive(ctx, &total, &self.pc, Effort::Obligation)
+                prove_perm_positive(
+                    ctx,
+                    &total,
+                    &self.pc,
+                    Effort::Obligation,
+                    crate::verify::origin::Obligation::PermPositive,
+                )
             }
         }
     }
@@ -700,7 +712,13 @@ impl Share {
         match self.positivity {
             Positivity::Proven => true,
             Positivity::Unproven => false,
-            Positivity::Open => prove_perm_positive(ctx, &self.perm, pc, Effort::Obligation),
+            Positivity::Open => prove_perm_positive(
+                ctx,
+                &self.perm,
+                pc,
+                Effort::Obligation,
+                crate::verify::origin::Obligation::PermPositive,
+            ),
         }
     }
 }
@@ -731,7 +749,13 @@ fn wildcard_debit(
             ) {
                 return Ok(ChunkPerm::Zero);
             }
-            if !prove_perm_positive(ctx, held, pc, Effort::Obligation) {
+            if !prove_perm_positive(
+                ctx,
+                held,
+                pc,
+                Effort::Obligation,
+                crate::verify::origin::Obligation::PermPositive,
+            ) {
                 return Err(VerifyError::InsufficientPermission);
             }
             let held = held.to_id(ctx);
