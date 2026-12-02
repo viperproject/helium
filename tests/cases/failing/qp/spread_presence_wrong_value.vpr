@@ -1,0 +1,19 @@
+// A set held on one branch only, gated by its presence in the spread map: the
+// value it gives is the one inhaled on that branch (`3`), not `4`.
+//
+// Must FAIL (assertion failed).
+field f: Int
+function g(xs: Set[Ref], y: Ref): Int
+  requires forall a: Ref :: { a.f } a in xs ==> acc(a.f, wildcard)
+  requires y in xs
+{ y.f }
+method presence_wrong(xs: Set[Ref], ys: Set[Ref], y: Ref, b: Bool)
+  requires forall a: Ref :: { a.f } a in xs ==> acc(a.f)
+  requires y in ys && !(y in xs)
+{
+  if (b) {
+    inhale forall a: Ref :: { a.f } a in ys ==> acc(a.f)
+    inhale y.f == 3
+  }
+  assert b ==> g(xs union (b ? ys : Set[Ref]()), y) == 4
+}

@@ -1,0 +1,23 @@
+// A heap-dependent call inside a `forall` whose quantified precondition reads
+// the heap in its condition (`x.g != null`): the read is framed against the
+// caller's heap when the call is checked, and not again when the call's
+// snapshot is rebuilt from the set's stand-in.
+//
+// Must VERIFY.
+field f: Int
+field g: Ref
+
+function total(s: Set[Ref]): Int
+    requires forall x: Ref :: x in s ==> acc(x.g, 1/2)
+    requires forall x: Ref :: x in s && x.g != null ==> acc(x.f, 1/2)
+
+domain D { function t(i: Int): Bool }
+
+method m(s: Set[Ref])
+    requires forall x: Ref :: x in s ==> acc(x.g)
+    requires forall x: Ref :: x in s ==> acc(x.f)
+{
+    inhale forall i: Int :: {t(i)} t(i) ==> total(s) == 4
+    inhale t(1)
+    assert total(s) == 4
+}

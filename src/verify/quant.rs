@@ -125,6 +125,8 @@ pub(crate) struct RecipeTable {
     /// The axioms of each location kind's value map
     /// (`verify::builtin_axioms::value_map`), compiled on first use.
     value_map_axioms: HashMap<crate::verify::heap::LocationKind, Vec<RecipeId>>,
+    /// The inverse axioms of chunk sets, by shape and capture types.
+    pub(crate) inverse_axioms: crate::verify::heap::InverseAxioms,
 }
 
 impl RecipeTable {
@@ -249,12 +251,12 @@ fn intern_insts(
     for inst in insts {
         if let InstKind::Pure(_, PureInst::Forall(q)) = &inst.kind {
             // Its maps would have to be capture children of the enclosing
-            // recipe's `AxiomInst::Forall`, which carries only its temps.
-            if !q.heap_reads().is_empty() || !q.heap_calls().is_empty() {
-                return Err(VerifyError::Unimplemented(
-                    "heap read in a nested quantifier",
-                ));
-            }
+            // recipe's `AxiomInst::Forall`, which carries only its temps;
+            // translation rejects such a body (`lower_forall`).
+            assert!(
+                q.heap_reads().is_empty() && q.heap_calls().is_empty(),
+                "a nested quantifier reads the heap: translation rejects it"
+            );
             intern(alloc, table, names, q, &Shape::default(), None)?;
         }
     }
@@ -473,6 +475,21 @@ impl Resolved {
     }
 }
 
+/// Whether a prepared trigger group mentions every one of the `n_bound`
+/// binders, so that a match of it determines an instance.
+fn covers(group: &[PreparedTerm], n_bound: usize) -> bool {
+    fn mark(t: &PreparedTerm, seen: &mut [bool]) {
+        match t {
+            PreparedTerm::Bound(i) => seen[*i] = true,
+            PreparedTerm::App { args, .. } => args.iter().for_each(|a| mark(a, seen)),
+            PreparedTerm::Capture(_) | PreparedTerm::Lit(_) | PreparedTerm::Wild => {}
+        }
+    }
+    let mut seen = vec![false; n_bound];
+    group.iter().for_each(|t| mark(t, &mut seen));
+    seen.iter().all(|&b| b)
+}
+
 /// How a quantifier body compiles, given how its heap reads and calls were
 /// resolved ([`Resolved::shape`]): read `j` is captured by value iff
 /// `by_value[j]`, and each call as [`CallShape`] says.
@@ -525,6 +542,11 @@ impl ResolvedRead {
 /// (`heap::quantified_permissions`), which [`Self::push`]es steps after it.
 pub(crate) struct Canonical {
     binder_base: usize,
+    /// The recipe's own bound variables ahead of the body's binders: `0` when
+    /// the body's binders are the recipe's ([`Self::new`]); otherwise the body
+    /// is evaluated at a binding the recipe computes, and its binders are the
+    /// first steps ([`Self::at_binding`]).
+    lead: usize,
     /// Enclosing temp -> capture slot.
     slot: HashMap<usize, usize>,
     /// How many read stand-ins, then call stand-ins, are captured after the
@@ -567,6 +589,81 @@ impl Canonical {
         triggers: &[vmir::QuantTrigger],
         insts: &[vmir::Inst],
     ) -> Result<Self, VerifyError> {
+        Self::build(
+            alloc,
+            table,
+            names,
+            certs,
+            binder_base,
+            n_bound,
+            free,
+            reads,
+            shape,
+            triggers,
+            insts,
+            0,
+        )
+    }
+
+    /// The body of [`Self::new`] evaluated at a binding the recipe computes
+    /// from `lead` bound variables of its own (temps `n_caps..n_caps + lead`).
+    /// The body's `n_bound` binders are the temps right after them, which the
+    /// caller defines with [`Self::bind`] before pushing anything else. The
+    /// body's triggers name its binders, which the recipe does not bind, so
+    /// none are prepared: the caller sets [`Self::groups`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn at_binding(
+        alloc: &mut FuncRegistry,
+        table: &RecipeTable,
+        names: &dyn Fn(vmir::MemberId) -> String,
+        certs: Certs<'_>,
+        binder_base: usize,
+        n_bound: usize,
+        free: &[usize],
+        reads: &[vmir::HeapRead],
+        shape: &Shape,
+        insts: &[vmir::Inst],
+        lead: usize,
+    ) -> Result<Self, VerifyError> {
+        Self::build(
+            alloc,
+            table,
+            names,
+            certs,
+            binder_base,
+            n_bound,
+            free,
+            reads,
+            shape,
+            &[],
+            insts,
+            lead,
+        )
+    }
+
+    /// Define the body's binders of an [`Self::at_binding`] body, in order, as
+    /// steps over the captures and the lead variables.
+    pub(crate) fn bind(&mut self, binding: Vec<AxiomPure>) {
+        debug_assert!(self.lead > 0, "only a body at a computed binding is bound");
+        self.insts
+            .splice(0..0, binding.into_iter().map(AxiomInst::Val));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        alloc: &mut FuncRegistry,
+        table: &RecipeTable,
+        names: &dyn Fn(vmir::MemberId) -> String,
+        certs: Certs<'_>,
+        binder_base: usize,
+        n_bound: usize,
+        free: &[usize],
+        reads: &[vmir::HeapRead],
+        shape: &Shape,
+        triggers: &[vmir::QuantTrigger],
+        insts: &[vmir::Inst],
+        lead: usize,
+    ) -> Result<Self, VerifyError> {
         let by_value = &shape.by_value;
         // Read `j`'s stand-in is the capture after the temps': slot `free.len() + j`.
         let read_of = |heap: &vmir::HeapVal, addr: &Val| {
@@ -577,6 +674,7 @@ impl Canonical {
         };
         let mut c = Self {
             binder_base,
+            lead,
             slot: free.iter().copied().zip(0..).collect(),
             n_reads: reads.len(),
             n_calls: shape.calls.iter().map(Vec::len).sum(),
@@ -633,7 +731,7 @@ impl Canonical {
             }
         }
         let extra: usize = c.extra.iter().map(|&(_, n)| n).sum();
-        c.next = c.n_caps() + n_bound + n_vals - c.dropped.len() + extra;
+        c.next = c.n_caps() + lead + n_bound + n_vals - c.dropped.len() + extra;
         let read = |heap: &vmir::HeapVal, addr: &Val| {
             let (j, slot) = read_of(heap, addr)?;
             if by_value[j] {
@@ -652,15 +750,71 @@ impl Canonical {
             &read,
             &spliced,
         )?;
-        c.groups = triggers
+        // A trigger's field read names the body's read of the same heap and
+        // location, and matches what that read compiled to: its captured
+        // value, or `lookup(map, loc)` of its captured map. Every read's
+        // address as a pattern (`None` if it is no pattern), and the `lookup`
+        // of the map it reads (`None` for a read captured by value).
+        let addrs: Vec<Option<PreparedTerm>> = if triggers.is_empty() {
+            Vec::new()
+        } else {
+            reads
+                .iter()
+                .map(|r| c.term_of(&c.rename(&r.addr), n_bound, &mut vec![false; n_bound]))
+                .collect()
+        };
+        let lookups: Vec<Option<crate::verify::lang::FuncId>> = reads
             .iter()
-            .map(|g| {
-                g.terms
-                    .iter()
-                    .map(|t| prepare_trig_term(alloc, t, binder_base, &c.slot))
-                    .collect::<Result<_, _>>()
+            .zip(by_value)
+            .map(|(r, &by_value)| {
+                (!by_value).then(|| {
+                    let kind = crate::verify::heap::LocationKind::from_addr_type(&r.addr_ty)
+                        .expect("a heap read's address is an address");
+                    alloc.value_map(&kind).lookup
+                })
             })
-            .collect::<Result<_, _>>()?;
+            .collect();
+        let read_trig = |heap: &vmir::HeapVal, loc: PreparedTerm| {
+            let j = reads
+                .iter()
+                .zip(&addrs)
+                .position(|(r, addr)| r.heap == *heap && addr.as_ref() == Some(&loc))
+                .ok_or(VerifyError::Unimplemented(
+                    "a trigger reads a location its quantifier's body does not read",
+                ))?;
+            let stand = PreparedTerm::Capture(free.len() + j);
+            Ok(match lookups[j] {
+                None => stand,
+                Some(lookup) => PreparedTerm::App {
+                    head: crate::verify::rewrite::TermHead::Func {
+                        func: lookup,
+                        type_args: Box::new([]),
+                    },
+                    args: vec![stand, loc],
+                },
+            })
+        };
+        let mut groups = Vec::with_capacity(triggers.len());
+        for g in triggers {
+            let group: Vec<PreparedTerm> = g
+                .terms
+                .iter()
+                .map(|t| prepare_trig_term(alloc, t, binder_base, &c.slot, &read_trig))
+                .collect::<Result<_, _>>()?;
+            // A read captured by value stands for its value at every binding,
+            // so a binder its address names is gone from the pattern. Such a
+            // group binds no instance; it is dropped (typecheck guarantees
+            // coverage of every group that reads no binder-dependent value).
+            if covers(&group, n_bound) {
+                groups.push(group);
+            } else {
+                crate::verify::qp_trace::note(|| {
+                    "trigger group dropped: a field read resolved to one value,                      losing a binder"
+                        .to_string()
+                });
+            }
+        }
+        c.groups = groups;
         Ok(c)
     }
 
@@ -686,7 +840,7 @@ impl Canonical {
                     .filter(|(t, _)| t <= k)
                     .map(|&(_, n)| n)
                     .sum();
-                Val::Temp(self.n_caps() + (k - self.binder_base) - gaps + extra)
+                Val::Temp(self.n_caps() + self.lead + (k - self.binder_base) - gaps + extra)
             }
             lit => lit.clone(),
         }
@@ -701,11 +855,20 @@ impl Canonical {
     /// receiver reads the heap: the read is a `lookup` of a captured map here,
     /// which a VMIR trigger cannot name.
     pub(crate) fn pattern_of(&self, v: &Val, n_bound: usize) -> Option<PreparedTerm> {
+        let mut seen = vec![false; n_bound];
+        let pattern = self.term_of(v, n_bound, &mut seen)?;
+        seen.iter().all(|&b| b).then_some(pattern)
+    }
+
+    /// The pattern the canonical value `v` is built as (see
+    /// [`Self::pattern_of`]), recording in `seen` the binders it mentions.
+    fn term_of(&self, v: &Val, n_bound: usize, seen: &mut [bool]) -> Option<PreparedTerm> {
+        debug_assert_eq!(self.lead, 0, "a body at a computed binding binds no binder");
         fn build(
             c: &Canonical,
             v: &Val,
             n_bound: usize,
-            seen: &mut Vec<bool>,
+            seen: &mut [bool],
         ) -> Option<PreparedTerm> {
             let n_caps = c.n_caps();
             Some(match v {
@@ -739,9 +902,7 @@ impl Canonical {
                 }
             })
         }
-        let mut seen = vec![false; n_bound];
-        let pattern = build(self, v, n_bound, &mut seen)?;
-        seen.iter().all(|&b| b).then_some(pattern)
+        build(self, v, n_bound, seen)
     }
 
     /// Append a step (operands already canonical) and return its temp.
@@ -757,8 +918,9 @@ impl Canonical {
 /// stand for its footprint slots (`slots`, see [`CallShape`]). Per
 /// slot: its address (the slot's recipe over the arguments and earlier slot
 /// values), its value (`lookup` of the captured map, or the captured value),
-/// its presence (the permission, `wildcard` read as present), and its member;
-/// then the `cons`. Mirrors `declaration::frame_snapshot` over stand-ins. The
+/// its presence (the permission, `wildcard` read as present), and its member
+/// (for a quantified slot, the captured map restricted to its footprint,
+/// `heap::restrict`); then the `cons`. Mirrors `declaration::frame_snapshot` over stand-ins. The
 /// steps' temps count from `first`; the last is the snapshot.
 fn snapshot_steps(
     alloc: &mut FuncRegistry,
@@ -774,9 +936,47 @@ fn snapshot_steps(
     let mut members = Vec::new();
     for (i, slot) in def.footprint.iter().enumerate() {
         let SlotShape::Single { addr, perm } = &slot.shape else {
-            return Err(VerifyError::Unimplemented(
-                "heap-dependent call in a quantifier whose precondition holds a quantified permission",
-            ));
+            // A quantified slot: its value is the captured map itself, always
+            // present, and its member that map's restriction to the slot's
+            // footprint (`declaration::walk_qp_slot`, `heap::restrict`).
+            let SlotShape::Quant { caps: caps_r, .. } = &slot.shape else {
+                unreachable!("a footprint slot is single or quantified")
+            };
+            let map = caps[i].clone();
+            let member_map = match alloc.restriction(resource, i) {
+                None => panic!(
+                    "a call in a quantifier body is checked at a binding, which decides its slots' restrictions, before its snapshot is rebuilt"
+                ),
+                Some(crate::verify::func_registry::Restriction::Bare) => map.clone(),
+                Some(crate::verify::func_registry::Restriction::Map { func, .. }) => {
+                    let mut r_args = caps_r
+                        .iter()
+                        .map(|(_, r)| splice(&mut out, first, r, args, &values))
+                        .collect::<Result<Vec<Val>, VerifyError>>()?;
+                    r_args.push(map.clone());
+                    push(
+                        &mut out,
+                        first,
+                        AxiomPure::App {
+                            func,
+                            type_args: vec![],
+                            args: r_args,
+                        },
+                    )
+                }
+            };
+            let some = push(
+                &mut out,
+                first,
+                AxiomPure::App {
+                    func: alloc.option_some(),
+                    type_args: vec![slot.elem.clone()],
+                    args: vec![member_map],
+                },
+            );
+            values.push(map);
+            members.push(some);
+            continue;
         };
         let addr = splice(&mut out, first, addr, args, &values)?;
         let value = match &slots[i] {
@@ -924,13 +1124,7 @@ pub(crate) fn presence(
 /// `deep`.
 fn forall_generics(q: &vmir::Forall, deep: bool, out: &mut crate::dhash::HashSet<usize>) {
     fn trig(t: &vmir::TrigTerm, out: &mut crate::dhash::HashSet<usize>) {
-        if let vmir::TrigTerm::App {
-            type_args, args, ..
-        } = t
-        {
-            type_args.iter().for_each(|ty| ty.collect_generics(out));
-            args.iter().for_each(|a| trig(a, out));
-        }
+        t.collect_generics(out);
     }
     q.bound.iter().for_each(|ty| ty.collect_generics(out));
     q.triggers

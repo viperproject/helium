@@ -881,7 +881,8 @@ pub(crate) trait PureExt: Sized + Clone + std::fmt::Debug {
     ) -> Result<Val, TranslationError>;
 
     /// What a trigger term rooted at this extension node matches on. Typecheck
-    /// (`check_triggers`) admits only the [`TrigNode::Call`] shape.
+    /// (`check_triggers`) admits only the [`TrigNode::Call`] shape, and
+    /// [`TrigNode::Read`] below a trigger's root.
     fn trig_node(&self) -> TrigNode<'_, Self>;
 }
 
@@ -889,8 +890,10 @@ pub(crate) trait PureExt: Sized + Clone + std::fmt::Debug {
 pub(crate) enum TrigNode<'a, Ext> {
     /// A Silver `function` application.
     Call(&'a typed::Call<Ext>),
-    /// Anything else (a field read included: at a trigger's root it is a
-    /// [`typed::TriggerTerm::Location`]); rejected by typecheck.
+    /// A field read `base.field` below a trigger's root (at the root it is a
+    /// [`typed::TriggerTerm::Location`]).
+    Read(&'a typed::TypedPureExp<Ext>, Spur),
+    /// Anything else; rejected by typecheck.
     NotMatchable,
 }
 
@@ -898,7 +901,8 @@ pub(crate) enum TrigNode<'a, Ext> {
 fn heap_trig_node<Ext>(node: &typed::HeapNode<Ext>) -> TrigNode<'_, Ext> {
     match node {
         typed::HeapNode::FunctionCall(call) => TrigNode::Call(call),
-        typed::HeapNode::Field(..) | typed::HeapNode::Unfolding(..) => TrigNode::NotMatchable,
+        typed::HeapNode::Field(base, id) => TrigNode::Read(base, id.0),
+        typed::HeapNode::Unfolding(..) => TrigNode::NotMatchable,
     }
 }
 
@@ -1014,7 +1018,7 @@ fn lower_forall<Ext: PureExt>(
     for group in &q.triggers {
         let terms = group
             .iter()
-            .map(|t| lower_trigger(b, t, &inner_env))
+            .map(|t| lower_trigger(b, t, &inner_env, hctx.value))
             .collect::<Result<Vec<_>, _>>()?;
         triggers.push(vmir::QuantTrigger {
             terms: terms.into(),
@@ -1024,6 +1028,7 @@ fn lower_forall<Ext: PureExt>(
     // Lower the body in an inner sink whose params (everything up to and including
     // the binders) occupy `Val::Temp(0..binder_base + n)`.
     let mut inner = Sink::new(binder_base + n, 0);
+    let nested = hctx.in_quantifier;
     let hctx = HeapCtx {
         in_quantifier: true,
         ..hctx
@@ -1033,30 +1038,40 @@ fn lower_forall<Ext: PureExt>(
         insts: inner.insts,
         res,
     };
+    let forall = vmir::Forall {
+        binder_base,
+        ty_binders: 0.into(),
+        bound: bound.into(),
+        triggers: triggers.into(),
+        body,
+    };
 
-    sink.emit_pure_at(
-        &step,
-        vmir::Type::Bool,
-        PureInst::Forall(Box::new(vmir::Forall {
-            binder_base,
-            ty_binders: 0.into(),
-            bound: bound.into(),
-            triggers: triggers.into(),
-            body,
-        })),
-    );
+    // A quantifier inside another one (a body, or a quantified permission's
+    // condition) whose own body reads a heap: its reads would be resolved per
+    // binding of the enclosing binders, which the verifier does not do. It
+    // rejects such a body when it walks it (`eval`, `quant`); naming it here
+    // reports the declaration as unsupported instead of as a failed check.
+    if nested && (!forall.heap_reads().is_empty() || !forall.heap_calls().is_empty()) {
+        return Err(TranslationError::Unsupported(
+            "heap read in a nested quantifier",
+        ));
+    }
+
+    sink.emit_pure_at(&step, vmir::Type::Bool, PureInst::Forall(Box::new(forall)));
     Ok(step)
 }
 
-/// Lower one term of a trigger group (see [`typed::TriggerTerm`]).
+/// Lower one term of a trigger group (see [`typed::TriggerTerm`]). A field
+/// read below its root reads `heap`, the heap the quantifier's body reads.
 pub(crate) fn lower_trigger<Ext: PureExt>(
     b: &TranslationContext<'_>,
     term: &typed::TriggerTerm<Ext>,
     env: &HashMap<Spur, Val>,
+    heap: vmir::HeapVal,
 ) -> Result<vmir::TrigTerm, TranslationError> {
     match term {
-        typed::TriggerTerm::Exp(e) => lower_trig_term(b, e, env),
-        typed::TriggerTerm::Location(res) => location_trig_term(b, res, env),
+        typed::TriggerTerm::Exp(e) => lower_trig_term(b, e, env, heap),
+        typed::TriggerTerm::Location(res) => location_trig_term(b, res, env, heap),
     }
 }
 
@@ -1067,18 +1082,30 @@ pub(crate) fn location_trig_term<Ext: PureExt>(
     b: &TranslationContext<'_>,
     res: &typed::ResourceExp<Ext>,
     env: &HashMap<Spur, Val>,
+    heap: vmir::HeapVal,
 ) -> Result<vmir::TrigTerm, TranslationError> {
     let (name, args) = match &*res.0 {
         typed::ResourceExpKind::Field(e, f) => (f.0, std::slice::from_ref(e)),
         typed::ResourceExpKind::PredicateCall(c) => (c.name.0, &c.args[..]),
     };
+    loc_trig_term(b, name, args, env, heap)
+}
+
+/// The pattern of the location term `name(args)` (see [`location_trig_term`]).
+fn loc_trig_term<Ext: PureExt>(
+    b: &TranslationContext<'_>,
+    name: Spur,
+    args: &[typed::TypedPureExp<Ext>],
+    env: &HashMap<Spur, Val>,
+    heap: vmir::HeapVal,
+) -> Result<vmir::TrigTerm, TranslationError> {
     let function = *b
         .name_map
         .get(&name)
         .ok_or_else(|| TranslationError::UnknownIdent(b.interner.resolve(&name).to_string()))?;
     let args = args
         .iter()
-        .map(|a| lower_trig_term(b, a, env))
+        .map(|a| lower_trig_term(b, a, env, heap))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(vmir::TrigTerm::App {
         head: vmir::TrigHead::Loc(function),
@@ -1091,22 +1118,40 @@ pub(crate) fn location_trig_term<Ext: PureExt>(
 /// `env` to the temp it names — a binder or an enclosing value, told apart later
 /// by `binder_base` alone; a literal to `Lit`; anything else is an application,
 /// lowered to the same head the body's `PureInst` would produce, with its
-/// arguments lowered recursively (a trigger may nest arbitrarily). Shapes outside
-/// this grammar were rejected at typecheck (`check_triggers`).
+/// arguments lowered recursively (a trigger may nest arbitrarily). A field read
+/// `e.f` is a [`vmir::TrigTerm::Read`] of `heap` at the location `f(e)`, which
+/// the verifier resolves as it resolves the body's read of that location.
+/// Shapes outside this grammar were rejected at typecheck (`check_triggers`).
 pub(crate) fn lower_trig_term<Ext: PureExt>(
     b: &TranslationContext<'_>,
     term: &typed::TypedPureExp<Ext>,
     env: &HashMap<Spur, Val>,
+    heap: vmir::HeapVal,
 ) -> Result<vmir::TrigTerm, TranslationError> {
     use typed::PureExpKind as P;
     let lower_args = |args: &[typed::TypedPureExp<Ext>]| {
         args.iter()
-            .map(|a| lower_trig_term(b, a, env))
+            .map(|a| lower_trig_term(b, a, env, heap))
             .collect::<Result<Vec<_>, _>>()
     };
-    // An extension node is a trigger application only as a Silver `function`
-    // call (typecheck's `check_triggers`; a field read is a
+    // A field read below the root (at the root it is a
     // `TriggerTerm::Location`, see `lower_trigger`).
+    if let P::Ext(ext) = term.exp.as_ref()
+        && let TrigNode::Read(base, field) = ext.trig_node()
+    {
+        return Ok(vmir::TrigTerm::Read {
+            heap,
+            loc: Box::new(loc_trig_term(
+                b,
+                field,
+                std::slice::from_ref(base),
+                env,
+                heap,
+            )?),
+        });
+    }
+    // Otherwise an extension node is a trigger application only as a Silver
+    // `function` call (typecheck's `check_triggers`).
     let call = match term.exp.as_ref() {
         P::DomainFunctionCall(call) => Some(call),
         P::Ext(ext) if let TrigNode::Call(call) = ext.trig_node() => Some(call),
@@ -1165,7 +1210,7 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
                     field,
                 },
                 type_args: adt_type_args(b, &base.ty),
-                args: Box::new([lower_trig_term(b, base, env)?]),
+                args: Box::new([lower_trig_term(b, base, env, heap)?]),
             })
         }
         // `{ e.isCons }` triggers on the tester the discriminator lowers to, the
@@ -1181,7 +1226,7 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
                     variant,
                 },
                 type_args: adt_type_args(b, &base.ty),
-                args: Box::new([lower_trig_term(b, base, env)?]),
+                args: Box::new([lower_trig_term(b, base, env, heap)?]),
             })
         }
         // Sequence terms, which typecheck accepts as triggers as Silicon does.
@@ -1224,7 +1269,10 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
             let (_, tys) = coll_tys(b, &term.ty);
             let mut map = coll_trig(&tys, MapOp::Empty, []);
             for (k, v) in entries {
-                let (k, v) = (lower_trig_term(b, k, env)?, lower_trig_term(b, v, env)?);
+                let (k, v) = (
+                    lower_trig_term(b, k, env, heap)?,
+                    lower_trig_term(b, v, env, heap)?,
+                );
                 map = coll_trig(&tys, MapOp::Update, [map, k, v]);
             }
             Ok(map)
@@ -1232,8 +1280,8 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
         P::MapIndex(base, op) => {
             use typed::MapIndexOp as I;
             let (_, tys) = coll_tys(b, &base.ty);
-            let m = lower_trig_term(b, base, env)?;
-            let t = |e| lower_trig_term(b, e, env);
+            let m = lower_trig_term(b, base, env, heap)?;
+            let t = |e| lower_trig_term(b, e, env, heap);
             Ok(match op {
                 I::Lookup(k) => coll_trig(&tys, MapOp::Lookup, [m, t(k)?]),
                 I::Update(k, v) => coll_trig(&tys, MapOp::Update, [m, t(k)?, t(v)?]),
@@ -1246,13 +1294,13 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
                 MapOp::Range
             };
             let (_, tys) = coll_tys(b, &m.ty);
-            Ok(coll_trig(&tys, op, [lower_trig_term(b, m, env)?]))
+            Ok(coll_trig(&tys, op, [lower_trig_term(b, m, env, heap)?]))
         }
         P::SeqIndex(base, op) => {
             use typed::SeqIndexOp as I;
             let elem_ty = seq_elem(b, &base.ty);
-            let s = lower_trig_term(b, base, env)?;
-            let t = |e| lower_trig_term(b, e, env);
+            let s = lower_trig_term(b, base, env, heap)?;
+            let t = |e| lower_trig_term(b, e, env, heap);
             Ok(match op {
                 I::Index(i) => seq_trig(&elem_ty, vmir::SeqOp::Index, [s, t(i)?]),
                 I::Take(n) => seq_trig(&elem_ty, vmir::SeqOp::Take, [s, t(n)?]),
@@ -1270,7 +1318,7 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
             Ok(coll_trig(
                 &tys,
                 CollOp::size(kind),
-                [lower_trig_term(b, s, env)?],
+                [lower_trig_term(b, s, env, heap)?],
             ))
         }
         P::Binary(
@@ -1285,8 +1333,8 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
             r,
         ) => {
             let (l_ty, r_ty) = (&l.ty, &r.ty);
-            let l = lower_trig_term(b, l, env)?;
-            let r = lower_trig_term(b, r, env)?;
+            let l = lower_trig_term(b, l, env, heap)?;
+            let r = lower_trig_term(b, r, env, heap)?;
             Ok(match op {
                 typed::BinOp::Concat => seq_trig(&seq_elem(b, l_ty), vmir::SeqOp::Concat, [l, r]),
                 typed::BinOp::Range => seq_trig(&vmir::Type::Int, vmir::SeqOp::Range, [l, r]),

@@ -1,0 +1,20 @@
+// A trigger whose application takes a field read of a binder as an argument,
+// `{ lookup(x.r, i) }` with `x` bound. The quantified permission frames `x.r`
+// through its value map `M`, so the body reads `lookup_r(M, r(x))` and the
+// trigger is `lookup(lookup_r(M, r(x)), i)` (not `lookup(r(x), i)`: `r(x)` is
+// the address, not the value). The client's `y.r` reads the same map.
+//
+// Must VERIFY.
+// suite: no-z3
+field r: Ref
+
+function lookup(a: Ref, i: Int): Int
+
+method m(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x.r } x in s ==> acc(x.r, 1/2)
+  requires forall i: Int, x: Ref :: { lookup(x.r, i) }
+    x in s && 0 <= i ==> lookup(x.r, i) == 0
+  requires y in s
+{
+  assert lookup(y.r, 3) == 0
+}

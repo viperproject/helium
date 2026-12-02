@@ -241,18 +241,20 @@ fn heap_calls_of(step_base: usize, insts: &[crate::vmir::Inst]) -> Vec<HeapCall>
     out
 }
 
-/// A quantified set of heap chunks, `{ loc(xs) @ perm(xs) | cond(xs) }` — the
-/// payload of a quantified permission. Scoped exactly like [`Forall`]: the body
-/// shares the enclosing temp space, binder `i` is `Val::Temp(binder_base + i)`,
-/// and a temp below `binder_base` is a free (captured) enclosing value.
+/// A quantified set of heap chunks, `{ loc(xs) @ perm(xs) }` — the payload of a
+/// quantified permission. Scoped exactly like [`Forall`]: the body shares the
+/// enclosing temp space, binder `i` is `Val::Temp(binder_base + i)`, and a temp
+/// below `binder_base` is a free (captured) enclosing value.
 ///
 /// Unlike a `Forall`, the hosting heap instruction defines no `Val` of its own,
 /// so `binder_base` is the enclosing stream's *next* temp and the stream resumes
 /// at that same number afterwards (the body is shadowed, never overlapped).
 ///
-/// `cond` is kept apart from `perm` on purpose: it is the chunk set's domain,
-/// which lookup, inverse functions and injectivity all need. Only the
-/// *enclosing* branch conditions are folded into `perm`, as for a single `acc`.
+/// There is no separate condition: the source's `cond(xs) ==> acc(..)` is folded
+/// into `perm` as `cond(xs) ? p(xs) : 0`, as are the enclosing branch
+/// conditions, so a binding contributes a chunk exactly where its amount is
+/// positive. The body steps whose side conditions only hold under `cond` carry
+/// it in their `pc`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QuantChunks {
     /// The first temp this scope owns; binder `i` is `Val::Temp(binder_base + i)`.
@@ -269,16 +271,14 @@ pub struct QuantChunks {
 
 /// The body of a [`QuantChunks`]: `Pure` and `Perm` instructions, plus the
 /// `Assert`/`Assume` a call to a contract-bearing function stitches in, then the
-/// per-binding condition, location and permission.
+/// per-binding location and permission.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QuantBody {
     pub insts: Vec<crate::vmir::Inst>,
-    /// `Bool`: whether the binding contributes a chunk.
-    pub cond: Val,
     /// `Addr<T>`: every instance has the same location kind.
     pub loc: Val,
-    /// The amount; a `Temp` names a `Perm` instruction of *this body* (body
-    /// permission temps count from 0).
+    /// The amount, `0` where the binding contributes no chunk; a `Temp` names a
+    /// `Perm` instruction of *this body* (body permission temps count from 0).
     pub perm: PermVal,
 }
 
@@ -312,9 +312,9 @@ impl QuantChunks {
     }
 
     /// The enclosing temps this scope mentions (its capture list), triggers
-    /// first, then the body, then `cond`, `loc` and the permission amount.
+    /// first, then the body, then `loc` and the permission amount.
     pub fn free_temps(&self) -> Vec<usize> {
-        let mut extra = vec![self.body.cond.clone(), self.body.loc.clone()];
+        let mut extra = vec![self.body.loc.clone()];
         if let PermVal::Amount(a) = &self.body.perm {
             extra.push(a.clone());
         }
@@ -427,27 +427,34 @@ impl TrigTerm {
             TrigTerm::Var(k) => f(&Val::Temp(*k)),
             TrigTerm::Lit(_) | TrigTerm::Wild => {}
             TrigTerm::App { args, .. } => args.iter().for_each(|a| a.for_each_var(f)),
+            TrigTerm::Read { loc, .. } => loc.for_each_var(f),
         }
     }
 
     /// Visit the type arguments of every application in the pattern.
     pub fn for_each_type(&self, f: &mut impl FnMut(&Type)) {
-        if let TrigTerm::App {
-            type_args, args, ..
-        } = self
-        {
-            type_args.iter().for_each(&mut *f);
-            args.iter().for_each(|a| a.for_each_type(f));
+        match self {
+            TrigTerm::App {
+                type_args, args, ..
+            } => {
+                type_args.iter().for_each(&mut *f);
+                args.iter().for_each(|a| a.for_each_type(f));
+            }
+            TrigTerm::Read { loc, .. } => loc.for_each_type(f),
+            TrigTerm::Var(_) | TrigTerm::Lit(_) | TrigTerm::Wild => {}
         }
     }
 
     fn for_each_type_mut(&mut self, f: &mut impl FnMut(&mut Type)) {
-        if let TrigTerm::App {
-            type_args, args, ..
-        } = self
-        {
-            type_args.iter_mut().for_each(&mut *f);
-            args.iter_mut().for_each(|a| a.for_each_type_mut(f));
+        match self {
+            TrigTerm::App {
+                type_args, args, ..
+            } => {
+                type_args.iter_mut().for_each(&mut *f);
+                args.iter_mut().for_each(|a| a.for_each_type_mut(f));
+            }
+            TrigTerm::Read { loc, .. } => loc.for_each_type_mut(f),
+            TrigTerm::Var(_) | TrigTerm::Lit(_) | TrigTerm::Wild => {}
         }
     }
 
@@ -478,10 +485,21 @@ pub struct QuantTrigger {
 pub enum TrigTerm {
     Var(usize),
     Lit(crate::vmir::Literal),
-    /// Any value. Only in an inferred trigger of a quantifier that binds only
-    /// types: it has no value binders to bind, and its trigger needs only the
-    /// head and type arguments of an application to fix its types. Printed `_`.
+    /// Any value: an inferred trigger's argument of a quantifier that binds
+    /// only types (its trigger needs only the head and type arguments of an
+    /// application to fix its types), or the snapshot argument of a
+    /// heap-dependent call. Printed `_`.
     Wild,
+    /// The value read from `heap` at the location `loc` (a [`TrigHead::Loc`]
+    /// application): a field read below a trigger's root, `{ f(x.r, i) }`.
+    /// It names the body's own read of that location (a [`HeapRead`] whose
+    /// address builds the same term), and matches whatever the verifier
+    /// resolved that read to: the read chunk's value, or `lookup(map, loc)`
+    /// of the chunk set's value map. Printed `*[heap] loc`.
+    Read {
+        heap: HeapVal,
+        loc: Box<TrigTerm>,
+    },
     App {
         head: TrigHead,
         type_args: Vec<Type>,
@@ -534,6 +552,7 @@ impl<'a> Display for VmirDisplay<'a, &'a TrigTerm> {
             TrigTerm::Var(k) => write!(f, "e{k}"),
             TrigTerm::Lit(lit) => write!(f, "{lit}"),
             TrigTerm::Wild => write!(f, "_"),
+            TrigTerm::Read { heap, loc } => write!(f, "*[{heap}] {}", self.with(&**loc)),
             TrigTerm::App {
                 head,
                 type_args,
@@ -629,13 +648,14 @@ impl<'a> Display for VmirDisplay<'a, &'a Forall> {
 }
 
 /// A quantified chunk set, rendered as a nested block whose result is the
-/// guarded chunk `cond ? loc @ perm`:
+/// chunk `loc @ perm`, the condition folded into `perm`:
 ///
 /// ```text
-/// forall e2: Ref :: {
+/// forall e2: Ref :: {f(e2)} {
 ///   e3: Bool := contains(e0, e2)
 ///   e4: &[f] Int @ 1/1 := f(e2)
-///   result: e3 ? e4 @ 1/1
+///   p0: perm := e3 ? 1/1 : 0/1
+///   result: e4 @ p0
 /// }
 /// ```
 ///
@@ -669,11 +689,7 @@ impl<'a> Display for VmirDisplay<'a, &'a QuantChunks> {
             "{}",
             self.with_nested((q.step_base(), 0usize, 0usize, &q.body.insts[..]))
         )?;
-        writeln!(
-            f,
-            "{body_indent}result: {} ? {} @ {}",
-            q.body.cond, q.body.loc, q.body.perm
-        )?;
+        writeln!(f, "{body_indent}result: {} @ {}", q.body.loc, q.body.perm)?;
         write!(f, "{}}}", self.indent())
     }
 }

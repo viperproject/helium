@@ -2,7 +2,7 @@
 
 use crate::verify::heap::cond::meet;
 use crate::verify::{
-    context::VerifyContext,
+    context::{Effort, VerifyContext},
     heap::{ChunkPerm, Shape},
     lang::Symbolic,
 };
@@ -51,7 +51,7 @@ use crate::vmir::{BinOp, Bound, Literal, Polarity};
 /// path. The arm-dependence lives entirely in *which leaf* — which the per-leaf
 /// positivity test already decides — not in whether the leaf's fact holds. This is
 /// why no pc/guard cube is threaded here, unlike the bound axiom.
-pub(super) fn perm_add_wildcard(
+pub(in crate::verify::heap) fn perm_add_wildcard(
     ctx: &mut VerifyContext<'_>,
     a: &ChunkPerm,
     b: &ChunkPerm,
@@ -242,9 +242,10 @@ pub(in crate::verify::heap) fn prove_sufficient(
     held: &ChunkPerm,
     needed: egg::Id,
     pc_lits: &[(egg::Id, Polarity)],
+    effort: Effort,
 ) -> bool {
     prove_perm_leaves(ctx, held, pc_lits, &move |ctx, h, pc| {
-        sufficient_leaf(ctx, h, needed, pc, &mut Vec::new())
+        sufficient_leaf(ctx, h, needed, pc, &mut Vec::new(), effort)
     })
 }
 
@@ -270,8 +271,9 @@ pub(in crate::verify::heap) fn prove_sufficient_aligned(
     held: &ChunkPerm,
     needed: &ChunkPerm,
     pc_lits: &[(egg::Id, Polarity)],
+    effort: Effort,
 ) -> bool {
-    prove_aligned(ctx, held, needed, pc_lits, sufficient_amount)
+    prove_aligned(ctx, held, needed, pc_lits, effort, sufficient_amount)
 }
 
 /// [`prove_sufficient_aligned`] for what a frame demands: a `wildcard` leaf
@@ -283,19 +285,27 @@ pub(in crate::verify::heap) fn prove_framed_aligned(
     held: &ChunkPerm,
     needed: &ChunkPerm,
     pc_lits: &[(egg::Id, Polarity)],
+    effort: Effort,
 ) -> bool {
-    prove_aligned(ctx, held, needed, pc_lits, |ctx, held, n, wild, pc| {
-        if wild {
-            prove_perm_positive(ctx, held, pc)
-        } else {
-            sufficient_amount(ctx, held, n, wild, pc)
-        }
-    })
+    prove_aligned(
+        ctx,
+        held,
+        needed,
+        pc_lits,
+        effort,
+        |ctx, held, n, wild, pc, effort| {
+            if wild {
+                prove_perm_positive(ctx, held, pc, effort)
+            } else {
+                sufficient_amount(ctx, held, n, wild, pc, effort)
+            }
+        },
+    )
 }
 
 /// When one demand leaf `n` (a `wildcard` when `wild`) is met by `held`.
 type LeafRule =
-    fn(&mut VerifyContext<'_>, &ChunkPerm, egg::Id, bool, &[(egg::Id, Polarity)]) -> bool;
+    fn(&mut VerifyContext<'_>, &ChunkPerm, egg::Id, bool, &[(egg::Id, Polarity)], Effort) -> bool;
 
 /// `held ≥ n` for one demand leaf, whatever its origin.
 fn sufficient_amount(
@@ -304,13 +314,14 @@ fn sufficient_amount(
     n: egg::Id,
     _wild: bool,
     pc_lits: &[(egg::Id, Polarity)],
+    effort: Effort,
 ) -> bool {
     if let Some(r) = known_real(ctx, n) {
         if r <= num::BigRational::from(num::BigInt::from(0)) {
             return true;
         }
     }
-    prove_sufficient(ctx, held, n, pc_lits)
+    prove_sufficient(ctx, held, n, pc_lits, effort)
 }
 
 /// Descend the demand's branches, meeting each leaf by `leaf`.
@@ -319,12 +330,13 @@ fn prove_aligned(
     held: &ChunkPerm,
     needed: &ChunkPerm,
     pc_lits: &[(egg::Id, Polarity)],
+    effort: Effort,
     leaf: LeafRule,
 ) -> bool {
     match needed.shape() {
         // Nothing demanded on this arm: every held amount is ≥ 0.
         Shape::Zero => true,
-        Shape::Leaf { id, wild } => leaf(ctx, held, id, wild, pc_lits),
+        Shape::Leaf { id, wild } => leaf(ctx, held, id, wild, pc_lits, effort),
         Shape::Branch { cond, then, els } => {
             // The demand's own branch, taken both ways: `held ≥ needed` follows by
             // case analysis. `restrict` aligns the held side — it takes the matching
@@ -334,13 +346,13 @@ fn prove_aligned(
             let ht = ChunkPerm::restrict(ctx, cond, held.clone(), true);
             let mut pc_t = pc_lits.to_vec();
             pc_t.push((cond, Polarity::Positive));
-            if !prove_aligned(ctx, &ht, &then, &pc_t, leaf) {
+            if !prove_aligned(ctx, &ht, &then, &pc_t, effort, leaf) {
                 return false;
             }
             let he = ChunkPerm::restrict(ctx, cond, held.clone(), false);
             let mut pc_e = pc_lits.to_vec();
             pc_e.push((cond, Polarity::Negative));
-            prove_aligned(ctx, &he, &els, &pc_e, leaf)
+            prove_aligned(ctx, &he, &els, &pc_e, effort, leaf)
         }
     }
 }
@@ -362,6 +374,11 @@ fn prove_aligned(
 /// flat prove closes the overwhelming majority of leaves, and only the ones it
 /// cannot are worth two extra probes.
 ///
+/// Where a split is available the flat prove is only the first try, so it runs
+/// as an [`Effort::Probe`]; Z3 gets the flat goal last, and only when the split
+/// failed too. Without a split the flat prove is the whole question and runs at
+/// the caller's `effort`.
+///
 /// `seen` is the classes already split on this path — an `ite` arm can be its own
 /// class in a cyclic e-graph, and re-splitting it would not terminate.
 fn sufficient_leaf(
@@ -370,6 +387,7 @@ fn sufficient_leaf(
     needed: egg::Id,
     pc: &[(egg::Id, Polarity)],
     seen: &mut Vec<egg::Id>,
+    effort: Effort,
 ) -> bool {
     // Fast path: two known literals that already satisfy `h ≥ needed` need
     // no prove (the give-back `1/1 ≥ 1/1` case — the vast majority of leaves).
@@ -382,13 +400,7 @@ fn sufficient_leaf(
     }
     // `held >= needed`, i.e. not (held < needed).
     let goal = expr!(ctx, not({ h } < r { needed }));
-    if ctx.prove_under_pc(goal, pc) {
-        return true;
-    }
     let cls = ctx.egraph.find(h);
-    if seen.contains(&cls) {
-        return false;
-    }
     // Only a **gate** is worth splitting: an `ite` whose two arms are constant
     // amounts, which is the shape a conditional footprint mints (`c ? 1/1 : 0`).
     // Every other `ite` in an amount's class is give-back residue — a perm tower
@@ -404,6 +416,12 @@ fn sufficient_leaf(
         })
         .filter(|[_, t, e]| known_real(ctx, *t).is_some() && known_real(ctx, *e).is_some())
         .collect();
+    if ites.is_empty() || seen.contains(&cls) {
+        return ctx.prove_under_pc(goal, pc, effort);
+    }
+    if ctx.prove_under_pc(goal, pc, Effort::Probe) {
+        return true;
+    }
     seen.push(cls);
     // A class routinely holds several `ite` nodes (every join that produced this
     // amount left one); any of them is a valid split, so try them in turn.
@@ -412,10 +430,11 @@ fn sufficient_leaf(
         pc_t.push((c, Polarity::Positive));
         let mut pc_e = pc.to_vec();
         pc_e.push((c, Polarity::Negative));
-        sufficient_leaf(ctx, t, needed, &pc_t, seen) && sufficient_leaf(ctx, e, needed, &pc_e, seen)
+        sufficient_leaf(ctx, t, needed, &pc_t, seen, effort)
+            && sufficient_leaf(ctx, e, needed, &pc_e, seen, effort)
     });
     seen.pop();
-    proved
+    proved || (effort == Effort::Obligation && ctx.prove_under_pc(goal, pc, effort))
 }
 
 /// `0 < held` over a structured `held`, per leaf.
@@ -423,6 +442,7 @@ pub(in crate::verify::heap) fn prove_perm_positive(
     ctx: &mut VerifyContext<'_>,
     held: &ChunkPerm,
     pc_lits: &[(egg::Id, Polarity)],
+    effort: Effort,
 ) -> bool {
     prove_perm_leaves(ctx, held, pc_lits, &|ctx, h, pc| {
         if let Some(hr) = known_real(ctx, h) {
@@ -432,7 +452,7 @@ pub(in crate::verify::heap) fn prove_perm_positive(
         }
         let zero = expr!(ctx, 0 / 1);
         let goal = expr!(ctx, { zero } < r { h });
-        ctx.prove_under_pc(goal, pc)
+        ctx.prove_under_pc(goal, pc, effort)
     })
 }
 
@@ -446,6 +466,7 @@ pub(in crate::verify::heap) fn prove_perm_write(
     held: &ChunkPerm,
     bound: &Bound,
     pc_lits: &[(egg::Id, Polarity)],
+    effort: Effort,
 ) -> bool {
     let Bound::Bounded(cap) = bound else {
         return false;
@@ -460,7 +481,7 @@ pub(in crate::verify::heap) fn prove_perm_write(
         let write = ctx.add(Symbolic::Lit(Literal::Real(cap.clone())));
         // Write permission at this leaf: not (held < cap).
         let goal = expr!(ctx, not({ h } < r { write }));
-        ctx.prove_under_pc(goal, pc)
+        ctx.prove_under_pc(goal, pc, effort)
     })
 }
 

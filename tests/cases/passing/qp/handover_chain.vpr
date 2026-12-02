@@ -1,6 +1,6 @@
 // QP medium: three chunk sets each hold a third of `a.f`. Exhaling two of them
 // in turn hands the value from the first to the second and on to the third
-// (`Handover` read through its `from` set).
+// (the agreement of `s` with `t`, then of `t` with `u`, composed).
 //
 // Must VERIFY.
 field f: Int

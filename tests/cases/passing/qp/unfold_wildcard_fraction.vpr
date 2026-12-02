@@ -1,0 +1,36 @@
+// `unfold acc(P(xs), s)` of a predicate whose body is a quantified permission
+// at `wildcard`: the produced set holds `s · W(l)` per element, with `W` the
+// set's wildcard function, again an unknown positive amount. Enough to read,
+// and to give wildcards away from, also across two unfolded halves.
+//
+// Should VERIFY.
+field f: Int
+
+predicate P(xs: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f, wildcard)
+}
+
+method read(xs: Set[Ref], y: Ref)
+  requires acc(P(xs), 1/2) && y in xs
+{
+  unfold acc(P(xs), 1/2)
+  var v: Int := y.f
+}
+
+method exhale_wildcards(xs: Set[Ref], y: Ref)
+  requires acc(P(xs), 1/2) && y in xs
+{
+  unfold acc(P(xs), 1/2)
+  exhale acc(y.f, wildcard)
+  exhale forall x: Ref :: x in xs ==> acc(x.f, wildcard)
+  var v: Int := y.f
+}
+
+method two_halves(xs: Set[Ref], y: Ref)
+  requires acc(P(xs), 1/2) && acc(P(xs), 1/2) && y in xs
+{
+  unfold acc(P(xs), 1/2)
+  unfold acc(P(xs), 1/2)
+  exhale forall x: Ref :: x in xs ==> acc(x.f, wildcard)
+  var v: Int := y.f
+}

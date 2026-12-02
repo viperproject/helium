@@ -16,6 +16,7 @@ use crate::viper::{
 
 mod error;
 mod lattice;
+mod wildcard;
 
 use crate::viper::typed::BuiltinCollection;
 pub use error::TypeError;
@@ -392,16 +393,17 @@ trait PureExt: Sized + Clone {
 enum TriggerShape<'a, Ext> {
     /// An application with these operands.
     App(Vec<&'a TypedPureExp<Ext>>),
-    /// Not matchable (a nested `forall`, `old`, `unfolding`, `perm`, `result`,
-    /// or a field read below a trigger's root: at the root it is a
-    /// [`TriggerTerm::Location`], below it would stand for the read's value).
+    /// A field read of this receiver, below a trigger's root (at the root it
+    /// is a [`TriggerTerm::Location`]): it stands for the read's value.
+    Read(&'a TypedPureExp<Ext>),
+    /// Not matchable (a nested `forall`, `old`, `unfolding`, `perm`, `result`).
     NotMatchable,
 }
 
 /// [`PureExt::trigger_shape`] of a heap node, shared by every heap-bearing host.
 fn heap_node_trigger_shape<Ext>(node: &typed::HeapNode<Ext>) -> TriggerShape<'_, Ext> {
     match node {
-        typed::HeapNode::Field(..) => TriggerShape::NotMatchable,
+        typed::HeapNode::Field(base, _) => TriggerShape::Read(base),
         typed::HeapNode::FunctionCall(call) => TriggerShape::App(call.args.iter().collect()),
         typed::HeapNode::Unfolding(..) => TriggerShape::NotMatchable,
     }
@@ -1540,7 +1542,18 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             }
         }
 
+        // An `acc`-free subtree is one pure fact: constrain it whole, so each
+        // of its nodes gets a key. A quantified permission's pure leaf (e.g. a
+        // pure `c ==> e` or `a && b`) is lowered whole by `flatten_qp`, not
+        // walked like the spatial `==>` / `&&` below.
+        let pure = !crate::viper::unsupported::mentions_acc(exp);
         match exp.kind.as_mut() {
+            _ if pure => {
+                let pure_key = self.constrain_pure(exp)?;
+                self.tc
+                    .impose(pure_key.concretizes_explicit(ViperTcType::Bool))?;
+                Ok(())
+            }
             ExpKind::Acc(acc_exp) => {
                 self.constrain_resource(&mut acc_exp.loc)?;
                 let perm_key = self.constrain_pure(&mut acc_exp.perm)?;
@@ -1937,26 +1950,31 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         ))))
     }
 
-    /// Flatten the body of a quantified permission into its `acc` leaves, each
-    /// paired with the conjunction of the guards on its path:
+    /// Flatten the body of a quantified permission into its leaves, each
+    /// paired with the conjunction of the guards on its path. This is Silver's
+    /// `desugarSourceQuantifiedPermissionSyntax` (its `&&`, `==>` and `? :`
+    /// cases):
     ///
     /// | body | action |
     /// |---|---|
+    /// | `acc`-free `e` | one [`QpLeaf::Pure`], `⋀conds ==> e` (just `e` if none) |
     /// | `c ==> r` | push `c`, recurse into `r` |
     /// | `c ? t : e` | push `c` for `t`, push `!c` for `e` |
     /// | `l && r` | recurse into both |
-    /// | `acc(R, p)` / bare `P(..)` | one leaf, `cond = ⋀conds` (`true` if none) |
-    /// | anything else | rejected: pure conjuncts in a QP are not supported yet |
+    /// | `acc(R, p)` / bare `P(..)` | one [`QpLeaf::Perm`], `cond = ⋀conds` (`true` if none) |
+    /// | anything else | rejected (e.g. a nested quantified permission) |
+    ///
+    /// Leaves come out in source order, so a pure leaf that reads a location
+    /// follows the leaf that grants it, as in `acc(x.f) && x.f == 1`.
     ///
     /// Everything is lowered with the host's extension `A`, so a heap read in
     /// the condition, receiver or amount (e.g. `n.next.f`) is legal wherever
     /// the host allows one; translation decides whether it can be lowered.
-    #[allow(clippy::type_complexity)]
     fn flatten_qp<A: PureExt>(
         &self,
         exp: &viper::Exp,
         conds: &mut Vec<TypedPureExp<A>>,
-        out: &mut Vec<(TypedPureExp<A>, ResourceExp<A>, TypedPureExp<A>)>,
+        out: &mut Vec<QpLeaf<A>>,
     ) -> Result<(), TypeError> {
         use viper::ExpKind;
         let conj = |conds: &[TypedPureExp<A>]| -> TypedPureExp<A> {
@@ -1972,18 +1990,31 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                     exp: Box::new(PureExpKind::Const(Literal::Bool(true))),
                 })
         };
+        if !crate::viper::unsupported::mentions_acc(exp) {
+            let body = self.lower_pure::<A>(exp)?;
+            let body = if conds.is_empty() {
+                body
+            } else {
+                TypedPureExp {
+                    ty: Type::Bool,
+                    exp: Box::new(PureExpKind::Binary(BinOp::Implies, conj(conds), body)),
+                }
+            };
+            out.push(QpLeaf::Pure(body));
+            return Ok(());
+        }
         if let ExpKind::Call(call) = &*exp.kind
             && matches!(call.kind, Some(viper::ExpCallKind::Predicate))
         {
             let res = self.lower_predicate_resource::<A>(call)?;
-            out.push((conj(conds), res, write_perm()));
+            out.push(QpLeaf::Perm(conj(conds), res, write_perm()));
             return Ok(());
         }
         match &*exp.kind {
             ExpKind::Acc(acc_exp) => {
                 let res = self.lower_resource::<A>(&acc_exp.loc)?;
                 let perm = self.lower_pure::<A>(&acc_exp.perm)?;
-                out.push((conj(conds), res, perm));
+                out.push(QpLeaf::Perm(conj(conds), res, perm));
                 Ok(())
             }
             ExpKind::BinOp(viper::BinOp::And, l, r) => {
@@ -2011,7 +2042,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 res
             }
             _ => Err(TypeError::Unsupported(
-                "pure conjunct inside a quantified permission",
+                "this `acc`-holding shape inside a quantified permission",
             )),
         }
     }
@@ -2080,11 +2111,11 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 }
                 let mut leaves = Vec::new();
                 self.flatten_qp(body, &mut Vec::new(), &mut leaves)?;
-                leaves
+                let parts = leaves
                     .into_iter()
-                    .map(|(cond, res, perm)| {
-                        SpatialExp(Box::new(SpatialExpKind::Forall(Box::new(
-                            typed::QuantPerm {
+                    .map(|leaf| match leaf {
+                        QpLeaf::Perm(cond, res, perm) => Ok(SpatialExp(Box::new(
+                            SpatialExpKind::Forall(Box::new(typed::QuantPerm {
                                 bound: bound.clone(),
                                 location_trigger: lowered_triggers.is_empty()
                                     && location_can_trigger(&bound, &res),
@@ -2092,9 +2123,31 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                                 cond,
                                 res,
                                 perm,
-                            },
-                        ))))
+                            })),
+                        ))),
+                        // A pure leaf is a pure `forall` over the same binders
+                        // and triggers. Like any pure `forall` it needs an
+                        // explicit trigger: the QP's location is not borrowed.
+                        QpLeaf::Pure(body) => {
+                            check_triggers(&bound, &lowered_triggers, self.env.interner)?;
+                            let forall = Ext::build_forall(
+                                QuantifierKind::Forall,
+                                bound.clone(),
+                                lowered_triggers.clone(),
+                                body,
+                            )?;
+                            Ok(SpatialExp(Box::new(SpatialExpKind::Pure(TypedPureExp {
+                                ty: Type::Bool,
+                                exp: Box::new(forall),
+                            }))))
+                        }
                     })
+                    .collect::<Result<Vec<_>, TypeError>>()?;
+                // `mentions_acc(body)` held, so a leaf without an `acc` means
+                // the `acc` hid in a shape `flatten_qp` rejects; it never gets
+                // here. `ok_or` keeps the old error should that change.
+                parts
+                    .into_iter()
                     .tree_reduce(|l, r| SpatialExp(Box::new(SpatialExpKind::Conj(l, r))))
                     .ok_or(TypeError::Unsupported(
                         "quantified permission without an `acc`",
@@ -2107,6 +2160,15 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
             }
         }
     }
+}
+
+/// One leaf of a quantified permission's body (see `LoweringCtx::flatten_qp`).
+enum QpLeaf<A> {
+    /// `cond ==> acc(res, perm)`: becomes a [`typed::QuantPerm`].
+    Perm(TypedPureExp<A>, ResourceExp<A>, TypedPureExp<A>),
+    /// An `acc`-free conjunct, already guarded by its path's conditions:
+    /// becomes a pure `forall` over the QP's binders and triggers.
+    Pure(TypedPureExp<A>),
 }
 
 // ==========================================
@@ -2834,11 +2896,11 @@ fn check_triggers<Ext: PureExt>(
                     if !is_trigger_application(e) {
                         return Err(TypeError::TriggerNotAnApplication);
                     }
-                    check_trigger_subterms(e, &mut covered)?
+                    check_trigger_subterms(e, Reads::Allowed, &mut covered)?
                 }
                 TriggerTerm::Location(res) => {
                     for a in location_args(res) {
-                        check_trigger_subterms(a, &mut covered)?;
+                        check_trigger_subterms(a, Reads::Allowed, &mut covered)?;
                     }
                 }
             }
@@ -2856,12 +2918,15 @@ fn check_triggers<Ext: PureExt>(
 /// trigger (used when it has none, see `translate::spatial::lower_quant_chunks`):
 /// its arguments are matchable and cover every binder, as a trigger's must.
 /// Not an error when it cannot: e.g. a constant receiver must still reach the
-/// verifier's injectivity check.
+/// verifier's injectivity check. A receiver that reads the heap does not
+/// qualify: the verifier derives its pattern from the compiled location
+/// instead (`Canonical::pattern_of`), which also knows when a read resolved
+/// to a single value and so binds no binder.
 fn location_can_trigger<Ext: PureExt>(bound: &[TypedIdent], res: &ResourceExp<Ext>) -> bool {
     let mut covered: HashSet<Spur> = HashSet::default();
     location_args(res)
         .iter()
-        .all(|a| check_trigger_subterms(a, &mut covered).is_ok())
+        .all(|a| check_trigger_subterms(a, Reads::Rejected, &mut covered).is_ok())
         && bound.iter().all(|bv| covered.contains(&bv.name.0))
 }
 
@@ -2882,7 +2947,7 @@ fn is_trigger_application<Ext: PureExt>(term: &TypedPureExp<Ext>) -> bool {
         | P::AdtConstructor(_)
         | P::AdtDestructor(..)
         | P::AdtDiscriminator(..) => true,
-        P::Ext(ext) => !matches!(ext.trigger_shape(), TriggerShape::NotMatchable),
+        P::Ext(ext) => matches!(ext.trigger_shape(), TriggerShape::App(_)),
         _ => coll_trigger_operands(term).is_some(),
     }
 }
@@ -2924,11 +2989,21 @@ fn coll_trigger_operands<Ext>(term: &TypedPureExp<Ext>) -> Option<Vec<&TypedPure
     }
 }
 
-/// Walk a trigger term, rejecting any subterm that is not a variable, a literal
-/// or an application, and recording every variable it mentions in `seen` (the
-/// bound ones among these are what the group covers).
+/// Whether [`check_trigger_subterms`] admits a field read (`x.r` in
+/// `{ f(x.r) }`, standing for the read's value).
+#[derive(Clone, Copy)]
+enum Reads {
+    Allowed,
+    Rejected,
+}
+
+/// Walk a trigger term, rejecting any subterm that is not a variable, a literal,
+/// an application or (if `reads` allows) a field read, and recording every
+/// variable it mentions in `seen` (the bound ones among these are what the
+/// group covers).
 fn check_trigger_subterms<Ext: PureExt>(
     term: &TypedPureExp<Ext>,
+    reads: Reads,
     seen: &mut HashSet<Spur>,
 ) -> Result<(), TypeError> {
     use PureExpKind as P;
@@ -2940,25 +3015,30 @@ fn check_trigger_subterms<Ext: PureExt>(
         P::Const(_) => Ok(()),
         _ if let Some(operands) = coll_trigger_operands(term) => {
             for e in operands {
-                check_trigger_subterms(e, seen)?;
+                check_trigger_subterms(e, reads, seen)?;
             }
             Ok(())
         }
-        P::AdtDestructor(e, _) | P::AdtDiscriminator(e, _) => check_trigger_subterms(e, seen),
+        P::AdtDestructor(e, _) | P::AdtDiscriminator(e, _) => {
+            check_trigger_subterms(e, reads, seen)
+        }
         P::DomainFunctionCall(call) | P::AdtConstructor(call) => {
             for a in &call.args {
-                check_trigger_subterms(a, seen)?;
+                check_trigger_subterms(a, reads, seen)?;
             }
             Ok(())
         }
         P::Ext(ext) => match ext.trigger_shape() {
             TriggerShape::App(operands) => {
                 for a in operands {
-                    check_trigger_subterms(a, seen)?;
+                    check_trigger_subterms(a, reads, seen)?;
                 }
                 Ok(())
             }
-            TriggerShape::NotMatchable => Err(TypeError::TriggerBadSubterm),
+            TriggerShape::Read(base) if matches!(reads, Reads::Allowed) => {
+                check_trigger_subterms(base, reads, seen)
+            }
+            TriggerShape::Read(_) | TriggerShape::NotMatchable => Err(TypeError::TriggerBadSubterm),
         },
         P::Unary(..)
         | P::Binary(..)
@@ -3072,6 +3152,16 @@ pub fn typecheck_program_reporting(
     let mut decls = Vec::new();
     let mut errors: Vec<(String, TypeError)> = Vec::new();
 
+    // Silver's `wildcard` placement rules come first: a declaration that breaks
+    // them is malformed, whatever else typechecking would say about it.
+    let mut wildcard_bad: HashSet<usize> = HashSet::default();
+    for (i, decl) in program.0.iter().enumerate() {
+        if let Err(e) = wildcard::check_wildcard_usage(decl) {
+            errors.push((decl_name(decl, &interner), e));
+            wildcard_bad.insert(i);
+        }
+    }
+
     // Domain functions/axioms are separate `DomainElement` decls; gather the
     // functions and axioms per owning domain so each `Domain` can carry them.
     let mut domain_fns: crate::dhash::HashMap<lasso::Spur, Vec<typed::DomainFunction>> =
@@ -3121,9 +3211,10 @@ pub fn typecheck_program_reporting(
     // function it calls.
     let mut domain_axioms: crate::dhash::HashMap<lasso::Spur, Vec<typed::Axiom>> =
         crate::dhash::HashMap::default();
-    for decl in &mut program.0 {
+    for (i, decl) in program.0.iter_mut().enumerate() {
         if let viper::Declaration::DomainElement(de) = decl
             && let viper::DomainElementKind::Axiom(ax) = &mut de.kind
+            && !wildcard_bad.contains(&i)
         {
             let params = domain_params
                 .get(&de.domain.id())
@@ -3144,7 +3235,10 @@ pub fn typecheck_program_reporting(
         }
     }
 
-    for decl in &mut program.0 {
+    for (i, decl) in program.0.iter_mut().enumerate() {
+        if wildcard_bad.contains(&i) {
+            continue;
+        }
         let result = match decl {
             viper::Declaration::Field(field) => {
                 typecheck_field(field, globals, &interner).map(Some)
@@ -3440,10 +3534,10 @@ domain D { function h(x: Ref): Bool axiom a { forall x: Ref :: {P(x)} h(x) } }
     }
 
     #[test]
-    fn location_below_trigger_root_rejected() {
-        // A predicate is no value, so it cannot be an argument; a field read
-        // below the root would stand for the read's value, which no pattern
-        // names.
+    fn location_below_trigger_root() {
+        // A predicate is no value, so it cannot be an argument. A field read
+        // below the root stands for the read's value, which the verifier
+        // resolves as it resolves the body's read of that location.
         let pred = run_pipeline(
             r#"
 predicate P(x: Ref)
@@ -3465,10 +3559,8 @@ method m(s: Set[Ref]) { assert forall x: Ref :: {g(x.f)} x in s ==> true }
 "#,
         );
         assert!(
-            field
-                .as_ref()
-                .is_err_and(|es| es.iter().any(|e| matches!(e, TypeError::TriggerBadSubterm))),
-            "expected TriggerBadSubterm, got: {field:?}"
+            field.is_ok(),
+            "expected a field-read trigger argument, got: {field:?}"
         );
     }
 
@@ -4886,5 +4978,88 @@ method m(a: A) {
 "#,
         );
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
+    }
+
+    /// Silver's `wildcard` placement rules (`Consistency.scala`): each source is
+    /// paired with the error Silver reports, or `None` where it accepts.
+    #[test]
+    fn wildcard_placement_mirrors_silver() {
+        const PRELUDE: &str =
+            "field f: Int\npredicate P(x: Ref) { acc(x.f) }\nfunction g(p: Perm): Ref\n";
+        let compound = Some("compound");
+        let outside = Some("outside");
+        let cases: &[(&str, Option<&str>)] = &[
+            // The bare amount is fine everywhere.
+            ("method m(x: Ref) { exhale acc(x.f, wildcard) }", None),
+            ("method m(x: Ref) { unfold acc(P(x), wildcard) }", None),
+            ("predicate Q(x: Ref) { acc(x.f, wildcard) }", None),
+            (
+                "method m(s: Set[Ref]) { exhale forall x: Ref :: { x.f } x in s ==> acc(x.f, wildcard) }",
+                None,
+            ),
+            // Rule B: a compound amount outside a function.
+            (
+                "method m(s: Set[Ref], b: Bool) { exhale forall x: Ref :: { x.f } x in s ==> acc(x.f, b ? wildcard : none) }",
+                compound,
+            ),
+            (
+                "method m(s: Set[Ref]) { exhale forall x: Ref :: { x.f } x in s ==> acc(x.f, wildcard + 1/2) }",
+                compound,
+            ),
+            (
+                "method m(x: Ref) requires acc(x.f, 1/2 * wildcard)",
+                compound,
+            ),
+            ("predicate Q(x: Ref) { acc(x.f, wildcard - 1/2) }", compound),
+            (
+                "method m(x: Ref) { unfold acc(P(x), wildcard / 2) }",
+                compound,
+            ),
+            // ...which Silver skips in a function (silver#816).
+            (
+                "function h(x: Ref, b: Bool): Int requires acc(x.f, b ? wildcard : none) { 0 }",
+                None,
+            ),
+            (
+                "function h(x: Ref): Int requires acc(P(x), wildcard) { unfolding acc(P(x), wildcard + 1/2) in 0 }",
+                None,
+            ),
+            // Rule A: outside every access predicate, in any declaration.
+            (
+                "method m(x: Ref) requires acc(x.f) { assert perm(x.f) >= wildcard }",
+                outside,
+            ),
+            ("method m() { assert wildcard > none }", outside),
+            ("method m() { var p: Perm := wildcard }", outside),
+            ("function h(): Perm { wildcard }", outside),
+            (
+                "method m(x: Ref) { assert perm(P(g(wildcard))) == none }",
+                outside,
+            ),
+            // Inside an access predicate but outside its amount: Silver accepts.
+            ("method m() requires acc(g(wildcard).f, 1/2)", None),
+        ];
+        for (src, want) in cases {
+            let res = run_pipeline(&format!("{PRELUDE}{src}"));
+            let got = match &res {
+                Err(es)
+                    if es
+                        .iter()
+                        .any(|e| matches!(e, TypeError::WildcardInCompoundPermission)) =>
+                {
+                    compound
+                }
+                Err(es)
+                    if es
+                        .iter()
+                        .any(|e| matches!(e, TypeError::WildcardOutsideAccessPredicate)) =>
+                {
+                    outside
+                }
+                Err(es) => panic!("{src}: unexpected errors {es:?}"),
+                Ok(_) => None,
+            };
+            assert_eq!(&got, want, "{src}");
+        }
     }
 }

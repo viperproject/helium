@@ -1,0 +1,27 @@
+// KNOWN LIMITATION: "unsupported: heap read in a nested quantifier".
+//
+// The inner body's reads are resolved fine during the outer walk; what is
+// missing is getting their stand-ins into the recipe: they would have to be
+// captures of the outer recipe, the inner body would need its own `Shape`, and
+// `EvalState::forall_reads` holds one level only (qp_limitations: "Nested
+// quantifiers that read the heap").
+//
+// Rejected at translation (`lower_forall`), so the declaration is reported
+// unsupported rather than failing a check, and its dependents are not skipped
+// as depending on a failed resource.
+//
+// Should VERIFY.
+field f: Int
+
+domain D {
+  function t(i: Int): Bool
+  function u(r: Ref): Bool
+}
+
+method m(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.f)
+  requires forall x: Ref :: { x.f } x in s ==> x.f == 0
+{
+  assert forall i: Int :: { t(i) } t(i) ==>
+    (forall x: Ref :: { u(x) } u(x) && x in s ==> x.f == 0)
+}

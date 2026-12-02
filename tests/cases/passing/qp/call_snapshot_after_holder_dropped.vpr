@@ -1,0 +1,20 @@
+// A call framed by one set, then by another once the first is given up: the
+// two snapshots name different maps, which agree on the call's footprint (the
+// exhale tied the two sets where both held) but not off it. Only a snapshot
+// that names its values on the footprint alone relates the two calls.
+//
+// Must VERIFY.
+field f: Int
+
+function get(s: Set[Ref]): Int
+  requires forall x: Ref :: x in s ==> acc(x.f, wildcard)
+
+method m(s: Set[Ref], r: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires forall x: Ref :: x in r ==> acc(x.f, 1/2)
+  requires s subset r
+{
+  var v: Int := get(s)
+  exhale forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  assert v == get(s)
+}

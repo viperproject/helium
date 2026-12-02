@@ -288,13 +288,19 @@ fn decl_deps(decl: &Declaration, out: &mut Vec<MemberId>) {
 /// for the reason an address-typed call is not (see [`inst_deps`]): a predicate
 /// quantifying over its own instances, triggered on them, would be a self-cycle.
 fn trig_term_deps(term: &crate::vmir::TrigTerm, out: &mut Vec<MemberId>) {
-    if let crate::vmir::TrigTerm::App { head, args, .. } = term {
-        if let crate::vmir::TrigHead::Func(id) = head {
-            out.push(*id);
+    match term {
+        crate::vmir::TrigTerm::App { head, args, .. } => {
+            if let crate::vmir::TrigHead::Func(id) = head {
+                out.push(*id);
+            }
+            for a in args.iter() {
+                trig_term_deps(a, out);
+            }
         }
-        for a in args.iter() {
-            trig_term_deps(a, out);
-        }
+        crate::vmir::TrigTerm::Read { loc, .. } => trig_term_deps(loc, out),
+        crate::vmir::TrigTerm::Var(_)
+        | crate::vmir::TrigTerm::Lit(_)
+        | crate::vmir::TrigTerm::Wild => {}
     }
 }
 

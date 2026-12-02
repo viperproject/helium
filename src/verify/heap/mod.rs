@@ -1,16 +1,25 @@
 // The heap's internals: only `interface` is used from outside.
 mod agree;
 mod algebra;
+mod amount;
 mod cond;
 mod holder;
 mod interface;
 mod quantified_permissions;
+mod restrict;
+mod spread;
+mod value;
 mod view;
 
 pub(crate) use interface::{
-    Access, Captures, ConsumeMode, Framing, Loc, QpCheck, QuantSpec, ReadRecipe, Value,
+    Access, Captures, ConsumeMode, Framing, Loc, QpCheck, QuantSpec, ReadRecipe, SetCover, Value,
 };
 pub(crate) use quantified_permissions::{InverseAxioms, ReadResolver, resolve_reads};
+pub(crate) use restrict::{
+    CallSnap, SnapSlot, assume_restriction_defs, member_map, member_recipe, relate_call_snapshot,
+    restriction,
+};
+pub(crate) use spread::SpreadFns;
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -18,7 +27,7 @@ use std::rc::Rc;
 
 use lasso::Spur;
 
-use crate::verify::context::VerifyContext;
+use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::lang::Symbolic;
 use crate::vmir::{Bound, Literal, Polarity, Type};
@@ -117,6 +126,31 @@ impl MergeTrace {
 ///
 /// Recursive operations over the tree should not match on `Gate` themselves:
 /// [`ChunkPerm::shape`] presents it as the branch on its outermost literal.
+/// What a resource body's permissions are multiplied by: the amount the
+/// resource is unfolded, inhaled or exhaled at.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Scale {
+    /// A fixed amount: `1/2`, a symbolic `p`.
+    Amount(egg::Id),
+    /// A `wildcard`, evaluated to a fresh positive amount. Every leaf it scales
+    /// is wildcard-derived, whatever its own amount was, so a later take from
+    /// it debits a fresh smaller share rather than a fixed amount.
+    Wildcard(egg::Id),
+}
+
+impl Scale {
+    /// The amount's term (the fresh positive amount, for a `wildcard`).
+    pub(crate) fn amount(self) -> egg::Id {
+        match self {
+            Scale::Amount(id) | Scale::Wildcard(id) => id,
+        }
+    }
+
+    pub(crate) fn is_wildcard(self) -> bool {
+        matches!(self, Scale::Wildcard(_))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ChunkPerm {
     Zero,
@@ -226,6 +260,35 @@ impl ChunkPerm {
             ChunkPerm::Leaf { wild, .. } => *wild,
             ChunkPerm::Gate { then, .. } => then.has_wild(),
             ChunkPerm::Select { then, els, .. } => then.has_wild() || els.has_wild(),
+        }
+    }
+
+    /// Scale every leaf by `scale`, preserving the branch structure.
+    ///
+    /// Distributing rather than wrapping (`ite(c, s*t, s*e)` over
+    /// `s * ite(c, t, e)`) is what keeps the tree intact through an
+    /// `unfolding`'s or `unfold`'s multiplier. The two are equal but not
+    /// identical; `mul-one-real-l` puts them in one class once `ctx.reduce()`
+    /// runs, which is why the common `1/1` scale costs nothing.
+    pub(crate) fn scaled(self, ctx: &mut VerifyContext<'_>, scale: Scale) -> ChunkPerm {
+        match self {
+            ChunkPerm::Zero => ChunkPerm::Zero,
+            ChunkPerm::Leaf { id, wild } => ChunkPerm::Leaf {
+                id: ctx.add(Symbolic::Binary(
+                    crate::vmir::BinOp::MulR,
+                    [scale.amount(), id],
+                )),
+                wild: wild || scale.is_wildcard(),
+            },
+            ChunkPerm::Gate { when, then } => {
+                let t = then.scaled(ctx, scale);
+                ChunkPerm::gate(ctx, &when, t)
+            }
+            ChunkPerm::Select { cond, then, els } => {
+                let t = then.scaled(ctx, scale);
+                let e = els.scaled(ctx, scale);
+                ChunkPerm::select(ctx, cond, t, e)
+            }
         }
     }
 
@@ -526,6 +589,15 @@ impl LocationKind {
             _ => None,
         }
     }
+
+    /// The address type of this kind: [`Self::from_addr_type`]'s inverse.
+    pub(crate) fn addr_type(&self) -> Type {
+        Type::Addr {
+            group: self.group,
+            value: Box::new(self.value.clone()),
+            bound: self.bound.clone(),
+        }
+    }
 }
 
 /// The identity of a chunk set: minted where the set is created (its inhale,
@@ -545,74 +617,10 @@ impl SetId {
     }
 }
 
-/// The identity of one [`Handover`], minted when it is recorded. Copies of one
-/// set share the handovers recorded before they diverged, and only those.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct HandoverId(u32);
-
-impl HandoverId {
-    pub(crate) fn fresh(ctx: &mut VerifyContext<'_>) -> HandoverId {
-        HandoverId(ctx.fresh_heap_id())
-    }
-}
-
-/// What a chunk set `kept` learned when an exhale took from another set `from`
-/// of its kind: wherever both held a positive share just before that exhale,
-/// their values were one. Recorded on the set that keeps its share, so the
-/// value survives the exhale through it.
-///
-/// ```text
-/// pc ∧ 0 < perm(from, r) ∧ 0 < perm(kept, r)  ==>  lookup(kept.map, r) == value(from, r)
-/// ```
-///
-/// `from` and `kept` are the two sets **as they were just before the exhale**:
-/// their amounts are `qp_perm_at` of those versions, so what either had given
-/// up before is already subtracted, and the fact is about their maps then. It
-/// stays true after: a later take or write changes the sets, not what held at
-/// that moment. `value(from, r)` is read through `from` itself, so its own
-/// handovers carry along (`A → B → C`).
-///
-/// Like [`Restored`] it is assumed per address, where a read meets the set
-/// (`View::shares`): the sets are quantified, and no ground term names the
-/// addresses they share.
-#[derive(Debug, Clone)]
-struct Handover {
-    pub(crate) id: HandoverId,
-    pub(crate) from: QuantChunk,
-    pub(crate) kept: QuantChunk,
-    /// The exhale's path condition: both sets were held only there.
-    pub(crate) pc: Cube,
-}
-
 impl TakeId {
     pub(crate) fn fresh(ctx: &mut VerifyContext<'_>) -> TakeId {
         TakeId(ctx.fresh_heap_id())
     }
-}
-
-/// A value map minted when a set taken from a chunk set came back (a loop
-/// exit hands back what its head took, see `algebra::combine::union_heaps`):
-/// inside the taken `region` it reads the returned values `new`, elsewhere the
-/// set's own `old` ones.
-///
-/// ```text
-/// lookup(map, r) == (0 < perm(region, r) ? lookup(new, r) : lookup(old, r))
-/// 0 < perm(region, r) && 0 < perm(kept, r)  ==>  lookup(new, r) == lookup(old, r)
-/// ```
-///
-/// The second line is value agreement: where the set `kept` (the one given
-/// back to, as it was before) held a share too, the values cannot have changed.
-///
-/// `map` is fresh, so this only defines it. It is assumed per address, where
-/// a read meets it (`View::shares`): the region is a chunk set, which no
-/// ground term names.
-#[derive(Debug, Clone)]
-struct Restored {
-    pub(crate) map: egg::Id,
-    pub(crate) region: QuantChunk,
-    pub(crate) kept: QuantChunk,
-    pub(crate) new: egg::Id,
-    pub(crate) old: egg::Id,
 }
 
 /// One exhale recorded against a [`QuantChunk`] (its `taken` list): what was
@@ -734,7 +742,7 @@ impl Heap {
     /// that need a chunk (a value), and let those an empty heap satisfies
     /// (`perm(x.f) == none`) hold vacuously.
     pub(crate) fn at(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit]) -> Result<Heap, VerifyError> {
-        if !self.region.holds_under(ctx, pc) {
+        if !self.region.holds_under(ctx, pc, Effort::Obligation) {
             return Err(VerifyError::SideCondition(
                 "label may not have been reached",
             ));
@@ -874,8 +882,12 @@ impl Heap {
 
     /// The chunk at `addr` within `kind`'s group, matched by **canonical**
     /// e-class (`ctx.egraph.find`) so an address that only aliases the stored
-    /// key under the currently-assumed context still resolves. Used by the
-    /// join merge (a chunk held on both arms must line up by identity).
+    /// key under the currently-assumed context still resolves. Used where chunks
+    /// are paired by identity (the join merge, the consolidating lookup).
+    ///
+    /// The group must be consolidated against the current graph
+    /// (`algebra::consolidate_kind`): with two chunks in the class, the first
+    /// alone is not what the heap holds there, so this panics.
     fn chunk_canon(
         &self,
         ctx: &VerifyContext<'_>,
@@ -883,9 +895,16 @@ impl Heap {
         addr: egg::Id,
     ) -> Option<&Chunk> {
         let canon = ctx.egraph.find(addr);
-        self.chunks_of(kind)
+        let mut at = self
+            .chunks_of(kind)
             .iter()
-            .find(|c| ctx.egraph.find(c.addr) == canon)
+            .filter(|c| ctx.egraph.find(c.addr) == canon);
+        let found = at.next();
+        assert!(
+            at.next().is_none(),
+            "two chunks of one kind at one address class: the group was not consolidated"
+        );
+        found
     }
 }
 

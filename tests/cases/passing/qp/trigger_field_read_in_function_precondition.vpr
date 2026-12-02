@@ -1,0 +1,26 @@
+// A field-read trigger argument in a function precondition and in a
+// predicate body: the trigger reads the heap the quantifier's body reads.
+//
+// Must VERIFY.
+// suite: no-z3
+field r: Ref
+
+function lookup(a: Ref, i: Int): Int
+
+function first(x: Ref): Int
+  requires acc(x.r, 1/2)
+  requires forall i: Int :: { lookup(x.r, i) } 0 <= i ==> lookup(x.r, i) == 0
+  ensures result == 0
+{ lookup(x.r, 0) }
+
+predicate Zeros(x: Ref) {
+  acc(x.r) && forall i: Int :: { lookup(x.r, i) } 0 <= i ==> lookup(x.r, i) == 0
+}
+
+method client(x: Ref)
+  requires Zeros(x)
+{
+  unfold Zeros(x)
+  assert lookup(x.r, 5) == 0
+  assert first(x) == 0
+}

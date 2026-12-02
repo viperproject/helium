@@ -1,0 +1,18 @@
+// A field-read trigger on a binder's receiver names the value map read when
+// the quantifier was produced: after `y.r := z`, `lookup(y.r, 3)` reads `z`,
+// which the quantifier says nothing about.
+//
+// Must FAIL (assertion).
+field r: Ref
+
+function lookup(a: Ref, i: Int): Int
+
+method m(s: Set[Ref], y: Ref, z: Ref)
+  requires forall x: Ref :: { x.r } x in s ==> acc(x.r)
+  requires forall i: Int, x: Ref :: { lookup(x.r, i) }
+    x in s && 0 <= i ==> lookup(x.r, i) == 0
+  requires y in s
+{
+  y.r := z
+  assert lookup(y.r, 3) == 0
+}

@@ -27,7 +27,7 @@
 //! and every fact it states is stated under that pc: the holders exist only on
 //! paths where it holds.
 
-use crate::verify::context::VerifyContext;
+use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::agree::assume_agree;
 use crate::verify::heap::algebra::{
@@ -37,12 +37,10 @@ use crate::verify::heap::algebra::{
 use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::interface::{ReadRecipe, Value};
 use crate::verify::heap::quantified_permissions::qp_perm_at;
-use crate::verify::heap::{
-    Chunk, ChunkPerm, Handover, HandoverId, Heap, LocationKind, QuantChunk, Restored, Taken,
-};
+use crate::verify::heap::value::Map;
+use crate::verify::heap::{Chunk, ChunkPerm, Heap, LocationKind, QuantChunk, Shape, Taken};
 use crate::verify::lang::Symbolic;
-use crate::verify::rewrite::AxiomPure;
-use crate::vmir::{BinOp, Literal, Type, Val};
+use crate::vmir::{BinOp, Literal, Polarity, Type, Val};
 
 /// A heap bound to the path condition of the state it is read in. Built by
 /// [`Heap::view`]; every question about who holds a location is asked of one,
@@ -139,6 +137,16 @@ pub(super) struct Shares {
     sole: bool,
 }
 
+impl Shares {
+    pub(super) fn kind(&self) -> &LocationKind {
+        &self.kind
+    }
+
+    pub(super) fn pc(&self) -> &[Lit] {
+        &self.pc
+    }
+}
+
 impl<'a> View<'a> {
     /// Who may hold `addr` (of `kind`) here.
     ///
@@ -169,7 +177,7 @@ impl<'a> View<'a> {
                 Cube::from(self.pc)
             };
             let perm = c.gated_perm(ctx);
-            if prove_perm_positive(ctx, &perm, self.pc) {
+            if prove_perm_positive(ctx, &perm, self.pc, Effort::Obligation) {
                 let hold = c.perm_under(ctx, self.pc);
                 let mut share = chunk_share(c, perm, hold, when);
                 share.positivity = Positivity::Proven;
@@ -282,7 +290,7 @@ impl<'a> View<'a> {
         let set = &self.heap.qp_chunks_of(kind)[i];
         Ok(Shares {
             kind: kind.clone(),
-            shares: vec![set_share(ctx, kind, set, i, addr)?],
+            shares: vec![set_amount(ctx, kind, set, i, addr)?],
             pc: self.pc.to_vec(),
             sole: false,
         })
@@ -291,24 +299,6 @@ impl<'a> View<'a> {
     /// Every holder that may hold `addr` (of `kind`), without the sole-chunk
     /// resolution [`View::shares`] tries first.
     pub(super) fn all_shares(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        kind: &LocationKind,
-        addr: egg::Id,
-    ) -> Result<Shares, VerifyError> {
-        let mut shares = self.point_shares(ctx, kind, addr);
-        for (i, set) in self.heap.qp_chunks_of(kind).iter().enumerate() {
-            shares.shares.push(set_share(ctx, kind, set, i, addr)?);
-        }
-        Ok(shares)
-    }
-
-    /// [`View::all_shares`] for a question about **amounts only** (a total, a
-    /// greedy split): the sets' values are not defined at `addr`, so no
-    /// restored map or handover is assumed. A `Taken::Share` debit evaluates
-    /// its heap through this at every lookup; defining values there recursed
-    /// through every handover's `from` set and its own debits per lookup.
-    pub(super) fn all_amounts(
         &self,
         ctx: &mut VerifyContext<'_>,
         kind: &LocationKind,
@@ -335,47 +325,9 @@ fn chunk_share(c: &Chunk, perm: ChunkPerm, hold: ChunkPerm, when: Cube) -> Share
 }
 
 /// What the chunk set `set` (number `i`) holds at `addr`: its amount there and
-/// `lookup(map, addr)`. Assumes the definitions of its restored maps and its
-/// handovers there.
-fn set_share(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    set: &QuantChunk,
-    i: usize,
-    addr: egg::Id,
-) -> Result<Share, VerifyError> {
-    set_share_seen(
-        ctx,
-        kind,
-        set,
-        i,
-        addr,
-        &mut crate::dhash::HashSet::default(),
-    )
-}
-
-/// [`set_share`], with the handovers already assumed at `addr` in `seen`: a
-/// handover reads its `from` set through this, whose own handovers may share
-/// entries with the reader's (copies of one set), so each is assumed once.
-fn set_share_seen(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    set: &QuantChunk,
-    i: usize,
-    addr: egg::Id,
-    seen: &mut crate::dhash::HashSet<HandoverId>,
-) -> Result<Share, VerifyError> {
-    for r in set.restored.iter() {
-        define_restored(ctx, kind, r, addr)?;
-    }
-    for h in set.handovers.iter() {
-        define_handover(ctx, kind, h, addr, seen)?;
-    }
-    set_amount(ctx, kind, set, i, addr)
-}
-
-/// What the chunk set `set` (number `i`) holds at `addr`, with its value named
-/// `lookup(map, addr)` but not defined there (see [`View::all_amounts`]).
+/// `lookup(map, addr)`. What its map is tied to (the sets it agrees with, a
+/// restored map's definition) is stated once, quantified, where it arises
+/// (`heap::amount`), not per address here.
 fn set_amount(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
@@ -383,71 +335,19 @@ fn set_amount(
     i: usize,
     addr: egg::Id,
 ) -> Result<Share, VerifyError> {
-    let lookup = ctx.alloc.value_map(kind).lookup;
-    let value = ctx.add(Symbolic::FuncApp(
-        lookup,
-        Box::new([]),
-        Box::new([set.value_map, addr]),
-    ));
+    let value = Map(kind).read_at(ctx, set.value_map.id, addr);
     let perm = qp_perm_at(ctx, set, addr)?;
+    let p = perm.to_id(ctx);
+    crate::verify::heap::amount::check(ctx, kind, set, addr, p);
     Ok(Share {
         hold: perm.clone(),
         perm,
         when: Cube::empty(),
         value,
         positivity: Positivity::Open,
-        source: ShareSource::Set(set.recipe.clone()),
+        source: ShareSource::Set(set.value_map.recipe.clone()),
         at: HolderAt::Set(i),
     })
-}
-
-/// Assume what the restored map `rest.map` reads at `addr` (see [`Restored`]).
-fn define_restored(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    rest: &Restored,
-    addr: egg::Id,
-) -> Result<(), VerifyError> {
-    let region = qp_perm_at(ctx, &rest.region, addr)?.to_id(ctx);
-    let kept = qp_perm_at(ctx, &rest.kept, addr)?.to_id(ctx);
-    let inside = expr!(ctx, (0 / 1) < r { region });
-    let lookup = ctx.alloc.value_map(kind).lookup;
-    let [read, new, old] = [rest.map, rest.new, rest.old]
-        .map(|m| ctx.add(Symbolic::FuncApp(lookup, Box::new([]), Box::new([m, addr]))));
-    let value = ctx.add(Symbolic::Ite([inside, new, old]));
-    let fact = expr!(ctx, { read } == { value });
-    ctx.assume_guarded(fact, std::iter::empty());
-    // Where the set given back to held a share too, the values did not change.
-    assume_agree(ctx, new, old, &[kept, region], &[]);
-    Ok(())
-}
-
-/// Assume the handover `h` at `addr` (see [`Handover`]): where `h.from` and
-/// `h.kept` both held a positive share just before the exhale, under its pc,
-/// `kept`'s map reads `from`'s value. `from` is read as a set of its own, so
-/// its restored maps and handovers are defined there too; `kept`'s are a
-/// prefix of the reader's, which defines them itself.
-fn define_handover(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    h: &Handover,
-    addr: egg::Id,
-    seen: &mut crate::dhash::HashSet<HandoverId>,
-) -> Result<(), VerifyError> {
-    if !seen.insert(h.id) {
-        return Ok(());
-    }
-    let from = set_share_seen(ctx, kind, &h.from, 0, addr, seen)?;
-    let from_perm = from.perm.to_id(ctx);
-    let kept_perm = qp_perm_at(ctx, &h.kept, addr)?.to_id(ctx);
-    let lookup = ctx.alloc.value_map(kind).lookup;
-    let kept = ctx.add(Symbolic::FuncApp(
-        lookup,
-        Box::new([]),
-        Box::new([h.kept.value_map, addr]),
-    ));
-    assume_agree(ctx, kept, from.value, &[from_perm, kept_perm], &h.pc);
-    Ok(())
 }
 
 impl Shares {
@@ -500,7 +400,7 @@ impl Shares {
     /// Assume that any two of these holders with a positive share agree on the
     /// value, under the pc: a location has one value. What an exhale states
     /// before it takes from one of them, so the value survives in the others
-    /// (see [`Handover`] for the quantified counterpart).
+    /// (see `amount::assume_sets_agree` for the quantified counterpart).
     pub(super) fn assume_agreement(&self, ctx: &mut VerifyContext<'_>) {
         assume_pairwise(ctx, &self.shares, &self.pc);
     }
@@ -553,7 +453,7 @@ impl Shares {
         if let [s] = &self.shares[..]
             && s.when.is_empty()
         {
-            if !prove_sufficient_aligned(ctx, &s.hold, needed, pc) {
+            if !prove_sufficient_aligned(ctx, &s.hold, needed, pc, Effort::Obligation) {
                 return Err(VerifyError::InsufficientPermission);
             }
             // `held ≥ needed > 0`: the holder holds a positive share.
@@ -580,7 +480,7 @@ impl Shares {
 
         let needed = needed.to_id(ctx);
         let total = self.total(ctx);
-        if !prove_sufficient(ctx, &total, needed, pc) {
+        if !prove_sufficient(ctx, &total, needed, pc, Effort::Obligation) {
             if crate::verify::viz::dump_perm_enabled() {
                 let total = total.to_id(ctx);
                 eprintln!(
@@ -623,6 +523,59 @@ impl Shares {
         Ok((out, value))
     }
 
+    /// Take a `wildcard` share at `addr` from these holders. The rule is the
+    /// one `debit_wildcard` applies to a single chunk, per arm of the demand
+    /// ([`wildcard_debit`]): where something is demanded the holders must hold
+    /// a positive amount, and a fresh `d` leaves them, `0 < d` (from its
+    /// minting) and `d < held` (assumed there), so what stays is positive and
+    /// smaller.
+    ///
+    /// - **One chunk set** ([`View::set_shares`]), held there outright: `d` is
+    ///   recorded as a debit at `addr` ([`Taken::Single`]), which
+    ///   [`qp_perm_at`] subtracts from then on.
+    /// - **Otherwise**: `held` is their total, and `d` is taken by
+    ///   [`Shares::take`], split greedily over them.
+    ///
+    /// `Err(InsufficientPermission)` when the holders are not shown to hold a
+    /// positive amount where one is demanded.
+    pub(super) fn take_wildcard(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        out: Heap,
+        addr: egg::Id,
+        needed: &ChunkPerm,
+    ) -> Result<(Heap, Value), VerifyError> {
+        let [s] = &self.shares[..] else {
+            let total = self.total(ctx);
+            let debit = wildcard_debit(ctx, &total, needed, &mut self.pc.clone())?;
+            if matches!(debit, ChunkPerm::Zero) {
+                return Ok((out, self.resolve(ctx, None)));
+            }
+            return self.take(ctx, out, addr, &debit);
+        };
+        debug_assert!(matches!(s.source, ShareSource::Set(_)));
+        // A set's condition, its address gate and its debits are all inside
+        // its amount (`qp_perm_at`), so its share has no `when` today. Checked
+        // at run time anyway: a debit taken without its `when` would take
+        // where the holder does not sit.
+        if !s.when.is_empty() {
+            unreachable!("a set is never held conditionally")
+        }
+        let mut pc = self.pc.clone();
+        let debit = wildcard_debit(ctx, &s.hold, needed, &mut pc)?;
+        if matches!(debit, ChunkPerm::Zero) {
+            return Ok((out, self.resolve(ctx, None)));
+        }
+        let mut covered = self.clone_shares();
+        if debit.as_leaf().is_some() {
+            // Demanded on every path, so the set was shown to hold some there.
+            covered.shares[0].positivity = Positivity::Proven;
+        }
+        let value = covered.resolve(ctx, None);
+        let what = Taken::Single { addr, perm: debit };
+        Ok((take_from_set(ctx, out, &self.kind, s.at, what), value))
+    }
+
     fn clone_shares(&self) -> Shares {
         Shares {
             kind: self.kind.clone(),
@@ -654,7 +607,7 @@ impl Shares {
             [s] if s.positivity == Positivity::Unproven => false,
             _ => {
                 let total = self.total(ctx);
-                prove_perm_positive(ctx, &total, &self.pc)
+                prove_perm_positive(ctx, &total, &self.pc, Effort::Obligation)
             }
         }
     }
@@ -715,7 +668,7 @@ impl Shares {
             };
             return Some(Value {
                 id: s.value,
-                recipe: c.recipe.clone(),
+                recipe: c.recipe().cloned(),
             });
         }
         if holders.is_empty() {
@@ -747,7 +700,49 @@ impl Share {
         match self.positivity {
             Positivity::Proven => true,
             Positivity::Unproven => false,
-            Positivity::Open => prove_perm_positive(ctx, &self.perm, pc),
+            Positivity::Open => prove_perm_positive(ctx, &self.perm, pc, Effort::Obligation),
+        }
+    }
+}
+
+/// What a `wildcard` demand `needed` takes from a holder that holds `held`,
+/// walking the demand's branches with their literals pushed onto `pc`: nothing
+/// on an arm where the demand is provably not positive; elsewhere a fresh
+/// `d` with `d < held` assumed under the arm's pc, after proving `0 < held`
+/// there. The debits keep the demand's branch structure, so a guarded
+/// `exhale b ==> acc(x.f, wildcard)` takes only where `b` holds.
+fn wildcard_debit(
+    ctx: &mut VerifyContext<'_>,
+    held: &ChunkPerm,
+    needed: &ChunkPerm,
+    pc: &mut Vec<Lit>,
+) -> Result<ChunkPerm, VerifyError> {
+    match needed.shape() {
+        Shape::Zero => Ok(ChunkPerm::Zero),
+        Shape::Leaf { id, .. } => {
+            // A probe: on `false` the arm is treated as demanded, which only
+            // costs the `held > 0` obligation below.
+            let nonpos = expr!(ctx, not((0 / 1) < r { id }));
+            if ctx.prove_under_pc(nonpos, pc, Effort::Probe) {
+                return Ok(ChunkPerm::Zero);
+            }
+            if !prove_perm_positive(ctx, held, pc, Effort::Obligation) {
+                return Err(VerifyError::InsufficientPermission);
+            }
+            let held = held.to_id(ctx);
+            let d = ctx.fresh_wildcard();
+            let below = expr!(ctx, { d } < r { held });
+            ctx.assume_all_guarded([below], pc);
+            Ok(ChunkPerm::wild_leaf(d))
+        }
+        Shape::Branch { cond, then, els } => {
+            pc.push((cond, Polarity::Positive));
+            let t = wildcard_debit(ctx, held, &then, pc);
+            pc.pop();
+            pc.push((cond, Polarity::Negative));
+            let e = wildcard_debit(ctx, held, &els, pc);
+            pc.pop();
+            Ok(ChunkPerm::select(ctx, cond, t?, e?))
         }
     }
 }
@@ -838,18 +833,9 @@ fn holder_recipe(
     addr_r: Option<&Val>,
 ) -> Option<Val> {
     match (&h.source, addr_r) {
-        (ShareSource::Chunk(c), _) => c.recipe.clone(),
+        (ShareSource::Chunk(c), _) => c.recipe().cloned(),
         (ShareSource::Set(Some(map_r)), Some(addr_r)) => {
-            let lookup = ctx.alloc.value_map(kind).lookup;
-            let rb = ctx
-                .recipe
-                .as_mut()
-                .expect("holder recipe outside a certificate walk");
-            Some(rb.emit(AxiomPure::App {
-                func: lookup,
-                type_args: vec![],
-                args: vec![map_r.clone(), addr_r.clone()],
-            }))
+            Some(Map(kind).read_recipe(ctx, map_r, addr_r))
         }
         (ShareSource::Set(_), _) => None,
     }

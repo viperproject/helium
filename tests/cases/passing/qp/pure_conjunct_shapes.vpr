@@ -1,0 +1,96 @@
+// Pure leaves under `&&`, `==>` and `? :` in a quantified permission: each
+// becomes a pure `forall` guarded by its path's conditions.
+field f: Int
+field g: Int
+
+method read_after_inhale(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 1
+  requires y in s
+{
+  assert y.f == 1
+}
+
+method nested_implication(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && (x.f > 0 ==> acc(x.g) && x.g == x.f)
+  requires y in s && y.f == 3
+{
+  assert y.g == 3
+}
+
+method ternary(s: Set[Ref], y: Ref, z: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && (x.f > 0 ? x.f < 10 : x.f == -1)
+  requires y in s && y.f <= 0
+{
+  assert y.f == -1
+}
+
+method several_pure(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && 0 <= x.f && acc(x.g) && x.g == x.f + 1
+  requires y in s
+{
+  assert y.g > 0
+}
+
+method field_read_trigger(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x.f } x in s ==> acc(x.f) && x.f == 2
+  requires y in s
+{
+  assert y.f == 2
+}
+
+method write_then_reestablish(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 1
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 2
+{
+  inhale forall x: Ref :: { x in s } x in s ==> x.f == 1
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 1
+  inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 2
+}
+
+method callee(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f >= 0
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f >= 1
+
+method caller(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 0
+  requires y in s
+{
+  callee(s)
+  assert y.f >= 1
+}
+
+predicate P(s: Set[Ref]) {
+  forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 5
+}
+
+method in_predicate(s: Set[Ref], y: Ref)
+  requires P(s) && y in s
+{
+  unfold P(s)
+  assert y.f == 5
+  fold P(s)
+}
+
+// An `acc`-free subtree is one leaf, kept whole: `x.f > 0` still guards the
+// division's well-definedness.
+method short_circuit_kept(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && (x.f > 0 && 10 \ x.f >= 0)
+  requires y in s
+{
+  assert y.f > 0
+}
+
+// A pure leaf split off before a later `acc` still guards what follows: the
+// leaves are assumed in order, so `x.f > 0` is known when `10 \ x.f` is
+// checked (Silicon agrees).
+method guard_then_acc(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f > 0 && acc(x.g) && x.g == 10 \ x.f
+  requires y in s
+{
+  assert y.g == 10 \ y.f
+}
+
+method guard_then_acc_inhale(s: Set[Ref])
+{
+  inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f > 0 && acc(x.g) && x.g == 10 \ x.f
+}

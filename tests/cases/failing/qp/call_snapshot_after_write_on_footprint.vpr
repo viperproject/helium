@@ -1,0 +1,18 @@
+// A write to a location on the call's footprint: the calls before and after
+// it must not share a snapshot, however the two are framed.
+//
+// Must FAIL (assertion).
+field f: Int
+
+function get(s: Set[Ref]): Int
+  requires forall x: Ref :: x in s ==> acc(x.f, wildcard)
+
+method m(s: Set[Ref], r: Set[Ref], y: Ref)
+  requires forall x: Ref :: x in r ==> acc(x.f)
+  requires s subset r
+  requires y in s
+{
+  var v: Int := get(s)
+  y.f := y.f + 1
+  assert v == get(s)
+}

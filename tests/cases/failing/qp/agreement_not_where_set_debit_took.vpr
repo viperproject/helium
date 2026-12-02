@@ -1,0 +1,18 @@
+// As `agreement_not_where_single_debit_took.vpr`, with `s`'s share at `a`
+// taken by a whole-set exhale (`q`, covered by `s` alone).
+//
+// Must FAIL (assertion).
+field f: Int
+
+method m(s: Set[Ref], t: Set[Ref], q: Set[Ref], u: Set[Ref], a: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires forall x: Ref :: x in t ==> acc(x.f, 1/2)
+  requires q subset s && a in q && a in t && a.f == 3
+{
+  exhale forall x: Ref :: x in q ==> acc(x.f, 1/2)
+  exhale acc(a.f, 1/2)
+  inhale forall x: Ref :: x in u ==> acc(x.f, 1/2)
+  inhale a in u
+  exhale forall x: Ref :: x in s && !(x in q) ==> acc(x.f, 1/2)
+  assert a.f == 3
+}

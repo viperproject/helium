@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::verify::{
-    context::VerifyContext,
+    context::{Effort, VerifyContext},
     error::VerifyError,
     heap::interface::Value,
     heap::view::Shares,
@@ -132,6 +132,9 @@ fn heap_subtract_inner(
     pass: ConsumePass,
 ) -> Result<(Heap, Value), VerifyError> {
     let (out, existing) = find_chunk_consolidated(ctx, h1, kind, addr, pc_lits, true);
+    // Every rung below pairs `addr` with the group's chunks by class, so it reads
+    // the group as consolidated (one chunk per class), not as it came in.
+    let held = &out.clone();
     // In the form the consume works on: presence kept flat when the pc entails it,
     // folded into the amount otherwise (see `Chunk::normalized_for`).
     let existing = existing.map(|c| c.normalized_for(ctx, pc_lits));
@@ -168,7 +171,7 @@ fn heap_subtract_inner(
         if demand_positive
             && let Ok(h) = heap_subtract_summarized_fallbacks(
                 ctx,
-                h1,
+                held,
                 out.clone(),
                 kind,
                 None,
@@ -195,7 +198,8 @@ fn heap_subtract_inner(
             )
         {
             let nonpos = expr!(ctx, not((0 / 1) < r { chunk2_perm }));
-            if ctx.prove_under_pc(nonpos, pc_lits) {
+            // A probe: on `false` the summarized fallbacks below still run.
+            if ctx.prove_under_pc(nonpos, pc_lits, Effort::Probe) {
                 return Ok((out, nothing_taken(ctx, kind)));
             }
         }
@@ -220,7 +224,7 @@ fn heap_subtract_inner(
         // pc-guarded fact ground e-class matching cannot see), or under an equality
         // the pc does not mention.
         return heap_subtract_summarized_fallbacks(
-            ctx, h1, out, kind, None, addr, &needed, pc_lits,
+            ctx, held, out, kind, None, addr, &needed, pc_lits,
         );
     };
 
@@ -249,7 +253,7 @@ fn heap_subtract_inner(
         // that need it are recorded in `expected_failures.txt`.
         return heap_subtract_summarized_fallbacks(
             ctx,
-            h1,
+            held,
             out,
             kind,
             Some(&existing),
@@ -293,10 +297,7 @@ fn debit_wildcard(
     if let Some(e) = err {
         return Err(e);
     }
-    let value = Value {
-        id: existing.stored_value(),
-        recipe: existing.recipe.clone(),
-    };
+    let value = existing.value().clone();
     Ok((out.with_chunk(kind, rest), value))
 }
 
@@ -333,13 +334,15 @@ fn debit_wildcard_walk(
         Shape::Leaf { id, .. } => {
             // A demand that is provably not positive on this arm is nothing
             // demanded: no obligation, no fact, no debit.
+            // A probe: on `false` the arm is treated as demanded, which only
+            // costs the `held > 0` obligation below.
             let nonpos = expr!(ctx, not((0 / 1) < r { id }));
-            if ctx.prove_under_pc(nonpos, pc_lits) {
+            if ctx.prove_under_pc(nonpos, pc_lits, Effort::Probe) {
                 return (held.clone(), None);
             }
             let held_id = held.to_id(ctx);
             let held_pos = expr!(ctx, (0 / 1) < r { held_id });
-            if !ctx.prove_under_pc(held_pos, pc_lits) {
+            if !ctx.prove_under_pc(held_pos, pc_lits, Effort::Obligation) {
                 return (held.clone(), Some(VerifyError::InsufficientPermission));
             }
             let remainder = ctx.fresh_wildcard();
@@ -407,7 +410,7 @@ fn heap_subtract_summarized_fallbacks(
     //    two chunks that are only conditionally equal.
     let partners = pc_alias_partners(ctx, h1.chunks_of(kind), addr, pc_lits);
     if !partners.is_empty() {
-        let members = pc_alias_members(ctx, h1, kind, existing, &partners);
+        let members = pc_alias_members(h1, kind, existing, &partners);
         if !members.is_empty() {
             return Shares::pc_aliased(ctx, kind, &members, pc_lits).take(ctx, out, addr, needed);
         }
@@ -468,8 +471,11 @@ fn subtract_miss_trace(
 
 /// The pc-alias holders of a consume: `existing` (when a chunk did match on
 /// ground) followed by the chunks at the pc-alias `partners` addresses.
+///
+/// `partners` are stored keys of `h1`'s chunks (`pc_alias_partners`), so each is
+/// looked up by key: by class, two partners in one class both resolved to the
+/// first of them, which was counted twice and the other never.
 fn pc_alias_members(
-    ctx: &VerifyContext<'_>,
     h1: &Heap,
     kind: &LocationKind,
     existing: Option<&Chunk>,
@@ -478,12 +484,10 @@ fn pc_alias_members(
     existing
         .cloned()
         .into_iter()
-        .chain(partners.iter().filter_map(|a| {
-            let canon = ctx.egraph.find(*a);
-            h1.chunks_of(kind)
-                .iter()
-                .find(|c| ctx.egraph.find(c.addr) == canon)
-                .cloned()
+        .chain(partners.iter().map(|&a| {
+            h1.chunk(kind, a)
+                .expect("a pc-alias partner is a chunk of the heap it was found in")
+                .clone()
         }))
         .collect()
 }
@@ -494,8 +498,8 @@ fn pc_alias_members(
 /// greedily ([`Shares::take`]). Hands back the heap after and the value of what
 /// was taken.
 ///
-/// A wildcard demand on a chunk set is unimplemented: it needs a fresh amount
-/// below what the set holds.
+/// A wildcard demand takes a fresh smaller share from one chunk set that holds
+/// a positive amount by itself ([`Shares::take_wildcard`]).
 pub(in crate::verify::heap) fn subtract_location(
     ctx: &mut VerifyContext<'_>,
     heap: &Heap,
@@ -512,12 +516,22 @@ pub(in crate::verify::heap) fn subtract_location(
         Err(VerifyError::InsufficientPermission) => {}
         done => return done,
     }
-    if demand == Demand::Wildcard {
-        return Err(VerifyError::Unimplemented(
-            "exhaling a wildcard location from a quantified permission",
-        ));
-    }
     let view = heap.view(pc_lits);
+    if demand == Demand::Wildcard {
+        // One set that holds a positive share by itself gives a fresh smaller
+        // one; otherwise all holders together, split greedily
+        // ([`Shares::take_wildcard`]).
+        for i in 0..heap.qp_chunks_of(kind).len() {
+            let one = view.set_shares(ctx, kind, i, addr)?;
+            match one.take_wildcard(ctx, heap.clone(), addr, &needed) {
+                Err(VerifyError::InsufficientPermission) => {}
+                done => return done,
+            }
+        }
+        return view
+            .all_shares(ctx, kind, addr)?
+            .take_wildcard(ctx, heap.clone(), addr, &needed);
+    }
     // One set by itself first: it costs one `qp_perm_at` per set, where every
     // holder together costs an alias probe per chunk as well.
     for i in 0..heap.qp_chunks_of(kind).len() {

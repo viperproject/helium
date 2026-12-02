@@ -1,0 +1,19 @@
+// Two spread frames around a full exhale and re-inhale of `z.f`: the second
+// frame reads the new value, so the two results need not agree.
+//
+// Must FAIL (assertion failed).
+field f: Int
+function g(xs: Set[Ref], y: Ref): Int
+  requires forall a: Ref :: { a.f } a in xs ==> acc(a.f, wildcard)
+  requires y in xs
+{ y.f }
+method debit_then_write(xs: Set[Ref], ys: Set[Ref], z: Ref)
+  requires forall a: Ref :: { a.f } a in xs ==> acc(a.f)
+  requires forall a: Ref :: { a.f } a in ys ==> acc(a.f)
+  requires z in xs
+{
+  var v: Int := g(xs union ys, z)
+  exhale acc(z.f)
+  inhale acc(z.f)
+  assert g(xs union ys, z) == v
+}

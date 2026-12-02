@@ -1,0 +1,20 @@
+// A heap-dependent call inside a `forall` whose quantified precondition no
+// single held set covers: two sets frame it together, and a spread map over
+// both stands for its values for every binding.
+//
+// Must VERIFY.
+field f: Int
+
+function total(s: Set[Ref]): Int
+    requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+
+domain D { function t(i: Int): Bool }
+
+method m(a: Set[Ref], b: Set[Ref])
+    requires forall x: Ref :: x in a ==> acc(x.f)
+    requires forall x: Ref :: x in b ==> acc(x.f)
+{
+    inhale forall i: Int :: {t(i)} t(i) ==> total(a union b) == 4
+    inhale t(1)
+    assert total(a union b) == 4
+}

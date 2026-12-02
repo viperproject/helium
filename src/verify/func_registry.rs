@@ -145,6 +145,25 @@ pub struct FuncRegistry {
     /// Each collection kind's axiom skolem functions, minted with its
     /// recipes, by `CollKind` (`CollKind::ALL` order).
     coll_skolems: [Option<crate::verify::builtin_axioms::Skolems>; 4],
+    /// How a snapshot names each quantified footprint slot of a resource,
+    /// keyed `(resource, slot)`, decided the first time the slot is framed
+    /// (see `heap::restrict`). Here, not per unit: a certificate built in one
+    /// unit and a call in another must name the slot with the same function.
+    restrictions: HashMap<(MemberId, usize), Restriction>,
+}
+
+/// How a snapshot names a quantified footprint slot's values (see
+/// `heap::restrict`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Restriction {
+    /// By the map that framed it.
+    Bare,
+    /// By `func(cs, m)`, the map `m` on the slot's footprint at the captures
+    /// `cs` only, which the closed quantifier `def` defines.
+    Map {
+        func: FuncId,
+        def: crate::verify::lang::RecipeId,
+    },
 }
 
 // Builtin reserved operator ids (starting from the top of the usize space).
@@ -328,6 +347,7 @@ impl FuncRegistry {
             quant_table: Default::default(),
             skolems: Vec::new(),
             coll_skolems: [None, None, None, None],
+            restrictions: HashMap::default(),
         }
     }
 
@@ -397,6 +417,61 @@ impl FuncRegistry {
     pub(crate) fn qp_inverse(&mut self, params: Vec<Type>, ret: Type) -> FuncId {
         let name = format!("qp_inv#{}", self.skolems.len());
         self.skolem(&name, SkolemSig { params, ret })
+    }
+
+    /// Mint the amount function of a chunk set's body over its captures and a
+    /// location: what one binding holds there (see `heap::amount`).
+    pub(crate) fn qp_amount(&mut self, params: Vec<Type>) -> FuncId {
+        let name = format!("qp_amount#{}", self.skolems.len());
+        self.skolem(
+            &name,
+            SkolemSig {
+                params,
+                ret: Type::Real,
+            },
+        )
+    }
+
+    /// Mint the value-map function of a spread over its holders' arguments
+    /// (see `heap::spread`).
+    pub(crate) fn spread_map(&mut self, params: Vec<Type>, ret: Type) -> FuncId {
+        let name = format!("qp_spread#{}", self.skolems.len());
+        self.skolem(&name, SkolemSig { params, ret })
+    }
+
+    /// Mint the restriction function of a quantified footprint slot, over its
+    /// captures and a map (see `heap::restrict`).
+    pub(crate) fn qp_restrict(&mut self, params: Vec<Type>, ret: Type) -> FuncId {
+        let name = format!("qp_restrict#{}", self.skolems.len());
+        self.skolem(&name, SkolemSig { params, ret })
+    }
+
+    /// How snapshots name slot `slot` of `resource`, once decided.
+    pub(crate) fn restriction(&self, resource: MemberId, slot: usize) -> Option<Restriction> {
+        self.restrictions.get(&(resource, slot)).copied()
+    }
+
+    /// Decide how snapshots name slot `slot` of `resource`. Decided once.
+    pub(crate) fn set_restriction(&mut self, resource: MemberId, slot: usize, r: Restriction) {
+        let old = self.restrictions.insert((resource, slot), r);
+        assert!(
+            old.is_none(),
+            "a footprint slot's restriction is decided once"
+        );
+    }
+
+    /// The definitions of every restriction function minted so far.
+    pub(crate) fn restriction_defs(&self) -> Vec<crate::verify::lang::RecipeId> {
+        let mut defs: Vec<_> = self
+            .restrictions
+            .values()
+            .filter_map(|r| match r {
+                Restriction::Map { def, .. } => Some(*def),
+                Restriction::Bare => None,
+            })
+            .collect();
+        defs.sort();
+        defs
     }
 
     /// Mint the fresh wildcard function of a produced quantified permission,

@@ -1,0 +1,31 @@
+// A write to a location of the framing set outside the call's footprint: the
+// set's map changes, its values on the footprint do not, so the call after
+// the write has the snapshot of the call before it.
+//
+// Must VERIFY.
+field f: Int
+
+function get(s: Set[Ref]): Int
+  requires forall x: Ref :: x in s ==> acc(x.f, wildcard)
+
+method m(s: Set[Ref], r: Set[Ref], y: Ref)
+  requires forall x: Ref :: x in r ==> acc(x.f)
+  requires s subset r
+  requires y in r && !(y in s)
+{
+  var v: Int := get(s)
+  y.f := 5
+  assert v == get(s)
+}
+
+// The same through a spread: two sets frame the call together.
+method spread(s: Set[Ref], r: Set[Ref], t: Set[Ref], y: Ref)
+  requires forall x: Ref :: x in r ==> acc(x.f)
+  requires forall x: Ref :: x in t ==> acc(x.f)
+  requires y in r && !(y in s) && !(y in t)
+  requires s subset (r union t)
+{
+  var v: Int := get(s)
+  y.f := 5
+  assert v == get(s)
+}

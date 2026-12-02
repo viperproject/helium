@@ -1,7 +1,7 @@
 //! Who sits at an address: a chunk's share there, the summary over a group, and the chunks a path condition makes alias it.
 
 use crate::verify::{
-    context::VerifyContext,
+    context::{Effort, VerifyContext},
     heap::{Chunk, ChunkPerm, Cube},
     lang::Symbolic,
 };
@@ -36,7 +36,8 @@ pub(in crate::verify::heap) fn chunk_share_at(
         // Equal wherever this chunk is held: no address gate, and the
         // condition on the contribution is the guard `held` already carries.
         let presence = c.presence_within(ctx, pc_lits)?;
-        if !c.presence().is_empty() && ctx.prove_under_pc(eq, &presence) {
+        // A probe: on `false` the share is gated by the equality instead.
+        if !c.presence().is_empty() && ctx.prove_under_pc(eq, &presence, Effort::Probe) {
             (held, c.presence().clone())
         } else {
             // Structural, not folded into the term. Gating the amount as

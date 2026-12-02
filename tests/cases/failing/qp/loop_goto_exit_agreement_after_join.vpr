@@ -1,0 +1,24 @@
+// QP medium (loop exit / give back): as `loop_goto_exit_agreement_other_exit`,
+// but both exits reach one block. The join keeps both exits' given-back maps on
+// the frame's set; the `goto` exit's agreement still holds only on its own path.
+//
+// Must FAIL (assertion failed).
+field f: Int
+
+method loop_goto_exit_agreement_after_join(s: Set[Ref], a: Ref)
+  requires forall x: Ref :: { x.f } x in s ==> acc(x.f)
+  requires a in s
+{
+  var b: Bool := false
+  while (b)
+    invariant forall x: Ref :: { x.f } x in s ==> acc(x.f, 1/2)
+  {
+    inhale acc(a.f, 1/2)
+    a.f := 5
+    if (b) { goto out }
+    exhale acc(a.f, 1/2)
+    b := true
+  }
+  label out
+  assert a.f == 5
+}

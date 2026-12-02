@@ -1,0 +1,18 @@
+// `debit_drains` of `passing/qp/spread_refined_holders.vpr`, with a value
+// nothing establishes: the spread map picks the second set at `z`, the first
+// one is drained there, and neither says the value is `0`.
+//
+// Must FAIL (assertion failed).
+field f: Int
+function g(xs: Set[Ref], y: Ref): Int
+  requires forall a: Ref :: { a.f } a in xs ==> acc(a.f, wildcard)
+  requires y in xs
+{ y.f }
+method debit_drains_wrong(xs: Set[Ref], ys: Set[Ref], z: Ref)
+  requires forall a: Ref :: { a.f } a in xs ==> acc(a.f, 1/2)
+  requires forall a: Ref :: { a.f } a in ys ==> acc(a.f, 1/2)
+  requires z in xs && z in ys
+{
+  exhale acc(z.f, 1/2)
+  assert g(xs union ys, z) == 0
+}

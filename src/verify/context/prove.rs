@@ -38,6 +38,24 @@ pub(super) enum Rung {
     Saturated,
 }
 
+/// How hard [`VerifyContext::prove_under_pc`] tries before reporting a goal
+/// unproven.
+///
+/// A `false` from the prover is always the conservative answer, so weakening a
+/// call can only cost precision, never soundness. What it saves is the price of
+/// a failure: an unproven goal is not memoized and climbs the whole ladder, Z3
+/// included (twice when the program has quantifiers).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Effort {
+    /// Every tier, Z3 last. For a goal whose failure is a verification error,
+    /// or whose fallback is not known to recover what Z3 could prove.
+    Obligation,
+    /// The e-graph tiers only, no Z3. For a question that is expected to fail
+    /// often and whose `false` leads to a sound fallback (a cheaper path that
+    /// was only an optimization, or a slower but more general one).
+    Probe,
+}
+
 impl<'a> VerifyContext<'a> {
     /// Whether we are inside a method block's **body** walk (the join phase runs
     /// outside one — its cube's reach boolean is materialized *by* the join).
@@ -85,10 +103,13 @@ impl<'a> VerifyContext<'a> {
     /// A PC literal that already folds to the opposite boolean means the path is
     /// unsatisfiable, so the goal holds vacuously and we short-circuit — which also
     /// keeps the union below from making the whole graph contradictory.
+    ///
+    /// `effort` says whether the last rung, Z3, may run (see [`Effort`]).
     pub(crate) fn prove_under_pc(
         &mut self,
         goal: egg::Id,
         pc_lits: &[(egg::Id, Polarity)],
+        effort: Effort,
     ) -> bool {
         stats::bump(|s| s.prove_calls += 1);
         // Inconsistent: the held facts are contradictory (e.g. a field location
@@ -142,7 +163,8 @@ impl<'a> VerifyContext<'a> {
         if self.in_block {
             // Z3 is the last rung: it runs on ground plus the cube, never on the
             // scratch (translation.typ, "Inputs").
-            let proven = self.prove_via_scratch(goal, pc_lits) || self.prove_by_z3(goal, pc_lits);
+            let proven =
+                self.prove_via_scratch(goal, pc_lits) || self.prove_by_z3(goal, pc_lits, effort);
             if proven {
                 // Export under the **full** path condition. `pc_lits` is only the
                 // instruction's delta; the block's cube is ambient — assumed by the
@@ -178,7 +200,7 @@ impl<'a> VerifyContext<'a> {
         }) {
             let probe = self.egraph.clone();
             let proven = self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated)
-                || self.prove_by_z3(goal, pc_lits);
+                || self.prove_by_z3(goal, pc_lits, effort);
             if proven {
                 self.record_proven(imp, true_, pc_lits.is_empty());
             }
@@ -214,7 +236,7 @@ impl<'a> VerifyContext<'a> {
             // adds arithmetic and real case splits.
             probe.find(goal) == probe.find(true_p)
                 || self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated)
-                || self.prove_by_z3(goal, pc_lits)
+                || self.prove_by_z3(goal, pc_lits, effort)
         };
 
         // Persist the result so future identical obligations hit the `memo` tier.
@@ -610,8 +632,17 @@ impl<'a> VerifyContext<'a> {
         }
     }
 
-    fn prove_by_z3(&mut self, goal: egg::Id, pc_lits: &[(egg::Id, Polarity)]) -> bool {
+    fn prove_by_z3(
+        &mut self,
+        goal: egg::Id,
+        pc_lits: &[(egg::Id, Polarity)],
+        effort: Effort,
+    ) -> bool {
         if !crate::verify::z3::enabled() {
+            return false;
+        }
+        if effort == Effort::Probe {
+            stats::bump(|s| s.prove_z3_skipped += 1);
             return false;
         }
         let t_build = std::time::Instant::now();
@@ -792,7 +823,6 @@ impl<'a> VerifyContext<'a> {
     pub(crate) fn with_scratch_graph<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let _scope = crate::verify::rewrite::ScratchScope::enter();
         let live = self.egraph.clone();
-        let inverse_axioms = self.inverse_axioms.clone();
         let clean = self.clean;
         let scratch = self.scratch.take();
         let in_block = std::mem::replace(&mut self.in_block, false);
@@ -802,7 +832,6 @@ impl<'a> VerifyContext<'a> {
         self.in_block = in_block;
         self.scratch = scratch;
         self.egraph = live;
-        self.inverse_axioms = inverse_axioms;
         self.clean = clean;
         out
     }

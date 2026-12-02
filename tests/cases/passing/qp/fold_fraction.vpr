@@ -1,0 +1,49 @@
+// `fold acc(P(xs), s)` of a predicate whose body is a quantified permission
+// demands `s · p(x)` per element: what `unfold acc(P(xs), s)` produced. The
+// folded half keeps the values it was folded with, so it agrees with the
+// half that was never unfolded (read through `get` at `wildcard`).
+//
+// Reduced from Ru2 Prusti (`Ru2/new`) `snap_*$T#ensures` of `Vec` / `ArrayList`
+// / slice types, where the `OwnedNonAliased` predicate holds its elements as
+// `forall element_address :: .. ==> acc(OwnedNonAliased$T(..))`.
+//
+// Should VERIFY.
+field f: Int
+
+predicate P(xs: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f)
+}
+
+function get(xs: Set[Ref], y: Ref): Int
+  requires acc(P(xs), wildcard)
+  requires y in xs
+{
+  unfolding acc(P(xs), wildcard) in y.f
+}
+
+method m(xs: Set[Ref], y: Ref)
+  requires acc(P(xs), 1/2) && y in xs
+{
+  unfold acc(P(xs), 1/2)
+  var v: Int := y.f
+  fold acc(P(xs), 1/2)
+  assert v == get(xs, y)
+}
+
+// Two quarters folded from one unfolded half.
+method quarters(xs: Set[Ref])
+  requires acc(P(xs), 1/2)
+  ensures acc(P(xs), 1/4) && acc(P(xs), 1/4)
+{
+  unfold acc(P(xs), 1/2)
+  fold acc(P(xs), 1/4)
+  fold acc(P(xs), 1/4)
+}
+
+// Folded at a fraction from elements held by an inhaled set, not an unfold.
+method from_inhale(xs: Set[Ref])
+  requires forall x: Ref :: x in xs ==> acc(x.f, 1/2)
+  ensures acc(P(xs), 1/2)
+{
+  fold acc(P(xs), 1/2)
+}

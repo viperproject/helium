@@ -1,0 +1,15 @@
+// Must VERIFY: the two aliased halves are a full permission after the join.
+//
+// The completeness side of `failing/heap_aliasing/join_drops_aliased_chunk.vpr`:
+// the join kept one of the two halves, so the exhale below failed for want of
+// the other.
+field f: Int
+
+method aliased_halves_survive_join(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && x == y
+{
+  assert x == y
+  if (b) { } else { }
+  assert perm(x.f) == write
+  exhale acc(x.f)
+}

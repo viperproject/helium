@@ -3,7 +3,8 @@
 //
 // The precondition's `a.f == 3` names one set's map only, and the method never
 // reads `a.f` while both sets are held. The exhale of `s`'s set hands its value
-// over to `t`'s (a `Handover`), so after it `t`'s map still reads 3.
+// over to `t`'s (the two agree where both hold, `amount::assume_sets_agree`),
+// so after it `t`'s map still reads 3.
 // (`two_half_sets_read_agree` reads with both sets held, outside a certificate.)
 //
 // Must VERIFY.

@@ -1,0 +1,8 @@
+// A pure leaf is checked for well-definedness: nothing says `x.f != 0`
+// (Silicon: "Divisor x.f might be zero").
+field f: Int
+
+method m(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && 10 \ x.f >= 0
+{
+}

@@ -1,5 +1,5 @@
 use crate::vmir::display::VmirDisplay;
-use crate::vmir::{HeapInst, HeapVal, PermInst, PureInst, Type, Val};
+use crate::vmir::{HeapInst, HeapVal, PermInst, PermVal, PureInst, Type, Val};
 
 use std::fmt::{self, Display, Formatter};
 
@@ -118,9 +118,18 @@ impl Inst {
         match &self.kind {
             InstKind::Pure(_, pi) => pi.for_each_operand(f),
             InstKind::Assume(v) | InstKind::Assert(v) | InstKind::Refute(v) => f(v),
-            // The condition of a permission `ite` is a *value* operand and must
-            // be walked; the arms are permissions, not `Val`s.
-            InstKind::Perm(PermInst::Ite(c, _, _)) => f(c),
+            // The condition of a permission `ite` is a *value* operand, and so is
+            // an arm's concrete amount: a captured `p` in `c ? p : 0` (a gated
+            // quantified permission) must be in the capture list. A `Temp` arm
+            // names a body `p` step and a `Wildcard` names no value.
+            InstKind::Perm(PermInst::Ite(c, t, e)) => {
+                f(c);
+                for arm in [t, e] {
+                    if let PermVal::Amount(v) = arm {
+                        f(v);
+                    }
+                }
+            }
             // Operand walking is used only on quantifier bodies, whose one heap
             // step is a heap-dependent call's frame-only exhale.
             InstKind::Heap(hi) => match hi.frame_exhale() {

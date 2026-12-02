@@ -1,0 +1,21 @@
+// A heap-dependent call inside a `forall` whose quantified precondition is
+// framed by a set later written to: the call's snapshot after the write is a
+// different one, so the fact stated before does not carry over.
+//
+// Must FAIL (assertion).
+field f: Int
+
+function total(s: Set[Ref]): Int
+    requires forall x: Ref :: x in s ==> acc(x.f)
+
+domain D { function t(i: Int): Bool }
+
+method m(s: Set[Ref], y: Ref)
+    requires forall x: Ref :: x in s ==> acc(x.f)
+    requires y in s
+{
+    inhale forall i: Int :: {t(i)} t(i) ==> total(s) == 4
+    y.f := 3
+    inhale t(1)
+    assert total(s) == 4
+}

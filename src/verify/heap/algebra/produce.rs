@@ -1,7 +1,6 @@
 //! Producing: adding a chunk to a heap, merging it with one already at its address, value agreement and the location axioms.
 
-use super::*;
-use crate::verify::heap::agree::joint_value;
+use crate::verify::heap::holder::Cell;
 use crate::verify::{
     context::VerifyContext,
     heap::{Chunk, ChunkPerm, Cube, Heap, LocationKind, cond::meet},
@@ -57,57 +56,23 @@ fn merge_chunks(
     b: &Chunk,
     pc_lits: &[(egg::Id, Polarity)],
 ) -> Chunk {
+    // In a certificate walk no holder is conditional (only a join makes one),
+    // so the two amounts are summed bare and their positivity recipes apply.
+    if ctx.recipe.is_some() {
+        assert!(
+            a.presence().is_empty() && b.presence().is_empty(),
+            "a conditional chunk in a certificate walk: only a heap join makes one"
+        );
+    }
     // `Chunk::zip` compares the presences by canonical e-class (`Cube::same`): a
     // false negative is merely conservative — it takes the gated path, still
     // sound — but costs an `ite` per merge.
-    let (mut merged, value) = Chunk::zip(ctx, a, b, |ctx, pa, pb| {
-        // Neither amount is asked about: an inhale merges at once.
-        sum_at_location(
-            ctx,
-            pa,
-            pb,
-            (a.stored_value(), b.stored_value()),
-            (false, false),
-            pc_lits,
-        )
+    // Neither amount is asked about: an inhale merges at once.
+    let mut merged = Chunk::zip(ctx, a, b, |ctx, ca, cb| {
+        Cell::sum(ctx, ca, cb, (false, false), pc_lits)
     });
     merged.addr = addr;
-    merged.set_value(value);
-    // A merged value is no single chunk's: it has no recipe.
-    merged.recipe = None;
     merged
-}
-
-/// `pa + pb` for two amounts held at once at one location (values `va`, `vb`),
-/// and the location's value with the agreement between the two assumed
-/// ([`joint_value`]; `known` says which amounts are known positive). Shared by
-/// the inhale merge ([`merge_chunks`]) and the heap sum ([`union_heaps`]).
-pub(super) fn sum_at_location(
-    ctx: &mut VerifyContext<'_>,
-    pa: &ChunkPerm,
-    pb: &ChunkPerm,
-    (va, vb): (egg::Id, egg::Id),
-    known: (bool, bool),
-    pc_lits: &[(egg::Id, Polarity)],
-) -> (ChunkPerm, egg::Id) {
-    // Structural sum: `perm_add` distributes over the gates' `Select`s, so the
-    // total keeps one concrete amount per branch (`Select(b, 1/1+1/2, 0+1/2)`)
-    // rather than collapsing to an opaque `AddR` whose positivity nothing can
-    // decide. Safe only because the bound axiom gates each leaf by the arm that
-    // reaches it (`for_each_leaf_under`) — otherwise an over-bound arm would fold
-    // the bound ungated and make the unit inconsistent.
-    let (p0, p1) = (pa.to_id(ctx), pb.to_id(ctx));
-    // A sum with a wildcard in it is an opaque `AddR` leaf nothing can decide, so
-    // it is not built: [`perm_add_wildcard`] replaces the wildcard-bearing leaves
-    // with fresh shares carrying the facts instead. Gated on `has_wildcard` first,
-    // so a wildcard-free program builds byte-identical terms for one `bool` test.
-    let perm = if ctx.has_wildcard && (pa.has_wild() || pb.has_wild()) {
-        perm_add_wildcard(ctx, pa, pb)
-    } else {
-        perm_add(ctx, pa, pb)
-    };
-    let value = joint_value(ctx, (p0, va), (p1, vb), known, pc_lits);
-    (perm, value)
 }
 
 /// A location chunk extracted from a heap for the location axioms: its
@@ -363,50 +328,84 @@ pub(in crate::verify::heap) fn find_chunk_consolidated(
     pc_lits: &[(egg::Id, Polarity)],
     retry_on_miss: bool,
 ) -> (Heap, Option<Chunk>) {
-    // Address matching is ground e-class equality. Chunk canons are snapshotted up
-    // front because the retry below mutates the graph, and canons from before and
-    // after a `reduce` are not comparable.
-    let chunks_vec: Vec<Chunk> = h.chunks_of(kind).to_vec();
-    let canon = ctx.egraph.find(addr);
-    let chunk_canons: Vec<egg::Id> = chunks_vec.iter().map(|c| ctx.egraph.find(c.addr)).collect();
-    let collect_found = |canon: egg::Id, chunk_canons: &[egg::Id]| -> Vec<Chunk> {
-        chunks_vec
-            .iter()
-            .zip(chunk_canons)
-            .filter(|(_, cc)| **cc == canon)
-            .map(|(c, _)| c.clone())
-            .collect()
-    };
-    let mut found = collect_found(canon, &chunk_canons);
+    // The whole group, not just the chunks at `addr`: the caller goes on to pair
+    // `addr` with other chunks of the group by class (the consume ladder's alias
+    // partners, its Σ-ite summary), and that pairing needs one chunk per class.
+    let mut out = consolidate_kind(ctx, h, kind, pc_lits);
+    let mut found = out.chunk_canon(ctx, kind, addr).cloned();
     // Retry-on-miss: the subtracted address may be a recipe-rebuilt snapshot spine
     // (`@addr(cons.0(f(.., Some(unwrap(proj_0(s))))))`) that only meets the held
     // chunk's address after the terminating reductions collapse the snapshot towers.
-    if found.is_empty() && retry_on_miss {
+    // The reductions may merge other classes too, so the group is folded again.
+    if found.is_none() && retry_on_miss {
         ctx.reduce();
-        let canon = ctx.egraph.find(addr);
-        let chunk_canons: Vec<egg::Id> =
-            chunks_vec.iter().map(|c| ctx.egraph.find(c.addr)).collect();
-        found = collect_found(canon, &chunk_canons);
+        out = consolidate_kind(ctx, &out, kind, pc_lits);
+        found = out.chunk_canon(ctx, kind, addr).cloned();
     }
-    let Some(first) = found.first().cloned() else {
-        return (h.clone(), None);
-    };
-    if found.len() == 1 {
-        return (h.clone(), Some(first));
-    }
-    // Several stored chunks collapsed into one address class: fold them into
-    // one chunk (sound — they genuinely alias, so their fractions add and the
-    // golden-rule value agreement applies) and rewrite the group.
+    (out, found)
+}
+
+/// `h` with `kind`'s group **consolidated**: every set of single chunks whose
+/// addresses are one e-class now is folded into one chunk, keyed by the first's
+/// stored address.
+///
+/// A group is not kept consolidated: chunks are added under addresses that are
+/// distinct classes then, and a union learned later (an aliasing fact, which any
+/// saturation may apply) puts two of them into one class. They are then one
+/// location: their amounts add and their values agree (`merge_chunks`).
+///
+/// Anything that pairs chunks **by class** must work on a consolidated group
+/// ([`Heap::chunk_canon`] checks it). Pairing by first match on an unconsolidated
+/// one drops or double-counts the others: a join kept one of two aliased halves,
+/// so `perm(x.f) == 1/2` held of a full permission
+/// (`failing/heap_aliasing/join_drops_aliased_chunk.vpr`), and a pc-alias consume
+/// counted one half twice and the other quarter never, so a full permission was
+/// taken out of `3/4` (`failing/heap_aliasing/pc_alias_double_counts_chunk.vpr`).
+pub(in crate::verify::heap) fn consolidate_kind(
+    ctx: &mut VerifyContext<'_>,
+    h: &Heap,
+    kind: &LocationKind,
+    pc_lits: &[(egg::Id, Polarity)],
+) -> Heap {
+    let chunks: Vec<Chunk> = h.chunks_of(kind).to_vec();
+    // Snapshot the classes before folding: `merge_chunks` adds terms, and the
+    // grouping must be the one the heap is consolidated against.
+    let canons: Vec<egg::Id> = chunks.iter().map(|c| ctx.egraph.find(c.addr)).collect();
+    let mut folded = vec![false; chunks.len()];
     let mut out = h.clone();
-    let mut acc = first;
-    for next in &found[1..] {
-        out = out.without_chunk(kind, next.addr);
-        // Keep `acc`'s stored address as the key; `merge_chunks` folds in both
-        // presence guards.
-        acc = merge_chunks(ctx, acc.addr, &acc, next, pc_lits);
+    for i in 0..chunks.len() {
+        if folded[i] {
+            continue;
+        }
+        let mut acc: Option<Chunk> = None;
+        for j in i + 1..chunks.len() {
+            if folded[j] || canons[j] != canons[i] {
+                continue;
+            }
+            folded[j] = true;
+            out = out.without_chunk(kind, chunks[j].addr);
+            // Keep the first chunk's stored address as the key; `merge_chunks`
+            // folds in both presence guards.
+            let a = acc.take().unwrap_or_else(|| chunks[i].clone());
+            acc = Some(merge_chunks(ctx, a.addr, &a, &chunks[j], pc_lits));
+        }
+        if let Some(acc) = acc {
+            out = out.with_chunk(kind, acc);
+        }
     }
-    out = out.with_chunk(kind, acc.clone());
-    (out, Some(acc))
+    out
+}
+
+/// `h` with every group consolidated (see [`consolidate_kind`]).
+pub(in crate::verify::heap) fn consolidate(
+    ctx: &mut VerifyContext<'_>,
+    h: &Heap,
+    pc_lits: &[(egg::Id, Polarity)],
+) -> Heap {
+    let kinds: Vec<LocationKind> = h.kinds().cloned().collect();
+    kinds.iter().fold(h.clone(), |h, kind| {
+        consolidate_kind(ctx, &h, kind, pc_lits)
+    })
 }
 
 /// Heap addition for a single location chunk of kind `kind`.

@@ -1,0 +1,21 @@
+// The spread map a function certificate reads through gives the holders'
+// value at the call: `y.f` is 3, so `get(s, y, b) == 4` must not verify, with
+// `b` unknown and the caller holding two sets with different maps.
+//
+// Must FAIL (assertion).
+field f: Int
+
+function get(s: Set[Ref], y: Ref, b: Bool): Int
+  requires b ? (forall x: Ref :: x in s ==> acc(x.f, 1/2))
+             : (forall x: Ref :: x in s ==> acc(x.f))
+  requires y in s
+{ y.f }
+
+method wrong(s: Set[Ref], y: Ref, b: Bool)
+  requires b ? (forall x: Ref :: x in s ==> acc(x.f, 1/2))
+             : (forall x: Ref :: x in s ==> acc(x.f))
+  requires y in s
+{
+  inhale y.f == 3
+  assert get(s, y, b) == 4
+}

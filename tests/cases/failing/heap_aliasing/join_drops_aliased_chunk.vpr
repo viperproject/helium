@@ -1,0 +1,16 @@
+// Must FAIL: `perm(x.f)` is `write`, not `1/2`. Silicon rejects.
+//
+// The two halves are inhaled at addresses that are distinct classes; the
+// `assert` saturates, which applies `x == y` and puts them into one. The join
+// after the empty branch paired chunks by class taking the first one in each
+// arm, so it kept one half and dropped the other, and `perm` reported what was
+// left. Joins now consolidate each arm first (`algebra::consolidate`).
+field f: Int
+
+method join_drops_aliased_chunk(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && x == y
+{
+  assert x == y
+  if (b) { } else { }
+  assert perm(x.f) == 1/2
+}

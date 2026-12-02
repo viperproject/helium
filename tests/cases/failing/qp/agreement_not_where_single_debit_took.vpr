@@ -1,0 +1,20 @@
+// A set that gave up its share at `a` (a single-location exhale) agrees with
+// another set only where it still holds: after `a` is held by nobody and then
+// inhaled fresh into `u`, exhaling the rest of `s` must not tie `u`'s value at
+// `a` to the one `s` held before.
+//
+// Must FAIL (assertion).
+field f: Int
+
+method m(s: Set[Ref], t: Set[Ref], u: Set[Ref], a: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  requires forall x: Ref :: x in t ==> acc(x.f, 1/2)
+  requires a in s && a in t && a.f == 3
+{
+  exhale acc(a.f, 1/2)
+  exhale acc(a.f, 1/2)
+  inhale forall x: Ref :: x in u ==> acc(x.f, 1/2)
+  inhale a in u
+  exhale forall x: Ref :: x in s && x != a ==> acc(x.f, 1/2)
+  assert a.f == 3
+}

@@ -12,7 +12,7 @@ use crate::verify::quant::{Resolved, ResolvedRead, Stand};
 use crate::vmir::display::VmirDisplay;
 use crate::{
     verify::{
-        context::VerifyContext,
+        context::{Effort, VerifyContext},
         error::VerifyError,
         heap::{ChunkPerm, Heap, LocationKind},
         lang::Symbolic,
@@ -286,11 +286,41 @@ impl EvalState {
     /// Whether a permission operand is wildcard-derived, without evaluating it.
     /// A `Temp` answers from its already-evaluated `ChunkPerm`, whose `wild` flag
     /// carries the provenance the e-graph cannot.
+    ///
+    /// A wildcard-derived amount is taken as `wildcard` on every arm (a scale
+    /// by it marks every leaf wild), so a `Temp` must not also have a fixed
+    /// non-zero arm: `b ? wildcard : 1/2` would make the `1/2` arm demand only
+    /// a positive share. Typecheck (`typecheck::wildcard`, rule B) and lowering
+    /// (a compound amount in a function is unsupported) keep such a temp out;
+    /// the translator pairs a wildcard arm only with `none`. Panics if one
+    /// gets through anyway.
     pub(crate) fn perm_is_wild(&self, pv: &vmir::PermVal) -> bool {
         match pv {
             vmir::PermVal::Amount(_) => false,
             vmir::PermVal::Wildcard => true,
-            vmir::PermVal::Temp(i) => self.perms[*i].has_wild(),
+            vmir::PermVal::Temp(i) => {
+                let wild = self.perms[*i].has_wild();
+                if wild {
+                    assert!(
+                        !self.has_fixed_arm(pv),
+                        "permission temp p{i} mixes a `wildcard` arm with a fixed non-zero amount"
+                    );
+                }
+                wild
+            }
+        }
+    }
+
+    /// Whether `pv` has an arm that is neither `wildcard` nor the literal
+    /// `none`, by its IR definition (`perm_defs`).
+    fn has_fixed_arm(&self, pv: &vmir::PermVal) -> bool {
+        match pv {
+            vmir::PermVal::Amount(v) => *v != vmir::none(),
+            vmir::PermVal::Wildcard => false,
+            vmir::PermVal::Temp(i) => {
+                let vmir::PermInst::Ite(_, t, e) = &self.perm_defs[*i];
+                self.has_fixed_arm(t) || self.has_fixed_arm(e)
+            }
         }
     }
 }
@@ -565,7 +595,7 @@ pub(crate) fn eval_body_checked(
             }
             InstKind::Pure(ty, pi) => {
                 for (goal, err) in pure_obligations(ctx, state, ty, pi) {
-                    if !ctx.prove_under_pc(goal, &pc_lits) {
+                    if !ctx.prove_under_pc(goal, &pc_lits, Effort::Obligation) {
                         return Err(err);
                     }
                 }
@@ -573,12 +603,12 @@ pub(crate) fn eval_body_checked(
                 // binders, then built like any other step.
                 if let PureInst::Forall(inner) = pi {
                     // Its maps would have to be resolved against heaps this
-                    // frame does not hold.
-                    if !inner.heap_reads().is_empty() || !inner.heap_calls().is_empty() {
-                        return Err(VerifyError::Unimplemented(
-                            "heap read in a nested quantifier",
-                        ));
-                    }
+                    // frame does not hold; translation rejects such a body
+                    // (`translate::pure_exp::lower_forall`).
+                    assert!(
+                        inner.heap_reads().is_empty() && inner.heap_calls().is_empty(),
+                        "a nested quantifier reads the heap: translation rejects it"
+                    );
                     check_forall_wd(ctx, inner, state, &pc_lits)?;
                 }
                 let (id, _) = eval_pure_inst(ctx, state, ty, pi, &pc_lits, None)?;
@@ -597,7 +627,7 @@ pub(crate) fn eval_body_checked(
             // implication, or a fact the host already knows.
             InstKind::Assert(val) => {
                 let id = state.get_val(ctx, val);
-                if !ctx.prove_under_pc(id, &pc_lits) {
+                if !ctx.prove_under_pc(id, &pc_lits, Effort::Obligation) {
                     return Err(VerifyError::AssertionFailed);
                 }
             }
@@ -681,7 +711,7 @@ pub(crate) fn check_forall_wd(
             )
         })
     })?;
-    Ok(resolver.finish())
+    resolver.finish(ctx, host_pc)
 }
 
 /// The **effective** path condition of an instruction:
@@ -814,7 +844,7 @@ pub(crate) fn eval_pure_inst(
                 .filter(|(h, l, _)| h == hv && l == loc)
                 .map(|(_, _, f)| f);
             let held = match (framed, state.loc(ctx, loc)) {
-                (Some(f), _) => f.value(ctx, read_recipe.as_ref()),
+                (Some(f), _) => f.value(ctx, read_recipe.as_ref())?,
                 (None, Some(l)) => heap.read(ctx, &l, pc_lits, read_recipe.as_ref())?,
                 (None, None) => None,
             };
@@ -1319,4 +1349,48 @@ pub(crate) fn perm_recipe(
     let mut memo = HashMap::default();
     let res = leaf(state, perm, &mut steps, &mut memo)?;
     Ok(PermRecipe { steps, res })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `p0 := c ? <inner> : none`, evaluated as a select over a wild `then`.
+    fn state_with(inner: vmir::PermVal) -> EvalState {
+        let mut state = EvalState::new();
+        let id = egg::Id::from(0usize);
+        let perm = ChunkPerm::Select {
+            cond: id,
+            then: Box::new(ChunkPerm::wild_leaf(id)),
+            els: Box::new(ChunkPerm::leaf(id)),
+        };
+        state.push_perm(
+            perm,
+            vmir::PermInst::Ite(vmir::TRUE, inner, vmir::PermVal::none()),
+        );
+        state
+    }
+
+    #[test]
+    fn gated_wildcard_is_wild() {
+        let state = state_with(vmir::PermVal::Wildcard);
+        assert!(state.perm_is_wild(&vmir::PermVal::Temp(0)));
+    }
+
+    #[test]
+    #[should_panic(expected = "mixes a `wildcard` arm with a fixed non-zero amount")]
+    fn wildcard_mixed_with_fixed_amount_panics() {
+        let mut state = state_with(vmir::PermVal::Wildcard);
+        // `p1 := c ? p0 : 1/2`
+        let p1 = ChunkPerm::Select {
+            cond: egg::Id::from(0usize),
+            then: Box::new(state.perms[0].clone()),
+            els: Box::new(ChunkPerm::leaf(egg::Id::from(0usize))),
+        };
+        state.push_perm(
+            p1,
+            vmir::PermInst::Ite(vmir::TRUE, vmir::PermVal::Temp(0), vmir::PermVal::write()),
+        );
+        state.perm_is_wild(&vmir::PermVal::Temp(1));
+    }
 }

@@ -1,0 +1,65 @@
+// A certificate that reads through the spread map of a `b ? QP : QP`
+// precondition (`certificate_read_through_conditional_qp.vpr`), used where it
+// is grafted: `m`'s own precondition `y.f == 3`, and a call to `get`.
+//
+// The spread map picks its arm by each set's positivity, defined through the
+// set's inverses. The inverses take the set's captures (`inv(cs, r)`) and are
+// shared by every set of one shape, so the sets produced or framed at the
+// graft constrain the same inverses the certificate names.
+field f: Int
+
+domain Array {
+  function loc(a: Ref, i: Int): Ref
+  function first(r: Ref): Ref
+  function second(r: Ref): Int
+  axiom inj { forall a: Ref, i: Int :: { loc(a, i) } first(loc(a, i)) == a && second(loc(a, i)) == i }
+}
+
+function get(s: Set[Ref], y: Ref, b: Bool): Int
+  requires b ? (forall x: Ref :: x in s ==> acc(x.f, 1/2))
+             : (forall x: Ref :: x in s ==> acc(x.f))
+  requires y in s
+{ y.f }
+
+function at(a: Ref, n: Int, i: Int): Int
+  requires forall j: Int :: 0 <= j && j < n ==> acc(loc(a, j).f, 1/2)
+  requires 0 <= i && i < n
+{ loc(a, i).f }
+
+method m(s: Set[Ref], y: Ref, b: Bool)
+  requires b ? (forall x: Ref :: x in s ==> acc(x.f, 1/2))
+             : (forall x: Ref :: x in s ==> acc(x.f))
+  requires y in s && y.f == 3
+{
+  if (b) { assert get(s, y, b) == 3 } else { assert get(s, y, b) == 3 }
+}
+
+method precondition_only(s: Set[Ref], y: Ref, b: Bool)
+  requires b ? (forall x: Ref :: x in s ==> acc(x.f, 1/2))
+             : (forall x: Ref :: x in s ==> acc(x.f))
+  requires y in s && y.f == 3
+{ assert y.f == 3 }
+
+method call_without_split(s: Set[Ref], y: Ref, b: Bool)
+  requires b ? (forall x: Ref :: x in s ==> acc(x.f, 1/2))
+             : (forall x: Ref :: x in s ==> acc(x.f))
+  requires y in s
+{
+  inhale y.f == 3
+  assert get(s, y, b) == 3
+}
+
+// Two grafts of one certificate over different captures.
+method two_grafts(s1: Set[Ref], s2: Set[Ref], y: Ref, z: Ref, b: Bool)
+  requires b ? (forall x: Ref :: x in s1 ==> acc(x.f, 1/2))
+             : (forall x: Ref :: x in s1 ==> acc(x.f))
+  requires forall x: Ref :: x in s2 ==> acc(x.f, 1/2)
+  requires y in s1 && z in s2 && y.f == 3 && z.f == 4
+{ assert get(s1, y, b) == 3 && get(s2, z, true) == 4 }
+
+// Two sets of one shape over different captures.
+method arrays(a: Ref, c: Ref, n: Int)
+  requires forall j: Int :: 0 <= j && j < n ==> acc(loc(a, j).f, 1/2)
+  requires forall j: Int :: 0 <= j && j < n ==> acc(loc(c, j).f, 1/2)
+  requires n > 1 && loc(a, 0).f == 5 && loc(c, 1).f == 6
+{ assert at(a, n, 0) == 5 && at(c, n, 1) == 6 }

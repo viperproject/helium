@@ -1,0 +1,18 @@
+// Two wildcard sets from unfolding `1/2` twice, then a quantified wildcard
+// exhale across both: the state stays consistent.
+//
+// Must FAIL (assertion failed).
+field f: Int
+
+predicate P(xs: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f, wildcard)
+}
+
+method m(xs: Set[Ref], y: Ref)
+  requires acc(P(xs), 1/2) && acc(P(xs), 1/2) && y in xs
+{
+  unfold acc(P(xs), 1/2)
+  unfold acc(P(xs), 1/2)
+  exhale forall x: Ref :: x in xs ==> acc(x.f, wildcard)
+  assert false
+}

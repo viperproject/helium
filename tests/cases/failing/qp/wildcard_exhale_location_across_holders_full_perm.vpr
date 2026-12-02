@@ -1,0 +1,14 @@
+// A wildcard exhale of one location only several holders hold together
+// (neither the set nor the chunk is known to hold `a.f` by itself) takes a
+// positive amount: the full permission is no longer held.
+//
+// Must FAIL (assertion).
+field f: Int
+
+method wildcard_exhale_location_across_holders_full_perm(s: Set[Ref], a: Ref, b: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f)
+  requires acc(b.f) && (a == b || a in s)
+{
+  exhale acc(a.f, wildcard)
+  assert perm(a.f) == write
+}

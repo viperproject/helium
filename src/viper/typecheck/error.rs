@@ -86,6 +86,13 @@ pub enum TypeError {
     /// function unconstrained (an enclosing-domain parameter would default to
     /// itself, Silver's `ground()` rule).
     UnconstrainedTypeParamInAxiom(String),
+    /// A `wildcard` outside every access predicate (`perm(x.f) >= wildcard`).
+    /// Silver's "\"wildcard\" can only be used in accessibility predicates".
+    WildcardOutsideAccessPredicate,
+    /// An access predicate amount that contains a `wildcard` but is not the bare
+    /// `wildcard` (`acc(x.f, b ? wildcard : none)`), outside a function. Silver's
+    /// "Wildcard occurs inside compound expression".
+    WildcardInCompoundPermission,
     Tc(TcErr<ViperTcType>),
     /// A solver mismatch ([`TcTypeErr::Mismatch`]) with both types spelled as
     /// Viper types, made by [`TypeError::with_names`].
@@ -270,7 +277,7 @@ impl std::fmt::Display for TypeError {
             ),
             TypeError::TriggerBadSubterm => write!(
                 f,
-                "a trigger may only contain variables, literals and nested applications"
+                "a trigger may only contain variables, literals, field reads and nested applications"
             ),
             TypeError::TriggerNotCovering(name) => write!(
                 f,
@@ -300,6 +307,13 @@ impl std::fmt::Display for TypeError {
                     "unconstrained type parameter `{name}` in a domain axiom; annotate the call"
                 )
             }
+            TypeError::WildcardOutsideAccessPredicate => {
+                write!(f, "`wildcard` can only be used in accessibility predicates")
+            }
+            TypeError::WildcardInCompoundPermission => write!(
+                f,
+                "`wildcard` occurs inside a compound expression (it may only be the whole amount of an accessibility predicate)"
+            ),
             TypeError::Tc(e) => write!(f, "Constraint error: {e:?}"),
             TypeError::Mismatch(t1, t2) => {
                 write!(f, "type mismatch: cannot unify {t1} and {t2}")

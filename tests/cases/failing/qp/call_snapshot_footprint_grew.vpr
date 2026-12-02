@@ -1,0 +1,18 @@
+// Two calls on different arguments, the second's footprint one location
+// larger, with that location written in between: the calls are not related,
+// although the maps agree on the first call's footprint.
+//
+// Must FAIL (assertion).
+field f: Int
+
+function get(s: Set[Ref]): Int
+  requires forall x: Ref :: x in s ==> acc(x.f, wildcard)
+
+method m(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: x in (s union Set(y)) ==> acc(x.f)
+  requires !(y in s)
+{
+  var v: Int := get(s)
+  y.f := y.f + 1
+  assert v == get(s union Set(y))
+}

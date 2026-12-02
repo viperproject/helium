@@ -1,0 +1,7 @@
+// Conjuncts keep their order: the read comes before the `acc` that frames it.
+field f: Int
+
+method m(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> x.f == 1 && acc(x.f)
+{
+}
