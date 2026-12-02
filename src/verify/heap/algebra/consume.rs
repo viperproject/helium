@@ -239,7 +239,13 @@ fn heap_subtract_inner(
 
     // The chunk on ground alone: `held ≥ needed`, proven per leaf over the
     // (possibly branch-structured) held perm — the `Select` never enters the graph.
-    let direct = Shares::exact(ctx, kind, &existing, pc_lits).take(ctx, out.clone(), addr, &needed);
+    //
+    // Probed first, without Z3: most misses here are a chunk that really does not
+    // hold enough by itself (the rest sits with a pc alias), which Z3 cannot
+    // refute once the program's quantifiers are in — it answers `unknown`, at full
+    // rlimit. The chunk alone is asked of Z3 only after the fallbacks failed too.
+    let exact = Shares::exact(ctx, kind, &existing, pc_lits);
+    let direct = exact.take_with(ctx, out.clone(), addr, &needed, Effort::Probe);
     if let Err(VerifyError::InsufficientPermission) = direct {
         // Invariant 7 — consume under **pc-implied aliasing**. `acc(x.f,1/2)` and
         // `acc(y.f,1/2)` are distinct chunks on ground, but under an in-branch
@@ -256,16 +262,21 @@ fn heap_subtract_inner(
         // below the depth bound, in give-back residue, and a bound wide enough to
         // reach it took `shape_area` from 1s to over ten minutes. The two members
         // that need it are recorded in `expected_failures.txt`.
-        return heap_subtract_summarized_fallbacks(
+        let summarized = heap_subtract_summarized_fallbacks(
             ctx,
             held,
-            out,
+            out.clone(),
             kind,
             Some(&existing),
             addr,
             &needed,
             pc_lits,
         );
+        if let Err(VerifyError::InsufficientPermission) = summarized {
+            // Last: the chunk alone again, this time with Z3.
+            return exact.take(ctx, out, addr, &needed);
+        }
+        return summarized;
     }
     direct
 }
