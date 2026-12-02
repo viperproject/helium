@@ -99,53 +99,42 @@ impl PreparedTerm {
 }
 
 /// Match `term` against e-class `class` under the forall node's capture children,
-/// extending `sigma`. Returns every consistent extension (an e-class may hold
-/// several nodes matching the pattern's head, each binding σ differently), or an
-/// empty vector when the term cannot match. An application also fixes the
-/// generic quantifier's open type parameters its type arguments mention. Each
-/// extension is at least as deep as every class it matched (see
-/// [`Sigma::generation`]).
-pub(super) fn match_term(
+/// calling `out` with every consistent extension of `sigma` in turn (an e-class
+/// may hold several nodes matching the pattern's head, each binding σ
+/// differently). `sigma` is extended in place and restored before this returns,
+/// so a partial match allocates nothing. An application also fixes the generic
+/// quantifier's open type parameters its type arguments mention. Each extension
+/// is at least as deep as every class it matched (see [`Sigma::generation`]).
+fn match_term(
     egraph: &EGraph<Symbolic, ConstFold>,
     term: &PreparedTerm,
     class: Id,
     caps: &[Id],
-    sigma: &Sigma,
-) -> Vec<Sigma> {
+    sigma: &mut Sigma,
+    out: &mut dyn FnMut(&mut Sigma),
+) {
     let class = egraph.find(class);
-    let matched = || sigma.through(egraph, class);
+    let outer_generation = sigma.generation;
+    sigma.generation = outer_generation.max(egraph[class].data.generation);
     match term {
         PreparedTerm::Bound(i) => match sigma.vals[*i] {
             // A repeated binder must land on the same e-class.
-            Some(prev) if egraph.find(prev) != class => vec![],
-            Some(_) => vec![matched()],
+            Some(prev) if egraph.find(prev) != class => {}
+            Some(_) => out(sigma),
             None => {
-                let mut next = matched();
-                next.vals[*i] = Some(class);
-                vec![next]
+                sigma.vals[*i] = Some(class);
+                out(sigma);
+                sigma.vals[*i] = None;
             }
         },
-        PreparedTerm::Capture(c) => {
-            if egraph.find(caps[*c]) == class {
-                vec![matched()]
-            } else {
-                vec![]
-            }
-        }
-        PreparedTerm::Wild => vec![matched()],
-        PreparedTerm::Lit(lit) => {
-            if egraph[class]
+        PreparedTerm::Capture(c) if egraph.find(caps[*c]) != class => {}
+        PreparedTerm::Lit(lit)
+            if !egraph[class]
                 .nodes
                 .iter()
-                .any(|n| matches!(n, Symbolic::Lit(l) if l == lit))
-            {
-                vec![matched()]
-            } else {
-                vec![]
-            }
-        }
+                .any(|n| matches!(n, Symbolic::Lit(l) if l == lit)) => {}
+        PreparedTerm::Capture(_) | PreparedTerm::Lit(_) | PreparedTerm::Wild => out(sigma),
         PreparedTerm::App { head, args } => {
-            let mut out = Vec::new();
             for node in &egraph[class].nodes {
                 let Some((pats, tys, children)) = head.children_of(node) else {
                     continue;
@@ -153,53 +142,60 @@ pub(super) fn match_term(
                 if children.len() != args.len() {
                     continue;
                 }
-                let Some(sigma) = match_types(pats, tys, &matched()) else {
+                let Some(tys) = match_types(pats, tys, &sigma.tys) else {
                     continue;
                 };
-                // Thread σ left to right across the arguments, branching on every
-                // consistent way each of them matches.
-                let mut partials = vec![sigma];
-                for (arg, &child) in args.iter().zip(children.iter()) {
-                    partials = partials
-                        .iter()
-                        .flat_map(|s| match_term(egraph, arg, child, caps, s))
-                        .collect();
-                    if partials.is_empty() {
-                        break;
-                    }
-                }
-                out.extend(partials);
+                let outer_tys = std::mem::replace(&mut sigma.tys, tys);
+                match_args(egraph, args, children, caps, sigma, out);
+                sigma.tys = outer_tys;
             }
-            out
         }
     }
+    sigma.generation = outer_generation;
 }
 
-/// `sigma` extended so that the pattern type arguments `pats` equal the ground
-/// `ground`, fixing open type parameters as needed; `None` on a mismatch. For a
-/// ground quantifier (no type payload) this is plain equality.
-fn match_types(pats: &[Type], ground: &[Type], sigma: &Sigma) -> Option<Sigma> {
+/// Thread σ left to right across an application's arguments, branching on every
+/// consistent way each of them matches.
+fn match_args(
+    egraph: &EGraph<Symbolic, ConstFold>,
+    args: &[PreparedTerm],
+    children: &[Id],
+    caps: &[Id],
+    sigma: &mut Sigma,
+    out: &mut dyn FnMut(&mut Sigma),
+) {
+    let Some((arg, rest)) = args.split_first() else {
+        return out(sigma);
+    };
+    match_term(egraph, arg, children[0], caps, sigma, &mut |s| {
+        match_args(egraph, rest, &children[1..], caps, s, out)
+    });
+}
+
+/// The type payload `tys` extended so that the pattern type arguments `pats`
+/// equal the ground `ground`, fixing open type parameters as needed; `None` on a
+/// mismatch. For a ground quantifier (no type payload) this is plain equality.
+fn match_types(pats: &[Type], ground: &[Type], tys: &[Type]) -> Option<Vec<Type>> {
     if pats.len() != ground.len() {
         return None;
     }
-    if sigma.tys.is_empty() {
-        return (pats == ground).then(|| sigma.clone());
+    if tys.is_empty() {
+        return (pats == ground).then(Vec::new);
     }
     // Fixed parameters are substituted in; an open one stays `Generic(i)` and is
     // bound by the match.
-    let mut bound: Vec<Option<Type>> = vec![None; sigma.tys.len()];
+    let mut bound: Vec<Option<Type>> = vec![None; tys.len()];
     for (p, g) in pats.iter().zip(ground) {
-        if !p.subst_generics(&sigma.tys).match_generics(g, &mut bound) {
+        if !p.subst_generics(tys).match_generics(g, &mut bound) {
             return None;
         }
     }
-    let mut next = sigma.clone();
-    for (slot, t) in next.tys.iter_mut().zip(bound) {
-        if let Some(t) = t {
-            *slot = t;
-        }
-    }
-    Some(next)
+    Some(
+        tys.iter()
+            .zip(bound)
+            .map(|(t, b)| b.unwrap_or_else(|| t.clone()))
+            .collect(),
+    )
 }
 
 /// Every σ that matches `term` somewhere in the e-graph, extending `sigma`. Scans
@@ -210,22 +206,27 @@ pub(super) fn match_term_anywhere(
     caps: &[Id],
     sigma: &Sigma,
 ) -> Vec<Sigma> {
+    let (mut out, mut sigma) = (Vec::new(), sigma.clone());
     let Some(root) = term.root_head() else {
-        return vec![];
+        return out;
     };
     let Some(classes) = egraph.classes_for_op(&root.discriminant()) else {
-        return vec![];
+        return out;
     };
     // Between a union and the next rebuild the index still lists the class that
     // was merged away, which resolves to the survivor: once the classes of many
     // applications merge (each proven `true`), the survivor would be matched once
     // per class it absorbed, every match walking all of their nodes.
     let mut seen = HashSet::default();
-    classes
+    for class in classes
         .map(|class| egraph.find(class))
-        .filter(|&class| seen.insert(class))
-        .flat_map(|class| match_term(egraph, term, class, caps, sigma))
-        .collect()
+        .filter(|&c| seen.insert(c))
+    {
+        match_term(egraph, term, class, caps, &mut sigma, &mut |s| {
+            out.push(s.clone())
+        });
+    }
+    out
 }
 
 /// Searcher for the **single** quantifier-instantiation rule: every e-class
