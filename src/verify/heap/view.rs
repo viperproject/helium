@@ -175,7 +175,13 @@ impl<'a> View<'a> {
             // here are a drained chunk whose remainder really is `0` on this
             // path, which Z3 can only answer `unknown` once the program's
             // quantifiers are in.
-            if prove_perm_positive(ctx, &perm, self.pc, Effort::Probe) {
+            if prove_perm_positive(
+                ctx,
+                &perm,
+                self.pc,
+                Effort::Probe,
+                crate::verify::origin::Obligation::PermPositive,
+            ) {
                 let hold = c.perm_under(ctx, self.pc);
                 let mut share = chunk_share(c, perm, hold, when);
                 share.positivity = Positivity::Proven;
@@ -609,7 +615,13 @@ impl Shares {
             _ if self.sole => true,
             _ => {
                 let total = self.total(ctx);
-                prove_perm_positive(ctx, &total, &self.pc, Effort::Obligation)
+                prove_perm_positive(
+                    ctx,
+                    &total,
+                    &self.pc,
+                    Effort::Obligation,
+                    crate::verify::origin::Obligation::PermPositive,
+                )
             }
         }
     }
@@ -703,7 +715,13 @@ impl Share {
     fn positive(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit], effort: Effort) -> bool {
         match self.positivity {
             Positivity::Proven => true,
-            Positivity::Open => prove_perm_positive(ctx, &self.perm, pc, effort),
+            Positivity::Open => prove_perm_positive(
+                ctx,
+                &self.perm,
+                pc,
+                effort,
+                crate::verify::origin::Obligation::PermPositive,
+            ),
         }
     }
 }
@@ -734,7 +752,13 @@ fn wildcard_debit(
             ) {
                 return Ok(ChunkPerm::Zero);
             }
-            if !prove_perm_positive(ctx, held, pc, Effort::Obligation) {
+            if !prove_perm_positive(
+                ctx,
+                held,
+                pc,
+                Effort::Obligation,
+                crate::verify::origin::Obligation::PermPositive,
+            ) {
                 return Err(VerifyError::InsufficientPermission);
             }
             let held = held.to_id(ctx);

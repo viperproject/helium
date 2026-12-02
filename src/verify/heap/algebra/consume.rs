@@ -352,25 +352,34 @@ fn debit_wildcard_walk(
             // demanded: no obligation, no fact, no debit.
             // A probe: on `false` the arm is treated as demanded, which only
             // costs the `held > 0` obligation below.
-            let nonpos = expr!(ctx, not((0 / 1) < r { id }));
-            if ctx.prove_under_pc(
-                nonpos,
-                pc_lits,
-                Effort::Probe,
-                crate::verify::origin::Obligation::PermEmpty,
-            ) {
+            // Skipped when `0 < id` is already a ground fact (a minted wildcard is
+            // asserted positive at birth): the probe cannot succeed then.
+            let pos = expr!(ctx, (0 / 1) < r { id });
+            let true_ = expr!(ctx, true);
+            let known_pos = ctx.egraph.find(pos) == ctx.egraph.find(true_);
+            let nonpos = expr!(ctx, not({ pos }));
+            if !known_pos
+                && ctx.prove_under_pc(
+                    nonpos,
+                    pc_lits,
+                    Effort::Probe,
+                    crate::verify::origin::Obligation::PermEmpty,
+                )
+            {
                 return (held.clone(), None);
             }
-            let held_id = held.to_id(ctx);
-            let held_pos = expr!(ctx, (0 / 1) < r { held_id });
-            if !ctx.prove_under_pc(
-                held_pos,
+            // `0 < held`, split over `held`'s own branch structure: an arm the pc
+            // refutes is skipped, and a wildcard leaf is positive by construction.
+            if !prove_perm_positive(
+                ctx,
+                held,
                 pc_lits,
                 Effort::Obligation,
                 crate::verify::origin::Obligation::PermHeld,
             ) {
                 return (held.clone(), Some(VerifyError::InsufficientPermission));
             }
+            let held_id = held.to_id(ctx);
             let remainder = ctx.fresh_wildcard();
             let lt = expr!(ctx, { remainder } < r { held_id });
             ctx.assume_all_guarded([lt], pc_lits);
