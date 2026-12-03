@@ -1,0 +1,105 @@
+// suite: no-z3
+// Nagini-style type checks: the relation's nodes are not only the ground
+// types but symbolic `typeof(r)` values, whose edges come from preconditions,
+// branch conditions and callee postconditions. Each goal asks whether a ground
+// type is reachable from a symbolic one. Hierarchy (a tree under object):
+//
+//   bool <: int <: float <: object
+//   Exc  <: object,  ValueErr <: Exc,  KeyErr <: Exc
+domain Ty {
+  function extends_(sub: Ty, super: Ty): Bool
+  function issubtype(sub: Ty, super: Ty): Bool
+  function typeof(obj: Ref): Ty
+
+  unique function object(): Ty
+  unique function float(): Ty
+  unique function int(): Ty
+  unique function bool(): Ty
+  unique function Exc(): Ty
+  unique function ValueErr(): Ty
+  unique function KeyErr(): Ty
+
+  axiom issubtype_transitivity {
+    (forall sub: Ty, middle: Ty, super: Ty ::
+      { issubtype(sub, middle), issubtype(middle, super) }
+      { issubtype(sub, super), issubtype(middle, super) }
+      { issubtype(sub, middle), issubtype(sub, super) }
+      issubtype(sub, middle) && issubtype(middle, super) ==> issubtype(sub, super))
+  }
+
+  axiom issubtype_reflexivity {
+    (forall t: Ty :: { issubtype(t, t) } issubtype(t, t))
+  }
+
+  axiom extends_implies_subtype {
+    (forall sub: Ty, super: Ty ::
+      { extends_(sub, super) }
+      extends_(sub, super) ==> issubtype(sub, super))
+  }
+
+  axiom issubtype_object {
+    (forall t: Ty :: { issubtype(t, object()) } issubtype(t, object()))
+  }
+
+  axiom subtype_float { extends_(float(), object()) }
+  axiom subtype_int { extends_(int(), float()) }
+  axiom subtype_bool { extends_(bool(), int()) }
+  axiom subtype_Exc { extends_(Exc(), object()) }
+  axiom subtype_ValueErr { extends_(ValueErr(), Exc()) }
+  axiom subtype_KeyErr { extends_(KeyErr(), Exc()) }
+}
+
+// Edge from the precondition, path through the ground hierarchy.
+method widen_from_pre(r: Ref)
+  requires issubtype(typeof(r), bool())
+  ensures issubtype(typeof(r), float())
+{
+  assert issubtype(typeof(r), int())
+}
+
+// An exact type (`typeof(r) == int()`) is an equality, not an edge: the node
+// of `typeof(r)` is the node of `int()`.
+method exact_type(r: Ref)
+  requires typeof(r) == int()
+{
+  assert issubtype(typeof(r), float())
+  assert issubtype(typeof(r), object())
+}
+
+// Two symbolic nodes chained by assumptions.
+method symbolic_chain(r: Ref, s: Ref)
+  requires issubtype(typeof(r), typeof(s))
+  requires issubtype(typeof(s), Exc())
+{
+  assert issubtype(typeof(r), Exc())
+}
+
+// Different edges on the two arms, same answer after the join.
+method branch_join(r: Ref, b: Bool)
+{
+  if (b) {
+    inhale issubtype(typeof(r), ValueErr())
+  } else {
+    inhale issubtype(typeof(r), KeyErr())
+  }
+  assert issubtype(typeof(r), Exc())
+}
+
+method make_value_err() returns (r: Ref)
+  ensures issubtype(typeof(r), ValueErr())
+
+// Edge from a callee's postcondition.
+method from_callee()
+{
+  var r: Ref
+  r := make_value_err()
+  assert issubtype(typeof(r), Exc())
+}
+
+// A check used as a guard: under the guard the path exists.
+method guarded(r: Ref)
+  requires issubtype(typeof(r), int()) ==> r != null
+  requires issubtype(typeof(r), bool())
+{
+  assert r != null
+}

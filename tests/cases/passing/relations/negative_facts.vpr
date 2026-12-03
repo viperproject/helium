@@ -1,0 +1,111 @@
+// suite: no-z3
+// Negative facts about a relation, in the shape of Nagini's exclusion axioms:
+// antisymmetry (`issubtype_exclusion_2`), sibling exclusion
+// (`issubtype_exclusion`, into `isnotsubtype`) and its propagation down the
+// relation (`issubtype_exclusion_propagation`, which mixes `issubtype` and
+// `isnotsubtype`). A known `!R(x, z)` together with a path `x ->* z` is an
+// inconsistency. Hierarchy:
+//
+//   Base <: object,  Left <: Base,  Right <: Base,  LeftLeaf <: Left
+domain Ty {
+  function extends_(sub: Ty, super: Ty): Bool
+  function issubtype(sub: Ty, super: Ty): Bool
+  function isnotsubtype(sub: Ty, super: Ty): Bool
+  function typeof(obj: Ref): Ty
+
+  unique function object(): Ty
+  unique function Base(): Ty
+  unique function Left(): Ty
+  unique function Right(): Ty
+  unique function LeftLeaf(): Ty
+
+  axiom issubtype_transitivity {
+    (forall sub: Ty, middle: Ty, super: Ty ::
+      { issubtype(sub, middle), issubtype(middle, super) }
+      { issubtype(sub, super), issubtype(middle, super) }
+      { issubtype(sub, middle), issubtype(sub, super) }
+      issubtype(sub, middle) && issubtype(middle, super) ==> issubtype(sub, super))
+  }
+
+  axiom issubtype_reflexivity {
+    (forall t: Ty :: { issubtype(t, t) } issubtype(t, t))
+  }
+
+  axiom extends_implies_subtype {
+    (forall sub: Ty, super: Ty ::
+      { extends_(sub, super) }
+      extends_(sub, super) ==> issubtype(sub, super))
+  }
+
+  axiom issubtype_object {
+    (forall t: Ty :: { issubtype(t, object()) } issubtype(t, object()))
+  }
+
+  axiom issubtype_exclusion {
+    (forall sub: Ty, sub2: Ty, super: Ty ::
+      { extends_(sub, super), extends_(sub2, super) }
+      extends_(sub, super) && extends_(sub2, super) && sub != sub2 ==>
+      isnotsubtype(sub, sub2) && isnotsubtype(sub2, sub))
+  }
+
+  axiom issubtype_exclusion_2 {
+    (forall sub: Ty, super: Ty ::
+      { issubtype(sub, super) }
+      { issubtype(super, sub) }
+      issubtype(sub, super) && sub != super ==> !issubtype(super, sub))
+  }
+
+  axiom issubtype_exclusion_propagation {
+    (forall sub: Ty, middle: Ty, super: Ty ::
+      { issubtype(sub, middle), isnotsubtype(middle, super) }
+      issubtype(sub, middle) && isnotsubtype(middle, super) ==>
+      !issubtype(sub, super))
+  }
+
+  axiom subtype_Base { extends_(Base(), object()) }
+  axiom subtype_Left { extends_(Left(), Base()) }
+  axiom subtype_Right { extends_(Right(), Base()) }
+  axiom subtype_LeftLeaf { extends_(LeftLeaf(), Left()) }
+}
+
+// Antisymmetry on ground types: a supertype is not a subtype.
+method super_is_not_sub()
+{
+  assert !issubtype(Base(), Left())
+  assert !issubtype(object(), LeftLeaf())
+}
+
+// Antisymmetry on a symbolic node: `x` sits between LeftLeaf and Base and
+// below LeftLeaf at once, which forces `x == LeftLeaf`, but then LeftLeaf is
+// above Base, against the path LeftLeaf ->* Base.
+method antisymmetry_cycle(x: Ty)
+  requires issubtype(LeftLeaf(), x)
+  requires issubtype(x, LeftLeaf())
+  requires issubtype(Base(), x)
+{
+  assert false
+}
+
+// Siblings exclude each other.
+method siblings()
+{
+  assert isnotsubtype(Left(), Right())
+  assert !issubtype(Left(), Right())
+  assert !issubtype(Right(), Left())
+}
+
+// Exclusion propagates down: whatever is below Left is not below Right.
+method propagated(r: Ref)
+  requires issubtype(typeof(r), LeftLeaf())
+{
+  assert !issubtype(typeof(r), Right())
+}
+
+// A path and its negation: the branch is dead.
+method dead_branch(r: Ref)
+  requires issubtype(typeof(r), Left())
+{
+  if (issubtype(typeof(r), Right())) {
+    assert false
+  }
+}
