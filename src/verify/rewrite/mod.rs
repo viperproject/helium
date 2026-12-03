@@ -26,13 +26,13 @@ pub(crate) use recipe::{
     AxiomInst, AxiomPure, build_instance_releasing_tokens, build_instance_vals_guarded,
 };
 pub(crate) use timing::take_rule_timing;
+pub(crate) use timing::timed;
 
 pub(in crate::verify::rewrite) use arith::*;
 pub(in crate::verify::rewrite) use diseq::*;
 pub(in crate::verify::rewrite) use function::*;
 pub(in crate::verify::rewrite) use ite::*;
 pub(in crate::verify::rewrite) use recipe::*;
-pub(in crate::verify::rewrite) use timing::*;
 
 type Rule = Rewrite<Symbolic, ConstFold>;
 
