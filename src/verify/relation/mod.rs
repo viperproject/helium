@@ -61,8 +61,11 @@ use crate::vmir::{
 use std::collections::BTreeMap;
 use std::fmt;
 
+mod closure;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use closure::{Theory, relation_closure_rule};
 
 /// Above this many atoms an axiom is not tried (2^n saturations).
 const MAX_ATOMS: usize = 8;

@@ -36,7 +36,7 @@ pub(super) fn note_time(name: Symbol, search: f64, apply: f64) {
 /// Wrap a rule so its searcher/applier report wall-clock time into the
 /// thread-local sink. Pure observation — search results and applications are
 /// delegated unchanged.
-pub(super) fn timed(rw: Rule) -> Rule {
+pub(crate) fn timed(rw: Rule) -> Rule {
     let name = rw.name;
     Rewrite::new(
         name,
