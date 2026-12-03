@@ -26,6 +26,7 @@ pub(crate) mod test_support;
 mod types;
 mod viz;
 mod z3;
+pub mod relation;
 
 pub use error::VerifyError;
 pub use stats::VerifyStats;
