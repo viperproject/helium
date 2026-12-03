@@ -25,9 +25,15 @@ fn lower(input: &str) -> Program {
 
 /// The shape of the axiom called `name`, rendered; `None` if unrecognized.
 fn shape(program: &Program, name: &str) -> Option<String> {
-    let id = program.id(name).unwrap_or_else(|| panic!("no axiom {name}"));
-    let Declaration::Axiom(axiom) = &program.decls[id] else { panic!("{name} is not an axiom") };
-    Recognizer::new(program).classify(axiom).map(|s| Named(program, s).to_string())
+    let id = program
+        .id(name)
+        .unwrap_or_else(|| panic!("no axiom {name}"));
+    let Declaration::Axiom(axiom) = &program.decls[id] else {
+        panic!("{name} is not an axiom")
+    };
+    Recognizer::new(program)
+        .classify(axiom)
+        .map(|s| Named(program, s).to_string())
 }
 
 /// `None` in `expected` means "not recognized".
@@ -51,7 +57,10 @@ fn nagini_axiom_set() {
         &[
             ("issubtype_transitivity", Some("transitive issubtype")),
             ("issubtype_reflexivity", Some("reflexive issubtype")),
-            ("extends_implies_subtype", Some("extends_ generates issubtype")),
+            (
+                "extends_implies_subtype",
+                Some("extends_ generates issubtype"),
+            ),
             ("issubtype_object", Some("top object of issubtype")),
             (
                 "issubtype_exclusion",
@@ -129,18 +138,46 @@ fn plain_shapes_in_failing_cases() {
 #[test]
 fn near_misses_are_not_recognized() {
     let cases: &[(&str, Program)] = &[
-        ("R_trans", case!("failing/relations/near_miss_guarded_transitivity.vpr")),
-        ("RS", case!("failing/relations/near_miss_mixed_transitivity.vpr")),
-        ("R_odd", case!("failing/relations/near_miss_reversed_conclusion.vpr")),
-        ("R_odd", case!("failing/relations/near_miss_crossed_premises.vpr")),
-        ("R_trans", case!("failing/relations/near_miss_conditional_transitivity.vpr")),
+        (
+            "R_trans",
+            case!("failing/relations/near_miss_guarded_transitivity.vpr"),
+        ),
+        (
+            "RS",
+            case!("failing/relations/near_miss_mixed_transitivity.vpr"),
+        ),
+        (
+            "R_odd",
+            case!("failing/relations/near_miss_reversed_conclusion.vpr"),
+        ),
+        (
+            "R_odd",
+            case!("failing/relations/near_miss_crossed_premises.vpr"),
+        ),
+        (
+            "R_trans",
+            case!("failing/relations/near_miss_conditional_transitivity.vpr"),
+        ),
         ("R_f", case!("failing/relations/near_miss_reflexivity.vpr")),
-        ("R_top", case!("failing/relations/near_miss_guarded_top.vpr")),
-        ("E_R", case!("failing/relations/near_miss_flipped_generator.vpr")),
-        ("R_anti", case!("failing/relations/near_miss_guarded_antisymmetry.vpr")),
+        (
+            "R_top",
+            case!("failing/relations/near_miss_guarded_top.vpr"),
+        ),
+        (
+            "E_R",
+            case!("failing/relations/near_miss_flipped_generator.vpr"),
+        ),
+        (
+            "R_anti",
+            case!("failing/relations/near_miss_guarded_antisymmetry.vpr"),
+        ),
     ];
     for (axiom, p) in cases {
-        assert_eq!(shape(p, axiom), None, "near-miss axiom {axiom} was recognized");
+        assert_eq!(
+            shape(p, axiom),
+            None,
+            "near-miss axiom {axiom} was recognized"
+        );
     }
 }
 
@@ -184,7 +221,11 @@ domain T {
 "#,
     );
     for i in 1..=10 {
-        assert_eq!(shape(&p, &format!("a{i}")), None, "axiom a{i} was recognized");
+        assert_eq!(
+            shape(&p, &format!("a{i}")),
+            None,
+            "axiom a{i} was recognized"
+        );
     }
 }
 

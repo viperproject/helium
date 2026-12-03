@@ -120,7 +120,9 @@ pub(crate) fn relation_closure_rule(theory: Theory) -> Rule {
     crate::verify::rewrite::timed(
         Rewrite::new(
             "relation-closure",
-            ClosureSearcher { theory: Arc::new(theory) },
+            ClosureSearcher {
+                theory: Arc::new(theory),
+            },
             UnionApplier,
         )
         .expect("relation-closure rule"),
@@ -164,7 +166,12 @@ fn atoms(g: &Graph, f: FuncId) -> Vec<Atom> {
             {
                 let (a, b) = (g.find(a), g.find(b));
                 if seen.insert((a, b)) {
-                    out.push(Atom { class, a, b, value: known_bool(g, class) });
+                    out.push(Atom {
+                        class,
+                        a,
+                        b,
+                        value: known_bool(g, class),
+                    });
                 }
             }
         }
@@ -200,7 +207,11 @@ struct Bits {
 impl Bits {
     fn new(n: usize) -> Self {
         let words = n.div_ceil(64).max(1);
-        Bits { n, words, rows: vec![0; n * words] }
+        Bits {
+            n,
+            words,
+            rows: vec![0; n * words],
+        }
     }
     fn row(&self, i: usize) -> &[u64] {
         &self.rows[i * self.words..(i + 1) * self.words]
@@ -229,7 +240,9 @@ impl Bits {
 
 fn row_set(row: &[u64]) -> impl Iterator<Item = usize> + '_ {
     row.iter().enumerate().flat_map(|(w, &bits)| {
-        (0..64).filter(move |b| bits >> b & 1 == 1).map(move |b| w * 64 + b)
+        (0..64)
+            .filter(move |b| bits >> b & 1 == 1)
+            .map(move |b| w * 64 + b)
     })
 }
 
@@ -282,8 +295,10 @@ fn n_true(
         if n2 != n {
             continue;
         }
-        let es: Vec<Atom> =
-            cached(g, e, atom_cache).into_iter().filter(|a| a.value == Some(true)).collect();
+        let es: Vec<Atom> = cached(g, e, atom_cache)
+            .into_iter()
+            .filter(|a| a.value == Some(true))
+            .collect();
         for (i, x) in es.iter().enumerate() {
             for y in &es[i + 1..] {
                 if x.b == y.b && distinct(g, x.a, y.a) {
@@ -402,56 +417,67 @@ fn derive_inner(g: &Graph, theory: &Theory) -> Option<Out> {
         }
 
         // Would `R(a, b)` true contradict what is known?
-        let contradicts = |a: usize, b: usize| -> bool {
-            // Sources whose reach grows: `a` and (transitively) its predecessors.
-            let mut sources = vec![a];
-            if r.transitive {
-                sources.extend(row_set(pred.row(a)).filter(|&x| x < size && x != a));
-            }
-            // What the new edge adds to their reach.
-            let mut added = vec![0u64; reach.words];
-            added[b / 64] |= 1 << (b % 64);
-            if r.transitive {
-                for (dst, src) in added.iter_mut().zip(reach.row(b)) {
-                    *dst |= *src;
+        let contradicts =
+            |a: usize, b: usize| -> bool {
+                // Sources whose reach grows: `a` and (transitively) its predecessors.
+                let mut sources = vec![a];
+                if r.transitive {
+                    sources.extend(row_set(pred.row(a)).filter(|&x| x < size && x != a));
                 }
-            }
-            let in_added = |v: usize| added[v / 64] >> (v % 64) & 1 == 1;
-            // A known `¬R(u, v)` the new edge makes reachable.
-            if falses.iter().any(|&(u, v)| sources.contains(&u) && in_added(v)) {
-                return true;
-            }
-            // An antisymmetric cycle through distinct nodes.
-            if r.antisymmetric && a != b {
-                let back = reach.get(b, a);
-                if back {
-                    let mut cycle = vec![a, b];
-                    if r.transitive {
-                        cycle.extend(
-                            (0..size).filter(|&y| reach.get(b, y) && reach.get(y, a) && y != a && y != b),
-                        );
+                // What the new edge adds to their reach.
+                let mut added = vec![0u64; reach.words];
+                added[b / 64] |= 1 << (b % 64);
+                if r.transitive {
+                    for (dst, src) in added.iter_mut().zip(reach.row(b)) {
+                        *dst |= *src;
                     }
-                    for (i, &x) in cycle.iter().enumerate() {
-                        for &y in &cycle[i + 1..] {
-                            if distinct(g, nodes.ids[x], nodes.ids[y]) {
-                                return true;
+                }
+                let in_added = |v: usize| added[v / 64] >> (v % 64) & 1 == 1;
+                // A known `¬R(u, v)` the new edge makes reachable.
+                if falses
+                    .iter()
+                    .any(|&(u, v)| sources.contains(&u) && in_added(v))
+                {
+                    return true;
+                }
+                // An antisymmetric cycle through distinct nodes.
+                if r.antisymmetric && a != b {
+                    let back = reach.get(b, a);
+                    if back {
+                        let mut cycle = vec![a, b];
+                        if r.transitive {
+                            cycle.extend((0..size).filter(|&y| {
+                                reach.get(b, y) && reach.get(y, a) && y != a && y != b
+                            }));
+                        }
+                        for (i, &x) in cycle.iter().enumerate() {
+                            for &y in &cycle[i + 1..] {
+                                if distinct(g, nodes.ids[x], nodes.ids[y]) {
+                                    return true;
+                                }
                             }
                         }
                     }
                 }
-            }
-            // A propagated exclusion: `R(x, m) ∧ N(m, c) ∧ R(x, c)`.
-            for m in &n_mat {
-                for &x in &sources {
-                    let new: Vec<u64> =
-                        reach.row(x).iter().zip(&added).map(|(p, q)| p | q).collect();
-                    if row_set(&new).filter(|&v| v < size).any(|v| intersects(m.row(v), &new)) {
-                        return true;
+                // A propagated exclusion: `R(x, m) ∧ N(m, c) ∧ R(x, c)`.
+                for m in &n_mat {
+                    for &x in &sources {
+                        let new: Vec<u64> = reach
+                            .row(x)
+                            .iter()
+                            .zip(&added)
+                            .map(|(p, q)| p | q)
+                            .collect();
+                        if row_set(&new)
+                            .filter(|&v| v < size)
+                            .any(|v| intersects(m.row(v), &new))
+                        {
+                            return true;
+                        }
                     }
                 }
-            }
-            false
-        };
+                false
+            };
 
         for at in &r_atoms {
             let (a, b) = (nodes.index[&at.a], nodes.index[&at.b]);
@@ -475,7 +501,9 @@ fn derive_inner(g: &Graph, theory: &Theory) -> Option<Out> {
         // (`c ⟹ U`, `¬c ⟹ U`, as an `ite` in the `true` class, which is how a
         // branch's `assume` reaches a join). A goal reachable both with the
         // `c`-edges and with the `¬c`-edges holds (`c ∨ ¬c`).
-        if r.transitive && let Some(t) = true_id(g) {
+        if r.transitive
+            && let Some(t) = true_id(g)
+        {
             let atom_of: HashMap<Id, (usize, usize)> = r_atoms
                 .iter()
                 .chain(gen_atoms.iter().map(|(_, a)| a))
@@ -486,14 +514,20 @@ fn derive_inner(g: &Graph, theory: &Theory) -> Option<Out> {
             let mut guarded: BTreeMap<Id, (Vec<(usize, usize)>, Vec<(usize, usize)>)> =
                 BTreeMap::new();
             for node in &g[t].nodes {
-                let Symbolic::Ite([c, x, y]) = node else { continue };
+                let Symbolic::Ite([c, x, y]) = node else {
+                    continue;
+                };
                 let (c, x, y) = (g.find(*c), g.find(*x), g.find(*y));
                 if known_bool(g, c).is_some() {
                     continue;
                 }
-                if known_bool(g, y) == Some(true) && let Some(&e) = atom_of.get(&x) {
+                if known_bool(g, y) == Some(true)
+                    && let Some(&e) = atom_of.get(&x)
+                {
                     guarded.entry(c).or_default().0.push(e);
-                } else if known_bool(g, x) == Some(true) && let Some(&e) = atom_of.get(&y) {
+                } else if known_bool(g, x) == Some(true)
+                    && let Some(&e) = atom_of.get(&y)
+                {
                     guarded.entry(c).or_default().1.push(e);
                 }
             }
@@ -506,7 +540,8 @@ fn derive_inner(g: &Graph, theory: &Theory) -> Option<Out> {
                     if reach.get(v, to) {
                         return true;
                     }
-                    let mut next: Vec<usize> = row_set(reach.row(v)).filter(|&w| w < size).collect();
+                    let mut next: Vec<usize> =
+                        row_set(reach.row(v)).filter(|&w| w < size).collect();
                     for &(p, q) in extra {
                         if p == v {
                             next.push(q);
@@ -606,15 +641,19 @@ fn derive_inner(g: &Graph, theory: &Theory) -> Option<Out> {
             if n_false.contains(&(n, x, y)) {
                 return Some(false);
             }
-            n_atoms.iter().find(|at| at.a == x && at.b == y).and_then(|at| at.value)
+            n_atoms
+                .iter()
+                .find(|at| at.a == x && at.b == y)
+                .and_then(|at| at.value)
         };
-        let n_is_false = |x: Id, y: Id| n_value(x, y) == Some(false) || n_value(y, x) == Some(false);
+        let n_is_false =
+            |x: Id, y: Id| n_value(x, y) == Some(false) || n_value(y, x) == Some(false);
         let trues: Vec<&Atom> = es.iter().filter(|a| a.value == Some(true)).collect();
         for at in &n_atoms {
             if at.value != Some(true)
-                && trues.iter().any(|x| {
-                    x.a == at.a && trues.iter().any(|y| y.a == at.b && y.b == x.b)
-                })
+                && trues
+                    .iter()
+                    .any(|x| x.a == at.a && trues.iter().any(|y| y.a == at.b && y.b == x.b))
                 && distinct(g, at.a, at.b)
             {
                 out.to_true.push(at.class);
@@ -622,7 +661,9 @@ fn derive_inner(g: &Graph, theory: &Theory) -> Option<Out> {
         }
         for at in &es {
             if at.value.is_none()
-                && trues.iter().any(|c| c.b == at.b && distinct(g, c.a, at.a) && n_is_false(at.a, c.a))
+                && trues
+                    .iter()
+                    .any(|c| c.b == at.b && distinct(g, c.a, at.a) && n_is_false(at.a, c.a))
             {
                 out.to_false.push(at.class);
             }
@@ -660,7 +701,11 @@ impl Searcher<Symbolic, ConstFold> for ClosureSearcher {
         let mut push = |eclass: Id, v: &str, target: Id| {
             let mut s = Subst::default();
             s.insert(var(v), target);
-            matches.push(SearchMatches { eclass, substs: vec![s], ast: None });
+            matches.push(SearchMatches {
+                eclass,
+                substs: vec![s],
+                ast: None,
+            });
         };
         for c in out.to_true {
             push(c, "?t", c);
@@ -716,7 +761,11 @@ impl Applier<Symbolic, ConstFold> for UnionApplier {
             // The clause `eclass ⟹ goal`, asserted true.
             let t = g.add(Symbolic::Lit(Literal::Bool(true)));
             let clause = g.add(Symbolic::Ite([eclass, goal, t]));
-            return if g.union(clause, t) { vec![g.find(clause)] } else { Vec::new() };
+            return if g.union(clause, t) {
+                vec![g.find(clause)]
+            } else {
+                Vec::new()
+            };
         } else {
             return Vec::new();
         };
