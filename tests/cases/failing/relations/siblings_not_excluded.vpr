@@ -1,0 +1,25 @@
+// ...nor false. No negative fact is given, so the graph's missing path is not
+// a negation (the relation is open-world).
+domain T {
+  function R(x: T, y: T): Bool
+  function E(x: T, y: T): Bool
+  function S(x: T, y: T): Bool
+  function good(x: T): Bool
+  function enabled(): Bool
+  function f(x: T): T
+  unique function top(): T
+  unique function A(): T
+  unique function B(): T
+  unique function C(): T
+
+  axiom R_trans {
+    (forall a: T, b: T, c: T :: { R(a, b), R(b, c) } R(a, b) && R(b, c) ==> R(a, c))
+  }
+  axiom E_R { (forall a: T, b: T :: { E(a, b) } E(a, b) ==> R(a, b)) }
+  axiom edges { E(A(), top()) && E(B(), top()) }
+}
+
+method m()
+{
+  assert !R(A(), B())
+}
