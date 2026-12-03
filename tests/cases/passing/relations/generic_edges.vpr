@@ -1,0 +1,67 @@
+// suite: no-z3
+// Parametric types, as Nagini encodes `list[T]`: the edge `list(t) <: list_basic`
+// comes from an axiom triggered on the function symbol `list`, which stays in
+// e-matching. Its instances must still feed the relation as edges, so a path
+// can go through them: list(int) <: list_basic <: object.
+domain Ty {
+  function extends_(sub: Ty, super: Ty): Bool
+  function issubtype(sub: Ty, super: Ty): Bool
+  function typeof(obj: Ref): Ty
+  function get_basic(t: Ty): Ty
+  function list(arg0: Ty): Ty
+  function list_arg(typ: Ty, index: Int): Ty
+
+  unique function object(): Ty
+  unique function list_basic(): Ty
+  unique function int(): Ty
+  unique function Seqlike(): Ty
+
+  axiom issubtype_transitivity {
+    (forall sub: Ty, middle: Ty, super: Ty ::
+      { issubtype(sub, middle), issubtype(middle, super) }
+      { issubtype(sub, super), issubtype(middle, super) }
+      { issubtype(sub, middle), issubtype(sub, super) }
+      issubtype(sub, middle) && issubtype(middle, super) ==> issubtype(sub, super))
+  }
+
+  axiom issubtype_reflexivity {
+    (forall t: Ty :: { issubtype(t, t) } issubtype(t, t))
+  }
+
+  axiom extends_implies_subtype {
+    (forall sub: Ty, super: Ty ::
+      { extends_(sub, super) }
+      extends_(sub, super) ==> issubtype(sub, super))
+  }
+
+  axiom issubtype_object {
+    (forall t: Ty :: { issubtype(t, object()) } issubtype(t, object()))
+  }
+
+  axiom subtype_list {
+    (forall var0: Ty ::
+      { list(var0) }
+      extends_(list(var0), Seqlike()) && get_basic(list(var0)) == list_basic())
+  }
+
+  axiom list_args0 {
+    (forall Z: Ty, arg0: Ty ::
+      { list(arg0), list_arg(Z, 0) }
+      issubtype(Z, list(arg0)) ==> list_arg(Z, 0) == arg0)
+  }
+
+  axiom subtype_Seqlike { extends_(Seqlike(), object()) }
+  axiom subtype_int { extends_(int(), object()) }
+}
+
+method list_is_seqlike(r: Ref)
+  requires issubtype(typeof(r), list(int()))
+{
+  assert issubtype(typeof(r), Seqlike())
+  assert list_arg(typeof(r), 0) == int()
+}
+
+method list_of_symbolic(t: Ty)
+{
+  assert issubtype(list(t), Seqlike())
+}

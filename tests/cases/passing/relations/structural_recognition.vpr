@@ -1,0 +1,64 @@
+// suite: no-z3
+// Relation axioms must be recognized by their structure, not by name. Here the
+// relation is a preorder `below` on a domain that has nothing to do with
+// types, and the axioms are written differently from Nagini's:
+//   - transitivity with the conjuncts swapped and other variable names,
+//     a single trigger;
+//   - reflexivity without a trigger;
+//   - no top element;
+//   - the generating relation `link` is written as `link ==> below` with the
+//     arguments in a different declaration order.
+// A second, independent relation `cmp` lives in the same domain: its facts
+// must not leak into `below` (see the matching failing case).
+domain Node {
+  function below(x: Node, y: Node): Bool
+  function link(lo: Node, hi: Node): Bool
+  function cmp(x: Node, y: Node): Bool
+
+  unique function n0(): Node
+  unique function n1(): Node
+  unique function n2(): Node
+  unique function n3(): Node
+
+  axiom below_trans {
+    (forall q: Node, p: Node, r: Node ::
+      { below(q, r), below(p, q) }
+      below(q, r) && below(p, q) ==> below(p, r))
+  }
+
+  axiom below_refl {
+    (forall p: Node :: { below(p, p) } below(p, p))
+  }
+
+  axiom link_below {
+    (forall hi: Node, lo: Node :: { link(lo, hi) } link(lo, hi) ==> below(lo, hi))
+  }
+
+  axiom cmp_trans {
+    (forall a: Node, b: Node, c: Node ::
+      { cmp(a, b), cmp(b, c) }
+      cmp(a, b) && cmp(b, c) ==> cmp(a, c))
+  }
+
+  axiom links { link(n0(), n1()) && link(n1(), n2()) && link(n2(), n3()) }
+}
+
+method ground_path()
+{
+  assert below(n0(), n3())
+  assert below(n1(), n1())
+}
+
+method symbolic_path(a: Node, b: Node)
+  requires below(a, n0())
+  requires link(n3(), b)
+{
+  assert below(a, b)
+}
+
+// The second relation has its own graph.
+method second_relation(a: Node, b: Node, c: Node)
+  requires cmp(a, b) && cmp(b, c)
+{
+  assert cmp(a, c)
+}

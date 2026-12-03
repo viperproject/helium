@@ -1,0 +1,23 @@
+// `R(a, f(a))` is not reflexivity: R(A, A) does not follow.
+domain T {
+  function R(x: T, y: T): Bool
+  function E(x: T, y: T): Bool
+  function S(x: T, y: T): Bool
+  function good(x: T): Bool
+  function enabled(): Bool
+  function f(x: T): T
+  unique function top(): T
+  unique function A(): T
+  unique function B(): T
+  unique function C(): T
+
+  axiom R_trans {
+    (forall a: T, b: T, c: T :: { R(a, b), R(b, c) } R(a, b) && R(b, c) ==> R(a, c))
+  }
+  axiom R_f { (forall a: T :: { R(a, f(a)) } R(a, f(a))) }
+}
+
+method m()
+{
+  assert R(A(), A())
+}

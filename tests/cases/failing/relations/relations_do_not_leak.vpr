@@ -1,0 +1,27 @@
+// Two transitive relations in one domain have separate graphs: an R-path is
+// not an S-path.
+domain T {
+  function R(x: T, y: T): Bool
+  function E(x: T, y: T): Bool
+  function S(x: T, y: T): Bool
+  function good(x: T): Bool
+  function enabled(): Bool
+  function f(x: T): T
+  unique function top(): T
+  unique function A(): T
+  unique function B(): T
+  unique function C(): T
+
+  axiom R_trans {
+    (forall a: T, b: T, c: T :: { R(a, b), R(b, c) } R(a, b) && R(b, c) ==> R(a, c))
+  }
+  axiom S_trans {
+    (forall a: T, b: T, c: T :: { S(a, b), S(b, c) } S(a, b) && S(b, c) ==> S(a, c))
+  }
+  axiom edges { R(A(), B()) && R(B(), C()) && S(B(), C()) }
+}
+
+method m()
+{
+  assert S(A(), C())
+}
