@@ -148,6 +148,9 @@ pub struct VerifyStats {
     /// Goals discharged by the last tier — non-forking `ite`-goal decomposition
     /// (a constant branch reduces the goal to its other branch, no case split).
     pub prove_ite_decompose: u64,
+    /// Permission-positivity leaves settled by their structure alone
+    /// (`perm_known_positive`), before any prover call.
+    pub prove_perm_positive_structural: u64,
     /// `Effort::Probe` goals that every e-graph tier failed and that stopped
     /// short of Z3, the rung an `Effort::Obligation` would have run.
     pub prove_z3_skipped: u64,
@@ -391,6 +394,7 @@ impl VerifyStats {
             prove_saturate,
             prove_probe,
             prove_ite_decompose,
+            prove_perm_positive_structural,
             prove_z3_skipped,
             timing,
             graph_timing,
@@ -430,6 +434,10 @@ impl VerifyStats {
             ("prove_saturate", n(prove_saturate)),
             ("prove_probe", n(prove_probe)),
             ("prove_ite_decompose", n(prove_ite_decompose)),
+            (
+                "prove_perm_positive_structural",
+                n(prove_perm_positive_structural),
+            ),
             ("prove_z3_skipped", n(prove_z3_skipped)),
             (
                 "per_rule",
