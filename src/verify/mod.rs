@@ -89,6 +89,16 @@ pub fn verify_with_stats(
     // Shared function-id registry: one per run so ADT/builtin ids stay
     // consistent across certificate grafts. Threaded `&mut` into each unit.
     let mut alloc = func_registry::FuncRegistry::new(program);
+    // Recognize the relation axioms once per run, before any unit (recognition
+    // builds throwaway contexts, which reset the per-unit instantiation memo).
+    // Each unit's `assume_axioms` hands them to the `relation-closure` rule.
+    if std::env::var_os("SILVER_OXIDE_NO_RELATIONS").is_none() {
+        let found = relation::extract_relations(program);
+        if !found.axioms.is_empty() {
+            alloc.quant_table().write().expect("recipe table lock").relations =
+                Some(std::sync::Arc::new(found));
+        }
+    }
     // Members with no proof — failed, or skipped for depending on one that
     // did — each mapped to the member whose failure is to blame. A failed
     // member installs no facts (`failed_function_exports_no_facts`), so a
