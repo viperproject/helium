@@ -1920,10 +1920,23 @@ fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result
     let table = std::sync::Arc::clone(ctx.alloc.quant_table());
     ctx.axiom_rules
         .push(crate::verify::rewrite::forall_rule(table));
-    for decl in program.decls.iter() {
+    // The recognized relation axioms (`verify::relation`): still asserted
+    // below, so their `forall` nodes are true in the graph (Z3 reads them), but
+    // e-matching skips them and `relation-closure` decides their consequences.
+    let relations = ctx
+        .alloc
+        .quant_table()
+        .read()
+        .expect("recipe table lock")
+        .relations
+        .clone();
+    for (decl_id, decl) in program.decls.iter_enumerated() {
         let vmir::Declaration::Axiom(ax) = decl else {
             continue;
         };
+        let handled = relations
+            .as_ref()
+            .is_some_and(|r| r.shape_of(decl_id).is_some());
         let mut state = EvalState::new();
         for inst in &ax.body.insts {
             match &inst.kind {
@@ -1947,9 +1960,33 @@ fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result
             }
         }
         let res = state.get_val(ctx, &ax.body.res);
+        if handled {
+            // A recognized axiom is one root `forall` (`relation::root_forall`),
+            // so its result class holds exactly that quantifier's node.
+            let rid = ctx.egraph[res]
+                .nodes
+                .iter()
+                .find_map(|n| match n {
+                    Symbolic::Forall(rid, ..) => Some(*rid),
+                    _ => None,
+                })
+                .expect("a recognized relation axiom is a root forall");
+            ctx.alloc
+                .quant_table()
+                .write()
+                .expect("recipe table lock")
+                .mark_relation_handled(rid);
+        }
         let true_ = expr!(ctx, true);
         ctx.union(res, true_);
         ctx.egraph.rebuild();
+    }
+    if let Some(found) = &relations {
+        let theory = crate::verify::relation::Theory::new(found);
+        if !theory.is_empty() {
+            ctx.axiom_rules
+                .push(crate::verify::relation::relation_closure_rule(theory));
+        }
     }
     // The built-in collection axioms (`verify::builtin_axioms`): each a closed
     // `forall` node, true, whose element type stays open for its trigger
@@ -2506,9 +2543,17 @@ pub(crate) fn verify_method(
         // `HeapInst::Merge` for a `Join`). Stage 3 threads the heap linearly via
         // the insts' explicit `base: HeapVal` refs, so there is nothing to do.
         // ───────────────────────────────────────────────────────────────────
-        // No scratch during the join phase: the cube's reach boolean is
+        // No scratch *use* during the join phase: the cube's reach boolean is
         // materialized *by* the join, so it isn't resolvable until join runs.
-        ctx.end_block();
+        // The previous block's scratch is kept (still mirrored, unread) only
+        // when this block is its sole successor in line, the one block that can
+        // inherit it: `begin_block` decides, by whether this cube implies it.
+        // A join's cube never does (it is weaker than either arm's), so a join
+        // drops it here rather than mirroring its merge into a dead graph.
+        match &block.preds {
+            vmir::Preds::From(p) if p.0 + 1 == bid.0 => ctx.end_block_keeping_scratch(),
+            _ => ctx.end_block(),
+        }
         state.join_arms_dead = match &block.preds {
             vmir::Preds::Join { then_, els, .. } => Some((
                 state.dead_blocks.contains(&then_.0),
@@ -2528,8 +2573,9 @@ pub(crate) fn verify_method(
             eval_method_inst,
             None,
         )?;
-        // Record this block's cube for the (experimental) per-block scratch. All
-        // body insts share it (vmir::Block::cube), so the scratch assumes it once.
+        // Record this block's cube for the per-block scratch. All body insts
+        // share it (vmir::Block::cube), so the scratch assumes it once, or
+        // inherits the predecessor's and assumes only the literals it adds.
         let cube = pc_lits_raw(&mut ctx, &state, &block.cube);
         ctx.begin_block(cube);
         crate::verify::origin::at_block(|| format!("bb{} body", bid.0));

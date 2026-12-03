@@ -1,0 +1,24 @@
+// R(a, b) && R(c, b) ==> R(a, c) shares the middle node in the wrong
+// position: it is not transitivity.
+domain T {
+  function R(x: T, y: T): Bool
+  function E(x: T, y: T): Bool
+  function S(x: T, y: T): Bool
+  function good(x: T): Bool
+  function enabled(): Bool
+  function f(x: T): T
+  unique function top(): T
+  unique function A(): T
+  unique function B(): T
+  unique function C(): T
+
+  axiom R_odd {
+    (forall a: T, b: T, c: T :: { R(a, b), R(c, b) } R(a, b) && R(c, b) ==> R(a, c))
+  }
+  axiom edges { R(A(), B()) && R(B(), C()) }
+}
+
+method m()
+{
+  assert R(A(), C())
+}

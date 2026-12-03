@@ -1,0 +1,28 @@
+// Antisymmetry only applies to distinct nodes: R(x, y) && R(y, x) with x == y
+// is consistent (and reflexivity gives it).
+domain T {
+  function R(x: T, y: T): Bool
+  function E(x: T, y: T): Bool
+  function S(x: T, y: T): Bool
+  function good(x: T): Bool
+  function enabled(): Bool
+  function f(x: T): T
+  unique function top(): T
+  unique function A(): T
+  unique function B(): T
+  unique function C(): T
+
+  axiom R_trans {
+    (forall a: T, b: T, c: T :: { R(a, b), R(b, c) } R(a, b) && R(b, c) ==> R(a, c))
+  }
+  axiom R_refl { (forall a: T :: { R(a, a) } R(a, a)) }
+  axiom R_anti {
+    (forall a: T, b: T :: { R(a, b) } { R(b, a) } R(a, b) && a != b ==> !R(b, a))
+  }
+}
+
+method m(x: T, y: T)
+  requires R(x, y) && R(y, x)
+{
+  assert x != y
+}

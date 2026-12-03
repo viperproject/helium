@@ -295,7 +295,13 @@ pub(in crate::verify::heap) fn prove_framed_aligned(
         effort,
         |ctx, held, n, wild, pc, effort| {
             if wild {
-                prove_perm_positive(ctx, held, pc, effort)
+                prove_perm_positive(
+                    ctx,
+                    held,
+                    pc,
+                    effort,
+                    crate::verify::origin::Obligation::PermPositive,
+                )
             } else {
                 sufficient_amount(ctx, held, n, wild, pc, effort)
             }
@@ -454,12 +460,14 @@ fn sufficient_leaf(
             ))
 }
 
-/// `0 < held` over a structured `held`, per leaf.
+/// `0 < held` over a structured `held`, per leaf. Each leaf's query is
+/// attributed to `obligation` (`verify::origin`).
 pub(in crate::verify::heap) fn prove_perm_positive(
     ctx: &mut VerifyContext<'_>,
     held: &ChunkPerm,
     pc_lits: &[(egg::Id, Polarity)],
     effort: Effort,
+    obligation: crate::verify::origin::Obligation,
 ) -> bool {
     prove_perm_leaves(ctx, held, pc_lits, &|ctx, h, pc| {
         if let Some(hr) = known_real(ctx, h) {
@@ -467,14 +475,19 @@ pub(in crate::verify::heap) fn prove_perm_positive(
                 return true;
             }
         }
+        // A leaf positive by its structure alone: a wildcard (or a share with a
+        // standing `0 < s`) scaled by a positive literal, a sum with a positive
+        // summand, ... The e-graph has no real-order arithmetic, so `0 < w * 1/2`
+        // is underivable by saturation however long it runs; without this the
+        // leaf fell through to Z3, whose first query in a unit pays for
+        // translating the whole graph. Path-independent, so it holds under `pc`.
+        if perm_known_positive(ctx, h) {
+            crate::verify::stats::bump(|s| s.prove_perm_positive_structural += 1);
+            return true;
+        }
         let zero = expr!(ctx, 0 / 1);
         let goal = expr!(ctx, { zero } < r { h });
-        ctx.prove_under_pc(
-            goal,
-            pc,
-            effort,
-            crate::verify::origin::Obligation::PermPositive,
-        )
+        ctx.prove_under_pc(goal, pc, effort, obligation)
     })
 }
 
