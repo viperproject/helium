@@ -56,6 +56,13 @@ pub(crate) enum Effort {
     /// often and whose `false` leads to a sound fallback (a cheaper path that
     /// was only an optimization, or a slower but more general one).
     Probe,
+    /// The e-graph tiers, then Z3 **without the program's quantifiers** only: no
+    /// retry with them in, and a goal that reaches a quantifier is not asked.
+    /// For a question whose `false` leads to a fallback that is sound but leaves
+    /// a less precise state than the proof would (so a plain probe loses
+    /// completeness downstream), where the quantified retry is the query that
+    /// runs to `unknown` at full rlimit.
+    QuantifierFree,
 }
 
 impl<'a> VerifyContext<'a> {
@@ -657,6 +664,10 @@ impl<'a> VerifyContext<'a> {
         // A goal that reaches a quantifier needs the program's quantifiers, so
         // it skips the try without them. One analysis read.
         let needs_foralls = self.egraph[goal].data.reaches_forall();
+        if effort == Effort::QuantifierFree && needs_foralls {
+            stats::bump(|s| s.prove_z3_skipped += 1);
+            return false;
+        }
         crate::verify::z3::sync_facts(self);
 
         let goal_z3 = crate::verify::z3::build_goal(self, goal);
@@ -675,7 +686,8 @@ impl<'a> VerifyContext<'a> {
         // is no counterexample, and a quantifier that loops costs only this
         // query.
         let first = (!needs_foralls).then(|| self.check_z3(&query));
-        let has_retry = crate::verify::z3::has_program_foralls(self);
+        let has_retry =
+            effort != Effort::QuantifierFree && crate::verify::z3::has_program_foralls(self);
         let res = match first {
             Some(SatResult::Unsat) => SatResult::Unsat,
             _ if has_retry => {

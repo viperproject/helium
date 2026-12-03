@@ -802,12 +802,15 @@ fn value_at(ctx: &mut VerifyContext<'_>, holders: &[Share], ty: &Type, pc_lits: 
         .iter()
         .map(|&p| expr!(ctx, (0 / 1) < r { p }))
         .collect();
-    // A probe: a holder not known positive stays behind its own `ite` guard,
-    // which says the same as the proof would, so Z3 would only shorten the
-    // chain. Most holders asked here are drained ones, positive on no path.
+    // Without the program's quantifiers: most holders asked here are drained
+    // ones, positive on no path, for which the quantified retry runs to
+    // `unknown`. Not a plain probe: a holder not known positive stays behind its
+    // own `ite` guard, which is sound but leaves the value an `ite` chain where
+    // the proof would name it, and later obligations on that value then fail
+    // (`functions.rs_m_test04_get_t`, a predicate exhale 70 instructions on).
     let known = holders
         .iter()
-        .position(|h| h.positive(ctx, pc_lits, Effort::Probe));
+        .position(|h| h.positive(ctx, pc_lits, Effort::QuantifierFree));
     let (mut value, upto) = match known {
         Some(k) => (holders[k].value, k),
         None => (ctx.fresh_symbolic_value(ty.clone()), holders.len()),
