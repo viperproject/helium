@@ -93,7 +93,12 @@ pub fn verify_with_stats(
     // builds throwaway contexts, which reset the per-unit instantiation memo).
     // Each unit's `assume_axioms` hands them to the `relation-closure` rule.
     if std::env::var_os("SILVER_OXIDE_NO_RELATIONS").is_none() {
+        // Recognition saturates throwaway e-graphs; keep that work out of the
+        // run's cost metrics, which describe the verification itself.
+        let before = stats::with_stats(std::mem::take);
         let found = relation::extract_relations(program);
+        drop(rewrite::take_rule_timing());
+        stats::with_stats(|s| *s = before);
         if !found.axioms.is_empty() {
             alloc.quant_table().write().expect("recipe table lock").relations =
                 Some(std::sync::Arc::new(found));

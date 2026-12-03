@@ -269,19 +269,30 @@ fn root_forall(axiom: &Axiom) -> Option<&Forall> {
 }
 
 /// The relation symbols over `ty` and the nullary constants of type `ty` the
-/// body calls, each once, in first-call order.
-fn symbols(program: &Program, fa: &Forall, ty: &Type) -> (Vec<MemberId>, Vec<MemberId>) {
+/// body calls, each once, in first-call order — or `None` if the body does
+/// anything a shape cannot: call any other function, or use any instruction
+/// but `==` and `ite` (the lowering of every connective). This is the cheap
+/// syntactic prefilter that keeps most axioms away from the truth table.
+fn symbols(program: &Program, fa: &Forall, ty: &Type) -> Option<(Vec<MemberId>, Vec<MemberId>)> {
     let (mut rels, mut consts) = (Vec::new(), Vec::new());
     for inst in &fa.body.insts {
-        let InstKind::Pure(_, PureInst::FunctionCall(fc)) = &inst.kind else { continue };
-        let Declaration::Function(f) = &program.decls[fc.function] else { continue };
-        if is_relation_symbol(program, fc.function) && f.params.iter().next() == Some(ty) {
-            push_unique(&mut rels, fc.function);
-        } else if f.params.is_empty() && f.ty_params.count() == 0 && f.ret == *ty {
-            push_unique(&mut consts, fc.function);
+        let InstKind::Pure(_, pi) = &inst.kind else { return None };
+        match pi {
+            PureInst::Binary(BinOp::Eq, ..) | PureInst::Ternary(..) => {}
+            PureInst::FunctionCall(fc) => {
+                let Declaration::Function(f) = &program.decls[fc.function] else { return None };
+                if is_relation_symbol(program, fc.function) && f.params.iter().next() == Some(ty) {
+                    push_unique(&mut rels, fc.function);
+                } else if f.params.is_empty() && f.ty_params.count() == 0 && f.ret == *ty {
+                    push_unique(&mut consts, fc.function);
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
         }
     }
-    (rels, consts)
+    Some((rels, consts))
 }
 
 fn permutations(n: usize) -> Vec<Vec<usize>> {
@@ -314,68 +325,99 @@ impl<'p> Recognizer<'p> {
     }
 
     /// The shape `axiom` is exactly, if any.
+    ///
+    /// The body is evaluated and saturated once, in one context; each
+    /// candidate shape and binder permutation then starts from a clone of that
+    /// e-graph.
     pub fn classify(&mut self, axiom: &Axiom) -> Option<Shape> {
         let fa = root_forall(axiom)?;
-        let (rels, consts) = symbols(self.program, fa, &fa.bound[0]);
-        for shape in Shape::candidates(fa.bound.len(), &rels, &consts) {
+        let (rels, consts) = symbols(self.program, fa, &fa.bound[0])?;
+        let candidates = Shape::candidates(fa.bound.len(), &rels, &consts);
+        if candidates.is_empty() {
+            return None;
+        }
+
+        // A fresh context: no axioms, no function certificates (so a call
+        // mints no `%pre` token), only the static rules.
+        let p = self.program;
+        let mut ctx = VerifyContext::new(&p.interner, &p.decls, &p.groups, &mut self.alloc);
+        ctx.fn_certs = Some(&self.no_certs);
+        let xs: Vec<egg::Id> = fa.bound.iter().map(|t| ctx.fresh_symbolic_value(t.clone())).collect();
+        let body = eval_body(&mut ctx, fa, &xs)?;
+        let lits = (
+            ctx.add(Symbolic::Lit(Literal::Bool(true))),
+            ctx.add(Symbolic::Lit(Literal::Bool(false))),
+        );
+        ctx.egraph.rebuild();
+        ctx.saturate();
+        // A body that folds (a tautology) or has too many atoms is no shape.
+        if ctx.is_inconsistent()
+            || ctx.egraph[body].data.known().is_some()
+            || atoms(&ctx.egraph, &[body]).len() > MAX_ATOMS
+        {
+            return None;
+        }
+        let start = ctx.egraph.clone();
+
+        for shape in candidates {
             for perm in permutations(fa.bound.len()) {
-                if self.equivalent(fa, shape, &perm) {
+                ctx.egraph = start.clone();
+                let vs: Vec<egg::Id> = perm.iter().map(|&i| xs[i]).collect();
+                if equivalent(&mut ctx, body, shape, &vs, lits) {
                     return Some(shape);
                 }
             }
         }
         None
     }
+}
 
-    /// Whether the body of `fa` is equivalent to `shape` with binder `i` of
-    /// the template bound to binder `perm[i]` of the axiom.
-    fn equivalent(&mut self, fa: &Forall, shape: Shape, perm: &[usize]) -> bool {
-        // A fresh context: no axioms, no function certificates (so a call
-        // mints no `%pre` token), only the static rules.
-        let p = self.program;
-        let mut ctx = VerifyContext::new(&p.interner, &p.decls, &p.groups, &mut self.alloc);
-        ctx.fn_certs = Some(&self.no_certs);
+/// Whether `body` (already in `ctx`, saturated) is equivalent to `shape`
+/// over the binder values `vs`, by truth table. Leaves `ctx.egraph` dirty.
+fn equivalent(
+    ctx: &mut VerifyContext<'_>,
+    body: egg::Id,
+    shape: Shape,
+    vs: &[egg::Id],
+    (tru, fls): (egg::Id, egg::Id),
+) -> bool {
+    let template = shape.template(ctx, vs);
+    ctx.egraph.rebuild();
+    ctx.saturate();
+    if ctx.is_inconsistent() {
+        return false;
+    }
+    // Every atom of a shape's template matters to it, so a template atom the
+    // body never mentions makes them differ: reject before the truth table.
+    // (Rejecting is always sound; at worst an axiom stays in e-matching.)
+    let atoms = atoms(&ctx.egraph, &[body]);
+    if atoms.len() > MAX_ATOMS
+        || !self::atoms(&ctx.egraph, &[template]).iter().all(|a| atoms.contains(a))
+    {
+        return false;
+    }
 
-        let xs: Vec<egg::Id> = fa.bound.iter().map(|t| ctx.fresh_symbolic_value(t.clone())).collect();
-        let Some(axiom) = eval_body(&mut ctx, fa, &xs) else { return false };
-        let vs: Vec<egg::Id> = perm.iter().map(|&i| xs[i]).collect();
-        let template = shape.template(&mut ctx, &vs);
-        let (tru, fls) = (
-            ctx.add(Symbolic::Lit(Literal::Bool(true))),
-            ctx.add(Symbolic::Lit(Literal::Bool(false))),
-        );
+    let base = ctx.egraph.clone();
+    for mask in 0u32..(1 << atoms.len()) {
+        ctx.egraph = base.clone();
+        for (i, &atom) in atoms.iter().enumerate() {
+            ctx.union(atom, if mask & (1 << i) != 0 { tru } else { fls });
+        }
         ctx.egraph.rebuild();
         ctx.saturate();
         if ctx.is_inconsistent() {
-            return false;
+            continue; // an impossible assignment
         }
-        let atoms = atoms(&ctx.egraph, &[axiom, template]);
-        if atoms.len() > MAX_ATOMS {
-            return false;
+        let known = |id| match ctx.egraph[id].data.known() {
+            Some(Literal::Bool(b)) => Some(*b),
+            _ => None,
+        };
+        match (known(body), known(template)) {
+            (Some(a), Some(t)) if a == t => {}
+            _ => return false,
         }
-
-        let base = ctx.egraph.clone();
-        for mask in 0u32..(1 << atoms.len()) {
-            ctx.egraph = base.clone();
-            for (i, &atom) in atoms.iter().enumerate() {
-                ctx.union(atom, if mask & (1 << i) != 0 { tru } else { fls });
-            }
-            ctx.egraph.rebuild();
-            ctx.saturate();
-            if ctx.is_inconsistent() {
-                continue; // an impossible assignment
-            }
-            let known = |id| match ctx.egraph[id].data.known() {
-                Some(Literal::Bool(b)) => Some(*b),
-                _ => None,
-            };
-            match (known(axiom), known(template)) {
-                (Some(a), Some(t)) if a == t => {}
-                _ => return false,
-            }
-        }
-        true
     }
+    true
 }
 
 /// Evaluate the root quantifier's body with its binders bound to `xs`.
