@@ -45,6 +45,12 @@ pub(crate) struct Z3Translation {
     /// instances of them asserted so far ([`instantiate_coll_axioms`]).
     coll_axiom_nodes: Vec<usize>,
     coll_axiom_instances: crate::dhash::HashSet<(usize, Box<[Type]>)>,
+    /// The constant `c_{id}` at the class's sort of every id that has had
+    /// one, by id index (see [`class_const_given_sort`]): made once per id
+    /// rather than per use. An entry also records that facts may mention the
+    /// id, which decides whether a later merge of it has to reach Z3 (see
+    /// [`sync_facts`]).
+    consts: Vec<Option<Dynamic>>,
     pub(crate) solver: Solver,
 }
 
@@ -63,6 +69,7 @@ impl Default for Z3Translation {
             program_foralls: vec![],
             coll_axiom_nodes: vec![],
             coll_axiom_instances: Default::default(),
+            consts: Vec::new(),
             solver: new_solver(),
         }
     }
@@ -167,6 +174,8 @@ pub(crate) struct ScratchScope {
     coll_axiom_nodes: Vec<usize>,
     coll_axiom_instances: crate::dhash::HashSet<(usize, Box<[Type]>)>,
     unique_sorts_asserted: crate::dhash::HashSet<Type>,
+    /// The live graph's id count: the clone's ids start here.
+    live_ids: usize,
 }
 
 /// Open a solver scope before the live graph is swapped for a throwaway clone.
@@ -184,11 +193,13 @@ pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
         coll_axiom_nodes: tr.coll_axiom_nodes.clone(),
         coll_axiom_instances: tr.coll_axiom_instances.clone(),
         unique_sorts_asserted: tr.unique_sorts_asserted.clone(),
+        live_ids: ctxt.egraph.nodes().len(),
     }
 }
 
 /// Drop what Z3 learned on the throwaway graph: its facts (`pop`), the
-/// watermarks past the live graph, and the sorts cached for its ids. The
+/// watermarks past the live graph, and the sorts and constants cached for its
+/// ids (a reused id may name a term of another sort). The
 /// quantifier lists and the asserted axiom instances go back to the live
 /// graph's: the clone's ids are reused, and an instance asserted inside the
 /// scope was popped with it.
@@ -205,6 +216,10 @@ pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, scope: ScratchScope) {
     tr.coll_axiom_nodes = scope.coll_axiom_nodes;
     tr.coll_axiom_instances = scope.coll_axiom_instances;
     tr.unique_sorts_asserted = scope.unique_sorts_asserted;
+    // A live id that got its constant inside the scope keeps it: the
+    // constant still names that id, and a link equation it later causes (see
+    // `sync_facts`) is merely redundant.
+    tr.consts.truncate(scope.live_ids);
 }
 
 /// `solver.assert(fact)`, timed as `z3_timing.assert` and counted as a fact.
@@ -323,6 +338,13 @@ const COLL_AXIOM_WEIGHT: u32 = 10;
 /// One equation `c_{class} == ⟦node⟧` per e-node (translation.typ, "The e-graph").
 /// An equation that needs a sort we cannot determine is dropped with a warning:
 /// leaving out an assumption only weakens what Z3 knows, so it stays sound.
+///
+/// Every fact is stated over the current roots, so of the merges since the
+/// last sync only those whose absorbed id Z3 may already have seen need to
+/// reach it: those get `c_absorbed == c_root`. The constant of an id absorbed
+/// before any fact mentioned it occurs in no fact, and never will (`find`
+/// skips it from now on), so an equation for it would say nothing. On the
+/// benchmarks that is nearly every merge, a third of all facts.
 pub(crate) fn sync_facts(ctxt: &mut VerifyContext) {
     assert_global_unique_sorts(ctxt);
     let start = ctxt.z3translator.max_node_id;
@@ -374,14 +396,21 @@ pub(crate) fn sync_facts(ctxt: &mut VerifyContext) {
     }
     ctxt.z3translator.max_node_id = end;
 
+    // The node facts above made constants for current roots only, so an
+    // absorbed id with a constant got it before this sync, or from a query
+    // since (goal, path condition, retry), and facts may mention it. Linked
+    // to its root now rather than to its absorber, so a chain of merges since
+    // the last sync needs no constants for the ids in between.
     let start = ctxt.z3translator.max_merges_is;
     let end = ctxt.egraph.union_log().len();
     for i in start..end {
-        let (a, b) = ctxt.egraph.union_log()[i];
-        match (logged_class_const(ctxt, a), logged_class_const(ctxt, b)) {
-            (Some(c_a), Some(c_b)) => assert_fact(&ctxt.z3translator.solver, &c_a.eq(c_b)),
-            (_, _) => eprintln!("[z3] warning: could not find class_const for {a} or {b}"),
-        }
+        let (_, absorbed) = ctxt.egraph.union_log()[i];
+        let Some(Some(c_absorbed)) = ctxt.z3translator.consts.get(usize::from(absorbed)).cloned()
+        else {
+            continue;
+        };
+        let c_root = class_const_given_sort(ctxt, absorbed, &c_absorbed.get_sort());
+        assert_fact(&ctxt.z3translator.solver, &c_absorbed.eq(c_root));
     }
     ctxt.z3translator.max_merges_is = end;
     instantiate_coll_axioms(ctxt);
@@ -684,24 +713,35 @@ pub(crate) fn build_pc(ctxt: &mut VerifyContext, pc: &[(egg::Id, Polarity)]) -> 
         .collect()
 }
 
-/// The constant for `id` itself, *not* its current root.
-fn raw_class_const(id: Id, sort: &Sort) -> Dynamic {
-    Dynamic::new_const(format!("c_{id}"), sort)
-}
-
-fn class_const_given_sort(ctxt: &VerifyContext, id: Id, sort: &Sort) -> Dynamic {
-    raw_class_const(ctxt.egraph.find(id), sort)
-}
-
-/// The constant of a root recorded in the union log, named by that id and not
-/// by its current root: by now both sides of a merge share one root, so
-/// `find` would turn every logged merge into `c_r == c_r`. Facts were asserted
-/// under the root at sync time, and the log links every former root to its
-/// absorber, so these equations connect them to the current root.
-fn logged_class_const(ctxt: &mut VerifyContext, id: Id) -> Option<Dynamic> {
-    let typ = class_type(ctxt, id)?;
-    let sort = sort(ctxt, &typ);
-    Some(raw_class_const(id, &sort))
+/// The constant `c_{r}` of `id`'s current root `r`, at `sort`. At the class's
+/// sort it is made on first use and cached in [`Z3Translation::consts`].
+///
+/// A caller may ask at another sort: an operand is read at its parameter's
+/// sort, and a parameter type can be wrong where it was inferred
+/// (`types::infer_type` keeps one return type per generic function, so a
+/// spread map minted over `Option<Vmap>.value` takes a snapshot). That gets a
+/// constant of its own, never cached, as before the cache: a different Z3
+/// constant despite the name, so the fact it is in says nothing about the
+/// class. Weaker, still sound. So does a class without a certain sort, whose
+/// merges never reached Z3 either.
+fn class_const_given_sort(ctxt: &mut VerifyContext, id: Id, sort: &Sort) -> Dynamic {
+    let root = ctxt.egraph.find(id);
+    let i = usize::from(root);
+    if let Some(Some(c)) = ctxt.z3translator.consts.get(i)
+        && c.get_sort() == *sort
+    {
+        return c.clone();
+    }
+    let c = Dynamic::new_const(format!("c_{root}"), sort);
+    let cached = ctxt.z3translator.consts.get(i).is_some_and(Option::is_some);
+    if !cached && class_type(ctxt, root).is_some_and(|ty| self::sort(ctxt, &ty) == *sort) {
+        let consts = &mut ctxt.z3translator.consts;
+        if consts.len() <= i {
+            consts.resize(i + 1, None);
+        }
+        consts[i] = Some(c.clone());
+    }
+    c
 }
 
 /// `None` when the class's type is not certain (see [`class_type`]).
