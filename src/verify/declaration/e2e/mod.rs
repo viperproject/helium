@@ -3384,8 +3384,8 @@ method m(x: Int)
 fn failed_function_exports_no_facts() {
     // Success gating: `g` cannot prove `foo`'s precondition, so `g` itself
     // fails — and none of its axioms (definition, facts) may install. `m`
-    // then knows nothing about `g` and fails too, instead of receiving facts
-    // proven from a refuted premise.
+    // depends on `g`, so it is skipped rather than verified: it can neither
+    // receive facts proven from a refuted premise nor do without them.
     let input = r#"
 domain D { function ok(y: Int): Bool }
 
@@ -3410,8 +3410,12 @@ method m(x: Int) {
     };
     assert!(get("g").1.is_err(), "g cannot prove foo's precondition");
     assert!(
-        get("m").1.is_err(),
-        "a failed g must not export its definition or facts to m"
+        matches!(
+            &get("m").1,
+            Err(crate::verify::VerifyError::DependsOnFailed { on }) if on == "g"
+        ),
+        "m depends on the failed g, so it must be skipped; got {:?}",
+        get("m").1
     );
 }
 
