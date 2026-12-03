@@ -20,7 +20,9 @@ pub enum VerifyError {
     DependencyFailed,
     /// Not verified: it depends on `on`, which failed (or was itself skipped
     /// for depending on a failure). Reported as skipped, not as a failure.
-    DependsOnFailed { on: String },
+    DependsOnFailed {
+        on: String,
+    },
     /// Verification failed while executing a specific instruction. `at`/`total`
     /// give the failing instruction's index and the body's instruction count —
     /// a progress marker, so runs can be compared on how far a failing member

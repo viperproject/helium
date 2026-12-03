@@ -1923,12 +1923,20 @@ fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result
     // The recognized relation axioms (`verify::relation`): still asserted
     // below, so their `forall` nodes are true in the graph (Z3 reads them), but
     // e-matching skips them and `relation-closure` decides their consequences.
-    let relations = ctx.alloc.quant_table().read().expect("recipe table lock").relations.clone();
+    let relations = ctx
+        .alloc
+        .quant_table()
+        .read()
+        .expect("recipe table lock")
+        .relations
+        .clone();
     for (decl_id, decl) in program.decls.iter_enumerated() {
         let vmir::Declaration::Axiom(ax) = decl else {
             continue;
         };
-        let handled = relations.as_ref().is_some_and(|r| r.shape_of(decl_id).is_some());
+        let handled = relations
+            .as_ref()
+            .is_some_and(|r| r.shape_of(decl_id).is_some());
         let mut state = EvalState::new();
         for inst in &ax.body.insts {
             match &inst.kind {
@@ -1963,7 +1971,11 @@ fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result
                     _ => None,
                 })
                 .expect("a recognized relation axiom is a root forall");
-            ctx.alloc.quant_table().write().expect("recipe table lock").mark_relation_handled(rid);
+            ctx.alloc
+                .quant_table()
+                .write()
+                .expect("recipe table lock")
+                .mark_relation_handled(rid);
         }
         let true_ = expr!(ctx, true);
         ctx.union(res, true_);
@@ -1972,7 +1984,8 @@ fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result
     if let Some(found) = &relations {
         let theory = crate::verify::relation::Theory::new(found);
         if !theory.is_empty() {
-            ctx.axiom_rules.push(crate::verify::relation::relation_closure_rule(theory));
+            ctx.axiom_rules
+                .push(crate::verify::relation::relation_closure_rule(theory));
         }
     }
     // The built-in collection axioms (`verify::builtin_axioms`): each a closed
