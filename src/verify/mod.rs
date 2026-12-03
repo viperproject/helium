@@ -19,6 +19,7 @@ mod node_queue;
 mod origin;
 mod qp_trace;
 mod quant;
+pub mod relation;
 mod rewrite;
 mod stats;
 #[cfg(test)]
@@ -26,7 +27,6 @@ pub(crate) mod test_support;
 mod types;
 mod viz;
 mod z3;
-pub mod relation;
 
 pub use error::VerifyError;
 pub use stats::VerifyStats;
@@ -101,8 +101,11 @@ pub fn verify_with_stats(
         drop(rewrite::take_rule_timing());
         stats::with_stats(|s| *s = before);
         if !found.axioms.is_empty() {
-            alloc.quant_table().write().expect("recipe table lock").relations =
-                Some(std::sync::Arc::new(found));
+            alloc
+                .quant_table()
+                .write()
+                .expect("recipe table lock")
+                .relations = Some(std::sync::Arc::new(found));
         }
     }
     // Members with no proof — failed, or skipped for depending on one that

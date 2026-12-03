@@ -197,8 +197,12 @@ impl Builder<'_, '_> {
         self.ctx.add(Symbolic::Lit(Literal::Bool(b)))
     }
     fn app(&mut self, f: MemberId, a: egg::Id, b: egg::Id) -> egg::Id {
-        self.ctx
-            .add_func_app_id(func_id_for_member(f), Box::new([]), Type::Bool, Box::new([a, b]))
+        self.ctx.add_func_app_id(
+            func_id_for_member(f),
+            Box::new([]),
+            Type::Bool,
+            Box::new([a, b]),
+        )
     }
     /// The nullary function `f`, of the binders' type (read off `like`).
     fn constant(&mut self, f: MemberId, _like: &egg::Id) -> egg::Id {
@@ -206,7 +210,8 @@ impl Builder<'_, '_> {
             Declaration::Function(func) => func.ret.clone(),
             _ => unreachable!("candidate constants are functions"),
         };
-        self.ctx.add_func_app_id(func_id_for_member(f), Box::new([]), ty, Box::new([]))
+        self.ctx
+            .add_func_app_id(func_id_for_member(f), Box::new([]), ty, Box::new([]))
     }
     fn ite(&mut self, c: egg::Id, t: egg::Id, e: egg::Id) -> egg::Id {
         self.ctx.add(Symbolic::Ite([c, t, e]))
@@ -252,8 +257,12 @@ pub fn is_relation_symbol(program: &Program, m: MemberId) -> bool {
 /// of one type whose body is a plain pure stream the truth table can handle
 /// (no nested quantifier, no heap read, no gated instruction or `assume`).
 fn root_forall(axiom: &Axiom) -> Option<&Forall> {
-    let [inst] = axiom.body.insts.as_slice() else { return None };
-    let InstKind::Pure(_, PureInst::Forall(fa)) = &inst.kind else { return None };
+    let [inst] = axiom.body.insts.as_slice() else {
+        return None;
+    };
+    let InstKind::Pure(_, PureInst::Forall(fa)) = &inst.kind else {
+        return None;
+    };
     let ok = inst.pc.conds.is_empty()
         && axiom.body.res == Val::Temp(0)
         && fa.binder_base == 0
@@ -276,11 +285,15 @@ fn root_forall(axiom: &Axiom) -> Option<&Forall> {
 fn symbols(program: &Program, fa: &Forall, ty: &Type) -> Option<(Vec<MemberId>, Vec<MemberId>)> {
     let (mut rels, mut consts) = (Vec::new(), Vec::new());
     for inst in &fa.body.insts {
-        let InstKind::Pure(_, pi) = &inst.kind else { return None };
+        let InstKind::Pure(_, pi) = &inst.kind else {
+            return None;
+        };
         match pi {
             PureInst::Binary(BinOp::Eq, ..) | PureInst::Ternary(..) => {}
             PureInst::FunctionCall(fc) => {
-                let Declaration::Function(f) = &program.decls[fc.function] else { return None };
+                let Declaration::Function(f) = &program.decls[fc.function] else {
+                    return None;
+                };
                 if is_relation_symbol(program, fc.function) && f.params.iter().next() == Some(ty) {
                     push_unique(&mut rels, fc.function);
                 } else if f.params.is_empty() && f.ty_params.count() == 0 && f.ret == *ty {
@@ -321,7 +334,11 @@ pub struct Recognizer<'p> {
 
 impl<'p> Recognizer<'p> {
     pub fn new(program: &'p Program) -> Self {
-        Self { program, alloc: FuncRegistry::new(program), no_certs: HashMap::default() }
+        Self {
+            program,
+            alloc: FuncRegistry::new(program),
+            no_certs: HashMap::default(),
+        }
     }
 
     /// The shape `axiom` is exactly, if any.
@@ -342,7 +359,11 @@ impl<'p> Recognizer<'p> {
         let p = self.program;
         let mut ctx = VerifyContext::new(&p.interner, &p.decls, &p.groups, &mut self.alloc);
         ctx.fn_certs = Some(&self.no_certs);
-        let xs: Vec<egg::Id> = fa.bound.iter().map(|t| ctx.fresh_symbolic_value(t.clone())).collect();
+        let xs: Vec<egg::Id> = fa
+            .bound
+            .iter()
+            .map(|t| ctx.fresh_symbolic_value(t.clone()))
+            .collect();
         let body = eval_body(&mut ctx, fa, &xs)?;
         let lits = (
             ctx.add(Symbolic::Lit(Literal::Bool(true))),
@@ -392,7 +413,9 @@ fn equivalent(
     // (Rejecting is always sound; at worst an axiom stays in e-matching.)
     let atoms = atoms(&ctx.egraph, &[body]);
     if atoms.len() > MAX_ATOMS
-        || !self::atoms(&ctx.egraph, &[template]).iter().all(|a| atoms.contains(a))
+        || !self::atoms(&ctx.egraph, &[template])
+            .iter()
+            .all(|a| atoms.contains(a))
     {
         return false;
     }
@@ -427,7 +450,9 @@ fn eval_body(ctx: &mut VerifyContext<'_>, fa: &Forall, xs: &[egg::Id]) -> Option
         state.push_val(x, ty.clone(), None);
     }
     for inst in &fa.body.insts {
-        let InstKind::Pure(ty, pi) = &inst.kind else { return None };
+        let InstKind::Pure(ty, pi) = &inst.kind else {
+            return None;
+        };
         let (id, _) = eval_pure_inst(ctx, &state, ty, pi, &[], None).ok()?;
         state.push_val(id, ty.clone(), None);
     }
@@ -437,7 +462,10 @@ fn eval_body(ctx: &mut VerifyContext<'_>, fa: &Forall, xs: &[egg::Id]) -> Option
 /// The boolean atoms under `roots`: walking down through `ite` nodes from the
 /// roots, every class reached that is not already a known `Bool` and holds no
 /// `ite`. (Every child of a boolean `ite` is boolean, so so is every atom.)
-fn atoms(egraph: &egg::EGraph<Symbolic, crate::verify::analysis::ConstFold>, roots: &[egg::Id]) -> Vec<egg::Id> {
+fn atoms(
+    egraph: &egg::EGraph<Symbolic, crate::verify::analysis::ConstFold>,
+    roots: &[egg::Id],
+) -> Vec<egg::Id> {
     let mut seen = crate::dhash::HashSet::default();
     let mut out = Vec::new();
     let mut stack: Vec<egg::Id> = roots.iter().map(|&r| egraph.find(r)).collect();
@@ -509,8 +537,12 @@ pub fn extract_relations(program: &Program) -> RelationAxioms {
     let mut rec = Recognizer::new(program);
     let mut out = RelationAxioms::default();
     for (id, decl) in program.decls.iter_enumerated() {
-        let Declaration::Axiom(axiom) = decl else { continue };
-        let Some(shape) = rec.classify(axiom) else { continue };
+        let Declaration::Axiom(axiom) = decl else {
+            continue;
+        };
+        let Some(shape) = rec.classify(axiom) else {
+            continue;
+        };
         let rels = &mut out.relations;
         match shape {
             Shape::Transitive { rel } => rels.entry(rel).or_default().transitive = true,
@@ -565,7 +597,12 @@ impl fmt::Display for Named<'_, Shape> {
 impl fmt::Display for Named<'_, &RelationAxioms> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (axiom, shape) in &self.1.axioms {
-            writeln!(f, "axiom {}: {}", self.0.name(*axiom), Named(self.0, *shape))?;
+            writeln!(
+                f,
+                "axiom {}: {}",
+                self.0.name(*axiom),
+                Named(self.0, *shape)
+            )?;
         }
         Ok(())
     }
