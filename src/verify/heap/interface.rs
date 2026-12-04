@@ -54,6 +54,7 @@ use crate::verify::heap::value::{Map, Scalar};
 use crate::verify::heap::view::{HolderAt, Shares};
 use crate::verify::heap::{Chunk, ChunkPerm, Heap, LocationKind, Scale};
 use crate::verify::lang::FuncId;
+use crate::verify::origin::Obligation;
 use crate::verify::quant::Resolved;
 use crate::vmir::{self, Polarity, Type, Val};
 
@@ -764,42 +765,30 @@ impl Heap {
         // The chunk at the address on ground, when there is one: `guard ⇒ 0 <
         // held`, proven per leaf (the held `Select` is never materialized).
         let (_, existing) = find_chunk_consolidated(ctx, self, &loc.kind, loc.addr, pc, true);
-        let framed = match existing {
-            Some(c) => {
-                let held = c.gated_perm(ctx);
-                // A probe: on `false` the last resort below sums every holder.
-                prove_perm_positive(
-                    ctx,
-                    &held,
-                    &under_guard,
-                    Effort::Probe,
-                    crate::verify::origin::Obligation::PermPositive,
-                )
-            }
-            // Nothing held there on ground: fine where it is not demanded.
-            None => {
-                let not_guard = expr!(ctx, not { guard });
-                ctx.prove_under_pc(
-                    not_guard,
-                    pc,
-                    Effort::Obligation,
-                    crate::verify::origin::Obligation::GuardAbsent,
-                )
-            }
-        };
-        // Last resort: every holder that may sit at the address, chunk sets
-        // included. Reached only by a check that would otherwise fail.
-        let framed = framed || {
+        let framed = existing.is_some_and(|c| {
+            let held = c.gated_perm(ctx);
+            prove_perm_positive(
+                ctx,
+                &held,
+                &under_guard,
+                Effort::Probe,
+                Obligation::PermPositive,
+            )
+        }) || {
             let holders = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
-            let total = holders.total(ctx);
-            !holders.is_empty()
-                && prove_perm_positive(
+            !holders.is_empty() && {
+                let total = holders.total(ctx);
+                prove_perm_positive(
                     ctx,
                     &total,
                     &under_guard,
                     Effort::Obligation,
-                    crate::verify::origin::Obligation::PermPositive,
+                    Obligation::PermPositive,
                 )
+            }
+        } || {
+            let not_guard = expr!(ctx, not { guard });
+            ctx.prove_under_pc(not_guard, pc, Effort::Obligation, Obligation::GuardAbsent)
         };
         if !framed {
             return Err(VerifyError::InsufficientPermission);
