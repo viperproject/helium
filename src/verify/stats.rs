@@ -106,6 +106,10 @@ pub struct VerifyStats {
     /// Quantifier instances found beyond the generation bound and deferred
     /// (counted each time a match finds one).
     pub inst_deferred: u64,
+    /// Trigger matches cut because they read a class the quantifier itself
+    /// already built [`repeat_limit`](crate::verify::rewrite::forall) levels of
+    /// (counted each time a match reads one).
+    pub inst_repeat_refusals: u64,
     /// Quantifier instances skipped because the recipe's guard (a collection
     /// axiom's) was not yet true (counted each time a match finds one).
     pub inst_guard_skips: u64,
@@ -377,6 +381,7 @@ impl VerifyStats {
             sat_iterations,
             sat_bound_stops,
             inst_deferred,
+            inst_repeat_refusals,
             inst_guard_skips,
             inst_matches,
             inst_memo_hits,
@@ -418,6 +423,7 @@ impl VerifyStats {
             ("sat_iterations", n(sat_iterations)),
             ("sat_bound_stops", n(sat_bound_stops)),
             ("inst_deferred", n(inst_deferred)),
+            ("inst_repeat_refusals", n(inst_repeat_refusals)),
             ("inst_guard_skips", n(inst_guard_skips)),
             ("inst_matches", n(inst_matches)),
             ("inst_memo_hits", n(inst_memo_hits)),

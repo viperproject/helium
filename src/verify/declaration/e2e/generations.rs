@@ -1,12 +1,22 @@
 //! Quantifier instance generations: a matching loop stops at the generation
-//! bound, at a fixpoint, with every instance within the bound built.
+//! bound, at a fixpoint, with every instance within the bound built. Every loop
+//! here is one axiom matching its own instances, so the repeat limit is off:
+//! it alone is under test in `repeats_stop_at_the_repeat_limit`.
 
 use super::*;
-use crate::verify::rewrite::forall::MAX_GENERATION;
+use crate::verify::rewrite::forall::{MAX_GENERATION, NO_REPEAT_LIMIT, with_repeat_limit};
 
 fn verify_all(input: &str) -> (Vec<crate::verify::VerifyResult>, crate::verify::VerifyStats) {
+    verify_with_limit(NO_REPEAT_LIMIT, input)
+}
+
+fn verify_with_limit(
+    limit: u32,
+    input: &str,
+) -> (Vec<crate::verify::VerifyResult>, crate::verify::VerifyStats) {
     let analyzed = crate::vmir::analyze(lower(input)).expect("acyclic");
-    let (results, _, stats) = crate::verify::verify_with_stats(&analyzed);
+    let (results, _, stats) =
+        with_repeat_limit(limit, || crate::verify::verify_with_stats(&analyzed));
     (results, stats)
 }
 
@@ -116,4 +126,37 @@ method m(a: Ref, b: Ref)
         "{:?}",
         outcome(&results, "m")
     );
+}
+
+/// `f(i) == f(i + 1)` from `f(0)`: every step is the one axiom matching its own
+/// previous instance, so at repeat limit `r` the e-graph derives `f(r)` and
+/// stops there, at a fixpoint, below the generation bound; `f(r + 1)` is left
+/// to Z3.
+#[test]
+fn repeats_stop_at_the_repeat_limit() {
+    let program = |d: u32| {
+        format!(
+            r#"
+domain Succ {{
+    function f(i: Int): Bool
+    axiom step {{ forall i: Int :: {{ f(i) }} f(i) == f(i + 1) }}
+}}
+method m()
+    requires f(0)
+{{
+    assert f({d})
+}}
+"#
+        )
+    };
+    let limit = 3;
+    let (results, stats) = verify_with_limit(limit, &program(limit));
+    assert!(outcome(&results, "m").is_ok());
+    assert_eq!(stats.z3_timing.0.retries, 0, "the e-graph derives it");
+    assert!(stats.inst_repeat_refusals > 0);
+    assert_eq!(stats.inst_generation_peak, u64::from(limit));
+    assert_eq!(stats.sat_bound_stops, 0);
+    let (results, stats) = verify_with_limit(limit, &program(limit + 1));
+    assert!(outcome(&results, "m").is_ok());
+    assert_eq!(stats.z3_timing.0.retries, 1, "only Z3, with the axiom");
 }

@@ -356,6 +356,7 @@ impl VariantNarrowApplier {
         // or whether it reaches a quantifier.
         let ClassData {
             generation,
+            provenance,
             has_forall,
             ref unique,
             ..
@@ -366,6 +367,7 @@ impl VariantNarrowApplier {
             ClassData {
                 value: data,
                 generation,
+                provenance,
                 has_forall,
                 unique,
             },

@@ -10,8 +10,9 @@ use egg::{
     Applier, EGraph, Id, Language, PatternAst, Rewrite, SearchMatches, Searcher, Subst, Symbol, Var,
 };
 
-use crate::verify::analysis::{ConstFold, Data};
+use crate::verify::analysis::{Building, ConstFold, Data};
 use crate::verify::lang::{Discriminant, FuncId, RecipeId, Symbolic};
+use crate::verify::provenance::ProvId;
 use crate::verify::quant::{Guard, RecipeTable};
 use crate::verify::stats;
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, Type, Val};
@@ -93,18 +94,33 @@ pub(crate) enum PreparedTerm {
 /// differently). `sigma` is extended in place and restored before this returns,
 /// so a partial match allocates nothing. An application also fixes the generic
 /// quantifier's open type parameters its type arguments mention. Each extension
-/// is at least as deep as every class it matched (see [`Sigma::generation`]).
+/// is at least as deep as every class it matched (see [`Sigma::generation`]),
+/// and records the provenance of every class it matched other than a capture
+/// (see [`Sigma::provenance`]). A class `repeat` refuses is not matched at all.
 fn match_term(
     egraph: &EGraph<Symbolic, ConstFold>,
     term: &PreparedTerm,
     class: Id,
     caps: &[Id],
+    repeat: &RepeatGuard,
     sigma: &mut Sigma,
     out: &mut dyn FnMut(&mut Sigma),
 ) {
     let class = egraph.find(class);
+    let data = &egraph[class].data;
+    // A capture is the enclosing instance's, not this match's: an inner
+    // quantifier's instances do not inherit the outer one's provenance.
+    let recorded = !matches!(term, PreparedTerm::Capture(_))
+        && !data.provenance.is_empty()
+        && !sigma.provenance.contains(&data.provenance);
+    if recorded {
+        if !repeat.admits(egraph, data.provenance) {
+            return;
+        }
+        sigma.provenance.push(data.provenance);
+    }
     let outer_generation = sigma.generation;
-    sigma.generation = outer_generation.max(egraph[class].data.generation);
+    sigma.generation = outer_generation.max(data.generation);
     match term {
         PreparedTerm::Bound(i) => match sigma.vals[*i] {
             // A repeated binder must land on the same e-class.
@@ -135,12 +151,15 @@ fn match_term(
                     continue;
                 };
                 let outer_tys = std::mem::replace(&mut sigma.tys, tys);
-                match_args(egraph, args, children, caps, sigma, out);
+                match_args(egraph, args, children, caps, repeat, sigma, out);
                 sigma.tys = outer_tys;
             }
         }
     }
     sigma.generation = outer_generation;
+    if recorded {
+        sigma.provenance.pop();
+    }
 }
 
 /// Thread σ left to right across an application's arguments, branching on every
@@ -150,14 +169,15 @@ fn match_args(
     args: &[PreparedTerm],
     children: &[Id],
     caps: &[Id],
+    repeat: &RepeatGuard,
     sigma: &mut Sigma,
     out: &mut dyn FnMut(&mut Sigma),
 ) {
     let Some((arg, rest)) = args.split_first() else {
         return out(sigma);
     };
-    match_term(egraph, arg, children[0], caps, sigma, &mut |s| {
-        match_args(egraph, rest, &children[1..], caps, s, out)
+    match_term(egraph, arg, children[0], caps, repeat, sigma, &mut |s| {
+        match_args(egraph, rest, &children[1..], caps, repeat, s, out)
     });
 }
 
@@ -213,7 +233,8 @@ fn match_term_anywhere(
     caps: &[Id],
     sigma: &Sigma,
 ) -> Vec<Sigma> {
-    match_term_indexed(egraph, term, caps, sigma, &mut Buckets::default())
+    let repeat = RepeatGuard::new(RecipeId(usize::MAX), NO_REPEAT_LIMIT);
+    match_term_indexed(egraph, term, caps, &repeat, sigma, &mut Buckets::default())
 }
 
 /// [`match_term_anywhere`], reading the op index through `buckets`.
@@ -226,6 +247,7 @@ fn match_term_indexed(
     egraph: &EGraph<Symbolic, ConstFold>,
     term: &PreparedTerm,
     caps: &[Id],
+    repeat: &RepeatGuard,
     sigma: &Sigma,
     buckets: &mut Buckets,
 ) -> Vec<Sigma> {
@@ -243,7 +265,7 @@ fn match_term_indexed(
     let mut seen = HashSet::default();
     let mut visit = |class: Id, sigma: &mut Sigma| {
         if seen.insert(class) {
-            match_term(egraph, term, class, caps, sigma, &mut |s| {
+            match_term(egraph, term, class, caps, repeat, sigma, &mut |s| {
                 out.push(s.clone())
             });
         }
@@ -413,6 +435,13 @@ impl Searcher<Symbolic, ConstFold> for ForallSearcher {
 /// not built and not memoized, so it is built once a union makes a matched class
 /// shallower.
 ///
+/// Likewise an instance of a quantifier whose match reads a class that
+/// quantifier already built `repeat_limit` levels of (its
+/// [provenance](crate::verify::provenance) counts it that often): it would only
+/// continue a matching loop through the quantifier. The match is cut where it
+/// reads that class, and nothing is memoized, so a union that lowers the count
+/// lets it be built.
+///
 /// The table is interned into as bodies are walked, so this holds it behind the
 /// shared lock rather than a snapshot. Only reads happen here: a nested recipe is
 /// interned innermost-first with its encloser, on the eval walk, never from inside
@@ -420,6 +449,9 @@ impl Searcher<Symbolic, ConstFold> for ForallSearcher {
 pub(super) struct ForallApplier {
     pub(super) table: Arc<RwLock<RecipeTable>>,
     pub(super) memo: Arc<Memo<(RecipeId, Vec<Type>, Vec<Id>)>>,
+    /// How many instances of one quantifier a chain of instances may hold (see
+    /// [`repeat_limit`]).
+    pub(super) repeat_limit: u32,
 }
 
 /// One body step evaluated against the e-graph **without adding to it**: the
@@ -598,8 +630,9 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
 
         let table = self.table.read().expect("recipe table lock");
         // Collect the instances first: `build_instance` needs `&mut egraph`.
-        let mut instances: Vec<(RecipeId, Vec<Type>, Vec<Id>, u32)> = Vec::new();
+        let mut instances: Vec<(RecipeId, Vec<Type>, Vec<Id>, u32, Vec<ProvId>)> = Vec::new();
         let mut deferred = 0;
+        let mut repeats = 0;
         let mut skipped = 0;
         let mut matches = 0;
         let mut memo_hits = 0;
@@ -624,18 +657,23 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
                     vals: vec![None; recipe.bound.len()],
                     tys: tys.to_vec(),
                     generation: 0,
+                    provenance: Vec::new(),
                 },
                 |s, &c| s.through(egraph, c),
             );
+            let repeat = RepeatGuard::new(*rid, self.repeat_limit);
             for group in &recipe.groups {
                 let Some((anchor, rest)) = group.split_first() else {
                     continue;
                 };
-                let mut sigmas = match_term_indexed(egraph, anchor, &caps, &empty, &mut buckets);
+                let mut sigmas =
+                    match_term_indexed(egraph, anchor, &caps, &repeat, &empty, &mut buckets);
                 for term in rest {
                     sigmas = sigmas
                         .iter()
-                        .flat_map(|s| match_term_indexed(egraph, term, &caps, s, &mut buckets))
+                        .flat_map(|s| {
+                            match_term_indexed(egraph, term, &caps, &repeat, s, &mut buckets)
+                        })
                         .collect();
                     if sigmas.is_empty() {
                         break;
@@ -688,15 +726,19 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
                         let binders = &vals[caps.len()..];
                         crate::verify::qp_trace::record_instance(egraph, *rid, binders, generation);
                     }
-                    instances.push((*rid, tys, vals, generation));
+                    instances.push((*rid, tys, vals, generation, sigma.provenance));
                 }
             }
+            repeats += repeat.refused.get();
         }
         if deferred > 0 {
             stats::bump(|s| s.inst_deferred += deferred);
         }
         if skipped > 0 {
             stats::bump(|s| s.inst_guard_skips += skipped);
+        }
+        if repeats > 0 {
+            stats::bump(|s| s.inst_repeat_refusals += repeats);
         }
         if matches > 0 {
             stats::bump(|s| {
@@ -713,7 +755,7 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
         }
 
         let mut changed = Vec::new();
-        for (rid, tys, vals, generation) in instances {
+        for (rid, tys, vals, generation, matched) in instances {
             let recipe = table.get(rid);
             let insts = if tys.is_empty() {
                 std::borrow::Cow::Borrowed(&recipe.insts)
@@ -725,8 +767,17 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
                 recipe.n_caps + recipe.bound.len(),
                 "instance seed is captures ++ sigma"
             );
-            // Every node the instance adds is created at its generation.
-            let outer = egraph.analysis.building.replace(generation);
+            // Every node the instance adds is created at its generation, and at
+            // the provenance of what it matched plus itself.
+            let prov = &mut egraph.analysis.provenance;
+            let provenance = matched
+                .into_iter()
+                .fold(ProvId::EMPTY, |p, q| prov.join(p, q));
+            let provenance = prov.bump(provenance, rid);
+            let outer = egraph.analysis.building.replace(Building {
+                generation,
+                provenance,
+            });
             // `eclass` as the token guard: a `g%pre` token this body propagates is
             // released only under the quantifier's own truth, the same gate the
             // instance itself sits behind below. A quantifier that is merely
@@ -765,6 +816,7 @@ pub(crate) fn forall_rule(table: Arc<RwLock<RecipeTable>>) -> Rule {
     let applier = ForallApplier {
         table,
         memo: Arc::new(Memo::new()),
+        repeat_limit: repeat_limit(),
     };
     timed(Rewrite::new("forall-instantiate", searcher, applier).expect("forall rule"))
 }
@@ -779,6 +831,12 @@ pub(super) struct Sigma {
     /// The deepest [generation](crate::verify::analysis::ClassData::generation) of
     /// the classes matched so far.
     pub(super) generation: u32,
+    /// The distinct, non-empty
+    /// [provenances](crate::verify::analysis::ClassData::provenance) of the
+    /// classes matched so far, captures excepted. Their join, plus the
+    /// quantifier itself, is the provenance its instance builds at. Empty in
+    /// the common case of a match on the program's own terms.
+    pub(super) provenance: Vec<ProvId>,
 }
 
 impl Sigma {
@@ -788,8 +846,80 @@ impl Sigma {
             vals: self.vals.clone(),
             tys: self.tys.clone(),
             generation: self.generation.max(egraph[class].data.generation),
+            provenance: self.provenance.clone(),
         }
     }
+}
+
+/// Which classes a match of one quantifier may read: those whose provenance
+/// counts the quantifier fewer than `limit` times. Counts the classes it
+/// refuses.
+pub(super) struct RepeatGuard {
+    recipe: RecipeId,
+    limit: u32,
+    refused: std::cell::Cell<u64>,
+}
+
+impl RepeatGuard {
+    fn new(recipe: RecipeId, limit: u32) -> Self {
+        RepeatGuard {
+            recipe,
+            limit,
+            refused: Default::default(),
+        }
+    }
+
+    /// Whether a match may read a class of provenance `provenance`.
+    fn admits(&self, egraph: &EGraph<Symbolic, ConstFold>, provenance: ProvId) -> bool {
+        let admits = egraph.analysis.provenance.count(provenance, self.recipe) < self.limit;
+        if !admits {
+            self.refused.set(self.refused.get() + 1);
+        }
+        admits
+    }
+}
+
+/// The repeat limit meaning "no limit".
+pub(crate) const NO_REPEAT_LIMIT: u32 = u32::MAX;
+
+/// The default [`repeat_limit`].
+pub(crate) const DEFAULT_REPEAT_LIMIT: u32 = 4;
+
+thread_local! {
+    /// A test's [`with_repeat_limit`] override.
+    static REPEAT_LIMIT_OVERRIDE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// How many instances of one quantifier a chain of instances may hold: an
+/// instance of `Q` is built only when every class its trigger matched was built
+/// by fewer than this many instances of `Q` (captures excepted). Loop detection:
+/// with limit 1, `Q` never matches a term its own instances (directly or through
+/// other quantifiers') built. [`MAX_GENERATION`] still bounds chains through
+/// many distinct quantifiers.
+///
+/// `SILVER_OXIDE_QUANT_REPEAT_LIMIT`, default [`DEFAULT_REPEAT_LIMIT`]; `0` or
+/// `off` means no limit.
+pub(crate) fn repeat_limit() -> u32 {
+    if let Some(limit) = REPEAT_LIMIT_OVERRIDE.get() {
+        return limit;
+    }
+    static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| match std::env::var("SILVER_OXIDE_QUANT_REPEAT_LIMIT") {
+        Err(_) => DEFAULT_REPEAT_LIMIT,
+        Ok(v) if v == "0" || v.eq_ignore_ascii_case("off") => NO_REPEAT_LIMIT,
+        Ok(v) => v.parse().unwrap_or_else(|_| {
+            panic!("SILVER_OXIDE_QUANT_REPEAT_LIMIT={v}: not a count or `off`")
+        }),
+    })
+}
+
+/// Run `f` with [`repeat_limit`] set to `limit` on this thread.
+#[cfg(test)]
+pub(crate) fn with_repeat_limit<R>(limit: u32, f: impl FnOnce() -> R) -> R {
+    let outer = REPEAT_LIMIT_OVERRIDE.replace(Some(limit));
+    let r = f();
+    REPEAT_LIMIT_OVERRIDE.set(outer);
+    r
 }
 
 /// The deepest instance generation built. A termination bound: a matching loop
@@ -844,6 +974,7 @@ mod tests {
             vals: vec![None],
             tys: vec![],
             generation: 0,
+            provenance: vec![],
         };
         let sigmas = match_term_anywhere(&g, &trigger, &[], &empty);
         assert_eq!(sigmas.len(), n as usize);
@@ -883,6 +1014,7 @@ mod tests {
             vals: vec![None, None],
             tys: vec![Type::Generic(0)],
             generation: 0,
+            provenance: vec![],
         };
 
         let contains = PreparedTerm::App {
@@ -941,7 +1073,11 @@ mod tests {
             res: Val::Literal(Literal::Bool(true)),
             guard: None,
         });
-        let rules = [forall_rule(Arc::new(RwLock::new(table)))];
+        // A self-loop: only the generation bound, not the repeat limit, is
+        // under test.
+        let rules = [with_repeat_limit(NO_REPEAT_LIMIT, || {
+            forall_rule(Arc::new(RwLock::new(table)))
+        })];
         let mut g = EGraph::<Symbolic, ConstFold>::default();
         let a = g.add(Symbolic::Fresh(0));
         g.add(Symbolic::FuncApp(f, Box::new([]), Box::new([a])));
@@ -975,5 +1111,116 @@ mod tests {
         g.rebuild();
         let g = run(g);
         assert!(g_of(&g, deep).is_some());
+    }
+    /// `forall x :: {head(x)} body(x)`: one binder, a trigger on `head`, and a
+    /// body that builds `body` applied to `x` innermost-first.
+    fn chain_recipe(head: FuncId, body: &[FuncId]) -> crate::verify::quant::QuantRecipe {
+        let insts = body
+            .iter()
+            .enumerate()
+            .map(|(i, &func)| {
+                AxiomInst::Val(AxiomPure::App {
+                    func,
+                    type_args: vec![],
+                    args: vec![Val::Temp(i)],
+                })
+            })
+            .collect();
+        crate::verify::quant::QuantRecipe {
+            n_caps: 0,
+            bound: Box::new([Type::Int]),
+            n_tys: 0,
+            own_tys: vec![],
+            groups: vec![vec![PreparedTerm::App {
+                head: TermHead::Func {
+                    func: head,
+                    type_args: Box::new([]),
+                },
+                args: vec![PreparedTerm::Bound(0)],
+            }]],
+            insts,
+            res: Val::Literal(Literal::Bool(true)),
+            guard: None,
+        }
+    }
+
+    /// Saturate `g` under the quantifiers `recipes` (asserted), with repeat
+    /// limit `limit`.
+    fn saturate_with(
+        recipes: Vec<crate::verify::quant::QuantRecipe>,
+        limit: u32,
+        mut g: EGraph<Symbolic, ConstFold>,
+    ) -> EGraph<Symbolic, ConstFold> {
+        let mut table = RecipeTable::default();
+        let t = g.add(Symbolic::Lit(Literal::Bool(true)));
+        for recipe in recipes {
+            let rid = table.push_fresh(recipe);
+            let q = g.add(Symbolic::Forall(rid, Box::new([]), Box::new([])));
+            g.union(q, t);
+        }
+        g.rebuild();
+        let rules = [with_repeat_limit(limit, || {
+            forall_rule(Arc::new(RwLock::new(table)))
+        })];
+        let r = egg::Runner::default()
+            .with_egraph(g)
+            .with_iter_limit(10 * MAX_GENERATION as usize)
+            .run(&rules);
+        assert!(matches!(r.stop_reason, Some(egg::StopReason::Saturated)));
+        r.egraph
+    }
+
+    fn apply(g: &EGraph<Symbolic, ConstFold>, f: FuncId, x: Id) -> Option<Id> {
+        g.lookup(Symbolic::FuncApp(f, Box::new([]), Box::new([x])))
+    }
+
+    /// Q1 `{f(x)} g(x)` and Q2 `{g(y)} f(k(y))` from the program's `f(a)`: Q1
+    /// builds `g(a)`, Q2 matches it and builds `f(k(a))`, and Q1 matching that
+    /// reads `k(a)`, which Q1 itself built (through Q2). With limit 1 the loop is
+    /// cut there; limit 2 allows exactly one more round.
+    #[test]
+    fn repeat_limit_cuts_a_loop_through_two_quantifiers() {
+        let (f, g_, k) = (FuncId(0), FuncId(1), FuncId(2));
+        let program = || {
+            let mut g = EGraph::<Symbolic, ConstFold>::default();
+            let a = g.add(Symbolic::Fresh(0));
+            g.add(Symbolic::FuncApp(f, Box::new([]), Box::new([a])));
+            (g, a)
+        };
+        let recipes = || vec![chain_recipe(f, &[g_]), chain_recipe(g_, &[k, f])];
+        for limit in [1, 2] {
+            let (g, mut x) = program();
+            let g = saturate_with(recipes(), limit, g);
+            for round in 0..limit {
+                apply(&g, g_, x).unwrap_or_else(|| panic!("Q1 round {round}"));
+                x = apply(&g, k, x).unwrap_or_else(|| panic!("Q2 round {round}"));
+                assert!(apply(&g, f, x).is_some());
+            }
+            assert!(apply(&g, g_, x).is_none(), "limit {limit}: Q1 refused");
+            let p = g[x].data.provenance;
+            assert_eq!(g.analysis.provenance.counts(p).len(), 2);
+        }
+    }
+
+    /// A refused instance is not remembered as done: once a union with a
+    /// program term empties its binding's provenance, it is built.
+    #[test]
+    fn refused_instance_is_built_once_its_binding_is_the_programs() {
+        let (f, g_) = (FuncId(0), FuncId(1));
+        let mut g = EGraph::<Symbolic, ConstFold>::default();
+        let a = g.add(Symbolic::Fresh(0));
+        g.add(Symbolic::FuncApp(f, Box::new([]), Box::new([a])));
+        // `{f(x)} f(g(x))`: a self-loop, cut after one instance at limit 1.
+        let g = saturate_with(vec![chain_recipe(f, &[g_, f])], 1, g);
+        let ga = apply(&g, g_, a).expect("first instance");
+        assert!(apply(&g, g_, ga).is_none(), "the loop is cut");
+        let mut g = g;
+        let b = g.add(Symbolic::Fresh(1));
+        g.add(Symbolic::FuncApp(f, Box::new([]), Box::new([b])));
+        g.union(ga, b);
+        g.rebuild();
+        assert!(g[ga].data.provenance.is_empty());
+        let g = saturate_with(vec![chain_recipe(f, &[g_, f])], 1, g);
+        assert!(apply(&g, g_, ga).is_some());
     }
 }

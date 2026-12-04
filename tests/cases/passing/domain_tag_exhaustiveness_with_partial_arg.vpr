@@ -1,11 +1,3 @@
-// Gobra-style ADT encoding (unique tag constants, an exhaustiveness axiom
-// triggered on `tag(t)`). The precondition `b` of `check(b, y)` must be proven
-// while the other argument `y` has a precondition of its own (`pos(1)`).
-// Formerly a known limitation: axiom instantiation filled the saturation's node
-// cap before the function rules ran, so the call's unfolding never happened.
-// Verifies since saturation runs the rules other than quantifier instantiation
-// to a fixpoint first. Reduced from Gobra's dafny_book/chap04 (`Eval`, where
-// `y` is a map lookup).
 domain E {
   function A(a: Int): E
   unique function A_tag(): Int

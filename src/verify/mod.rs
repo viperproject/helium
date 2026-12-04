@@ -16,6 +16,7 @@ mod func_registry;
 mod heap;
 pub mod lang;
 mod origin;
+mod provenance;
 mod qp_trace;
 mod quant;
 pub mod relation;
@@ -142,6 +143,7 @@ pub fn verify_with_stats(
                 let vmir::Declaration::Function(f) = &program.decls[id] else {
                     unreachable!("analyze guarantees a recursive SCC contains only functions");
                 };
+                trace_member_start(&name);
                 let start = std::time::Instant::now();
                 let outcome = match declaration::verify_function(
                     program,
@@ -161,6 +163,7 @@ pub fn verify_with_stats(
                     Err(e) => Some(Err(e)),
                 };
                 let elapsed = start.elapsed();
+                trace_member_end(&name, elapsed, outcome.as_ref());
                 if let Some(outcome) = outcome {
                     if outcome.is_err() {
                         unproven.insert(id, name.clone());
@@ -176,6 +179,7 @@ pub fn verify_with_stats(
         }
         let id = group[0];
         let name = program.name(id).to_string();
+        trace_member_start(&name);
         let start = std::time::Instant::now();
         let outcome = match &program.decls[id] {
             vmir::Declaration::Resource(r) => {
@@ -208,6 +212,7 @@ pub fn verify_with_stats(
             _ => None,
         };
         let elapsed = start.elapsed();
+        trace_member_end(&name, elapsed, outcome.as_ref());
         if let Some(outcome) = outcome {
             if outcome.is_err() {
                 unproven.insert(id, name.clone());
@@ -218,6 +223,34 @@ pub fn verify_with_stats(
     }
     let stats = stats::take_stats();
     (results, member_times, stats)
+}
+
+/// Whether `SILVER_OXIDE_TRACE_MEMBERS` asks for a stderr line as each member
+/// starts and ends: progress on a file too slow to wait for the report.
+fn trace_members() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SILVER_OXIDE_TRACE_MEMBERS").is_some())
+}
+
+fn trace_member_start(name: &str) {
+    if trace_members() {
+        eprintln!("[member] start {name}");
+    }
+}
+
+fn trace_member_end(
+    name: &str,
+    elapsed: std::time::Duration,
+    outcome: Option<&Result<(), VerifyError>>,
+) {
+    if trace_members() {
+        let status = match outcome {
+            None => "no row",
+            Some(Ok(())) => "ok",
+            Some(Err(_)) => "fail",
+        };
+        eprintln!("[member] end {name} {status} {:.3}s", elapsed.as_secs_f64());
+    }
 }
 
 /// The member to blame if `group` depends, from outside the group, on a member
