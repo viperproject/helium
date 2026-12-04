@@ -712,14 +712,26 @@ fn walk_footprint(
                 // again an unknown positive amount. A consume at a `wildcard`
                 // scale demands a positive share (`Heap::consume`).
                 let qp_scale = walk.scale.filter(|s| {
+                    if s.is_wildcard() {
+                        return true;
+                    }
                     let pm = s.amount();
-                    let is_one = expr!(ctx, { pm } == (1 / 1));
-                    !ctx.prove_under_pc(
-                        is_one,
-                        walk.pc_lits,
-                        Effort::Obligation,
-                        crate::verify::origin::Obligation::QpScale,
-                    )
+                    match ctx.egraph[pm].data.known() {
+                        Some(Literal::Real(r)) => !num::One::is_one(r),
+                        Some(Literal::Int(i)) => !num::One::is_one(i),
+                        Some(lit @ (Literal::Null | Literal::Bool(_))) => {
+                            unreachable!("a permission scale must be a number, got {lit:?}")
+                        }
+                        None => {
+                            let is_one = expr!(ctx, { pm } == (1 / 1));
+                            !ctx.prove_under_pc(
+                                is_one,
+                                walk.pc_lits,
+                                Effort::Obligation,
+                                crate::verify::origin::Obligation::QpScale,
+                            )
+                        }
+                    }
                 });
                 walk_qp_slot(
                     ctx,
