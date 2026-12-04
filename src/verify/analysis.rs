@@ -6,6 +6,7 @@ use egg::{Analysis, DidMerge, EGraph, Id, Justification, Language};
 use num::BigRational;
 
 use crate::verify::lang::{FuncId, Symbolic};
+use crate::verify::provenance::{ProvId, ProvTable};
 use crate::vmir::{BinOp, Literal, MemberId, Type};
 
 /// What [`Data::Adt`] knows about an ADT value: the variants it may still be.
@@ -36,8 +37,8 @@ pub struct UniqueConst {
 }
 
 /// An e-class's analysis data: its folded value, the unique constant it holds,
-/// its instantiation [`generation`](ClassData::generation), and whether it
-/// reaches a quantifier.
+/// its instantiation [`generation`](ClassData::generation) and
+/// [`provenance`](ClassData::provenance), and whether it reaches a quantifier.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassData {
     pub value: Data,
@@ -55,6 +56,10 @@ pub struct ClassData {
     /// ([`ConstFold::building`]), and keeps it. A class holds the least of its
     /// nodes', so only a union changes it, and only downwards.
     pub generation: u32,
+    /// Which quantifiers' instances, and how many of each, built the class's
+    /// terms (see [`crate::verify::provenance`]). Kept like `generation`, with
+    /// the pointwise maximum at creation and the pointwise minimum at a union.
+    pub provenance: ProvId,
     /// The class holds a [`Symbolic::Forall`] node, or a node with a child
     /// class that [reaches](ClassData::reaches_forall) one. An
     /// over-approximation: it is OR-ed on merge and never cleared, so a parent
@@ -270,10 +275,30 @@ pub struct ConstFold {
     /// While a bucket rule is applied (`rewrite::PerClass`), the classes whose
     /// nodes read differently after each union; see [`Analysis::pre_union`].
     pub(crate) union_log: std::cell::RefCell<Option<Vec<Id>>>,
-    /// The generation of the quantifier instance whose body is being added, 0
-    /// outside one: the least generation a node added now is created at (see
-    /// [`ClassData::generation`]).
-    pub(crate) building: std::cell::Cell<u32>,
+    /// The quantifier instance whose body is being added (the default outside
+    /// one): what a node added now is created at, at least.
+    pub(crate) building: std::cell::Cell<Building>,
+    /// The provenances [`ClassData::provenance`] refers to.
+    pub(crate) provenance: ProvTable,
+}
+
+/// Where the nodes added now come from: the generation and provenance of the
+/// quantifier instance being built, which a new node is created at least as
+/// deep as (see [`ClassData::generation`] and [`ClassData::provenance`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Building {
+    pub generation: u32,
+    pub provenance: ProvId,
+}
+
+impl Building {
+    /// Where a class's own terms come from.
+    pub fn of_class(data: &ClassData) -> Building {
+        Building {
+            generation: data.generation,
+            provenance: data.provenance,
+        }
+    }
 }
 
 impl ConstFold {
@@ -283,6 +308,7 @@ impl ConstFold {
             uniques,
             union_log: Default::default(),
             building: Default::default(),
+            provenance: Default::default(),
         }
     }
 
@@ -493,39 +519,49 @@ impl Analysis<Symbolic> for ConstFold {
         // A term is at least as deep as its subterms, whichever rule built it:
         // otherwise a rule that builds new terms out of an instance's terms would
         // hand the next instance generation-0 bindings again.
-        let generation = enode
-            .children()
-            .iter()
-            .map(|&c| egraph[c].data.generation)
-            .fold(egraph.analysis.building.get(), u32::max);
+        // Likewise its provenance: an instance's terms built on by another rule
+        // still count that instance's quantifier.
+        let Building {
+            mut generation,
+            mut provenance,
+        } = egraph.analysis.building.get();
+        for &c in enode.children() {
+            let child = &egraph[c].data;
+            generation = generation.max(child.generation);
+            let child = child.provenance;
+            provenance = egraph.analysis.provenance.join(provenance, child);
+        }
         ClassData {
             value: Self::make_value(egraph, enode),
             unique: egraph.analysis.unique_of(enode),
             generation,
+            provenance,
             has_forall: Self::reaches_forall(egraph, enode),
         }
     }
 
-    /// A node keeps the generation it was created at: re-making it (a child's
-    /// value changed) must not lower it to its children's current ones, so it
-    /// reports its class's.
+    /// A node keeps the generation and provenance it was created at: re-making
+    /// it (a child's value changed) must not lower them to its children's
+    /// current ones, so it reports its class's.
     fn remake(egraph: &mut EGraph<Symbolic, Self>, enode: &Symbolic, id: Id) -> Self::Data {
         ClassData {
             value: Self::make_value(egraph, enode),
             unique: egraph.analysis.unique_of(enode),
             generation: egraph[id].data.generation,
+            provenance: egraph[id].data.provenance,
             has_forall: Self::reaches_forall(egraph, enode),
         }
     }
 
     /// The value merges as a lattice; the unique constant too (none, one, or
     /// two different ones, which makes the value `Inconsistent`); the generation
-    /// is the least of the two; `has_forall` is OR-ed. A value, unique or
-    /// `has_forall` change is reported, as a parent reads all three; a
-    /// generation change is not: a parent was created at its own generation and
-    /// does not depend on its children's later ones.
+    /// is the least of the two, the provenance their meet; `has_forall` is
+    /// OR-ed. A value, unique or `has_forall` change is reported, as a parent
+    /// reads all three; a generation or provenance change is not: a parent was
+    /// created at its own and does not depend on its children's later ones.
     fn merge(&mut self, a: &mut Self::Data, b: Self::Data) -> DidMerge {
         a.generation = a.generation.min(b.generation);
+        a.provenance = self.provenance.meet(a.provenance, b.provenance);
         // Reported, so the bit reaches the parents.
         let forall = DidMerge(!a.has_forall && b.has_forall, a.has_forall && !b.has_forall);
         a.has_forall |= b.has_forall;
@@ -591,7 +627,7 @@ impl Analysis<Symbolic> for ConstFold {
             Data::Known(lit) => {
                 // The literal a class folds to is derived from the class's terms,
                 // so a new one is as deep as they are.
-                let at = egraph[id].data.generation;
+                let at = Building::of_class(&egraph[id].data);
                 let outer = egraph.analysis.building.replace(at);
                 let lit_id = egraph.add(Symbolic::Lit(lit));
                 egraph.analysis.building.set(outer);
@@ -717,7 +753,10 @@ mod tests {
 
     /// Adds `node` as if a generation-`at` instance built it.
     fn add_at(g: &mut Graph, at: u32, node: Symbolic) -> Id {
-        let outer = g.analysis.building.replace(at);
+        let outer = g.analysis.building.replace(Building {
+            generation: at,
+            provenance: ProvId::EMPTY,
+        });
         let id = g.add(node);
         g.analysis.building.set(outer);
         id

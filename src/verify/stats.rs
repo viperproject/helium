@@ -92,6 +92,11 @@ pub struct VerifyStats {
     pub block_scratch_saturations: u64,
     pub block_scratch_iterations: u64,
     pub block_scratch_freehits: u64,
+    /// Block scratches handed from a block to its single successor instead of
+    /// being dropped (`VerifyContext::begin_block`). A scratch passes down a
+    /// chain through blocks that never probe too, so this can exceed the clones
+    /// it saves: compare `block_scratch_clones` against a run without hand-over.
+    pub block_scratch_inherits: u64,
     /// total egg `Runner` iterations across all saturations/reductions/probes.
     pub sat_iterations: u64,
     /// Rule runs stopped by a termination bound (iteration or growth limit)
@@ -101,9 +106,20 @@ pub struct VerifyStats {
     /// Quantifier instances found beyond the generation bound and deferred
     /// (counted each time a match finds one).
     pub inst_deferred: u64,
+    /// Trigger matches cut because they read a class the quantifier itself
+    /// already built [`repeat_limit`](crate::verify::rewrite::forall) levels of
+    /// (counted each time a match reads one).
+    pub inst_repeat_refusals: u64,
     /// Quantifier instances skipped because the recipe's guard (a collection
     /// axiom's) was not yet true (counted each time a match finds one).
     pub inst_guard_skips: u64,
+    /// Complete trigger matches the forall rule found within the generation
+    /// bound (counted each time a match finds one, so a match re-found on every
+    /// iteration counts every time).
+    pub inst_matches: u64,
+    /// Of [`VerifyStats::inst_matches`], those whose instance was already built
+    /// (a memo hit): pure re-matching work.
+    pub inst_memo_hits: u64,
     /// The deepest generation of a quantifier instance built.
     pub inst_generation_peak: u64,
     /// peak e-graph size observed in any iteration.
@@ -136,6 +152,9 @@ pub struct VerifyStats {
     /// Goals discharged by the last tier — non-forking `ite`-goal decomposition
     /// (a constant branch reduces the goal to its other branch, no case split).
     pub prove_ite_decompose: u64,
+    /// Permission-positivity leaves settled by their structure alone
+    /// (`perm_known_positive`), before any prover call.
+    pub prove_perm_positive_structural: u64,
     /// `Effort::Probe` goals that every e-graph tier failed and that stopped
     /// short of Z3, the rung an `Effort::Obligation` would have run.
     pub prove_z3_skipped: u64,
@@ -217,6 +236,9 @@ pub struct Z3Timing {
     /// Queries Z3 failed without the program's quantifiers and was asked
     /// again with them (`prove_by_z3`).
     pub retries: u64,
+    /// Queries not sent: Z3 already failed the same one, on the same facts
+    /// up to new term definitions (`z3::FailedQueries`).
+    pub failed_memo_hits: u64,
 }
 
 /// [`Z3Timing`] wrapper, `Eq`-transparent like [`TimingTrend`].
@@ -355,10 +377,14 @@ impl VerifyStats {
             block_scratch_saturations,
             block_scratch_iterations,
             block_scratch_freehits,
+            block_scratch_inherits,
             sat_iterations,
             sat_bound_stops,
             inst_deferred,
+            inst_repeat_refusals,
             inst_guard_skips,
+            inst_matches,
+            inst_memo_hits,
             inst_generation_peak,
             egraph_nodes_peak,
             egraph_classes_peak,
@@ -373,6 +399,7 @@ impl VerifyStats {
             prove_saturate,
             prove_probe,
             prove_ite_decompose,
+            prove_perm_positive_structural,
             prove_z3_skipped,
             timing,
             graph_timing,
@@ -392,10 +419,14 @@ impl VerifyStats {
             ("block_scratch_saturations", n(block_scratch_saturations)),
             ("block_scratch_iterations", n(block_scratch_iterations)),
             ("block_scratch_freehits", n(block_scratch_freehits)),
+            ("block_scratch_inherits", n(block_scratch_inherits)),
             ("sat_iterations", n(sat_iterations)),
             ("sat_bound_stops", n(sat_bound_stops)),
             ("inst_deferred", n(inst_deferred)),
+            ("inst_repeat_refusals", n(inst_repeat_refusals)),
             ("inst_guard_skips", n(inst_guard_skips)),
+            ("inst_matches", n(inst_matches)),
+            ("inst_memo_hits", n(inst_memo_hits)),
             ("inst_generation_peak", n(inst_generation_peak)),
             ("egraph_nodes_peak", Json::from(*egraph_nodes_peak)),
             ("egraph_classes_peak", Json::from(*egraph_classes_peak)),
@@ -409,6 +440,10 @@ impl VerifyStats {
             ("prove_saturate", n(prove_saturate)),
             ("prove_probe", n(prove_probe)),
             ("prove_ite_decompose", n(prove_ite_decompose)),
+            (
+                "prove_perm_positive_structural",
+                n(prove_perm_positive_structural),
+            ),
             ("prove_z3_skipped", n(prove_z3_skipped)),
             (
                 "per_rule",
@@ -445,6 +480,7 @@ impl VerifyStats {
                     ("facts", n(&z3_timing.0.facts)),
                     ("scratch_scopes", n(&z3_timing.0.scratch_scopes)),
                     ("retries", n(&z3_timing.0.retries)),
+                    ("failed_memo_hits", n(&z3_timing.0.failed_memo_hits)),
                 ]),
             ),
             (

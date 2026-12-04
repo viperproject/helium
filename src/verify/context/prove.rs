@@ -56,6 +56,13 @@ pub(crate) enum Effort {
     /// often and whose `false` leads to a sound fallback (a cheaper path that
     /// was only an optimization, or a slower but more general one).
     Probe,
+    /// The e-graph tiers, then Z3 **without the program's quantifiers** only: no
+    /// retry with them in, and a goal that reaches a quantifier is not asked.
+    /// For a question whose `false` leads to a fallback that is sound but leaves
+    /// a less precise state than the proof would (so a plain probe loses
+    /// completeness downstream), where the quantified retry is the query that
+    /// runs to `unknown` at full rlimit.
+    QuantifierFree,
 }
 
 impl<'a> VerifyContext<'a> {
@@ -250,14 +257,28 @@ impl<'a> VerifyContext<'a> {
     }
 
     /// Enter a method block: record its control cube (shared pc of all its
-    /// insts) and drop any previous block's scratch (sibling cubes are mutually
-    /// exclusive, so it cannot be reused). The scratch itself is built lazily, on
-    /// the block's first `probe`-tier obligation — most blocks never reach the `probe` tier, and
+    /// insts). A scratch kept by [`Self::end_block_keeping_scratch`] is inherited
+    /// when this cube implies the cube it assumed ([`BlockScratch::serves`]):
+    /// it is refined with the extra literals and moved here, so no later block
+    /// can receive it. Otherwise it is dropped (a sibling's cube contradicts it,
+    /// a join's is weaker), and the scratch is built lazily, on the block's first
+    /// `probe`-tier obligation — most blocks never reach the `probe` tier, and
     /// building at entry measured 1.8x slower on `structs_enums`.
-    ///
     pub(crate) fn begin_block(&mut self, cube: Vec<(egg::Id, Polarity)>) {
-        self.scratch = None;
         self.block_dead = false;
+        self.scratch = match self.scratch.take() {
+            Some(sc) if sc.serves(&cube) => {
+                let true_id = expr!(self, true);
+                let false_id = expr!(self, false);
+                let sc = sc.refine(&self.egraph, &cube, true_id, false_id);
+                // As at a build: an inherited scratch that contradicts the new cube
+                // decides the block dead once, for every obligation in it.
+                self.block_dead = sc.is_inconsistent();
+                stats::bump(|s| s.block_scratch_inherits += 1);
+                Some(sc)
+            }
+            _ => None,
+        };
         self.current_cube = cube;
         self.in_block = true;
     }
@@ -265,9 +286,19 @@ impl<'a> VerifyContext<'a> {
     /// Leave the block walk (after the last block, or before a non-block walk):
     /// discard the scratch and clear block state.
     pub(crate) fn end_block(&mut self) {
+        self.end_block_keeping_scratch();
+        self.scratch = None;
+    }
+
+    /// Leave a block body but keep its scratch for the next block, whose only
+    /// predecessor it is: [`Self::begin_block`] inherits it if the next cube
+    /// implies it. The scratch stays mirrored through the next block's join phase,
+    /// so it sees that phase's ground facts. Out of a block it is never read
+    /// (every reader is gated on `in_block`), and `block_dead`, a fact about the
+    /// scratch's cube, is cleared so the join phase cannot consult it.
+    pub(crate) fn end_block_keeping_scratch(&mut self) {
         self.current_cube.clear();
         self.in_block = false;
-        self.scratch = None;
         self.block_dead = false;
     }
 
@@ -657,13 +688,26 @@ impl<'a> VerifyContext<'a> {
         // A goal that reaches a quantifier needs the program's quantifiers, so
         // it skips the try without them. One analysis read.
         let needs_foralls = self.egraph[goal].data.reaches_forall();
+        if effort == Effort::QuantifierFree && needs_foralls {
+            stats::bump(|s| s.prove_z3_skipped += 1);
+            return false;
+        }
         crate::verify::z3::sync_facts(self);
-
-        let goal_z3 = crate::verify::z3::build_goal(self, goal);
 
         // The block's cube is ambient (assumed by the scratch, not in `pc_lits`),
         // so it has to be added here for its guarded facts to apply.
         let pc: Vec<_> = self.current_cube().iter().chain(pc_lits).copied().collect();
+
+        // Only successes are memoized in the graph, so a failed query comes back
+        // unchanged: a residue asked once per demand leaf, a value read once per
+        // holder. Z3 answers it the same way on the same facts.
+        let query_key = self.z3_query_key(goal, &pc);
+        if self.z3translator.failed_before(&query_key) {
+            stats::bump(|s| s.z3_timing.0.failed_memo_hits += 1);
+            return false;
+        }
+
+        let goal_z3 = crate::verify::z3::build_goal(self, goal);
         let pc_cond = crate::verify::z3::build_pc(self, &pc);
 
         let query = [pc_cond, vec![!goal_z3]].concat();
@@ -675,7 +719,8 @@ impl<'a> VerifyContext<'a> {
         // is no counterexample, and a quantifier that loops costs only this
         // query.
         let first = (!needs_foralls).then(|| self.check_z3(&query));
-        let has_retry = crate::verify::z3::has_program_foralls(self);
+        let has_retry =
+            effort != Effort::QuantifierFree && crate::verify::z3::has_program_foralls(self);
         let res = match first {
             Some(SatResult::Unsat) => SatResult::Unsat,
             _ if has_retry => {
@@ -731,6 +776,9 @@ impl<'a> VerifyContext<'a> {
                 },
             );
         }
+        if res != SatResult::Unsat {
+            self.z3translator.record_failed(query_key);
+        }
         res == SatResult::Unsat
     }
 
@@ -742,6 +790,22 @@ impl<'a> VerifyContext<'a> {
             .solver
             .get_statistics()
             .value("rlimit count")
+    }
+
+    /// A Z3 query by canonical class: its goal, and its path condition sorted
+    /// and deduplicated (the same literals in another order ask the same).
+    fn z3_query_key(
+        &self,
+        goal: egg::Id,
+        pc: &[(egg::Id, Polarity)],
+    ) -> crate::verify::z3::QueryKey {
+        let mut lits: Vec<_> = pc
+            .iter()
+            .map(|(id, pol)| (self.egraph.find(*id), *pol))
+            .collect();
+        lits.sort_unstable_by_key(|(id, pol)| (*id, matches!(pol, Polarity::Positive)));
+        lits.dedup();
+        (self.egraph.find(goal), lits.into_boxed_slice())
     }
 
     /// One `check_assumptions` of `query` on the context's solver, counted in

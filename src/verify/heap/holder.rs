@@ -225,7 +225,13 @@ impl Cell {
 
     /// Whether the amount is positive under `pc` (proven per leaf).
     pub(super) fn positive(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit]) -> bool {
-        prove_perm_positive(ctx, &self.perm, pc, Effort::Obligation)
+        prove_perm_positive(
+            ctx,
+            &self.perm,
+            pc,
+            Effort::Obligation,
+            crate::verify::origin::Obligation::PermPositive,
+        )
     }
 }
 
