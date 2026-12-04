@@ -40,15 +40,41 @@ type Graph = EGraph<Symbolic, ConstFold>;
 type Rule = Rewrite<Symbolic, ConstFold>;
 
 /// What the recognized axioms say about one relation, by e-graph function id.
+///
+/// Each field records one [`Shape`](super::Shape) recognized for `rel`; a
+/// `false` flag or empty list means no such axiom was recognized, so the rule
+/// does not assume that property. The edges of the reachability graph are the
+/// `R(a, b)` and generator atoms known true; the fields decide how that graph
+/// is closed and what may be derived from it.
 #[derive(Debug, Clone)]
 struct RelTheory {
+    /// The relation `R` itself: a binary `Bool` function over one type.
     rel: FuncId,
+    /// `R(a,b) ∧ R(b,c) ⟹ R(a,c)`. Reachability is the transitive closure of
+    /// the edges (Warshall), not just the edges themselves. Without it only
+    /// direct edges count, and negative facts do not travel along paths.
     transitive: bool,
+    /// `R(a,a)`: every node reaches itself.
     reflexive: bool,
+    /// `R(a,b) ⟹ R(b,a)`: every edge is added in both directions, and a
+    /// negative fact rules out both orientations.
     symmetric: bool,
+    /// `R(a,b) ∧ a ≠ b ⟹ ¬R(b,a)`: a cycle through two provably distinct
+    /// nodes is a contradiction. So an `R` atom that would close such a cycle
+    /// is false, and the nodes of a cycle already in the graph are merged as
+    /// equal.
     antisymmetric: bool,
+    /// Nullary functions `top` with `R(a, top())`: every node has an edge to
+    /// `top()` (Nagini's `object`). Only a `top()` already in the e-graph is
+    /// used.
     tops: Vec<FuncId>,
+    /// Relations `E` with `E(a,b) ⟹ R(a,b)`: an `E` atom known true is an
+    /// edge of `R` (Nagini's `extends_` generating `issubtype`). `E` itself
+    /// is not closed: only `R` is transitive.
     generators: Vec<FuncId>,
+    /// Relations `N` with `R(a,b) ∧ N(b,c) ⟹ ¬R(a,c)`: a known `N(b,c)`
+    /// makes `R(a,c)` false for every `a` that reaches `b` (Nagini's
+    /// `isnotsubtype` propagating down `issubtype`).
     excluded_by: Vec<FuncId>,
 }
 
