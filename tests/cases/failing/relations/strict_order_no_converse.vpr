@@ -1,0 +1,20 @@
+// suite: no-z3
+// A strict order relates nothing backwards: `lt(y, x)` does not follow.
+domain T {
+  function lt(a: T, b: T): Bool
+
+  axiom lt_trans {
+    (forall a: T, b: T, c: T :: { lt(a, b), lt(b, c) }
+      lt(a, b) && lt(b, c) ==> lt(a, c))
+  }
+
+  axiom lt_irrefl {
+    (forall a: T :: { lt(a, a) } !lt(a, a))
+  }
+}
+
+method m(x: T, y: T, z: T)
+  requires lt(x, y) && lt(y, z)
+{
+  assert lt(z, x)
+}

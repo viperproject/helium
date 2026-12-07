@@ -1,153 +1,220 @@
-//! The `relation-closure` rule: the consequences of the recognized relation
-//! axioms, derived from a reachability graph instead of by instantiating the
-//! axioms.
+//! The `relation-closure` rule: the consequences of the compiled relation
+//! axioms ([`super::Clause`]s), derived by the [Horn engine](super::engine)
+//! over the atoms the e-graph holds, instead of by instantiating the axioms.
 //!
-//! Each saturation iteration the searcher reads, per relation `R`, the `R`-
-//! (and generating `E`-) atoms the graph holds, builds the graph of the ones
-//! known `true`, closes it (transitivity, symmetry, reflexivity, top), and
-//! decides the atoms that are present — it never creates an atom, so only what
-//! a goal or another rule looks at gets an answer:
+//! Each saturation iteration the searcher **grounds** the clauses:
 //!
-//! | derivation | from the shapes |
-//! |---|---|
-//! | `R(a,b)` true | `b` reachable from `a` |
-//! | `R(a,b)` false | assuming it true contradicts: a known `¬R(u,v)` with `u →* a`, `b →* v`; an antisymmetric cycle through distinct nodes; a propagated exclusion (`R(x,m) ∧ N(m,c) ∧ R(x,c)`) |
-//! | `E(a,b)` false | `R(a,b)` would be false, or `E(c,b) ∧ a ≠ c ∧ ¬N(a,c)` |
-//! | `N(m,c)` true | distinct `E`-siblings (`Exclusive`) |
-//! | `N(m,c)` false | some `x` reaches both `m` and `c` (`Propagates`) |
-//! | `x = y` | antisymmetric cycle `x →* y →* x`; `E`-siblings with `¬N` |
+//! - the **nodes** of each sort are the e-classes the relevant atoms and terms
+//!   mention: the arguments of every relation atom, the arguments and results
+//!   of every application of a function symbol a clause uses, the elements of
+//!   the set literals among them;
+//! - the **facts** are the atoms whose value the graph knows, plus the
+//!   memberships and subsets of set literals, which follow from their
+//!   elements;
+//! - a clause's function terms match only applications already in the graph.
 //!
-//! Every row is a consequence of the recognized axioms (each "false" row is
-//! the contrapositive of an instance chain), so the rule is sound; it is the
-//! decision for these shapes that e-matching approximates by instances. The
-//! searcher only reads; the applier performs the unions.
+//! The engine propagates to fixpoint, and the searcher then **decides the
+//! atoms present**: it never creates one, so only what a goal or another rule
+//! looks at gets an answer. Beyond the fixpoint it probes:
+//!
+//! - an unknown atom `U` asserted under a guard (see below) is assumed true: a
+//!   conflict makes it false, and every other unknown atom `G` it derives is
+//!   asserted as the clause `U ⟹ G`, so a premise that only holds under a
+//!   path condition still reaches the goal;
+//! - facts asserted under one guard (`c ⟹ U`, `¬c ⟹ V`: an `ite` in the
+//!   `true` class, which is how a branch's `assume` reaches a join) are
+//!   assumed per arm: what both arms derive holds (`c ∨ ¬c`), and an arm that
+//!   conflicts decides the guard.
+//!
+//! A derivation depends only on the grounding (in node indices) and on the
+//! distinctness answers it asked for, so the searcher remembers the last few:
+//! saturation calls it every iteration, and the relations seldom change
+//! between them.
+//!
+//! Everything derived is a consequence of the clauses, so the rule is sound;
+//! for Horn clauses unit propagation is also complete over the nodes seen.
+//! The searcher only reads; the applier performs the unions.
 
 use std::sync::Arc;
 
 use egg::{Applier, EGraph, Id, PatternAst, Rewrite, SearchMatches, Searcher, Subst, Symbol, Var};
 
-use std::collections::BTreeMap;
-
 use crate::dhash::{HashMap, HashSet};
 use crate::verify::analysis::ConstFold;
 use crate::verify::func_registry::func_id_for_member;
 use crate::verify::lang::{Discriminant, FuncId, Symbolic};
-use crate::vmir::{BinOp, Literal};
+use crate::vmir::{BinOp, CollKind, CollOp, Literal, SetOp, Type};
 
-use super::{RelationAxioms, Shape};
+use super::engine::{Concl, Engine, FnTable, Ground, Prem, Rule, Rules, SortId};
+use super::{FnSym, Pred, RelationAxioms};
 
 type Graph = EGraph<Symbolic, ConstFold>;
-type Rule = Rewrite<Symbolic, ConstFold>;
+type Rule_ = Rewrite<Symbolic, ConstFold>;
 
-/// What the recognized axioms say about one relation, by e-graph function id.
-///
-/// Each field records one [`Shape`](super::Shape) recognized for `rel`; a
-/// `false` flag or empty list means no such axiom was recognized, so the rule
-/// does not assume that property. The edges of the reachability graph are the
-/// `R(a, b)` and generator atoms known true; the fields decide how that graph
-/// is closed and what may be derived from it.
-#[derive(Debug, Clone)]
-struct RelTheory {
-    /// The relation `R` itself: a binary `Bool` function over one type.
-    rel: FuncId,
-    /// `R(a,b) ∧ R(b,c) ⟹ R(a,c)`. Reachability is the transitive closure of
-    /// the edges (Warshall), not just the edges themselves. Without it only
-    /// direct edges count, and negative facts do not travel along paths.
-    transitive: bool,
-    /// `R(a,a)`: every node reaches itself.
-    reflexive: bool,
-    /// `R(a,b) ⟹ R(b,a)`: every edge is added in both directions, and a
-    /// negative fact rules out both orientations.
-    symmetric: bool,
-    /// `R(a,b) ∧ a ≠ b ⟹ ¬R(b,a)`: a cycle through two provably distinct
-    /// nodes is a contradiction. So an `R` atom that would close such a cycle
-    /// is false, and the nodes of a cycle already in the graph are merged as
-    /// equal.
-    antisymmetric: bool,
-    /// Nullary functions `top` with `R(a, top())`: every node has an edge to
-    /// `top()` (Nagini's `object`). Only a `top()` already in the e-graph is
-    /// used.
-    tops: Vec<FuncId>,
-    /// Relations `E` with `E(a,b) ⟹ R(a,b)`: an `E` atom known true is an
-    /// edge of `R` (Nagini's `extends_` generating `issubtype`). `E` itself
-    /// is not closed: only `R` is transitive.
-    generators: Vec<FuncId>,
-    /// Relations `N` with `R(a,b) ∧ N(b,c) ⟹ ¬R(a,c)`: a known `N(b,c)`
-    /// makes `R(a,c)` false for every `a` that reaches `b` (Nagini's
-    /// `isnotsubtype` propagating down `issubtype`).
-    excluded_by: Vec<FuncId>,
+/// How many facts one probe may derive before it is abandoned.
+const PROBE_BUDGET: usize = 4096;
+/// How many facts all probes of one iteration may derive together.
+const TOTAL_PROBE_BUDGET: usize = 1 << 18;
+
+/// A table of the engine: which atoms of the graph it stands for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum TableKind {
+    /// Applications of a relation symbol.
+    Rel(FuncId),
+    /// `x in s`, over the element sort and the set sort.
+    Mem,
+    /// `s subset t`, over the set sort.
+    Sub,
 }
 
-/// The recognized axioms of a program, as the rule uses them.
-#[derive(Debug, Clone, Default)]
+/// A function of the engine: which applications of the graph it stands for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum FnKind {
+    Func(FuncId),
+    /// `Set(x)` with elements of this type.
+    Singleton(Type),
+}
+
+/// The compiled relation axioms of a program, as the rule uses them.
+#[derive(Debug)]
 pub(crate) struct Theory {
-    rels: Vec<RelTheory>,
-    /// `(E, N)`: distinct `E`-siblings are `N`-related both ways.
-    exclusions: Vec<(FuncId, FuncId)>,
+    sorts: Vec<Type>,
+    tables: Vec<TableKind>,
+    fns: Vec<(FnKind, Vec<SortId>, SortId)>,
+    rules: Rules,
 }
 
 impl Theory {
     pub(crate) fn new(found: &RelationAxioms) -> Self {
-        let f = func_id_for_member;
-        let mut rels: Vec<RelTheory> = Vec::new();
-        let mut entry = |rel: FuncId| -> usize {
-            if let Some(i) = rels.iter().position(|r| r.rel == rel) {
+        let mut sorts: Vec<Type> = Vec::new();
+        let mut sort = |t: &Type| -> SortId {
+            if let Some(i) = sorts.iter().position(|s| s == t) {
                 return i;
             }
-            rels.push(RelTheory {
-                rel,
-                transitive: false,
-                reflexive: false,
-                symmetric: false,
-                antisymmetric: false,
-                tops: Vec::new(),
-                generators: Vec::new(),
-                excluded_by: Vec::new(),
-            });
-            rels.len() - 1
+            sorts.push(t.clone());
+            sorts.len() - 1
         };
-        let mut exclusions = Vec::new();
-        let mut idx = Vec::new();
-        for (_, shape) in &found.axioms {
-            match *shape {
-                Shape::Transitive { rel } => idx.push((entry(f(rel)), *shape)),
-                Shape::Reflexive { rel }
-                | Shape::Symmetric { rel }
-                | Shape::Antisymmetric { rel }
-                | Shape::Top { rel, .. }
-                | Shape::Generates { rel, .. }
-                | Shape::Propagates { rel, .. } => idx.push((entry(f(rel)), *shape)),
-                Shape::Exclusive { base, neg } => exclusions.push((f(base), f(neg))),
+        let mut tables: Vec<(TableKind, SortId, SortId)> = Vec::new();
+        let mut fns: Vec<(FnKind, Vec<SortId>, SortId)> = Vec::new();
+        let mut rules: Vec<Rule> = Vec::new();
+
+        for clause in found.axioms.iter().flat_map(|a| &a.clauses) {
+            let var_sorts: Box<[SortId]> = clause.vars.iter().map(&mut sort).collect();
+            let mut table = |kind: TableKind, r: SortId, c: SortId| -> usize {
+                if let Some(i) = tables
+                    .iter()
+                    .position(|t| t.0 == kind && t.1 == r && t.2 == c)
+                {
+                    return i;
+                }
+                tables.push((kind, r, c));
+                tables.len() - 1
+            };
+            let fn_prems: Vec<Prem> = clause
+                .terms
+                .iter()
+                .map(|t| {
+                    let kind = match &t.sym {
+                        FnSym::Func(m) => FnKind::Func(func_id_for_member(*m)),
+                        FnSym::Singleton(ty) => FnKind::Singleton(ty.clone()),
+                    };
+                    let args: Vec<SortId> = t.args.iter().map(|&a| var_sorts[a]).collect();
+                    let res = var_sorts[t.res];
+                    let f = match fns
+                        .iter()
+                        .position(|f| f.0 == kind && f.1 == args && f.2 == res)
+                    {
+                        Some(i) => i,
+                        None => {
+                            fns.push((kind, args, res));
+                            fns.len() - 1
+                        }
+                    };
+                    Prem::Fn {
+                        f,
+                        args: t.args.clone().into_boxed_slice(),
+                        res: t.res,
+                    }
+                })
+                .collect();
+            // Each literal's table, or `None` for an equality.
+            let lit_tables: Vec<Option<usize>> = clause
+                .lits
+                .iter()
+                .map(|l| {
+                    let (r, c) = (var_sorts[l.args[0]], var_sorts[l.args[1]]);
+                    match l.pred {
+                        Pred::Rel(m) => Some(table(TableKind::Rel(func_id_for_member(m)), r, c)),
+                        Pred::Mem => Some(table(TableKind::Mem, r, c)),
+                        Pred::Sub => Some(table(TableKind::Sub, r, c)),
+                        Pred::Eq => None,
+                    }
+                })
+                .collect();
+            for (i, li) in clause.lits.iter().enumerate() {
+                let concl = match lit_tables[i] {
+                    Some(table) => Concl::Fact {
+                        table,
+                        pos: li.pos,
+                        args: li.args,
+                    },
+                    // A disequality is never derived.
+                    None if !li.pos => continue,
+                    None => Concl::Merge {
+                        sort: var_sorts[li.args[0]],
+                        args: li.args,
+                    },
+                };
+                let mut prems = fn_prems.clone();
+                for (j, lj) in clause.lits.iter().enumerate() {
+                    if j == i {
+                        continue;
+                    }
+                    prems.push(match lit_tables[j] {
+                        Some(table) => Prem::Fact {
+                            table,
+                            pos: !lj.pos,
+                            args: lj.args,
+                        },
+                        None if lj.pos => Prem::Neq {
+                            sort: var_sorts[lj.args[0]],
+                            args: lj.args,
+                        },
+                        None => Prem::Same { args: lj.args },
+                    });
+                }
+                let rule = Rule {
+                    var_sorts: var_sorts.clone(),
+                    prems: prems.into_boxed_slice(),
+                    concl,
+                };
+                if !rules.contains(&rule) {
+                    rules.push(rule);
+                }
             }
         }
-        for (i, shape) in idx {
-            let r = &mut rels[i];
-            match shape {
-                Shape::Transitive { .. } => r.transitive = true,
-                Shape::Reflexive { .. } => r.reflexive = true,
-                Shape::Symmetric { .. } => r.symmetric = true,
-                Shape::Antisymmetric { .. } => r.antisymmetric = true,
-                Shape::Top { top, .. } => r.tops.push(f(top)),
-                Shape::Generates { base, .. } => r.generators.push(f(base)),
-                Shape::Propagates { neg, .. } => r.excluded_by.push(f(neg)),
-                Shape::Exclusive { .. } => unreachable!(),
-            }
+        let table_sorts = tables.iter().map(|t| (t.1, t.2)).collect();
+        Theory {
+            sorts,
+            tables: tables.into_iter().map(|t| t.0).collect(),
+            fns,
+            rules: Rules::new(table_sorts, rules),
         }
-        Theory { rels, exclusions }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.rels.is_empty() && self.exclusions.is_empty()
+        self.rules.is_empty()
     }
 }
 
 /// The `relation-closure` rule for `theory`.
-pub(crate) fn relation_closure_rule(theory: Theory) -> Rule {
+pub(crate) fn relation_closure_rule(theory: Theory) -> Rule_ {
     crate::verify::rewrite::timed(
         Rewrite::new(
             "relation-closure",
             ClosureSearcher {
                 theory: Arc::new(theory),
+                cache: Arc::default(),
             },
             UnionApplier,
         )
@@ -156,53 +223,14 @@ pub(crate) fn relation_closure_rule(theory: Theory) -> Rule {
 }
 
 // ---------------------------------------------------------------------------
-// Derivations
+// Grounding
 // ---------------------------------------------------------------------------
-
-/// A binary atom present in the graph: its class, canonical arguments and
-/// known value.
-#[derive(Clone, Copy)]
-struct Atom {
-    class: Id,
-    a: Id,
-    b: Id,
-    value: Option<bool>,
-}
 
 fn known_bool(g: &Graph, c: Id) -> Option<bool> {
     match g[c].data.known() {
         Some(Literal::Bool(b)) => Some(*b),
         _ => None,
     }
-}
-
-/// Every application `f(a, b)` in the graph, once per canonical `(a, b)`.
-fn atoms(g: &Graph, f: FuncId) -> Vec<Atom> {
-    let Some(classes) = g.classes_for_op(&Discriminant::FuncApp(f)) else {
-        return Vec::new();
-    };
-    let mut seen = HashSet::default();
-    let mut out = Vec::new();
-    for class in classes {
-        let class = g.find(class);
-        for node in &g[class].nodes {
-            if let Symbolic::FuncApp(h, _, args) = node
-                && *h == f
-                && let [a, b] = **args
-            {
-                let (a, b) = (g.find(a), g.find(b));
-                if seen.insert((a, b)) {
-                    out.push(Atom {
-                        class,
-                        a,
-                        b,
-                        value: known_bool(g, class),
-                    });
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Whether `a` and `b` are provably different values.
@@ -222,74 +250,76 @@ fn distinct(g: &Graph, a: Id, b: Id) -> bool {
     })
 }
 
-/// A square bit matrix over node indices.
-#[derive(Clone)]
-struct Bits {
-    n: usize,
-    words: usize,
-    rows: Vec<u64>,
+/// The class of `true`, if the graph has one yet.
+fn true_id(g: &Graph) -> Option<Id> {
+    g.lookup(Symbolic::Lit(Literal::Bool(true)))
 }
 
-impl Bits {
-    fn new(n: usize) -> Self {
-        let words = n.div_ceil(64).max(1);
-        Bits {
-            n,
-            words,
-            rows: vec![0; n * words],
-        }
+/// The elements of `s` if it is a set literal (`Set()`, `Set(x)`, `s` with an
+/// element added), canonical.
+fn literal_elems(g: &Graph, s: Id, depth: usize) -> Option<Vec<Id>> {
+    if depth == 0 {
+        return None;
     }
-    fn row(&self, i: usize) -> &[u64] {
-        &self.rows[i * self.words..(i + 1) * self.words]
-    }
-    fn get(&self, i: usize, j: usize) -> bool {
-        self.rows[i * self.words + j / 64] >> (j % 64) & 1 == 1
-    }
-    fn set(&mut self, i: usize, j: usize) {
-        self.rows[i * self.words + j / 64] |= 1 << (j % 64);
-    }
-    /// Transitive closure (Warshall), row-wise.
-    fn close(&mut self) {
-        for k in 0..self.n {
-            let rk: Vec<u64> = self.row(k).to_vec();
-            for i in 0..self.n {
-                if self.get(i, k) {
-                    let w = self.words;
-                    for (dst, src) in self.rows[i * w..(i + 1) * w].iter_mut().zip(&rk) {
-                        *dst |= *src;
-                    }
+    let s = g.find(s);
+    for node in &g[s].nodes {
+        match node {
+            Symbolic::CollLit(CollKind::Set, _, x) => return Some(vec![g.find(*x)]),
+            Symbolic::Coll(_, CollOp::Set(SetOp::Empty), _) => return Some(Vec::new()),
+            Symbolic::Coll(_, CollOp::Set(SetOp::Add), args) => {
+                if let Some(mut v) = literal_elems(g, args[0], depth - 1) {
+                    v.push(g.find(args[1]));
+                    return Some(v);
                 }
             }
+            _ => {}
         }
+    }
+    None
+}
+
+/// The element type of a set sort.
+fn set_elem(t: &Type) -> Option<&Type> {
+    match t {
+        Type::Coll(CollKind::Set, tys) => tys.first(),
+        _ => None,
     }
 }
 
-fn row_set(row: &[u64]) -> impl Iterator<Item = usize> + '_ {
-    row.iter().enumerate().flat_map(|(w, &bits)| {
-        (0..64)
-            .filter(move |b| bits >> b & 1 == 1)
-            .map(move |b| w * 64 + b)
-    })
-}
-
-fn intersects(a: &[u64], b: &[u64]) -> bool {
-    a.iter().zip(b).any(|(x, y)| x & y != 0)
-}
-
-/// Node indexing shared by one relation's derivations.
+/// The e-classes of each sort, indexed.
 #[derive(Default)]
 struct Nodes {
-    ids: Vec<Id>,
-    index: HashMap<Id, usize>,
+    ids: Vec<Vec<Id>>,
+    index: Vec<HashMap<Id, u32>>,
 }
 
 impl Nodes {
-    fn add(&mut self, id: Id) -> usize {
-        *self.index.entry(id).or_insert_with(|| {
-            self.ids.push(id);
-            self.ids.len() - 1
+    fn new(sorts: usize) -> Self {
+        Nodes {
+            ids: vec![Vec::new(); sorts],
+            index: vec![HashMap::default(); sorts],
+        }
+    }
+    fn add(&mut self, sort: SortId, id: Id) -> u32 {
+        let (ids, index) = (&mut self.ids[sort], &mut self.index[sort]);
+        *index.entry(id).or_insert_with(|| {
+            ids.push(id);
+            (ids.len() - 1) as u32
         })
     }
+    fn get(&self, sort: SortId, id: Id) -> Option<u32> {
+        self.index[sort].get(&id).copied()
+    }
+}
+
+/// An atom the graph holds: its class, its table and nodes, its known value.
+#[derive(Clone, Copy)]
+struct AtomRec {
+    class: Id,
+    table: usize,
+    a: u32,
+    b: u32,
+    value: Option<bool>,
 }
 
 /// What one iteration derives, as unions.
@@ -300,410 +330,561 @@ struct Out {
     merge: Vec<(Id, Id)>,
     /// `(u, g)`: assert the clause `u ⟹ g` (two atoms still unknown).
     implies: Vec<(Id, Id)>,
+    /// The known facts contradict the clauses.
+    contradiction: bool,
 }
 
-/// `N`-related pairs known or derived true (`Exclusive`), as a bit matrix over
-/// `nodes` (adding the nodes they mention).
-fn n_true(
-    g: &Graph,
-    theory: &Theory,
-    n: FuncId,
-    nodes: &mut Nodes,
-    atom_cache: &mut HashMap<FuncId, Vec<Atom>>,
-) -> Vec<(usize, usize)> {
-    let mut pairs = Vec::new();
-    for at in cached(g, n, atom_cache) {
-        if at.value == Some(true) {
-            pairs.push((nodes.add(at.a), nodes.add(at.b)));
-        }
-    }
-    for &(e, n2) in &theory.exclusions {
-        if n2 != n {
-            continue;
-        }
-        let es: Vec<Atom> = cached(g, e, atom_cache)
-            .into_iter()
-            .filter(|a| a.value == Some(true))
-            .collect();
-        for (i, x) in es.iter().enumerate() {
-            for y in &es[i + 1..] {
-                if x.b == y.b && distinct(g, x.a, y.a) {
-                    let (xa, ya) = (nodes.add(x.a), nodes.add(y.a));
-                    pairs.push((xa, ya));
-                    pairs.push((ya, xa));
-                }
-            }
-        }
-    }
-    pairs
-}
-
-fn cached(g: &Graph, f: FuncId, cache: &mut HashMap<FuncId, Vec<Atom>>) -> Vec<Atom> {
-    cache.entry(f).or_insert_with(|| atoms(g, f)).clone()
-}
-
-/// The class of `true`, if the graph has one yet.
-fn true_id(g: &Graph) -> Option<Id> {
-    g.lookup(Symbolic::Lit(Literal::Bool(true)))
-}
-
-fn derive(g: &Graph, theory: &Theory) -> Out {
-    derive_inner(g, theory).unwrap_or_default()
-}
-
-fn derive_inner(g: &Graph, theory: &Theory) -> Option<Out> {
-    let mut out = Out::default();
-    let mut cache: HashMap<FuncId, Vec<Atom>> = HashMap::default();
-
-    // `N` atoms decided false by some relation's reachability, collected
-    // across relations before the exclusion pass reads them.
-    let mut n_false: HashSet<(FuncId, Id, Id)> = HashSet::default();
-
-    for r in &theory.rels {
-        let r_atoms = cached(g, r.rel, &mut cache);
-        let gen_atoms: Vec<(FuncId, Atom)> = r
-            .generators
-            .iter()
-            .flat_map(|&e| cached(g, e, &mut cache).into_iter().map(move |a| (e, a)))
-            .collect();
-        if r_atoms.is_empty() && gen_atoms.is_empty() {
-            continue;
-        }
-        let mut nodes = Nodes::default();
-        let mut edges: Vec<(usize, usize)> = Vec::new();
-        let mut falses: Vec<(usize, usize)> = Vec::new();
-        for at in &r_atoms {
-            let (a, b) = (nodes.add(at.a), nodes.add(at.b));
-            match at.value {
-                Some(true) => edges.push((a, b)),
-                Some(false) => falses.push((a, b)),
-                None => {}
-            }
-        }
-        for (_, at) in &gen_atoms {
-            let (a, b) = (nodes.add(at.a), nodes.add(at.b));
-            if at.value == Some(true) {
-                edges.push((a, b));
-            }
-        }
-        let tops: Vec<usize> = r
-            .tops
-            .iter()
-            .filter_map(|&t| g.lookup(Symbolic::FuncApp(t, Box::new([]), Box::new([]))))
-            .map(|c| nodes.add(g.find(c)))
-            .collect();
-        // `N` pairs of each excluding relation, over the same nodes.
-        let ns: Vec<(FuncId, Vec<(usize, usize)>)> = r
-            .excluded_by
-            .iter()
-            .map(|&n| (n, n_true(g, theory, n, &mut nodes, &mut cache)))
-            .collect();
-        for &n in &r.excluded_by {
-            for at in cached(g, n, &mut cache) {
-                nodes.add(at.a);
-                nodes.add(at.b);
-            }
-        }
-
-        let size = nodes.ids.len();
-        let mut reach = Bits::new(size);
-        for &(a, b) in &edges {
-            reach.set(a, b);
-            if r.symmetric {
-                reach.set(b, a);
-            }
-        }
-        for &t in &tops {
-            for x in 0..size {
-                reach.set(x, t);
-            }
-        }
-        if r.transitive {
-            reach.close();
-        }
-        if r.reflexive {
-            for x in 0..size {
-                reach.set(x, x);
-            }
-        }
-        // Who reaches whom, transposed: `pred.row(m)` = the `x` with `x → m`.
-        let mut pred = Bits::new(size);
-        for x in 0..size {
-            for y in row_set(reach.row(x)).filter(|&y| y < size) {
-                pred.set(y, x);
-            }
-        }
-        let mut n_mat: Vec<Bits> = Vec::new();
-        for (_, pairs) in &ns {
-            let mut m = Bits::new(size);
-            for &(x, y) in pairs {
-                m.set(x, y);
-            }
-            n_mat.push(m);
-        }
-
-        // Would `R(a, b)` true contradict what is known?
-        let contradicts =
-            |a: usize, b: usize| -> bool {
-                // Sources whose reach grows: `a` and (transitively) its predecessors.
-                let mut sources = vec![a];
-                if r.transitive {
-                    sources.extend(row_set(pred.row(a)).filter(|&x| x < size && x != a));
-                }
-                // What the new edge adds to their reach.
-                let mut added = vec![0u64; reach.words];
-                added[b / 64] |= 1 << (b % 64);
-                if r.transitive {
-                    for (dst, src) in added.iter_mut().zip(reach.row(b)) {
-                        *dst |= *src;
-                    }
-                }
-                let in_added = |v: usize| added[v / 64] >> (v % 64) & 1 == 1;
-                // A known `¬R(u, v)` the new edge makes reachable.
-                if falses
-                    .iter()
-                    .any(|&(u, v)| sources.contains(&u) && in_added(v))
-                {
-                    return true;
-                }
-                // An antisymmetric cycle through distinct nodes.
-                if r.antisymmetric && a != b {
-                    let back = reach.get(b, a);
-                    if back {
-                        let mut cycle = vec![a, b];
-                        if r.transitive {
-                            cycle.extend((0..size).filter(|&y| {
-                                reach.get(b, y) && reach.get(y, a) && y != a && y != b
-                            }));
-                        }
-                        for (i, &x) in cycle.iter().enumerate() {
-                            for &y in &cycle[i + 1..] {
-                                if distinct(g, nodes.ids[x], nodes.ids[y]) {
-                                    return true;
-                                }
-                            }
-                        }
-                    }
-                }
-                // A propagated exclusion: `R(x, m) ∧ N(m, c) ∧ R(x, c)`.
-                for m in &n_mat {
-                    for &x in &sources {
-                        let new: Vec<u64> = reach
-                            .row(x)
-                            .iter()
-                            .zip(&added)
-                            .map(|(p, q)| p | q)
-                            .collect();
-                        if row_set(&new)
-                            .filter(|&v| v < size)
-                            .any(|v| intersects(m.row(v), &new))
-                        {
-                            return true;
-                        }
-                    }
-                }
-                false
-            };
-
-        for at in &r_atoms {
-            let (a, b) = (nodes.index[&at.a], nodes.index[&at.b]);
-            if at.value != Some(true) && reach.get(a, b) {
-                out.to_true.push(at.class);
-            } else if at.value.is_none()
-                && (contradicts(a, b) || (r.symmetric && contradicts(b, a)))
+/// The applications of `f` in the graph: canonical arguments and class.
+fn applications(g: &Graph, f: FuncId) -> Vec<(Vec<Id>, Id)> {
+    let mut out = Vec::new();
+    let Some(classes) = g.classes_for_op(&Discriminant::FuncApp(f)) else {
+        return out;
+    };
+    let mut seen = HashSet::default();
+    for class in classes {
+        let class = g.find(class);
+        for node in &g[class].nodes {
+            if let Symbolic::FuncApp(h, tys, args) = node
+                && *h == f
+                && tys.is_empty()
             {
-                out.to_false.push(at.class);
-            }
-        }
-        for (_, at) in &gen_atoms {
-            if at.value.is_none() {
-                let (a, b) = (nodes.index[&at.a], nodes.index[&at.b]);
-                if contradicts(a, b) || (r.symmetric && contradicts(b, a)) {
-                    out.to_false.push(at.class);
+                let args: Vec<Id> = args.iter().map(|&a| g.find(a)).collect();
+                if seen.insert((args.clone(), class)) {
+                    out.push((args, class));
                 }
             }
         }
-        // One-literal case split: relation facts asserted under a single guard
-        // (`c ⟹ U`, `¬c ⟹ U`, as an `ite` in the `true` class, which is how a
-        // branch's `assume` reaches a join). A goal reachable both with the
-        // `c`-edges and with the `¬c`-edges holds (`c ∨ ¬c`).
-        if r.transitive
-            && let Some(t) = true_id(g)
-        {
-            let atom_of: HashMap<Id, (usize, usize)> = r_atoms
+    }
+    out
+}
+
+/// The set operations `op` in the graph: canonical operands and class.
+fn set_ops(g: &Graph, op: SetOp) -> Vec<(Box<[Type]>, Vec<Id>, Id)> {
+    let mut out = Vec::new();
+    let Some(classes) = g.classes_for_op(&Discriminant::Coll(CollOp::Set(op))) else {
+        return out;
+    };
+    for class in classes {
+        let class = g.find(class);
+        for node in &g[class].nodes {
+            if let Symbolic::Coll(tys, CollOp::Set(o), args) = node
+                && *o == op
+            {
+                out.push((
+                    tys.clone(),
+                    args.iter().map(|&a| g.find(a)).collect(),
+                    class,
+                ));
+            }
+        }
+    }
+    out
+}
+
+struct Grounded {
+    nodes: Nodes,
+    atoms: Vec<AtomRec>,
+    /// Facts that hold beyond the known atoms (set literals).
+    facts: Vec<(usize, bool, u32, u32)>,
+    fns: Vec<FnTable>,
+}
+
+fn ground(g: &Graph, th: &Theory) -> Grounded {
+    let mut nodes = Nodes::new(th.sorts.len());
+    let mut atoms: Vec<AtomRec> = Vec::new();
+    let mut facts = Vec::new();
+    let mut fns: Vec<FnTable> = th.fns.iter().map(|_| FnTable::default()).collect();
+    let sorts_of = |t: usize| th.rules.tables[t];
+
+    // Relation atoms.
+    for (t, kind) in th.tables.iter().enumerate() {
+        let TableKind::Rel(f) = kind else { continue };
+        let (rs, cs) = sorts_of(t);
+        for (args, class) in applications(g, *f) {
+            let [x, y] = args[..] else { continue };
+            let (a, b) = (nodes.add(rs, x), nodes.add(cs, y));
+            atoms.push(AtomRec {
+                class,
+                table: t,
+                a,
+                b,
+                value: known_bool(g, class),
+            });
+        }
+    }
+    // Function applications.
+    for (fi, (kind, arg_sorts, res_sort)) in th.fns.iter().enumerate() {
+        let FnKind::Func(f) = kind else { continue };
+        for (args, class) in applications(g, *f) {
+            if args.len() != arg_sorts.len() {
+                continue;
+            }
+            let args: Box<[u32]> = args
                 .iter()
-                .chain(gen_atoms.iter().map(|(_, a)| a))
-                .filter(|a| a.value.is_none())
-                .map(|a| (a.class, (nodes.index[&a.a], nodes.index[&a.b])))
+                .zip(arg_sorts)
+                .map(|(&x, &s)| nodes.add(s, x))
                 .collect();
-            // guard class -> (edges under c, edges under ¬c)
-            let mut guarded: BTreeMap<Id, (Vec<(usize, usize)>, Vec<(usize, usize)>)> =
-                BTreeMap::new();
-            for node in &g[t].nodes {
-                let Symbolic::Ite([c, x, y]) = node else {
+            let res = nodes.add(*res_sort, class);
+            fns[fi].push(args, res);
+        }
+    }
+    // Singleton sets whose set is a node already (an argument of a function
+    // the clauses use, say).
+    for (fi, (kind, arg_sorts, res_sort)) in th.fns.iter().enumerate() {
+        let FnKind::Singleton(elem) = kind else {
+            continue;
+        };
+        let Some(classes) = g.classes_for_op(&Discriminant::CollLit(CollKind::Set)) else {
+            continue;
+        };
+        for class in classes {
+            let class = g.find(class);
+            let Some(res) = nodes.get(*res_sort, class) else {
+                continue;
+            };
+            for node in &g[class].nodes {
+                if let Symbolic::CollLit(CollKind::Set, ty, x) = node
+                    && **ty == *elem
+                {
+                    let x = nodes.add(arg_sorts[0], g.find(*x));
+                    fns[fi].push(Box::new([x]), res);
+                }
+            }
+        }
+    }
+    // Memberships and subsets: the atoms over set nodes, and the facts of set
+    // literals.
+    for (t, kind) in th.tables.iter().enumerate() {
+        let (rs, cs) = sorts_of(t);
+        match kind {
+            TableKind::Rel(_) => {}
+            TableKind::Mem => {
+                let Some(elem) = set_elem(&th.sorts[cs]) else {
                     continue;
                 };
-                let (c, x, y) = (g.find(*c), g.find(*x), g.find(*y));
-                if known_bool(g, c).is_some() {
-                    continue;
-                }
-                if known_bool(g, y) == Some(true)
-                    && let Some(&e) = atom_of.get(&x)
-                {
-                    guarded.entry(c).or_default().0.push(e);
-                } else if known_bool(g, x) == Some(true)
-                    && let Some(&e) = atom_of.get(&y)
-                {
-                    guarded.entry(c).or_default().1.push(e);
-                }
-            }
-            let reaches = |extra: &[(usize, usize)], from: usize, to: usize| -> bool {
-                // BFS over the closed base reach plus the extra edges.
-                let mut seen = vec![false; size];
-                let mut stack = vec![from];
-                seen[from] = true;
-                while let Some(v) = stack.pop() {
-                    if reach.get(v, to) {
-                        return true;
-                    }
-                    let mut next: Vec<usize> =
-                        row_set(reach.row(v)).filter(|&w| w < size).collect();
-                    for &(p, q) in extra {
-                        if p == v {
-                            next.push(q);
-                        }
-                        if r.symmetric && q == v {
-                            next.push(p);
-                        }
-                    }
-                    for w in next {
-                        if w == to {
-                            return true;
-                        }
-                        if !seen[w] {
-                            seen[w] = true;
-                            stack.push(w);
-                        }
-                    }
-                }
-                false
-            };
-            for (pos, neg) in guarded.values() {
-                if pos.is_empty() || neg.is_empty() {
-                    continue;
-                }
-                for at in &r_atoms {
-                    if at.value.is_some() {
+                for (tys, args, class) in set_ops(g, SetOp::Contains) {
+                    if tys.first() != Some(elem) {
                         continue;
                     }
-                    let (a, b) = (nodes.index[&at.a], nodes.index[&at.b]);
-                    if !reach.get(a, b) && reaches(pos, a, b) && reaches(neg, a, b) {
-                        out.to_true.push(at.class);
+                    let Some(s) = nodes.get(cs, args[0]) else {
+                        continue;
+                    };
+                    let x = nodes.add(rs, args[1]);
+                    atoms.push(AtomRec {
+                        class,
+                        table: t,
+                        a: x,
+                        b: s,
+                        value: known_bool(g, class),
+                    });
+                }
+                let sets: Vec<(u32, Vec<Id>)> = nodes.ids[cs]
+                    .clone()
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| Some((i as u32, literal_elems(g, s, 64)?)))
+                    .collect();
+                for (_, es) in &sets {
+                    for &e in es {
+                        nodes.add(rs, e);
+                    }
+                }
+                for (s, es) in &sets {
+                    for (x, &xid) in nodes.ids[rs].iter().enumerate() {
+                        if es.contains(&xid) {
+                            facts.push((t, true, x as u32, *s));
+                        } else if es.iter().all(|&e| distinct(g, xid, e)) {
+                            facts.push((t, false, x as u32, *s));
+                        }
                     }
                 }
             }
-        }
-        // Conditional reachability: an unknown `U = R(a,b)` with `x →* a` and
-        // `b →* y` known makes an unknown `G = R(x,y)` follow from it. Asserted
-        // as the clause `U ⟹ G` (the transitivity instances with their known
-        // links collapsed), so a premise that only holds under a path
-        // condition still reaches the goal — case splits read this structure.
-        if r.transitive {
-            let unknown: Vec<(usize, usize, Id)> = r_atoms
-                .iter()
-                .filter(|at| at.value.is_none())
-                .map(|at| (nodes.index[&at.a], nodes.index[&at.b], at.class))
-                .collect();
-            let mut by_source: HashMap<usize, Vec<(usize, Id)>> = HashMap::default();
-            for &(x, y, c) in &unknown {
-                by_source.entry(x).or_default().push((y, c));
-            }
-            for &(a, b, u) in &unknown {
-                let sources = std::iter::once(a).chain(row_set(pred.row(a)).filter(|&x| x < size));
-                for x in sources {
-                    for &(y, gcl) in by_source.get(&x).into_iter().flatten() {
-                        if gcl != u && (y == b || reach.get(b, y)) {
-                            let known = g
-                                .lookup(Symbolic::Ite([u, gcl, true_id(g)?]))
-                                .is_some_and(|c| known_bool(g, c) == Some(true));
-                            if !known {
-                                out.implies.push((u, gcl));
-                            }
+            TableKind::Sub => {
+                for (_, args, class) in set_ops(g, SetOp::Subset) {
+                    let (Some(a), Some(b)) = (nodes.get(rs, args[0]), nodes.get(cs, args[1]))
+                    else {
+                        continue;
+                    };
+                    atoms.push(AtomRec {
+                        class,
+                        table: t,
+                        a,
+                        b,
+                        value: known_bool(g, class),
+                    });
+                }
+                let sets: Vec<(u32, Vec<Id>)> = nodes.ids[rs]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &s)| Some((i as u32, literal_elems(g, s, 64)?)))
+                    .collect();
+                for (a, ea) in &sets {
+                    for (b, eb) in &sets {
+                        if ea.iter().all(|e| eb.contains(e)) {
+                            facts.push((t, true, *a, *b));
+                        } else if ea.iter().any(|&e| eb.iter().all(|&f| distinct(g, e, f))) {
+                            facts.push((t, false, *a, *b));
                         }
                     }
                 }
             }
         }
-        // `N(m, c)` false when some `x` reaches both (`Propagates`).
-        for &n in &r.excluded_by {
-            for at in cached(g, n, &mut cache) {
-                let (m, c) = (nodes.index[&at.a], nodes.index[&at.b]);
-                if intersects(pred.row(m), pred.row(c)) {
-                    n_false.insert((n, at.a, at.b));
-                    if at.value != Some(false) {
-                        out.to_false.push(at.class);
-                    }
-                }
+    }
+    Grounded {
+        nodes,
+        atoms,
+        facts,
+        fns,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Derivation
+// ---------------------------------------------------------------------------
+
+/// A guard `c` with the unknown atoms asserted under it (`ite(c, U, true)`)
+/// and under its negation (`ite(c, true, V)`).
+struct Guard {
+    class: Id,
+    pos: Vec<usize>,
+    neg: Vec<usize>,
+}
+
+/// The facts asserted under a guard the graph does not decide, by guard.
+fn guards(g: &Graph, atoms: &[AtomRec]) -> Vec<Guard> {
+    let Some(t) = true_id(g) else {
+        return Vec::new();
+    };
+    let atom_of: HashMap<Id, usize> = atoms
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.value.is_none())
+        .map(|(i, a)| (a.class, i))
+        .collect();
+    let mut by: std::collections::BTreeMap<Id, (Vec<usize>, Vec<usize>)> = Default::default();
+    for node in &g[t].nodes {
+        let Symbolic::Ite([c, x, y]) = node else {
+            continue;
+        };
+        let (c, x, y) = (g.find(*c), g.find(*x), g.find(*y));
+        if known_bool(g, c).is_some() {
+            continue;
+        }
+        if known_bool(g, y) == Some(true)
+            && let Some(&i) = atom_of.get(&x)
+        {
+            by.entry(c).or_default().0.push(i);
+        } else if known_bool(g, x) == Some(true)
+            && let Some(&i) = atom_of.get(&y)
+        {
+            by.entry(c).or_default().1.push(i);
+        }
+    }
+    by.into_iter()
+        .map(|(class, (mut pos, mut neg))| {
+            pos.sort_unstable();
+            pos.dedup();
+            neg.sort_unstable();
+            neg.dedup();
+            Guard { class, pos, neg }
+        })
+        .collect()
+}
+
+/// What one derivation found, over the indices of its grounding: atoms by
+/// position in [`Grounded::atoms`], guards by position in [`guards`]'s list.
+/// Independent of e-class ids, so an equal grounding reuses it.
+#[derive(Clone, Default)]
+struct Derived {
+    true_atoms: Vec<usize>,
+    false_atoms: Vec<usize>,
+    true_guards: Vec<usize>,
+    false_guards: Vec<usize>,
+    merges: Vec<(SortId, u32, u32)>,
+    /// `(u, g)`: the unknown atom `u` implies the unknown atom `g`.
+    implies: Vec<(usize, usize)>,
+    contradiction: bool,
+    /// The distinctness answers the derivation relied on: an equal grounding
+    /// reuses it only if the graph still answers them the same way.
+    distinct: Vec<(SortId, u32, u32, bool)>,
+}
+
+/// A grounding, flattened: two groundings with equal keys derive the same
+/// (given the same distinctness answers).
+fn key(gr: &Grounded, guards: &[Guard], has_true: bool) -> Vec<u32> {
+    let mut k = vec![has_true as u32];
+    let list = |k: &mut Vec<u32>, xs: &mut dyn Iterator<Item = u32>| {
+        let at = k.len();
+        k.push(0);
+        k.extend(xs);
+        k[at] = (k.len() - at - 1) as u32;
+    };
+    list(&mut k, &mut gr.nodes.ids.iter().map(|ids| ids.len() as u32));
+    list(
+        &mut k,
+        &mut gr.atoms.iter().flat_map(|a| {
+            let v = match a.value {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            };
+            [a.table as u32, a.a, a.b, v]
+        }),
+    );
+    list(
+        &mut k,
+        &mut gr
+            .facts
+            .iter()
+            .flat_map(|&(t, pos, a, b)| [t as u32, pos as u32, a, b]),
+    );
+    for f in &gr.fns {
+        list(
+            &mut k,
+            &mut f
+                .tuples()
+                .iter()
+                .flat_map(|(args, res)| args.iter().copied().chain([*res])),
+        );
+    }
+    for gd in guards {
+        list(&mut k, &mut gd.pos.iter().map(|&i| i as u32));
+        list(&mut k, &mut gd.neg.iter().map(|&i| i as u32));
+    }
+    k
+}
+
+fn derive(g: &Graph, th: &Theory, cache: &Cache) -> Out {
+    let gr = ground(g, th);
+    if gr.atoms.is_empty() {
+        return Out::default();
+    }
+    let guards = guards(g, &gr.atoms);
+    let k = key(&gr, &guards, true_id(g).is_some());
+    let ids = &gr.nodes.ids;
+    let still_valid = |d: &Derived| {
+        d.distinct
+            .iter()
+            .all(|&(s, a, b, v)| distinct(g, ids[s][a as usize], ids[s][b as usize]) == v)
+    };
+    let hit = cache
+        .lock()
+        .expect("relation cache lock")
+        .iter()
+        .find(|(ck, d)| *ck == k && still_valid(d))
+        .map(|(_, d)| d.clone());
+    let d = match hit {
+        Some(d) => d,
+        None => {
+            let d = derive_indexed(g, &gr, &guards, th);
+            let mut c = cache.lock().expect("relation cache lock");
+            if c.len() >= CACHE_SIZE {
+                c.pop_front();
+            }
+            c.push_back((k, d.clone()));
+            d
+        }
+    };
+    to_unions(g, &gr, &guards, &d)
+}
+
+/// Translate a derivation back to e-classes.
+fn to_unions(g: &Graph, gr: &Grounded, guards: &[Guard], d: &Derived) -> Out {
+    let mut out = Out {
+        contradiction: d.contradiction,
+        ..Out::default()
+    };
+    if d.contradiction {
+        return out;
+    }
+    let atoms = &gr.atoms;
+    out.to_true
+        .extend(d.true_atoms.iter().map(|&i| atoms[i].class));
+    out.to_true
+        .extend(d.true_guards.iter().map(|&i| guards[i].class));
+    out.to_false
+        .extend(d.false_atoms.iter().map(|&i| atoms[i].class));
+    out.to_false
+        .extend(d.false_guards.iter().map(|&i| guards[i].class));
+    let ids = &gr.nodes.ids;
+    out.merge.extend(
+        d.merges
+            .iter()
+            .map(|&(s, a, b)| (ids[s][a as usize], ids[s][b as usize])),
+    );
+    if let Some(t) = true_id(g) {
+        for &(u, gl) in &d.implies {
+            let (u, gl) = (atoms[u].class, atoms[gl].class);
+            let known = g
+                .lookup(Symbolic::Ite([u, gl, t]))
+                .is_some_and(|c| known_bool(g, c) == Some(true));
+            if !known {
+                out.implies.push((u, gl));
             }
         }
-        // Antisymmetric cycles collapse: `R(x,y) ∧ R(y,x) ⟹ x = y`.
-        if r.antisymmetric {
-            for x in 0..size {
-                for y in (x + 1)..size {
-                    if reach.get(x, y) && reach.get(y, x) {
-                        out.merge.push((nodes.ids[x], nodes.ids[y]));
-                    }
-                }
-            }
+    }
+    out
+}
+
+fn derive_indexed(g: &Graph, gr: &Grounded, guards: &[Guard], th: &Theory) -> Derived {
+    let mut out = Derived::default();
+    let Grounded {
+        nodes,
+        atoms,
+        facts,
+        fns,
+    } = gr;
+    let sizes: Vec<usize> = nodes.ids.iter().map(Vec::len).collect();
+    let ids = &nodes.ids;
+    let ground = Ground::new(sizes, fns, |s, a, b| {
+        distinct(g, ids[s][a as usize], ids[s][b as usize])
+    });
+    let mut e = Engine::new(&th.rules, &ground);
+    for at in atoms {
+        if let Some(v) = at.value {
+            e.insert(at.table, v, at.a, at.b);
         }
+    }
+    for &(t, pos, a, b) in facts {
+        e.insert(t, pos, a, b);
+    }
+    e.seed();
+    e.run(usize::MAX);
+    if e.conflict() {
+        out.contradiction = true;
+        out.distinct = ground.distinct_queries();
+        return out;
     }
 
-    // `Exclusive`: `N` true for distinct `E`-siblings; `E(a,p)` false, or
-    // `a = c`, when a sibling `c` is known not `N`-related to `a`.
-    for &(e, n) in &theory.exclusions {
-        let es = cached(g, e, &mut cache);
-        let n_atoms = cached(g, n, &mut cache);
-        let n_value = |x: Id, y: Id| -> Option<bool> {
-            if n_false.contains(&(n, x, y)) {
-                return Some(false);
-            }
-            n_atoms
-                .iter()
-                .find(|at| at.a == x && at.b == y)
-                .and_then(|at| at.value)
-        };
-        let n_is_false =
-            |x: Id, y: Id| n_value(x, y) == Some(false) || n_value(y, x) == Some(false);
-        let trues: Vec<&Atom> = es.iter().filter(|a| a.value == Some(true)).collect();
-        for at in &n_atoms {
-            if at.value != Some(true)
-                && trues
-                    .iter()
-                    .any(|x| x.a == at.a && trues.iter().any(|y| y.a == at.b && y.b == x.b))
-                && distinct(g, at.a, at.b)
-            {
-                out.to_true.push(at.class);
-            }
+    let mut decided: HashSet<usize> = HashSet::default();
+    for (i, at) in atoms.iter().enumerate() {
+        if at.value.is_some() {
+            continue;
         }
-        for at in &es {
-            if at.value.is_none()
-                && trues
-                    .iter()
-                    .any(|c| c.b == at.b && distinct(g, c.a, at.a) && n_is_false(at.a, c.a))
-            {
-                out.to_false.push(at.class);
-            }
+        if e.holds(at.table, true, at.a, at.b) {
+            out.true_atoms.push(i);
+            decided.insert(i);
+        } else if e.holds(at.table, false, at.a, at.b) {
+            out.false_atoms.push(i);
+            decided.insert(i);
         }
-        for (i, x) in trues.iter().enumerate() {
-            for y in &trues[i + 1..] {
-                if x.b == y.b && x.a != y.a && n_is_false(x.a, y.a) {
-                    out.merge.push((x.a, y.a));
+    }
+    out.merges.extend_from_slice(e.merges());
+
+    // The atoms still unknown, by (table, a, b).
+    let unknown: Vec<usize> = (0..atoms.len())
+        .filter(|i| atoms[*i].value.is_none() && !decided.contains(i))
+        .collect();
+    let mut by_fact: HashMap<(usize, u32, u32), Vec<usize>> = HashMap::default();
+    for &i in &unknown {
+        let at = atoms[i];
+        by_fact.entry((at.table, at.a, at.b)).or_default().push(i);
+    }
+    let mut spent = 0usize;
+
+    // Probe each unknown atom asserted under a guard: the only ones a path
+    // condition can make true without the closure seeing it as a fact.
+    // (Probing every unknown atom re-derives, each iteration, mostly the
+    // clauses already asserted: on the Nagini benchmarks it cost more than
+    // the rest of the verification, for no verdict.)
+    let has_true = true_id(g).is_some();
+    let guarded: HashSet<usize> = guards
+        .iter()
+        .flat_map(|gd| gd.pos.iter().chain(&gd.neg).copied())
+        .collect();
+    for &u in unknown.iter().filter(|u| guarded.contains(u)) {
+        if spent > TOTAL_PROBE_BUDGET {
+            break;
+        }
+        let at = atoms[u];
+        let mark = e.mark();
+        e.insert(at.table, true, at.a, at.b);
+        let done = e.run(PROBE_BUDGET);
+        spent += e.since(mark).len();
+        if done && e.conflict() {
+            out.false_atoms.push(u);
+        } else if done && has_true {
+            for &(tb, pos, a, b) in e.since(mark) {
+                if !pos {
+                    continue;
+                }
+                for &gi in by_fact.get(&(tb, a, b)).into_iter().flatten() {
+                    if gi != u && atoms[gi].class != at.class {
+                        out.implies.push((u, gi));
+                    }
                 }
             }
         }
+        e.rollback(mark);
     }
-    Some(out)
+
+    // One-literal case split over guarded facts: assume an arm's atoms;
+    // `None` if it conflicts, else what it derives about the unknown atoms
+    // (`None` too if the probe ran out).
+    let arm = |e: &mut Engine, assumed: &[usize], spent: &mut usize| {
+        let mark = e.mark();
+        for &i in assumed {
+            e.insert(atoms[i].table, true, atoms[i].a, atoms[i].b);
+        }
+        let done = e.run(PROBE_BUDGET);
+        *spent += e.since(mark).len();
+        let res = if !done {
+            None
+        } else if e.conflict() {
+            Some(None)
+        } else {
+            let mut d: HashSet<(usize, bool)> = HashSet::default();
+            for &(tb, pos, a, b) in e.since(mark) {
+                for &gi in by_fact.get(&(tb, a, b)).into_iter().flatten() {
+                    d.insert((gi, pos));
+                }
+            }
+            Some(Some(d))
+        };
+        e.rollback(mark);
+        res
+    };
+    for (gi, gd) in guards.iter().enumerate() {
+        if spent > TOTAL_PROBE_BUDGET {
+            break;
+        }
+        let p = if gd.pos.is_empty() {
+            None
+        } else {
+            arm(&mut e, &gd.pos, &mut spent)
+        };
+        let n = if gd.neg.is_empty() {
+            None
+        } else {
+            arm(&mut e, &gd.neg, &mut spent)
+        };
+        match (p, n) {
+            (Some(None), Some(None)) => out.contradiction = true,
+            (Some(None), _) => out.false_guards.push(gi),
+            (_, Some(None)) => out.true_guards.push(gi),
+            (Some(Some(dp)), Some(Some(dn))) => {
+                for &(ai, v) in dp.intersection(&dn) {
+                    if v {
+                        out.true_atoms.push(ai);
+                    } else {
+                        out.false_atoms.push(ai);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.distinct = ground.distinct_queries();
+    out
 }
+
+/// The derivations of recent groundings, most recent last: saturation calls
+/// the searcher every iteration, and the relations seldom change between
+/// them.
+type Cache = std::sync::Mutex<std::collections::VecDeque<(Vec<u32>, Derived)>>;
+
+/// How many groundings [`Cache`] remembers.
+const CACHE_SIZE: usize = 16;
 
 // ---------------------------------------------------------------------------
 // The rule
@@ -714,15 +895,17 @@ fn var(name: &str) -> Var {
 }
 
 /// Computes the derivations; one match per union, the target in the subst:
-/// `?t` / `?f` mark a union with `true` / `false`, `?o` a class.
+/// `?t` / `?f` mark a union with `true` / `false`, `?o` a class, `?i` the goal
+/// of an implication.
 #[derive(Clone)]
 struct ClosureSearcher {
     theory: Arc<Theory>,
+    cache: Arc<Cache>,
 }
 
 impl Searcher<Symbolic, ConstFold> for ClosureSearcher {
     fn search_with_limit(&self, g: &Graph, limit: usize) -> Vec<SearchMatches<'_, Symbolic>> {
-        let out = derive(g, &self.theory);
+        let out = derive(g, &self.theory, &self.cache);
         let mut matches = Vec::new();
         let mut push = |eclass: Id, v: &str, target: Id| {
             let mut s = Subst::default();
@@ -733,6 +916,12 @@ impl Searcher<Symbolic, ConstFold> for ClosureSearcher {
                 ast: None,
             });
         };
+        if out.contradiction {
+            // Union `true` with `false`: the path is dead.
+            if let Some(t) = true_id(g) {
+                push(t, "?f", t);
+            }
+        }
         for c in out.to_true {
             push(c, "?t", c);
         }

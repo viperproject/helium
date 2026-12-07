@@ -1,0 +1,62 @@
+// suite: no-z3
+// A meet-semilattice: a partial order `le` with a binary meet. The greatest-
+// lower-bound axiom has two premises (a hyperedge); the closure grounds it
+// over the `meet` applications the graph holds, and antisymmetry turns two
+// opposite inclusions into an equality of the meets.
+domain L {
+  function le(a: L, b: L): Bool
+  function meet(a: L, b: L): L
+
+  axiom le_refl { (forall a: L :: { le(a, a) } le(a, a)) }
+
+  axiom le_trans {
+    (forall a: L, b: L, c: L :: { le(a, b), le(b, c) }
+      le(a, b) && le(b, c) ==> le(a, c))
+  }
+
+  axiom le_anti {
+    (forall a: L, b: L :: { le(a, b), le(b, a) }
+      le(a, b) && le(b, a) ==> a == b)
+  }
+
+  axiom meet_lower {
+    (forall a: L, b: L :: { meet(a, b) }
+      le(meet(a, b), a) && le(meet(a, b), b))
+  }
+
+  axiom meet_glb {
+    (forall a: L, b: L, x: L :: { le(x, meet(a, b)) }
+      le(x, a) && le(x, b) ==> le(x, meet(a, b)))
+  }
+}
+
+method greatest(a: L, b: L, x: L)
+  requires le(x, a) && le(x, b)
+{
+  assert le(x, meet(a, b))
+}
+
+method nested(a: L, b: L, c: L)
+{
+  assert le(meet(meet(a, b), c), a)
+  assert le(meet(meet(a, b), c), c)
+}
+
+method idempotent(a: L)
+{
+  assert le(a, meet(a, a))
+  assert meet(a, a) == a
+}
+
+method commutative(a: L, b: L)
+{
+  assert le(meet(a, b), meet(b, a))
+  assert le(meet(b, a), meet(a, b))
+  assert meet(a, b) == meet(b, a)
+}
+
+method below_both(a: L, b: L, x: L)
+  requires le(a, x) && le(b, x)
+{
+  assert le(meet(a, b), x)
+}

@@ -1,0 +1,16 @@
+// suite: no-z3
+// The meet of `Set(a)` is `a`'s lower bound, not `b`'s.
+domain Lifetime {
+  function included(a: Lifetime, b: Lifetime): Bool
+  function intersect(s: Set[Lifetime]): Lifetime
+
+  axiom intersect_member {
+    (forall s: Set[Lifetime], l: Lifetime :: { included(intersect(s), l) }
+      (l in s) ==> included(intersect(s), l))
+  }
+}
+
+method m(a: Lifetime, b: Lifetime)
+{
+  assert included(intersect(Set(a)), b)
+}

@@ -1,0 +1,32 @@
+// suite: no-z3
+// Gobra's interface subtyping: reflexive, transitive, with the empty
+// interface on top.
+domain Types {
+  function behavioral_subtype_Types(l: Types, r: Types): Bool
+  function empty_interface_Types(): Types
+
+  axiom {
+    (forall a: Types :: { behavioral_subtype_Types(a, empty_interface_Types()) }
+      behavioral_subtype_Types(a, empty_interface_Types()))
+  }
+
+  axiom {
+    (forall a: Types :: { behavioral_subtype_Types(a, a) }
+      behavioral_subtype_Types(a, a))
+  }
+
+  axiom {
+    (forall a: Types, b: Types, c: Types ::
+      { behavioral_subtype_Types(a, b), behavioral_subtype_Types(b, c) }
+      behavioral_subtype_Types(a, b) && behavioral_subtype_Types(b, c) ==>
+      behavioral_subtype_Types(a, c))
+  }
+}
+
+method m(t1: Types, t2: Types, t3: Types)
+  requires behavioral_subtype_Types(t1, t2) && behavioral_subtype_Types(t2, t3)
+{
+  assert behavioral_subtype_Types(t1, t3)
+  assert behavioral_subtype_Types(t3, empty_interface_Types())
+  assert behavioral_subtype_Types(t1, t1)
+}

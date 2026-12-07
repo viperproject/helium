@@ -1,0 +1,45 @@
+// suite: no-z3
+// A meet over a set argument, Prusti-style lifetimes made sound: the meet of
+// a set is below each member, and below the meet of any subset. Membership
+// and inclusion of set literals follow from their elements.
+domain Lifetime {
+  function included(a: Lifetime, b: Lifetime): Bool
+  function intersect(s: Set[Lifetime]): Lifetime
+
+  axiom included_refl {
+    (forall l: Lifetime :: { included(l, l) } included(l, l))
+  }
+
+  axiom included_trans {
+    (forall a: Lifetime, b: Lifetime, c: Lifetime :: { included(a, b), included(b, c) }
+      included(a, b) && included(b, c) ==> included(a, c))
+  }
+
+  axiom intersect_member {
+    (forall s: Set[Lifetime], l: Lifetime :: { included(intersect(s), l) }
+      (l in s) ==> included(intersect(s), l))
+  }
+
+  axiom intersect_subset {
+    (forall s1: Set[Lifetime], s2: Set[Lifetime] ::
+      { included(intersect(s1), intersect(s2)) }
+      (s2 subset s1) ==> included(intersect(s1), intersect(s2)))
+  }
+}
+
+method member(a: Lifetime, b: Lifetime)
+{
+  assert included(intersect(Set(a, b)), a)
+  assert included(intersect(Set(a, b)), b)
+}
+
+method subset(a: Lifetime, b: Lifetime, c: Lifetime)
+{
+  assert included(intersect(Set(a, b, c)), intersect(Set(a, b)))
+}
+
+method through(a: Lifetime, b: Lifetime, c: Lifetime)
+  requires included(b, c)
+{
+  assert included(intersect(Set(a, b)), c)
+}

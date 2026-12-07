@@ -1,0 +1,32 @@
+// suite: no-z3
+// A strict order (transitive, irreflexive) is no shape of its own: its axioms
+// compile to Horn clauses like any other, and irreflexivity is a goal clause
+// (`lt(a, a) ⟹ false`) the closure checks every node against.
+domain T {
+  function lt(a: T, b: T): Bool
+
+  axiom lt_trans {
+    (forall a: T, b: T, c: T :: { lt(a, b), lt(b, c) }
+      lt(a, b) && lt(b, c) ==> lt(a, c))
+  }
+
+  axiom lt_irrefl {
+    (forall a: T :: { lt(a, a) } !lt(a, a))
+  }
+}
+
+method chain(x: T, y: T, z: T)
+  requires lt(x, y) && lt(y, z)
+{
+  assert lt(x, z)
+  // Asymmetry follows: `lt(z, x)` closes a cycle through `lt(x, x)`.
+  assert !lt(z, x)
+  assert !lt(y, x)
+}
+
+method no_cycle(x: T, y: T)
+  requires lt(x, y)
+{
+  // `x == y` would make `lt(x, x)` true.
+  assert x != y
+}

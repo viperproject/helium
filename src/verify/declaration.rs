@@ -1946,9 +1946,7 @@ fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result
         let vmir::Declaration::Axiom(ax) = decl else {
             continue;
         };
-        let handled = relations
-            .as_ref()
-            .is_some_and(|r| r.shape_of(decl_id).is_some());
+        let handled = relations.as_ref().is_some_and(|r| r.replaces(decl_id));
         let mut state = EvalState::new();
         for inst in &ax.body.insts {
             match &inst.kind {
