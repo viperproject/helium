@@ -262,13 +262,22 @@ pub(super) struct DistinguishingObsApplier {
     pub(super) memo: Memo<(Id, Id, usize, usize)>,
 }
 
+/// A class's observation map, built from a prefix of its parent list.
+struct ObsEntry {
+    /// How many of the class's parents [`ObsEntry::obs`] covers.
+    scanned: usize,
+    obs: Arc<Observations>,
+}
+
 thread_local! {
     /// Observation maps built during the current saturation run, keyed by the
-    /// class and its parent-count stamp. Scoped to one run (see
-    /// [`new_scan_generation`]) so a map built on one e-graph can never be read
-    /// on another — ground and its clones share ids, and a clone's extra unions
-    /// give the same id a different observation set.
-    static OBS_CACHE: std::cell::RefCell<HashMap<(Id, usize), Arc<Observations>>> =
+    /// canonical class. Each covers a prefix of that class's parent list and is
+    /// extended by scanning only the parents added since (see
+    /// [`unary_observations`]). Scoped to one run (see [`new_scan_generation`])
+    /// so a map built on one e-graph can never be read on another — ground and
+    /// its clones share ids, and a clone's extra unions give the same id a
+    /// different observation set.
+    static OBS_CACHE: std::cell::RefCell<HashMap<Id, ObsEntry>> =
         std::cell::RefCell::new(HashMap::default());
 }
 
@@ -287,35 +296,54 @@ pub(super) type Observations = HashMap<(FuncId, Vec<Type>), Id>;
 /// A map rather than a list: for a *unary* `f` and a fixed argument class, egg's
 /// congruence memo already collapses every `f(x)` into one class, so a key cannot
 /// collide. Building both sides as maps turns the pairing below into a hash join —
-/// it used to be a nested loop over both observation lists. Borrows the type slice
-/// instead of cloning it; the whole scan holds the graph immutably.
+/// it used to be a nested loop over both observation lists. The stored
+/// application classes are canonical when recorded; readers `find` them again.
+///
+/// **Only the parent node is read, not its class.** Each parent-list entry is
+/// the id of the one node that has `x` as a child, and every node with a child
+/// in `x`'s class is on that list: `add` pushes it, and `union` concatenates the
+/// absorbed class's list. So `id_to_node(p)` sees every observation. Walking all
+/// of `find(p)`'s nodes instead was quadratic, because the guards `s == cons(k)`
+/// that get disproved all land in the `false` class, which was then rescanned
+/// once per such parent.
+///
+/// **Incremental.** egg keeps the class with the longer parent list as the union
+/// root and appends the absorbed list to it (`perform_union`, `concat_vecs`), so
+/// for a fixed canonical id the list is append-only. The cached map covers a
+/// prefix, and a later call scans only the parents added since. If `x` is
+/// absorbed, its canonical id changes and the entry is never read again. An enum
+/// match asks `s == cons(k)` once per variant, and every new guard is a new
+/// parent of `s`: it used to force a full rebuild of `s`'s map.
 pub(super) fn unary_observations(egraph: &EGraph<Symbolic, ConstFold>, x: Id) -> Arc<Observations> {
     let x = egraph.find(x);
-    // Parent lists only grow, so the count is a free monotone version stamp —
-    // the same one the failure memo uses. An enum match asks `s == cons(k)` once
-    // per variant, and every one of those pairs used to rebuild `s`'s map by
-    // walking its whole parent list: 83% of the scans on `enum_v5_p1` were a
-    // repeat of a key already built, and the walk is what the rule's time is
-    // (937k parents walked on its scratch graphs alone).
-    let key = (x, egraph[x].parents().count());
-    if let Some(hit) = OBS_CACHE.with(|c| c.borrow().get(&key).cloned()) {
-        return hit;
-    }
-    let mut out = Observations::default();
-    for p in egraph[x].parents() {
-        let p = egraph.find(p);
-        for node in &egraph[p].nodes {
-            if let Symbolic::FuncApp(f, tys, args) = node
-                && args.len() == 1
-                && egraph.find(args[0]) == x
-            {
-                out.insert((*f, tys.to_vec()), p);
+    let parents = egraph[x].parents();
+    let len = parents.len();
+    OBS_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        let entry = cache.entry(x).or_insert_with(|| ObsEntry {
+            scanned: 0,
+            obs: Arc::default(),
+        });
+        assert!(
+            entry.scanned <= len,
+            "parent list of a canonical class shrank ({} -> {len}): egg's append-only \
+             union invariant no longer holds",
+            entry.scanned,
+        );
+        if entry.scanned < len {
+            let obs = Arc::make_mut(&mut entry.obs);
+            for p in parents.skip(entry.scanned) {
+                if let Symbolic::FuncApp(f, tys, args) = egraph.id_to_node(p)
+                    && args.len() == 1
+                    && egraph.find(args[0]) == x
+                {
+                    obs.insert((*f, tys.to_vec()), egraph.find(p));
+                }
             }
+            entry.scanned = len;
         }
-    }
-    let out = Arc::new(out);
-    OBS_CACHE.with(|c| c.borrow_mut().insert(key, Arc::clone(&out)));
-    out
+        Arc::clone(&entry.obs)
+    })
 }
 
 impl Applier<Symbolic, ConstFold> for DistinguishingObsApplier {
@@ -350,12 +378,7 @@ impl Applier<Symbolic, ConstFold> for DistinguishingObsApplier {
         'outer: for (l, r) in pairs {
             // Version stamp: parent lists only grow, so equal lengths mean no new
             // observation can have shown up on either side since the last failure.
-            let stamp = (
-                l,
-                r,
-                egraph[l].parents().count(),
-                egraph[r].parents().count(),
-            );
+            let stamp = (l, r, egraph[l].parents().len(), egraph[r].parents().len());
             if !self.memo.insert(stamp) {
                 continue;
             }
@@ -369,6 +392,8 @@ impl Applier<Symbolic, ConstFold> for DistinguishingObsApplier {
                 let Some(app_l) = obs_l.get(key) else {
                     continue;
                 };
+                // Cached ids may have been absorbed since they were recorded.
+                let (app_l, app_r) = (&egraph.find(*app_l), &egraph.find(*app_r));
                 if app_l == app_r {
                     continue;
                 }
