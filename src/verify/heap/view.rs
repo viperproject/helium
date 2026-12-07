@@ -88,26 +88,19 @@ pub(super) struct Share {
 }
 
 /// Whether a [`Share`]'s amount is positive under the pc of its [`Shares`],
-/// as far as it has been asked.
+/// as far as it is known.
 ///
-/// A positivity proof that cannot be discharged by the e-graph falls through to
-/// the block scratch and Z3, and only successes are memoized there. A read
-/// that tried the sole chunk and failed would otherwise ask the very same
-/// question of the same chunk once more in [`Shares::value`] (through the
-/// address-gated amount [`chunk_share_at`] builds, which the memo cannot
-/// match), paying the whole fallback chain twice.
+/// A failed positivity question is not recorded: [`View::shares`] only probes
+/// its sole chunk (e-graph tiers, no Z3), so a miss there says nothing about
+/// what Z3 would answer, and a repeat of a failed Z3 query is answered by the
+/// prover's own negative memo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Positivity {
-    /// Not asked yet: [`Share::positive`] proves it.
+    /// Not known: [`Share::positive`] proves it.
     Open,
     /// Known positive: the sole chunk a read resolved to, or the one holder a
     /// take of a positive amount proved covers it.
     Proven,
-    /// Already asked under this pc and not proven. Treated as not positive:
-    /// every use of [`Share::positive`] then only gives up on this holder
-    /// (another holder names the value, or an agreement is not assumed), which
-    /// loses at most completeness, never soundness.
-    Unproven,
 }
 
 /// The holder behind a [`Share`], with its recipe provenance (certificate walks).
@@ -177,7 +170,12 @@ impl<'a> View<'a> {
                 Cube::from(self.pc)
             };
             let perm = c.gated_perm(ctx);
-            if prove_perm_positive(ctx, &perm, self.pc, Effort::Obligation) {
+            // A probe: on `false` every holder below is asked instead, and the
+            // ones that need Z3 get it there (`Shares::frames`). Most misses
+            // here are a drained chunk whose remainder really is `0` on this
+            // path, which Z3 can only answer `unknown` once the program's
+            // quantifiers are in.
+            if prove_perm_positive(ctx, &perm, self.pc, Effort::Probe) {
                 let hold = c.perm_under(ctx, self.pc);
                 let mut share = chunk_share(c, perm, hold, when);
                 share.positivity = Positivity::Proven;
@@ -188,16 +186,10 @@ impl<'a> View<'a> {
                     sole: true,
                 });
             }
-            // Not proven: the same chunk is among the holders below, and its
-            // share there is positive exactly where `perm` is. It sits at
-            // `addr` under the pc, so the address gate `chunk_share_at` may
-            // add holds there. Asking again would repeat the failed proof.
-            let at = HolderAt::Chunk(c.addr);
-            let mut shares = self.all_shares(ctx, kind, addr)?;
-            for s in shares.shares.iter_mut().filter(|s| s.at == at) {
-                s.positivity = Positivity::Unproven;
-            }
-            return Ok(shares);
+            // Not proven by the probe: the same chunk is among the holders
+            // below, its positivity still open, since only the e-graph tiers
+            // were asked.
+            return self.all_shares(ctx, kind, addr);
         }
         self.all_shares(ctx, kind, addr)
     }
@@ -448,12 +440,25 @@ impl Shares {
         addr: egg::Id,
         needed: &ChunkPerm,
     ) -> Result<(Heap, Value), VerifyError> {
+        self.take_with(ctx, out, addr, needed, Effort::Obligation)
+    }
+
+    /// [`Shares::take`], its sufficiency proven with `effort`: a caller with a
+    /// fallback for a take that fails probes first.
+    pub(super) fn take_with(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        out: Heap,
+        addr: egg::Id,
+        needed: &ChunkPerm,
+        effort: Effort,
+    ) -> Result<(Heap, Value), VerifyError> {
         let kind = &self.kind;
         let pc = &self.pc[..];
         if let [s] = &self.shares[..]
             && s.when.is_empty()
         {
-            if !prove_sufficient_aligned(ctx, &s.hold, needed, pc, Effort::Obligation) {
+            if !prove_sufficient_aligned(ctx, &s.hold, needed, pc, effort) {
                 return Err(VerifyError::InsufficientPermission);
             }
             // `held ≥ needed > 0`: the holder holds a positive share.
@@ -480,7 +485,7 @@ impl Shares {
 
         let needed = needed.to_id(ctx);
         let total = self.total(ctx);
-        if !prove_sufficient(ctx, &total, needed, pc, Effort::Obligation) {
+        if !prove_sufficient(ctx, &total, needed, pc, effort) {
             if crate::verify::viz::dump_perm_enabled() {
                 let total = total.to_id(ctx);
                 eprintln!(
@@ -597,14 +602,11 @@ impl Shares {
     }
 
     /// Whether the shares together hold a positive amount under their pc,
-    /// reusing what [`View::shares`] decided: a sole chunk was proven positive,
-    /// and a lone share whose proof already failed is not asked again (its
-    /// address-gated amount is positive exactly where the failed one is).
+    /// reusing what [`View::shares`] decided: a sole chunk was proven positive.
     pub(super) fn frames(&self, ctx: &mut VerifyContext<'_>) -> bool {
         match &self.shares[..] {
             [] => false,
             _ if self.sole => true,
-            [s] if s.positivity == Positivity::Unproven => false,
             _ => {
                 let total = self.total(ctx);
                 prove_perm_positive(ctx, &total, &self.pc, Effort::Obligation)
@@ -682,7 +684,9 @@ impl Shares {
                 pc_lits,
             )));
         }
-        let k = holders.iter().position(|h| h.positive(ctx, pc_lits))?;
+        let k = holders
+            .iter()
+            .position(|h| h.positive(ctx, pc_lits, Effort::Obligation))?;
         let addr_r = read_recipe.and_then(|r| r.addr.as_ref());
         let recipe = holder_recipe(ctx, &self.kind, &holders[k], addr_r);
         agree_with_named(ctx, holders, k, pc_lits);
@@ -694,13 +698,12 @@ impl Shares {
 }
 
 impl Share {
-    /// Whether this share is positive under `pc`: known, or proven per leaf;
-    /// not asked again when it already failed (see [`Positivity`]).
-    fn positive(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit]) -> bool {
+    /// Whether this share is positive under `pc`: known, or proven per leaf
+    /// with `effort`.
+    fn positive(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit], effort: Effort) -> bool {
         match self.positivity {
             Positivity::Proven => true,
-            Positivity::Unproven => false,
-            Positivity::Open => prove_perm_positive(ctx, &self.perm, pc, Effort::Obligation),
+            Positivity::Open => prove_perm_positive(ctx, &self.perm, pc, effort),
         }
     }
 }
@@ -799,7 +802,15 @@ fn value_at(ctx: &mut VerifyContext<'_>, holders: &[Share], ty: &Type, pc_lits: 
         .iter()
         .map(|&p| expr!(ctx, (0 / 1) < r { p }))
         .collect();
-    let known = holders.iter().position(|h| h.positive(ctx, pc_lits));
+    // Without the program's quantifiers: most holders asked here are drained
+    // ones, positive on no path, for which the quantified retry runs to
+    // `unknown`. Not a plain probe: a holder not known positive stays behind its
+    // own `ite` guard, which is sound but leaves the value an `ite` chain where
+    // the proof would name it, and later obligations on that value then fail
+    // (`functions.rs_m_test04_get_t`, a predicate exhale 70 instructions on).
+    let known = holders
+        .iter()
+        .position(|h| h.positive(ctx, pc_lits, Effort::QuantifierFree));
     let (mut value, upto) = match known {
         Some(k) => (holders[k].value, k),
         None => (ctx.fresh_symbolic_value(ty.clone()), holders.len()),
@@ -859,7 +870,7 @@ fn agree_with_named(ctx: &mut VerifyContext<'_>, holders: &[Share], k: usize, pc
         if ctx.egraph.find(vk) == ctx.egraph.find(h.value) {
             continue;
         }
-        if !h.positive(ctx, pc_lits) {
+        if !h.positive(ctx, pc_lits, Effort::Obligation) {
             continue;
         }
         // Both are known positive here, so only the pc conditions it.
