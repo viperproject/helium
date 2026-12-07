@@ -88,7 +88,26 @@ pub fn verify_with_stats(
     // Shared function-id registry: one per run so ADT/builtin ids stay
     // consistent across certificate grafts. Threaded `&mut` into each unit.
     let mut alloc = func_registry::FuncRegistry::new(program);
+    // Members with no proof — failed, or skipped for depending on one that
+    // did — each mapped to the member whose failure is to blame. A failed
+    // member installs no facts (`failed_function_exports_no_facts`), so a
+    // dependent verified anyway would chase obligations about it that nothing
+    // can discharge, and report the dependency's failure as its own. It is
+    // skipped instead, like a dependent of a rejected unit (`pipeline`).
+    let mut unproven: crate::dhash::HashMap<vmir::MemberId, String> =
+        crate::dhash::HashMap::default();
     for group in groups {
+        if let Some(on) = failed_dependency(analyzed, &group, &unproven) {
+            for &id in &group {
+                if reports_a_row(&program.decls[id]) {
+                    let name = program.name(id).to_string();
+                    member_times.push((name.clone(), std::time::Duration::ZERO));
+                    results.push((name, Err(VerifyError::DependsOnFailed { on: on.clone() })));
+                }
+                unproven.insert(id, on.clone());
+            }
+            continue;
+        }
         // A recursion cycle (multi-member SCC, or a self-looping singleton) is a
         // batch of functions verified together: each with its in-SCC calls routed
         // to limited twins (uninterpreted during the batch), and all their
@@ -124,6 +143,9 @@ pub fn verify_with_stats(
                 };
                 let elapsed = start.elapsed();
                 if let Some(outcome) = outcome {
+                    if outcome.is_err() {
+                        unproven.insert(id, name.clone());
+                    }
                     member_times.push((name.clone(), elapsed));
                     results.push((name, outcome));
                 }
@@ -168,10 +190,41 @@ pub fn verify_with_stats(
         };
         let elapsed = start.elapsed();
         if let Some(outcome) = outcome {
+            if outcome.is_err() {
+                unproven.insert(id, name.clone());
+            }
             member_times.push((name.clone(), elapsed));
             results.push((name, outcome));
         }
     }
     let stats = stats::take_stats();
     (results, member_times, stats)
+}
+
+/// The member to blame if `group` depends, from outside the group, on a member
+/// without a proof (see `unproven` in [`verify_with_stats`]). In-group edges are
+/// recursion, verified as one batch against limited twins, so they do not count.
+fn failed_dependency(
+    analyzed: &vmir::AnalyzedProgram,
+    group: &[vmir::MemberId],
+    unproven: &crate::dhash::HashMap<vmir::MemberId, String>,
+) -> Option<String> {
+    group.iter().find_map(|&id| {
+        analyzed
+            .dep_graph
+            .neighbors_directed(id, petgraph::Direction::Incoming)
+            .filter(|dep| !group.contains(dep))
+            .find_map(|dep| unproven.get(&dep).cloned())
+    })
+}
+
+/// Whether verifying `decl` reports a result row: everything but an abstract
+/// function (whose synthesized post axiom is not a verification) and the
+/// declarations that are never verified on their own.
+fn reports_a_row(decl: &vmir::Declaration) -> bool {
+    match decl {
+        vmir::Declaration::Resource(_) | vmir::Declaration::Method(_) => true,
+        vmir::Declaration::Function(f) => f.body.is_some(),
+        _ => false,
+    }
 }

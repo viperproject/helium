@@ -295,6 +295,7 @@ pub fn run_file_timed(
     rows.extend(verified.into_iter().map(|(name, outcome)| {
         let status = match outcome {
             Ok(()) => MemberStatus::Verified,
+            Err(verify::VerifyError::DependsOnFailed { on }) => MemberStatus::Skipped { on },
             Err(e) => MemberStatus::Failed(e),
         };
         (name, status)

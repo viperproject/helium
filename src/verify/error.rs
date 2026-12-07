@@ -18,6 +18,11 @@ pub enum VerifyError {
     /// A call/fold/unfold targets a resource that produced no certificate —
     /// i.e. the resource itself failed its well-formedness verification.
     DependencyFailed,
+    /// Not verified: it depends on `on`, which failed (or was itself skipped
+    /// for depending on a failure). Reported as skipped, not as a failure.
+    DependsOnFailed {
+        on: String,
+    },
     /// Verification failed while executing a specific instruction. `at`/`total`
     /// give the failing instruction's index and the body's instruction count —
     /// a progress marker, so runs can be compared on how far a failing member
@@ -38,6 +43,9 @@ impl std::fmt::Display for VerifyError {
             Self::InsufficientPermission => write!(f, "insufficient permission"),
             Self::SideCondition(what) => write!(f, "side condition may not hold: {what}"),
             Self::Unimplemented(what) => write!(f, "unimplemented: {what}"),
+            Self::DependsOnFailed { on } => {
+                write!(f, "depends on `{on}`, which failed to verify")
+            }
             Self::DependencyFailed => {
                 write!(f, "depends on a resource that failed to verify")
             }
