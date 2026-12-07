@@ -475,6 +475,16 @@ pub(in crate::verify::heap) fn prove_perm_positive(
                 return true;
             }
         }
+        // A leaf positive by its structure alone: a wildcard (or a share with a
+        // standing `0 < s`) scaled by a positive literal, a sum with a positive
+        // summand, ... The e-graph has no real-order arithmetic, so `0 < w * 1/2`
+        // is underivable by saturation however long it runs; without this the
+        // leaf fell through to Z3, whose first query in a unit pays for
+        // translating the whole graph. Path-independent, so it holds under `pc`.
+        if perm_known_positive(ctx, h) {
+            crate::verify::stats::bump(|s| s.prove_perm_positive_structural += 1);
+            return true;
+        }
         let zero = expr!(ctx, 0 / 1);
         let goal = expr!(ctx, { zero } < r { h });
         ctx.prove_under_pc(goal, pc, effort, obligation)
