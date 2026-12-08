@@ -209,6 +209,7 @@ impl DomainTranslator<'_, Metaed> {
                 vmir::Axiom {
                     name: Some(name),
                     body,
+                    raised: false,
                 },
             );
         }

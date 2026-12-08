@@ -273,3 +273,54 @@ domain T {
     // in e-matching (recognition is per root quantifier).
     assert_eq!(shape(&p, "t4"), None);
 }
+
+/// The raise pass turns the Nagini axiom set into declarations, marks every
+/// recognized axiom raised, and the verifier's theory reads them back.
+#[test]
+fn raise_nagini_axiom_set() {
+    let mut p = case!("passing/relations/negative_facts.vpr");
+    raise_relations(&mut p);
+    let raised: Vec<&str> = p
+        .decls
+        .iter_enumerated()
+        .filter(|(_, d)| matches!(d, Declaration::Axiom(a) if a.raised))
+        .map(|(id, _)| p.name(id))
+        .collect();
+    assert_eq!(raised.len(), 7, "{raised:?}");
+    assert!(!raised.contains(&"subtype_Left"));
+
+    let text = p.to_string();
+    for expected in [
+        "#[derive(Reflexive, Antisymmetric, Transitive)]\nfunction issubtype(",
+        "#[top(issubtype)]\n",
+        "rule extends_implies_subtype: forall e0: Ty, e1: Ty :: extends_(e0, e1) ==> issubtype(e0, e1)",
+        "rule issubtype_exclusion: forall e0: Ty, e1: Ty, e2: Ty :: extends_(e0, e2) && extends_(e1, e2) && e0 != e1 ==> isnotsubtype(e0, e1)",
+        "rule issubtype_exclusion_propagation: forall e0: Ty, e1: Ty, e2: Ty :: issubtype(e0, e1) && isnotsubtype(e1, e2) ==> !issubtype(e0, e2)",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in\n{text}");
+    }
+    // `issubtype` is reflexive, so the top needs no `R(top, top)` rule.
+    assert!(!text.contains("issubtype(object(), object())"));
+
+    let theory = Theory::from_program(&p);
+    assert!(!theory.is_empty());
+    assert_eq!(crate::vmir::check_relations(&p, true), Ok(()));
+}
+
+/// A near-miss axiom is not recognized, so nothing about it is raised.
+#[test]
+fn raise_skips_near_misses() {
+    let mut p = case!("failing/relations/near_miss_guarded_transitivity.vpr");
+    let before = p.to_string();
+    raise_relations(&mut p);
+    let raised = p
+        .decls
+        .iter()
+        .filter(|d| matches!(d, Declaration::Axiom(a) if a.raised))
+        .count();
+    let recognized = extract_relations(&p).axioms.len();
+    assert_eq!(raised, recognized);
+    if recognized == 0 {
+        assert_eq!(p.to_string(), before);
+    }
+}

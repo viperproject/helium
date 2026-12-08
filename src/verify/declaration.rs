@@ -1981,9 +1981,10 @@ fn assume_program_axioms(
     let table = std::sync::Arc::clone(ctx.alloc.quant_table());
     ctx.axiom_rules
         .push(crate::verify::rewrite::forall_rule(table));
-    // The recognized relation axioms (`verify::relation`): still asserted
+    // The raised relation axioms (`vmir::Axiom::raised`): still asserted
     // below, so their `forall` nodes are true in the graph (Z3 reads them), but
-    // e-matching skips them and `relation-closure` decides their consequences.
+    // e-matching skips them and `relation-closure` decides their consequences
+    // from the program's relation declarations.
     let relations = ctx
         .alloc
         .quant_table()
@@ -1991,13 +1992,11 @@ fn assume_program_axioms(
         .expect("recipe table lock")
         .relations
         .clone();
-    for (decl_id, decl) in program.decls.iter_enumerated() {
+    for decl in &program.decls {
         let vmir::Declaration::Axiom(ax) = decl else {
             continue;
         };
-        let handled = relations
-            .as_ref()
-            .is_some_and(|r| r.shape_of(decl_id).is_some());
+        let handled = ax.raised;
         let mut state = EvalState::new();
         for inst in &ax.body.insts {
             match &inst.kind {
@@ -2031,7 +2030,7 @@ fn assume_program_axioms(
                     Symbolic::Forall(rid, ..) => Some(*rid),
                     _ => None,
                 })
-                .expect("a recognized relation axiom is a root forall");
+                .expect("a raised relation axiom is a root forall");
             ctx.alloc
                 .quant_table()
                 .write()
@@ -2042,12 +2041,11 @@ fn assume_program_axioms(
         ctx.union(res, true_);
         ctx.egraph.rebuild();
     }
-    if let Some(found) = &relations {
-        let theory = crate::verify::relation::Theory::new(found);
-        if !theory.is_empty() {
-            ctx.axiom_rules
-                .push(crate::verify::relation::relation_closure_rule(theory));
-        }
+    if let Some(theory) = relations {
+        ctx.axiom_rules
+            .push(crate::verify::relation::relation_closure_rule(
+                theory.as_ref().clone(),
+            ));
     }
     // The built-in collection axioms (`verify::builtin_axioms`): each a closed
     // `forall` node, true, whose element type stays open for its trigger

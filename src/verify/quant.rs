@@ -133,10 +133,9 @@ pub(crate) struct RecipeTable {
     value_map_axioms: HashMap<crate::verify::heap::LocationKind, Vec<RecipeId>>,
     /// The inverse axioms of chunk sets, by shape and capture types.
     pub(crate) inverse_axioms: crate::verify::heap::InverseAxioms,
-    /// The program's recognized relation axioms (`verify::relation`), set once
-    /// per run before any unit. `None`: not computed, or turned off
-    /// (`SILVER_OXIDE_NO_RELATIONS`) — every axiom is then e-matched.
-    pub(crate) relations: Option<Arc<crate::verify::relation::RelationAxioms>>,
+    /// The theory of the program's relation declarations (`verify::relation`),
+    /// set once per run before any unit. `None`: the program declares none.
+    pub(crate) relations: Option<Arc<crate::verify::relation::Theory>>,
     /// The recipes of recognized relation axioms: `forall-instantiate` skips
     /// them, the `relation-closure` rule derives their consequences instead.
     /// Their `forall` nodes stay in the graph (Z3 reads them on a retry).

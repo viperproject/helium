@@ -34,7 +34,7 @@ use crate::verify::func_registry::func_id_for_member;
 use crate::verify::lang::{Discriminant, FuncId, Symbolic};
 use crate::vmir::{BinOp, Literal};
 
-use super::{RelationAxioms, Shape};
+use super::Shape;
 
 type Graph = EGraph<Symbolic, ConstFold>;
 type Rule = Rewrite<Symbolic, ConstFold>;
@@ -87,7 +87,8 @@ pub(crate) struct Theory {
 }
 
 impl Theory {
-    pub(crate) fn new(found: &RelationAxioms) -> Self {
+    /// The theory of the given recognized shapes.
+    pub(crate) fn from_shapes(shapes: impl IntoIterator<Item = Shape>) -> Self {
         let f = func_id_for_member;
         let mut rels: Vec<RelTheory> = Vec::new();
         let mut entry = |rel: FuncId| -> usize {
@@ -108,15 +109,15 @@ impl Theory {
         };
         let mut exclusions = Vec::new();
         let mut idx = Vec::new();
-        for (_, shape) in &found.axioms {
-            match *shape {
-                Shape::Transitive { rel } => idx.push((entry(f(rel)), *shape)),
+        for shape in shapes {
+            match shape {
+                Shape::Transitive { rel } => idx.push((entry(f(rel)), shape)),
                 Shape::Reflexive { rel }
                 | Shape::Symmetric { rel }
                 | Shape::Antisymmetric { rel }
                 | Shape::Top { rel, .. }
                 | Shape::Generates { rel, .. }
-                | Shape::Propagates { rel, .. } => idx.push((entry(f(rel)), *shape)),
+                | Shape::Propagates { rel, .. } => idx.push((entry(f(rel)), shape)),
                 Shape::Exclusive { base, neg } => exclusions.push((f(base), f(neg))),
             }
         }
