@@ -4,15 +4,28 @@
 //!
 //! | [`Shape`] | declaration |
 //! |---|---|
-//! | `Transitive`, `Reflexive`, `Symmetric`, `Antisymmetric` | the property on `R` |
+//! | `Transitive`, `Reflexive`, `Irreflexive`, `Symmetric`, `Antisymmetric` | the property on `R` |
+//! | `Asymmetric` | `irreflexive` and `antisymmetric` on `R` |
+//! | `Trichotomous` | `total` on `R` |
 //! | `Top { rel, top }` | `#[top(R)]` on `top`, plus the rule `R(top(), top())` unless `R` is reflexive |
+//! | `Bottom { rel, bottom }` | `#[bottom(R)]` on `bottom`, plus the rule `R(bottom(), bottom())` unless `R` is reflexive |
+//! | `Minimal { rel, c }` | `#[bottom(R)]` on `c`, only once `R` is irreflexive, antisymmetric and total |
+//! | `Maximal { rel, c }` | `#[top(R)]` on `c`, likewise |
 //! | `Generates { base: E, rel: R }` | `rule: E(a,b) ==> R(a,b)` |
 //! | `Exclusive { base: E, neg: N }` | `rule: E(a,c) && E(b,c) && a != b ==> N(a,b)` |
 //! | `Propagates { rel: R, neg: N }` | `rule: R(a,b) && N(b,c) ==> !R(a,c)` |
 //!
-//! Each row is equivalent to its shape. `Top` needs the extra rule because the
-//! declared extremum is the weak `∀a ≠ t. R(a,t)`; `Exclusive` needs one rule,
-//! not two, because swapping `a` and `b` gives `N(b,a)`.
+//! Each row is equivalent to its shape. `Top` and `Bottom` need the extra rule
+//! because the declared extremum is the weak `∀a ≠ t. R(a,t)`; `Exclusive`
+//! needs one rule, not two, because swapping `a` and `b` gives `N(b,a)`.
+//!
+//! `Minimal` and `Maximal` are the exception: `∀a. ¬R(a,c)` alone is no
+//! declaration (a rule may name only an extremum constant). But in a strict
+//! total order (irreflexive, antisymmetric, total — all raised from other
+//! axioms) it is equivalent to the weak bottom `∀a ≠ c. R(c,a)`: totality
+//! turns "nothing below" into "below everything else", and antisymmetry plus
+//! irreflexivity turn it back. So the raised axioms together stay equivalent
+//! to the declarations together. Otherwise the axiom stays in e-matching.
 //!
 //! A raised axiom is kept, with [`Axiom::raised`](crate::vmir::Axiom::raised)
 //! set: e-matching skips it and the declarations stand in for it, but its
@@ -50,23 +63,40 @@ pub fn raise_relations(program: &mut Program) {
         return;
     }
     let mut raised = program.clone();
-    let mut tops: Vec<(MemberId, MemberId, MemberId)> = Vec::new(); // (axiom, rel, top)
+    let mut extrema: Vec<(MemberId, MemberId, MemberId)> = Vec::new(); // (axiom, rel, constant)
+    let mut strict: Vec<(MemberId, MemberId, MemberId, Extremum)> = Vec::new(); // (axiom, rel, c, ext)
     for &(axiom, shape) in &found.axioms {
-        if raise_one(&mut raised, axiom, shape) {
-            if let Shape::Top { rel, top } = shape {
-                tops.push((axiom, rel, top));
+        match shape {
+            // Decided below, once every property of `rel` is known.
+            Shape::Minimal { rel, c } => strict.push((axiom, rel, c, Extremum::Bottom(rel))),
+            Shape::Maximal { rel, c } => strict.push((axiom, rel, c, Extremum::Top(rel))),
+            _ => {
+                if raise_one(&mut raised, axiom, shape) {
+                    match shape {
+                        Shape::Top { rel, top: c } | Shape::Bottom { rel, bottom: c } => {
+                            extrema.push((axiom, rel, c))
+                        }
+                        _ => {}
+                    }
+                    mark_raised(&mut raised, axiom);
+                }
             }
-            let Declaration::Axiom(ax) = &mut raised.decls[axiom] else {
-                unreachable!("the recognizer classifies axioms only");
-            };
-            ax.raised = true;
+        }
+    }
+    // A minimal (maximal) element of a strict total order is its weak bottom
+    // (top); see the module docs.
+    for (axiom, rel, c, ext) in strict {
+        let strict_total =
+            props(&raised, rel).is_some_and(|p| p.irreflexive && p.antisymmetric && p.total);
+        if strict_total && set_extremum(&mut raised, rel, c, ext) {
+            mark_raised(&mut raised, axiom);
         }
     }
     // `Top` is `∀a. R(a, top())`, so it includes `R(top(), top())`, which the
-    // declared extremum leaves to reflexivity.
-    for (axiom, rel, top) in tops {
+    // declared extremum leaves to reflexivity; `Bottom` likewise.
+    for (axiom, rel, c) in extrema {
         if !props(&raised, rel).is_some_and(|p| p.reflexive) {
-            let t = RelArg::Const(top);
+            let t = RelArg::Const(c);
             push_rule(&mut raised, axiom, 0, vec![], lit(rel, t, t, true));
         }
     }
@@ -86,8 +116,11 @@ fn raise_one(p: &mut Program, axiom: MemberId, shape: Shape) -> bool {
     match shape {
         Shape::Transitive { rel }
         | Shape::Reflexive { rel }
+        | Shape::Irreflexive { rel }
         | Shape::Symmetric { rel }
-        | Shape::Antisymmetric { rel } => {
+        | Shape::Antisymmetric { rel }
+        | Shape::Asymmetric { rel }
+        | Shape::Trichotomous { rel } => {
             let Some(f) = relation_fn(p, rel) else {
                 return false;
             };
@@ -95,35 +128,21 @@ fn raise_one(p: &mut Program, axiom: MemberId, shape: Shape) -> bool {
             match shape {
                 Shape::Transitive { .. } => props.transitive = true,
                 Shape::Reflexive { .. } => props.reflexive = true,
+                Shape::Irreflexive { .. } => props.irreflexive = true,
                 Shape::Symmetric { .. } => props.symmetric = true,
-                _ => props.antisymmetric = true,
+                Shape::Antisymmetric { .. } => props.antisymmetric = true,
+                Shape::Asymmetric { .. } => {
+                    props.irreflexive = true;
+                    props.antisymmetric = true;
+                }
+                _ => props.total = true,
             }
             true
         }
-        Shape::Top { rel, top } => {
-            if relation_fn(p, rel).is_none() {
-                return false;
-            }
-            let sort = sort(p, rel);
-            let Some(Declaration::Function(f)) = p.decls.get_mut(top) else {
-                return false;
-            };
-            let abstract_const = f.params.is_empty()
-                && f.body.is_none()
-                && f.requires.is_none()
-                && f.ensures.is_none()
-                && f.ty_params.count() == 0
-                && f.relation.is_none()
-                && f.ret == sort;
-            if !abstract_const {
-                return false;
-            }
-            match f.extremum {
-                None => f.extremum = Some(Extremum::Top(rel)),
-                Some(Extremum::Top(r)) if r == rel => {}
-                Some(_) => return false,
-            }
-            true
+        Shape::Top { rel, top } => set_extremum(p, rel, top, Extremum::Top(rel)),
+        Shape::Bottom { rel, bottom } => set_extremum(p, rel, bottom, Extremum::Bottom(rel)),
+        Shape::Minimal { .. } | Shape::Maximal { .. } => {
+            unreachable!("raised by `raise_relations` once the order is known")
         }
         Shape::Generates { base, rel } => {
             if relation_fn(p, base).is_none() || relation_fn(p, rel).is_none() {
@@ -157,6 +176,42 @@ fn raise_one(p: &mut Program, axiom: MemberId, shape: Shape) -> bool {
             true
         }
     }
+}
+
+fn mark_raised(p: &mut Program, axiom: MemberId) {
+    let Declaration::Axiom(ax) = &mut p.decls[axiom] else {
+        unreachable!("the recognizer classifies axioms only");
+    };
+    ax.raised = true;
+}
+
+/// Declare the constant `c` the extremum `ext` of `rel`; `false` if `rel` or
+/// `c` cannot carry it (not an abstract constant of `rel`'s sort, or already
+/// another extremum).
+fn set_extremum(p: &mut Program, rel: MemberId, c: MemberId, ext: Extremum) -> bool {
+    if relation_fn(p, rel).is_none() {
+        return false;
+    }
+    let sort = sort(p, rel);
+    let Some(Declaration::Function(f)) = p.decls.get_mut(c) else {
+        return false;
+    };
+    let abstract_const = f.params.is_empty()
+        && f.body.is_none()
+        && f.requires.is_none()
+        && f.ensures.is_none()
+        && f.ty_params.count() == 0
+        && f.relation.is_none()
+        && f.ret == sort;
+    if !abstract_const {
+        return false;
+    }
+    match f.extremum {
+        None => f.extremum = Some(ext),
+        Some(e) if e == ext => {}
+        Some(_) => return false,
+    }
+    true
 }
 
 /// `rel` as a mutable function, if it may carry relation declarations: the

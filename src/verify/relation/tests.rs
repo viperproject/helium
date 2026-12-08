@@ -8,6 +8,7 @@ use crate::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
     walk::AstWalkable,
 };
+use crate::vmir::Extremum;
 
 fn lower(input: &str) -> Program {
     let mut program = viper_parser::vpr_program(input).expect("parse");
@@ -207,7 +208,7 @@ domain T {
   axiom a6 { R(c(), c()) }
   // top with a non-constant argument
   axiom a7 { (forall a: T, b: T :: { R(a, b) } R(a, b)) }
-  // antisymmetry missing its disequality
+  // antisymmetry missing its disequality: asymmetry, a shape of its own
   axiom a8 { (forall a: T, b: T :: { R(a, b) } R(a, b) ==> !R(b, a)) }
   // antisymmetry with the disequality on the wrong pair
   axiom a9 {
@@ -220,7 +221,8 @@ domain T {
 }
 "#,
     );
-    for i in 1..=10 {
+    assert_eq!(shape(&p, "a8").as_deref(), Some("asymmetric R"));
+    for i in (1..=10).filter(|&i| i != 8) {
         assert_eq!(
             shape(&p, &format!("a{i}")),
             None,
@@ -323,4 +325,146 @@ fn raise_skips_near_misses() {
     if recognized == 0 {
         assert_eq!(p.to_string(), before);
     }
+}
+
+/// A strict total order with both extrema, written as Flo's `K` domain writes
+/// it: the misleadingly named `ltTotal` is asymmetry, `ltAntisymmetric` is
+/// trichotomy.
+const STRICT_ORDER: &str = r#"
+domain K {
+  function lt(x: K, y: K): Bool
+  function bottom(): K
+  function top(): K
+  axiom bottomIsSmallest { forall a: K :: {lt(a, bottom())} !lt(a, bottom()) }
+  axiom topIsLargest { forall a: K :: {lt(top(), a)} !lt(top(), a) }
+  axiom ltIrreflexive { forall a: K :: {lt(a, a)} !lt(a, a) }
+  axiom ltTotal { forall a: K, b: K :: {lt(a, b)} {lt(b, a)} !lt(a, b) || !lt(b, a) }
+  axiom ltAntisymmetric { forall a: K, b: K :: {lt(a, b)} {lt(b, a)} lt(a, b) || lt(b, a) || a == b }
+  axiom ltTransitive { forall a: K, b: K, c: K :: {lt(a, b), lt(b, c)} lt(a, b) && lt(b, c) ==> lt(a, c) }
+}
+"#;
+
+#[test]
+fn strict_order_shapes() {
+    let p = lower(STRICT_ORDER);
+    assert_shapes(
+        &p,
+        &[
+            ("bottomIsSmallest", Some("nothing lt-below bottom")),
+            ("topIsLargest", Some("nothing lt-above top")),
+            ("ltIrreflexive", Some("irreflexive lt")),
+            ("ltTotal", Some("asymmetric lt")),
+            ("ltAntisymmetric", Some("trichotomous lt")),
+            ("ltTransitive", Some("transitive lt")),
+        ],
+    );
+}
+
+/// In a strict total order the minimal and maximal constants become the weak
+/// bottom and top, and every axiom is raised.
+#[test]
+fn raise_strict_total_order() {
+    let mut p = lower(STRICT_ORDER);
+    raise_relations(&mut p);
+    let raised = p
+        .decls
+        .iter()
+        .filter(|d| matches!(d, Declaration::Axiom(a) if a.raised))
+        .count();
+    assert_eq!(raised, 6);
+    let lt = p.id("lt").unwrap();
+    let Declaration::Function(f) = &p.decls[lt] else {
+        unreachable!()
+    };
+    let props = f.relation.unwrap();
+    assert!(props.irreflexive && props.antisymmetric && props.transitive && props.total);
+    assert!(!props.reflexive);
+    for (c, ext) in [("bottom", Extremum::Bottom(lt)), ("top", Extremum::Top(lt))] {
+        let Declaration::Function(f) = &p.decls[p.id(c).unwrap()] else {
+            unreachable!()
+        };
+        assert_eq!(f.extremum, Some(ext), "{c}");
+    }
+    assert_eq!(crate::vmir::check_relations(&p, true), Ok(()));
+}
+
+/// Without totality "nothing is below `c`" is not a bottom: the axiom is
+/// recognized but stays in e-matching.
+#[test]
+fn minimal_needs_a_total_order() {
+    let mut p = lower(
+        r#"
+domain K {
+  function lt(x: K, y: K): Bool
+  function bottom(): K
+  axiom bottomIsSmallest { forall a: K :: {lt(a, bottom())} !lt(a, bottom()) }
+  axiom ltIrreflexive { forall a: K :: {lt(a, a)} !lt(a, a) }
+  axiom ltTransitive { forall a: K, b: K, c: K :: {lt(a, b), lt(b, c)} lt(a, b) && lt(b, c) ==> lt(a, c) }
+}
+"#,
+    );
+    assert_shapes(&p, &[("bottomIsSmallest", Some("nothing lt-below bottom"))]);
+    raise_relations(&mut p);
+    let Declaration::Axiom(ax) = &p.decls[p.id("bottomIsSmallest").unwrap()] else {
+        unreachable!()
+    };
+    assert!(!ax.raised);
+    let Declaration::Function(f) = &p.decls[p.id("bottom").unwrap()] else {
+        unreachable!()
+    };
+    assert_eq!(f.extremum, None);
+}
+
+/// `∀t. R(c, t)` is a bottom; raised with the rule `R(c, c)`, since the
+/// declared bottom is weak.
+#[test]
+fn bottom_constant() {
+    let mut p = lower(
+        r#"
+domain TYPE {
+  function instanceof(a: TYPE, b: TYPE): Bool
+  function class_Object(): TYPE
+  axiom object_top { forall t: TYPE :: {instanceof(class_Object(), t)} instanceof(class_Object(), t) }
+}
+"#,
+    );
+    assert_shapes(
+        &p,
+        &[("object_top", Some("bottom class_Object of instanceof"))],
+    );
+    raise_relations(&mut p);
+    let text = p.to_string();
+    assert!(text.contains("#[bottom(instanceof)]"), "{text}");
+    assert!(
+        text.contains("instanceof(class_Object(), class_Object())"),
+        "{text}"
+    );
+    assert_eq!(crate::vmir::check_relations(&p, true), Ok(()));
+}
+
+/// Formulas close to the new shapes that are not equivalent to any of them.
+#[test]
+fn strict_near_misses() {
+    let p = lower(
+        r#"
+domain K {
+  function lt(x: K, y: K): Bool
+  function c(): K
+  // Without `a == b` this also forces `lt(a, a)`: stronger than trichotomy.
+  axiom connex { forall a: K, b: K :: {lt(a, b)} lt(a, b) || lt(b, a) }
+  // Guarded by `a != b`: antisymmetry, not asymmetry.
+  axiom anti { forall a: K, b: K :: {lt(a, b)} lt(a, b) && a != b ==> !lt(b, a) }
+  // Irreflexivity on one side of an implication only.
+  axiom guarded { forall a: K :: {lt(a, a)} lt(a, c()) ==> !lt(a, a) }
+}
+"#,
+    );
+    assert_shapes(
+        &p,
+        &[
+            ("connex", None),
+            ("anti", Some("antisymmetric lt")),
+            ("guarded", None),
+        ],
+    );
 }
