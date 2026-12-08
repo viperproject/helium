@@ -1,0 +1,25 @@
+// suite: no-z3
+// Prusti's lifetime tokens: hold `x` of a token, hand out `x/k` shares. Every
+// obligation is linear in the one atom `x`, decided from `none < x < write`
+// alone (`verify::linear`), so none of it needs Z3.
+field f: Int
+
+predicate Tok(r: Ref) { true }
+
+method take(r: Ref, p: Perm)
+  requires none < p
+  requires acc(Tok(r), p)
+  ensures acc(Tok(r), p)
+
+method client(r: Ref, x: Perm)
+  requires none < x && x < write
+  requires acc(Tok(r), x)
+  ensures acc(Tok(r), x)
+{
+  take(r, x / 66)
+  take(r, x / 66)
+  exhale acc(Tok(r), x / 66)
+  assert perm(Tok(r)) == x - x / 66
+  assert none < x - x / 66 - x / 66
+  inhale acc(Tok(r), x / 66)
+}

@@ -92,12 +92,15 @@ impl<'a> VerifyContext<'a> {
     ///    obligations (`0 < 1/1`) are the bulk of the stream.
     /// 4. `memo` — the implication itself is already `true` (a prior identical
     ///    obligation merged it, or it is trivial), or sits in `proven_imps`.
-    /// 5. `saturate` — saturate the live graph (only **unconditional** facts
+    /// 5. `linear` — an Int/Real comparison decided by its linear form over the
+    ///    bounds the graph states ([`crate::verify::linear`]). Asked again
+    ///    before Z3, after saturation has stated more.
+    /// 6. `saturate` — saturate the live graph (only **unconditional** facts
     ///    live there) and re-check. No clone.
-    /// 6. `probe` — the only tier that clones: the block scratch, or (functions
+    /// 7. `probe` — the only tier that clones: the block scratch, or (functions
     ///    and resources, which have no CFG) a ground clone with the path condition
     ///    assumed and saturated.
-    /// 7. `ite_decompose` — non-forking `ite`-goal decomposition on that probe,
+    /// 8. `ite_decompose` — non-forking `ite`-goal decomposition on that probe,
     ///    see [`Self::prove_by_ite_decomposition`]. The last resort: there is
     ///    **no case split**, so a goal needing genuine reasoning-by-cases over
     ///    an opaque condition is reported unproven.
@@ -107,7 +110,7 @@ impl<'a> VerifyContext<'a> {
     /// implication and telescoped there — see [`Self::prove_via_scratch`].
     ///
     /// On success the implication is merged with `true` in the live graph so the
-    /// next identical obligation hits `memo`. (Tiers 1–5 already have it merged.)
+    /// next identical obligation hits `memo`. (Tiers 1–6 already have it merged.)
     ///
     /// A PC literal that already folds to the opposite boolean means the path is
     /// unsatisfiable, so the goal holds vacuously and we short-circuit — which also
@@ -152,6 +155,14 @@ impl<'a> VerifyContext<'a> {
             || (self.oob_memo && self.proven_imps.contains(&self.egraph.find(imp)))
         {
             stats::bump(|s| s.prove_memo += 1);
+            return true;
+        }
+
+        // `linear`, before saturating: an arithmetic goal over bounds the graph
+        // already states. Asked again before Z3, once saturation has added more.
+        // It holds under any pc, so the bare goal is what gets recorded.
+        if self.prove_linear(goal) {
+            self.record_proven(goal, true_, true);
             return true;
         }
 
@@ -666,6 +677,17 @@ impl<'a> VerifyContext<'a> {
         }
     }
 
+    /// An arithmetic goal settled by its linear form over the bounds the graph
+    /// states (`crate::verify::linear`). Path-independent, so it holds under any
+    /// pc. A pure read: recording the verdict is the caller's.
+    fn prove_linear(&self, goal: egg::Id) -> bool {
+        let proven = crate::verify::linear::proves(&self.egraph, goal);
+        if proven {
+            stats::bump(|s| s.prove_linear += 1);
+        }
+        proven
+    }
+
     fn prove_by_z3(
         &mut self,
         goal: egg::Id,
@@ -673,6 +695,9 @@ impl<'a> VerifyContext<'a> {
         effort: Effort,
         obligation: Obligation,
     ) -> bool {
+        if self.prove_linear(goal) {
+            return true;
+        }
         if !crate::verify::z3::enabled() {
             return false;
         }

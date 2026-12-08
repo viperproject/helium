@@ -152,6 +152,9 @@ pub struct VerifyStats {
     /// Permission-positivity leaves settled by their structure alone
     /// (`perm_known_positive`), before any prover call.
     pub prove_perm_positive_structural: u64,
+    /// Arithmetic goals settled by their linear form over known bounds
+    /// (`verify::linear`), before saturation.
+    pub prove_linear: u64,
     /// `Effort::Probe` goals that every e-graph tier failed and that stopped
     /// short of Z3, the rung an `Effort::Obligation` would have run.
     pub prove_z3_skipped: u64,
@@ -398,6 +401,7 @@ impl VerifyStats {
             prove_probe,
             prove_ite_decompose,
             prove_perm_positive_structural,
+            prove_linear,
             prove_z3_skipped,
             timing,
             graph_timing,
@@ -441,6 +445,7 @@ impl VerifyStats {
                 "prove_perm_positive_structural",
                 n(prove_perm_positive_structural),
             ),
+            ("prove_linear", n(prove_linear)),
             ("prove_z3_skipped", n(prove_z3_skipped)),
             (
                 "per_rule",
