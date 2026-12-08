@@ -13,10 +13,16 @@
 //! |---|---|
 //! | `Transitive` | `∀a b c. R(a,b) ∧ R(b,c) ⟹ R(a,c)` |
 //! | `Reflexive` | `∀a. R(a,a)` |
+//! | `Irreflexive` | `∀a. ¬R(a,a)` |
 //! | `Symmetric` | `∀a b. R(a,b) ⟹ R(b,a)` |
 //! | `Top` | `∀a. R(a, top())` |
+//! | `Bottom` | `∀a. R(bottom(), a)` |
+//! | `Minimal` | `∀a. ¬R(a, c())` — nothing is below `c` |
+//! | `Maximal` | `∀a. ¬R(c(), a)` — nothing is above `c` |
 //! | `Generates` | `∀a b. E(a,b) ⟹ R(a,b)` |
 //! | `Antisymmetric` | `∀a b. R(a,b) ∧ a ≠ b ⟹ ¬R(b,a)` |
+//! | `Asymmetric` | `∀a b. R(a,b) ⟹ ¬R(b,a)` |
+//! | `Trichotomous` | `∀a b. R(a,b) ∨ R(b,a) ∨ a = b` |
 //! | `Exclusive` | `∀a b c. E(a,c) ∧ E(b,c) ∧ a ≠ b ⟹ N(a,b) ∧ N(b,a)` |
 //! | `Propagates` | `∀a b c. R(a,b) ∧ N(b,c) ⟹ ¬R(a,c)` |
 //!
@@ -86,12 +92,25 @@ pub enum Shape {
     Reflexive { rel: MemberId },
     /// `R(a,b) ⟹ R(b,a)`
     Symmetric { rel: MemberId },
+    /// `¬R(a,a)`
+    Irreflexive { rel: MemberId },
     /// `R(a, top())` for a nullary function `top`.
     Top { rel: MemberId, top: MemberId },
+    /// `R(bottom(), a)` for a nullary function `bottom`.
+    Bottom { rel: MemberId, bottom: MemberId },
+    /// `¬R(a, c())`: `c` is minimal. With `R` a strict total order, `c` is
+    /// its (weak) bottom.
+    Minimal { rel: MemberId, c: MemberId },
+    /// `¬R(c(), a)`: `c` is maximal; dual of `Minimal`.
+    Maximal { rel: MemberId, c: MemberId },
     /// `E(a,b) ⟹ R(a,b)`
     Generates { base: MemberId, rel: MemberId },
     /// `R(a,b) ∧ a ≠ b ⟹ ¬R(b,a)`
     Antisymmetric { rel: MemberId },
+    /// `R(a,b) ⟹ ¬R(b,a)` — irreflexive and antisymmetric.
+    Asymmetric { rel: MemberId },
+    /// `R(a,b) ∨ R(b,a) ∨ a = b` — total on distinct elements.
+    Trichotomous { rel: MemberId },
     /// `E(a,c) ∧ E(b,c) ∧ a ≠ b ⟹ N(a,b) ∧ N(b,a)` — distinct `E`-siblings
     /// are `N`-related (Nagini: `extends_` siblings are `isnotsubtype`).
     Exclusive { base: MemberId, neg: MemberId },
@@ -101,17 +120,28 @@ pub enum Shape {
 
 impl Shape {
     /// Every candidate shape over `arity` binders naming only `rels` (and,
-    /// for `Top`, one of `consts`), each relation symbol of `rels` used.
+    /// for the constant shapes, one of `consts`), each relation symbol of
+    /// `rels` used.
     fn candidates(arity: usize, rels: &[MemberId], consts: &[MemberId]) -> Vec<Shape> {
         let mut out = Vec::new();
         match (arity, rels) {
             (1, [r]) => {
-                out.push(Shape::Reflexive { rel: *r });
-                out.extend(consts.iter().map(|&top| Shape::Top { rel: *r, top }));
+                let rel = *r;
+                out.push(Shape::Reflexive { rel });
+                out.push(Shape::Irreflexive { rel });
+                for &c in consts {
+                    out.push(Shape::Top { rel, top: c });
+                    out.push(Shape::Bottom { rel, bottom: c });
+                    out.push(Shape::Minimal { rel, c });
+                    out.push(Shape::Maximal { rel, c });
+                }
             }
             (2, [r]) => {
-                out.push(Shape::Symmetric { rel: *r });
-                out.push(Shape::Antisymmetric { rel: *r });
+                let rel = *r;
+                out.push(Shape::Symmetric { rel });
+                out.push(Shape::Antisymmetric { rel });
+                out.push(Shape::Asymmetric { rel });
+                out.push(Shape::Trichotomous { rel });
             }
             (2, [a, b]) => {
                 out.push(Shape::Generates { base: *a, rel: *b });
@@ -141,6 +171,37 @@ impl Shape {
                 t.implies(prem, ac)
             }
             Shape::Reflexive { rel } => t.app(rel, v[0], v[0]),
+            Shape::Irreflexive { rel } => {
+                let aa = t.app(rel, v[0], v[0]);
+                t.not(aa)
+            }
+            Shape::Bottom { rel, bottom } => {
+                let bottom = t.constant(bottom, &v[0]);
+                t.app(rel, bottom, v[0])
+            }
+            Shape::Minimal { rel, c } => {
+                let c = t.constant(c, &v[0]);
+                let ac = t.app(rel, v[0], c);
+                t.not(ac)
+            }
+            Shape::Maximal { rel, c } => {
+                let c = t.constant(c, &v[0]);
+                let ca = t.app(rel, c, v[0]);
+                t.not(ca)
+            }
+            Shape::Asymmetric { rel } => {
+                let ab = t.app(rel, v[0], v[1]);
+                let ba = t.app(rel, v[1], v[0]);
+                let nba = t.not(ba);
+                t.implies(ab, nba)
+            }
+            Shape::Trichotomous { rel } => {
+                let ab = t.app(rel, v[0], v[1]);
+                let ba = t.app(rel, v[1], v[0]);
+                let eq = t.eq(v[0], v[1]);
+                let either = t.or(ab, ba);
+                t.or(either, eq)
+            }
             Shape::Symmetric { rel } => {
                 let ab = t.app(rel, v[0], v[1]);
                 let ba = t.app(rel, v[1], v[0]);
@@ -221,6 +282,10 @@ impl Builder<'_, '_> {
     fn and(&mut self, a: egg::Id, b: egg::Id) -> egg::Id {
         let f = self.lit(false);
         self.ite(a, b, f)
+    }
+    fn or(&mut self, a: egg::Id, b: egg::Id) -> egg::Id {
+        let t = self.lit(true);
+        self.ite(a, t, b)
     }
     fn implies(&mut self, a: egg::Id, b: egg::Id) -> egg::Id {
         let t = self.lit(true);
@@ -505,8 +570,17 @@ pub struct Relation {
     pub reflexive: bool,
     pub symmetric: bool,
     pub antisymmetric: bool,
+    pub irreflexive: bool,
+    pub asymmetric: bool,
+    pub trichotomous: bool,
     /// `R(a, top())` for each of these.
     pub tops: Vec<MemberId>,
+    /// `R(bottom(), a)` for each of these.
+    pub bottoms: Vec<MemberId>,
+    /// `¬R(a, c())` for each of these.
+    pub minimal: Vec<MemberId>,
+    /// `¬R(c(), a)` for each of these.
+    pub maximal: Vec<MemberId>,
     /// `E(a,b) ⟹ R(a,b)` for each `E` here.
     pub generators: Vec<MemberId>,
     /// `R(a,b) ∧ N(b,c) ⟹ ¬R(a,c)` for each `N` here.
@@ -551,7 +625,15 @@ pub fn extract_relations(program: &Program) -> RelationAxioms {
             Shape::Reflexive { rel } => rels.entry(rel).or_default().reflexive = true,
             Shape::Symmetric { rel } => rels.entry(rel).or_default().symmetric = true,
             Shape::Antisymmetric { rel } => rels.entry(rel).or_default().antisymmetric = true,
+            Shape::Irreflexive { rel } => rels.entry(rel).or_default().irreflexive = true,
+            Shape::Asymmetric { rel } => rels.entry(rel).or_default().asymmetric = true,
+            Shape::Trichotomous { rel } => rels.entry(rel).or_default().trichotomous = true,
             Shape::Top { rel, top } => push_unique(&mut rels.entry(rel).or_default().tops, top),
+            Shape::Bottom { rel, bottom } => {
+                push_unique(&mut rels.entry(rel).or_default().bottoms, bottom)
+            }
+            Shape::Minimal { rel, c } => push_unique(&mut rels.entry(rel).or_default().minimal, c),
+            Shape::Maximal { rel, c } => push_unique(&mut rels.entry(rel).or_default().maximal, c),
             Shape::Generates { base, rel } => {
                 push_unique(&mut rels.entry(rel).or_default().generators, base)
             }
@@ -586,7 +668,13 @@ impl fmt::Display for Named<'_, Shape> {
             Shape::Reflexive { rel } => write!(f, "reflexive {}", n(rel)),
             Shape::Symmetric { rel } => write!(f, "symmetric {}", n(rel)),
             Shape::Antisymmetric { rel } => write!(f, "antisymmetric {}", n(rel)),
+            Shape::Irreflexive { rel } => write!(f, "irreflexive {}", n(rel)),
+            Shape::Asymmetric { rel } => write!(f, "asymmetric {}", n(rel)),
+            Shape::Trichotomous { rel } => write!(f, "trichotomous {}", n(rel)),
             Shape::Top { rel, top } => write!(f, "top {} of {}", n(top), n(rel)),
+            Shape::Bottom { rel, bottom } => write!(f, "bottom {} of {}", n(bottom), n(rel)),
+            Shape::Minimal { rel, c } => write!(f, "nothing {}-below {}", n(rel), n(c)),
+            Shape::Maximal { rel, c } => write!(f, "nothing {}-above {}", n(rel), n(c)),
             Shape::Generates { base, rel } => write!(f, "{} generates {}", n(base), n(rel)),
             Shape::Exclusive { base, neg } => {
                 write!(f, "distinct {}-siblings are {}", n(base), n(neg))
