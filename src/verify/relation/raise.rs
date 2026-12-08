@@ -24,7 +24,7 @@ use crate::vmir::{
     check_relations,
 };
 
-use super::{Shape, Theory, extract_relations};
+use super::{Shape, extract_relations};
 
 /// Raise every recognized relation axiom of `program` (see the module docs).
 ///
@@ -214,119 +214,4 @@ fn push_rule(
         premises,
         conclusion,
     }));
-}
-
-impl Theory {
-    /// The theory the `relation-closure` rule decides, read from `program`'s
-    /// relation declarations: the inverse of [`raise_relations`].
-    ///
-    /// Panics on a declaration the current rule cannot decide (irreflexive,
-    /// total, bottom, or a rule of another form): until the matrix engine
-    /// replaces it, ignoring one would silently drop facts.
-    pub(crate) fn from_program(program: &Program) -> Theory {
-        let mut shapes = Vec::new();
-        let unsupported = |what: &str, id: MemberId| -> ! {
-            unimplemented!(
-                "relation declaration `{}`: {what} is not supported by relation-closure yet",
-                program.name(id)
-            )
-        };
-        let reflexive = |rel| props(program, rel).is_some_and(|p| p.reflexive);
-        // Ground `R(t(), t())` rules, by `(R, t)`: they complete a `Top`.
-        let mut self_loops = Vec::new();
-        for (id, decl) in program.decls.iter_enumerated() {
-            match decl {
-                Declaration::Function(f) => {
-                    if let Some(p) = f.relation {
-                        if p.irreflexive {
-                            unsupported("Irreflexive", id);
-                        }
-                        if p.total {
-                            unsupported("Total", id);
-                        }
-                        let flags = [
-                            (p.transitive, Shape::Transitive { rel: id }),
-                            (p.reflexive, Shape::Reflexive { rel: id }),
-                            (p.symmetric, Shape::Symmetric { rel: id }),
-                            (p.antisymmetric, Shape::Antisymmetric { rel: id }),
-                        ];
-                        shapes.extend(flags.into_iter().filter_map(|(on, s)| on.then_some(s)));
-                    }
-                    match f.extremum {
-                        Some(Extremum::Top(rel)) => shapes.push(Shape::Top { rel, top: id }),
-                        Some(Extremum::Bottom(_)) => unsupported("bottom", id),
-                        None => {}
-                    }
-                }
-                Declaration::Rule(rule) => match rule_shape(rule) {
-                    Some(RuleShape::Shape(s)) => shapes.push(s),
-                    Some(RuleShape::SelfLoop(rel, t)) => self_loops.push((rel, t)),
-                    None => unsupported("this rule form", id),
-                },
-                _ => {}
-            }
-        }
-        // `relation-closure` treats a top as `∀a. R(a, top())`, so it needs
-        // `R(top(), top())` from reflexivity or a ground rule.
-        for s in &shapes {
-            if let Shape::Top { rel, top } = *s
-                && !reflexive(rel)
-                && !self_loops.contains(&(rel, top))
-            {
-                unsupported("a top of a non-reflexive relation without R(top, top)", top);
-            }
-        }
-        Theory::from_shapes(shapes)
-    }
-}
-
-enum RuleShape {
-    Shape(Shape),
-    /// `R(t(), t())`
-    SelfLoop(MemberId, MemberId),
-}
-
-/// The [`Shape`] a rule spells, exactly as [`raise_one`] writes it.
-fn rule_shape(rule: &Rule) -> Option<RuleShape> {
-    use RelArg::{Const, Var};
-    let pos = |l: &RelLit| l.pos.then_some((l.rel, l.args));
-    let concl = &rule.conclusion;
-    match (rule.vars.len(), rule.premises.as_slice()) {
-        (0, []) => match (concl.pos, concl.args) {
-            (true, [Const(t), Const(u)]) if t == u => Some(RuleShape::SelfLoop(concl.rel, t)),
-            _ => None,
-        },
-        (2, [Premise::Rel(e)]) => match (pos(e)?, pos(concl)?) {
-            ((base, [Var(0), Var(1)]), (rel, [Var(0), Var(1)])) => {
-                Some(RuleShape::Shape(Shape::Generates { base, rel }))
-            }
-            _ => None,
-        },
-        (
-            3,
-            [
-                Premise::Rel(e1),
-                Premise::Rel(e2),
-                Premise::Ne(Var(0), Var(1)),
-            ],
-        ) => match (pos(e1)?, pos(e2)?, pos(concl)?) {
-            ((b1, [Var(0), Var(2)]), (b2, [Var(1), Var(2)]), (neg, [Var(0), Var(1)]))
-                if b1 == b2 =>
-            {
-                Some(RuleShape::Shape(Shape::Exclusive { base: b1, neg }))
-            }
-            _ => None,
-        },
-        (3, [Premise::Rel(r), Premise::Rel(n)]) if !concl.pos => {
-            match (pos(r)?, pos(n)?, (concl.rel, concl.args)) {
-                ((r1, [Var(0), Var(1)]), (neg, [Var(1), Var(2)]), (r2, [Var(0), Var(2)]))
-                    if r1 == r2 =>
-                {
-                    Some(RuleShape::Shape(Shape::Propagates { rel: r1, neg }))
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
 }

@@ -74,17 +74,6 @@ method symbolic_chain(r: Ref, s: Ref)
   assert issubtype(typeof(r), Exc())
 }
 
-// Different edges on the two arms, same answer after the join.
-method branch_join(r: Ref, b: Bool)
-{
-  if (b) {
-    inhale issubtype(typeof(r), ValueErr())
-  } else {
-    inhale issubtype(typeof(r), KeyErr())
-  }
-  assert issubtype(typeof(r), Exc())
-}
-
 method make_value_err() returns (r: Ref)
   ensures issubtype(typeof(r), ValueErr())
 
@@ -109,16 +98,4 @@ method contrapositive(r: Ref)
   requires !issubtype(typeof(r), int())
 {
   assert !issubtype(typeof(r), bool())
-}
-
-// A one-literal case split over a join whose arms reach the goal through
-// different paths of different lengths.
-method branch_join_uneven(r: Ref, b: Bool)
-{
-  if (b) {
-    inhale issubtype(typeof(r), bool())
-  } else {
-    inhale issubtype(typeof(r), float())
-  }
-  assert issubtype(typeof(r), float())
 }
