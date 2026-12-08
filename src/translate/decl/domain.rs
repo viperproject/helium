@@ -159,6 +159,8 @@ impl DomainTranslator<'_, Metaed> {
                     requires: None,
                     ensures: None,
                     unique: df.unique,
+                    relation: None,
+                    extremum: None,
                 },
             );
         }

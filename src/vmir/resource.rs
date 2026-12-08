@@ -59,6 +59,8 @@ impl Resource {
             requires: None,
             ensures: None,
             unique: false,
+            relation: None,
+            extremum: None,
         }
     }
 

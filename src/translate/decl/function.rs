@@ -206,6 +206,8 @@ impl FunctionTranslator<'_, Metaed> {
                             requires: None,
                             ensures: None,
                             unique: false,
+                            relation: None,
+                            extremum: None,
                         },
                     );
                 }
@@ -300,6 +302,8 @@ impl FunctionTranslator<'_, Metaed> {
                     requires: requires_link(ens_snap),
                     ensures: None,
                     unique: false,
+                    relation: None,
+                    extremum: None,
                 },
             );
         }
@@ -375,6 +379,8 @@ impl FunctionTranslator<'_, Metaed> {
                 requires: requires_link(contract_snap),
                 ensures: ensures_link,
                 unique: false,
+                relation: None,
+                extremum: None,
             },
         );
         Ok(())

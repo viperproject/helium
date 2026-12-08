@@ -160,6 +160,7 @@ impl<'a> Display for VmirDisplay<'a, &'a Declaration> {
             Declaration::Method(method) => write!(f, "{}", self.with(method)),
             Declaration::Resource(resource) => write!(f, "{}", self.with(resource)),
             Declaration::Adt(adt) => write!(f, "{}", self.with(adt)),
+            Declaration::Rule(rule) => write!(f, "{}", self.with(rule)),
         }
     }
 }

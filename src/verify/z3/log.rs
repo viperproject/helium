@@ -391,6 +391,7 @@ impl Renderer<'_, '_> {
                 Declaration::Function(_) => "fn",
                 Declaration::Domain(_) => "domain",
                 Declaration::Axiom(_) => "axiom",
+                Declaration::Rule(_) => "rule",
                 Declaration::Method(_) => "method",
                 Declaration::Resource(_) => "resource",
                 Declaration::Adt(_) => "adt",
