@@ -89,36 +89,16 @@ pub fn verify_with_stats(
     // Shared function-id registry: one per run so ADT/builtin ids stay
     // consistent across certificate grafts. Threaded `&mut` into each unit.
     let mut alloc = func_registry::FuncRegistry::new(program);
-    // Declared relations (`vmir::RelationProps`, `vmir::Extremum`,
-    // `vmir::Rule`) are not lowered into the verifier yet. Ignoring them would
-    // silently drop facts the program relies on, so refuse instead.
-    if let Some(id) = program.decls.iter_enumerated().find_map(|(id, d)| match d {
-        vmir::Declaration::Rule(_) => Some(id),
-        vmir::Declaration::Function(f) if f.relation.is_some() || f.extremum.is_some() => Some(id),
-        _ => None,
-    }) {
-        unimplemented!(
-            "declared relation `{}`: the verifier does not lower relation declarations yet",
-            program.name(id)
-        );
-    }
-    // Recognize the relation axioms once per run, before any unit (recognition
-    // builds throwaway contexts, which reset the per-unit instantiation memo).
-    // Each unit's `assume_axioms` hands them to the `relation-closure` rule.
-    if std::env::var_os("SILVER_OXIDE_NO_RELATIONS").is_none() {
-        // Recognition saturates throwaway e-graphs; keep that work out of the
-        // run's cost metrics, which describe the verification itself.
-        let before = stats::with_stats(std::mem::take);
-        let found = relation::extract_relations(program);
-        drop(rewrite::take_rule_timing());
-        stats::with_stats(|s| *s = before);
-        if !found.axioms.is_empty() {
-            alloc
-                .quant_table()
-                .write()
-                .expect("recipe table lock")
-                .relations = Some(std::sync::Arc::new(found));
-        }
+    // The program's relation declarations (raised by
+    // `relation::raise_relations`, or written by a frontend), as the theory
+    // each unit's `assume_axioms` hands to the `relation-closure` rule.
+    let theory = relation::Theory::from_program(program);
+    if !theory.is_empty() {
+        alloc
+            .quant_table()
+            .write()
+            .expect("recipe table lock")
+            .relations = Some(std::sync::Arc::new(theory));
     }
     // Members with no proof — failed, or skipped for depending on one that
     // did — each mapped to the member whose failure is to blame. A failed
