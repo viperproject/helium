@@ -1,0 +1,61 @@
+// suite: no-z3
+// Known limitation: a relation goal at a branch join, where each arm reaches
+// it through a different edge. The e-graph holds
+// `b ==> issubtype(t, ValueErr())` and `!b ==> issubtype(t, KeyErr())`, and
+// relation-closure adds the clauses from each atom to `issubtype(t, Exc())`.
+// The prover does not case-split on the branch guard `b`, so the assert fails.
+// The relation engine used to try both arms itself; that was removed as too
+// costly for how rarely it paid off. Promote back into
+// passing/relations/typeof_checks.vpr once the prover splits on such guards.
+domain Ty {
+  function extends_(sub: Ty, super: Ty): Bool
+  function issubtype(sub: Ty, super: Ty): Bool
+  function typeof(obj: Ref): Ty
+
+  unique function object(): Ty
+  unique function float(): Ty
+  unique function int(): Ty
+  unique function bool(): Ty
+  unique function Exc(): Ty
+  unique function ValueErr(): Ty
+  unique function KeyErr(): Ty
+
+  axiom issubtype_transitivity {
+    (forall sub: Ty, middle: Ty, super: Ty ::
+      { issubtype(sub, middle), issubtype(middle, super) }
+      { issubtype(sub, super), issubtype(middle, super) }
+      { issubtype(sub, middle), issubtype(sub, super) }
+      issubtype(sub, middle) && issubtype(middle, super) ==> issubtype(sub, super))
+  }
+
+  axiom issubtype_reflexivity {
+    (forall t: Ty :: { issubtype(t, t) } issubtype(t, t))
+  }
+
+  axiom extends_implies_subtype {
+    (forall sub: Ty, super: Ty ::
+      { extends_(sub, super) }
+      extends_(sub, super) ==> issubtype(sub, super))
+  }
+
+  axiom issubtype_object {
+    (forall t: Ty :: { issubtype(t, object()) } issubtype(t, object()))
+  }
+
+  axiom subtype_float { extends_(float(), object()) }
+  axiom subtype_int { extends_(int(), float()) }
+  axiom subtype_bool { extends_(bool(), int()) }
+  axiom subtype_Exc { extends_(Exc(), object()) }
+  axiom subtype_ValueErr { extends_(ValueErr(), Exc()) }
+  axiom subtype_KeyErr { extends_(KeyErr(), Exc()) }
+}
+
+method branch_join(r: Ref, b: Bool)
+{
+  if (b) {
+    inhale issubtype(typeof(r), ValueErr())
+  } else {
+    inhale issubtype(typeof(r), KeyErr())
+  }
+  assert issubtype(typeof(r), Exc())
+}
