@@ -1,5 +1,5 @@
 use crate::vmir::display::VmirDisplay;
-use crate::vmir::{Inst, MemberId, TyParams, Type, Val};
+use crate::vmir::{Extremum, Inst, MemberId, RelationProps, TyParams, Type, Val};
 use lasso::Spur;
 use std::fmt::{self, Display, Formatter};
 
@@ -48,6 +48,14 @@ pub struct Function {
     /// arguments. Nothing beyond that: it may equal a literal or any non-unique
     /// term. Only the domain translator sets this.
     pub unique: bool,
+    /// Declared properties of a relation symbol (rendered `#[derive(..)]`). Only
+    /// on an abstract, non-generic `(S, S) -> Bool` function; never all-false.
+    /// The function stays uninterpreted: the properties only add facts (see
+    /// [`crate::vmir::check_relations`] for the fragment and their meaning).
+    pub relation: Option<RelationProps>,
+    /// This nullary abstract function is the top or bottom element of a
+    /// relation symbol over its return type (rendered `#[top(R)]`).
+    pub extremum: Option<Extremum>,
 }
 
 /// A function's precondition link. The two variants are the two function
@@ -216,6 +224,12 @@ impl<'a> Display for VmirDisplay<'a, &'a Function> {
         let name = self.interner.resolve(&self.item.name);
         let params = &self.item.params;
         let ret = &self.item.ret;
+        if let Some(props) = &self.item.relation {
+            writeln!(f, "{props}")?;
+        }
+        if let Some(ext) = &self.item.extremum {
+            writeln!(f, "{}", self.with(ext))?;
+        }
         if self.item.unique {
             write!(f, "unique ")?;
         }

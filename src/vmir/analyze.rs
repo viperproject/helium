@@ -63,6 +63,8 @@ pub enum AnalysisError {
     /// those), so nothing may carry one across a block boundary. Carries the
     /// member name and the offending `p` index.
     PermTempEscapesBlock(String, usize),
+    /// A relation declaration outside the fragment, or inconsistent.
+    Relation(crate::vmir::RelationError),
 }
 
 impl std::fmt::Display for AnalysisError {
@@ -74,6 +76,7 @@ impl std::fmt::Display for AnalysisError {
             Self::PermTempEscapesBlock(name, i) => {
                 write!(f, "{name}: permission temp p{i} read outside its block")
             }
+            Self::Relation(e) => write!(f, "{e}"),
         }
     }
 }
@@ -103,6 +106,10 @@ pub fn analyze(program: Program) -> Result<AnalyzedProgram, AnalysisError> {
     for (id, decl) in program.decls.iter_enumerated() {
         check_perm_locality(decl, || program.name(id).to_string())?;
     }
+    // Declared relations are assumptions, so their consistency is the writer's
+    // business (like `assume false`); checking it is opt-in.
+    let consistency = std::env::var_os("SILVER_OXIDE_CHECK_RELATIONS").is_some();
+    crate::vmir::check_relations(&program, consistency).map_err(AnalysisError::Relation)?;
     dump_callgraph(&dep_graph, &program);
     Ok(AnalyzedProgram {
         program,
@@ -278,7 +285,7 @@ fn decl_deps(decl: &Declaration, out: &mut Vec<MemberId>) {
         }
         Declaration::Axiom(ax) => inst_deps(&ax.body.insts, out),
         // Leaf declarations: nothing to depend on.
-        Declaration::Domain(_) | Declaration::Adt(_) => {}
+        Declaration::Domain(_) | Declaration::Adt(_) | Declaration::Rule(_) => {}
     }
 }
 
@@ -403,6 +410,8 @@ mod tests {
             requires: None,
             ensures: None,
             unique: false,
+            relation: None,
+            extremum: None,
         })
     }
 
@@ -467,6 +476,7 @@ mod tests {
                     Declaration::Adt(a) => a.name = n,
                     Declaration::Domain(do_) => do_.name = n,
                     Declaration::Axiom(a) => a.name = Some(n),
+                    Declaration::Rule(r) => r.name = Some(n),
                 }
             }
         }
