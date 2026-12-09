@@ -1005,7 +1005,11 @@ fn antecedent_conjuncts<Ext>(body: &typed::TypedPureExp<Ext>) -> Vec<&typed::Typ
 /// compared with the *typed* trigger terms, which typecheck has validated, so
 /// only a valid trigger term is ever marked and no conjunct needs lowering. A
 /// conjunct that is a term of only some groups leaves the others as they are.
+/// Nothing is marked when `SILVER_OXIDE_NO_TRUE_TRIGGERS` is set.
 fn mark_true_triggers<Ext: PureExt>(triggers: &mut [vmir::QuantTrigger], q: &typed::Forall<Ext>) {
+    if std::env::var_os("SILVER_OXIDE_NO_TRUE_TRIGGERS").is_some() {
+        return;
+    }
     let conjuncts = antecedent_conjuncts(&q.body);
     if conjuncts.is_empty() {
         return;

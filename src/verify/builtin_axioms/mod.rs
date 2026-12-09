@@ -29,6 +29,11 @@
 //! instance is built only where the guard is already known `true`. Today every
 //! axiom with a condition is guarded by that condition, as an instance where it
 //! is not yet known says nothing yet but adds terms the next round matches.
+//! A guard conjunct that is also a term of a trigger group becomes a
+//! true-trigger there instead (`CollAxiom::recipe`), and leaves the guard when
+//! it is one in every group; the rest (arithmetic, equalities, counts) stay in
+//! the guard, which the probe can fold without the term existing.
+//! `SILVER_OXIDE_NO_TRUE_TRIGGERS` keeps the whole guard and marks nothing.
 //!
 //! Every axiom of one table is about one collection kind: its [`VarSort::Coll`]
 //! binders, [`STerm::Empty`] and [`STerm::Unit`] are of that kind, and so is
@@ -554,11 +559,18 @@ impl CollAxiom {
             .collect();
         // A guard conjunct that is itself a term of a group is a true-trigger
         // there: the matcher finds it in the `true` class only. It stays in
-        // the off-graph guard unless it is one in every group.
+        // the off-graph guard unless it is one in every group. With
+        // `SILVER_OXIDE_NO_TRUE_TRIGGERS` set no conjunct counts as a trigger
+        // term: nothing is marked and the whole guard stays.
+        let true_triggers = std::env::var_os("SILVER_OXIDE_NO_TRUE_TRIGGERS").is_none();
         let as_trigger: Vec<Option<PreparedTerm>> = self
             .guard
             .iter()
-            .map(|g| try_trigger(g, self.kind, &tys))
+            .map(|g| {
+                true_triggers
+                    .then(|| try_trigger(g, self.kind, &tys))
+                    .flatten()
+            })
             .collect();
         let is_guard_term = |t: &PreparedTerm| as_trigger.iter().any(|g| g.as_ref() == Some(t));
         let in_every_group = |g: &Option<PreparedTerm>| {
@@ -796,7 +808,12 @@ mod tests {
         .into_iter()
         .collect();
         let mut seen = 0;
-        for kind in [CollKind::Seq, CollKind::Set, CollKind::Multiset, CollKind::Map] {
+        for kind in [
+            CollKind::Seq,
+            CollKind::Set,
+            CollKind::Multiset,
+            CollKind::Map,
+        ] {
             let skolems = Skolems::mint(kind, {
                 let mut next = 0;
                 move |_, _| {

@@ -62,8 +62,10 @@ pub(crate) struct QuantRecipe {
     pub(crate) insts: Vec<AxiomInst>,
     pub(crate) res: Val,
     /// The condition an instance waits for (see [`Guard`]). Only the built-in
-    /// collection axioms (`verify::coll_axioms`) have one today; a program's
-    /// quantifier is instantiated at every match.
+    /// collection axioms (`verify::coll_axioms`) have one, for conjuncts that
+    /// are not trigger terms; a program's quantifier waits only through its
+    /// true-triggers ([`PreparedTrigger::must_be_true`]), which the matcher
+    /// checks instead.
     pub(crate) guard: Option<Guard>,
 }
 
@@ -73,7 +75,11 @@ pub(crate) struct QuantRecipe {
 /// then skips it without memoizing it, so a later iteration builds it. For a
 /// body `a ==> b`, a guard `a` skips the instances that would say nothing yet
 /// but add terms the next round matches triggers against. The guard is
-/// evaluated by lookup only and never added to the graph.
+/// evaluated by lookup only and never added to the graph, so it also holds for
+/// a conjunct that folds to `true` without existing (`|s| == 0` once `|s|` is
+/// known `0`, `5 > 0` at σ = 5). A conjunct that is a trigger term needs no
+/// guard: it is a true-trigger, which the matcher only finds in the `true`
+/// class.
 pub(crate) struct Guard {
     /// The steps that compute the conjuncts, in their own temp space: the seed
     /// (captures ++ binders, as for the body), then one temp per value-producing

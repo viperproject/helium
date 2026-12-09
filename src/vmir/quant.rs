@@ -499,7 +499,7 @@ impl QuantTrigger {
 /// One top-level term of a trigger group.
 ///
 /// A **true-trigger** (`must_be_true`) matches only an application the e-graph
-/// knows to be `true`
+/// knows to be `true`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TriggerTerm {
     pub term: TrigTerm,
