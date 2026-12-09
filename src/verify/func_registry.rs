@@ -73,6 +73,27 @@ pub struct ValueFunction {
     pub join: FuncId,
 }
 
+/// A function's precondition token, as [`FuncRegistry::fn_pre_token`] hands it
+/// out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FuncPreToken {
+    /// `f%pre`, minted on first use.
+    PreToken(FuncId),
+    /// An uninterpreted function with no contract: no precondition, no
+    /// postcondition and no body. A token would gate nothing (no unfold rule, no
+    /// post fact), so none is minted and none is released at its calls. Decided
+    /// once, for every function, in [`FuncRegistry::new`].
+    Opaque,
+}
+
+impl FuncPreToken {
+    /// Whether a function declaration gets no pre-token at all (see
+    /// [`FuncPreToken::Opaque`]).
+    fn is_opaque(f: &crate::vmir::Function) -> bool {
+        f.requires.is_none() && f.ensures.is_none() && f.body.is_none()
+    }
+}
+
 /// Allocates and names the verifier ids for polymorphic ADT constructors /
 /// testers / projections, and accumulates their reduction rules.
 pub struct FuncRegistry {
@@ -98,12 +119,13 @@ pub struct FuncRegistry {
     /// used to break recursive unfolding.
     limited: HashMap<MemberId, FuncId>,
     /// Precondition-token id keyed on the **function member**, over the
-    /// function's own args `fargs`. Minted for every function flavour
-    /// identically: it is the `forall`-style presence trigger that gates the
-    /// definitional body-unfold (`rewrite::function_rule`), and its *truth*,
-    /// released at the call under that call's pc, is what lets the function's
-    /// facts fire. The one and only precondition token.
-    fn_pre_token: HashMap<MemberId, FuncId>,
+    /// function's own args `fargs`. Minted identically for every function flavour
+    /// except an opaque one ([`FuncPreToken::Opaque`], entered up front by
+    /// [`FuncRegistry::new`]): it is the `forall`-style presence trigger that
+    /// gates the definitional body-unfold (`rewrite::function_rule`), and its
+    /// *truth*, released at the call under that call's pc, is what lets the
+    /// function's facts fire. The one and only precondition token.
+    fn_pre_token: HashMap<MemberId, FuncPreToken>,
     /// The value-map functions of each location kind a quantified permission
     /// uses, minted on first use (see [`Self::value_map`]).
     fn_value_map: HashMap<LocationKind, ValueFunction>,
@@ -239,6 +261,14 @@ impl FuncRegistry {
                     program.name(id)
                 );
                 registry.unique_fns.insert(func_id_for_member(id));
+            }
+            // The opaque functions are recorded explicitly now; every other
+            // function's `f%pre` is minted lazily by `fn_pre_token`, so the ids
+            // of the tokens actually used keep their first-use order.
+            if let Declaration::Function(f) = decl
+                && FuncPreToken::is_opaque(f)
+            {
+                registry.fn_pre_token.insert(id, FuncPreToken::Opaque);
             }
         }
         // Mint every head up front. Lazily minting on first use would leave
@@ -393,14 +423,17 @@ impl FuncRegistry {
     /// `fargs`. Uninterpreted — no unfold rule — it is only ever *added* (present)
     /// at a genuine value-position call line; its presence is the trigger that
     /// lets [`crate::verify::rewrite::function_rule`] unfold `f(fargs)==body`.
-    /// Identical for heap-free, heap-dep, and precondition-free functions.
-    pub fn fn_pre_token(&mut self, func: MemberId, name: &str) -> FuncId {
-        if let Some(&id) = self.fn_pre_token.get(&func) {
-            return id;
+    /// Identical for heap-free and heap-dep functions. A function with no
+    /// precondition, no postcondition and no body is [`FuncPreToken::Opaque`]
+    /// (recorded by [`FuncRegistry::new`]) and never gets a token.
+    pub fn fn_pre_token(&mut self, func: MemberId, name: &str) -> FuncPreToken {
+        if let Some(&token) = self.fn_pre_token.get(&func) {
+            return token;
         }
-        let id = self.mint(format!("{name}%pre"), FuncKind::PreToken(func));
-        self.fn_pre_token.insert(func, id);
-        id
+        let token =
+            FuncPreToken::PreToken(self.mint(format!("{name}%pre"), FuncKind::PreToken(func)));
+        self.fn_pre_token.insert(func, token);
+        token
     }
 
     /// Mint a skolem function `name` of signature `sig` (see [`FuncKind::Skolem`]).

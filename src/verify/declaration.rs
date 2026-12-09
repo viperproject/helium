@@ -10,6 +10,7 @@ use crate::verify::heap::{
 use std::rc::Rc;
 
 use crate::verify::cert::{BodyRecipe, PermRecipe, SeedRef, SlotShape};
+use crate::verify::func_registry::FuncPreToken;
 use crate::vmir::CollKind;
 use crate::{
     verify::{
@@ -2051,7 +2052,12 @@ fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result
             // `#ensures` occurs only inside a post, which reaches a caller through
             // [`post_fact`] and never through a call — so its token is released by
             // the export instead ([`PostRecipe::token`]).
-            let pre_token = ctx.alloc.fn_pre_token(id, &name);
+            //
+            // A cert exists only for a function with a body or a postcondition
+            // (`verify_function`, `contract_post_definition`), so none is opaque.
+            let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(id, &name) else {
+                unreachable!("function `{name}` has a cert, so it is not opaque")
+            };
             ctx.axiom_rules.push(crate::verify::rewrite::function_rule(
                 &name,
                 func,
@@ -2224,15 +2230,19 @@ pub(crate) fn prepare_body(
             // callee's axioms at a σ where `i > 0` fails. No `recipe_pc` needed:
             // a prepared body's `Val`s *are* the host body's temps, used
             // identity-wise, so `inst.pc`'s literals transfer directly.
-            push(
-                &mut out,
-                AxiomInst::Token {
-                    func: alloc.fn_pre_token(fc.function, &names(fc.function)),
-                    type_args: fc.type_args.clone(),
-                    args,
-                    guards: inst.pc.conds.clone(),
-                },
-            );
+            if let FuncPreToken::PreToken(pre_token) =
+                alloc.fn_pre_token(fc.function, &names(fc.function))
+            {
+                push(
+                    &mut out,
+                    AxiomInst::Token {
+                        func: pre_token,
+                        type_args: fc.type_args.clone(),
+                        args,
+                        guards: inst.pc.conds.clone(),
+                    },
+                );
+            }
             continue;
         }
         // A heap-dependent call's snapshot: captured, which `Canonical` names
@@ -2787,10 +2797,11 @@ pub(crate) fn verify_function(
             if let Some(post) = contract_post_definition(ctx.alloc, program, m, mf, false) {
                 let name = ctx.member_name(m);
                 let func = crate::verify::func_registry::func_id_for_member(m);
-                let pre_token = ctx.alloc.fn_pre_token(m, &name);
-                ctx.axiom_rules.push(crate::verify::rewrite::post_rule(
-                    &name, func, post, pre_token,
-                ));
+                if let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(m, &name) {
+                    ctx.axiom_rules.push(crate::verify::rewrite::post_rule(
+                        &name, func, post, pre_token,
+                    ));
+                }
             }
         }
     }
@@ -2931,10 +2942,19 @@ fn post_fact(
     // The `#ensures` member's own presence token. It is an ordinary function, and
     // this is the only position it ever occurs in — no call site mints it — so the
     // export carries it alongside the truth (`PostRecipe::token`).
+    // The member holds the lowered postcondition as its body, so it is never
+    // opaque.
+    let FuncPreToken::PreToken(pre_token) = alloc.fn_pre_token(en.member, program.name(en.member))
+    else {
+        unreachable!(
+            "`#ensures` member `{}` has a body, so it is not opaque",
+            program.name(en.member)
+        )
+    };
     let token = emit(
         &mut steps,
         AxiomPure::App {
-            func: alloc.fn_pre_token(en.member, program.name(en.member)),
+            func: pre_token,
             type_args: Vec::new(),
             args,
         },
