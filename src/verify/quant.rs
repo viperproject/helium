@@ -797,8 +797,7 @@ impl Canonical {
         let mut groups = Vec::with_capacity(triggers.len());
         for g in triggers {
             let group: Vec<PreparedTerm> = g
-                .terms
-                .iter()
+                .patterns()
                 .map(|t| prepare_trig_term(alloc, t, binder_base, &c.slot, &read_trig))
                 .collect::<Result<_, _>>()?;
             // A read captured by value stands for its value at every binding,
@@ -1129,7 +1128,7 @@ fn forall_generics(q: &vmir::Forall, deep: bool, out: &mut crate::dhash::HashSet
     q.bound.iter().for_each(|ty| ty.collect_generics(out));
     q.triggers
         .iter()
-        .flat_map(|g| g.terms.iter())
+        .flat_map(vmir::QuantTrigger::patterns)
         .for_each(|t| trig(t, out));
     for inst in &q.body.insts {
         let InstKind::Pure(ty, pi) = &inst.kind else {

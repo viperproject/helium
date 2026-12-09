@@ -528,7 +528,7 @@ method m() { assert second(true) == true }
     assert_eq!(ax.body.insts.len(), 1);
     assert_eq!(q.ty_binders.count(), 1);
     assert_eq!(q.bound.len(), 1);
-    let vmir::TrigTerm::App { type_args, .. } = &q.triggers[0].terms[0] else {
+    let vmir::TrigTerm::App { type_args, .. } = &q.triggers[0].terms[0].term else {
         panic!("trigger is an application")
     };
     assert_eq!(type_args, &vec![vmir::Type::Generic(0)]);
@@ -1199,7 +1199,7 @@ fn only_group(q: &vmir::Forall) -> &vmir::QuantTrigger {
 /// The single term of a trigger group that has exactly one, as an application:
 /// `(head, args)`.
 fn only_app(group: &vmir::QuantTrigger) -> (&vmir::TrigHead, &[vmir::TrigTerm]) {
-    let [term] = &group.terms[..] else {
+    let [vmir::TriggerTerm { term, .. }] = &group.terms[..] else {
         panic!("expected exactly one trigger term");
     };
     let vmir::TrigTerm::App { head, args, .. } = term else {
@@ -1489,8 +1489,7 @@ domain D {
     let group = only_group(axiom_forall(&p, "both"));
     assert_eq!(group.terms.len(), 2, "one group, two terms");
     let heads: Vec<_> = group
-        .terms
-        .iter()
+        .patterns()
         .map(|t| match t {
             vmir::TrigTerm::App { head, .. } => head.clone(),
             _ => panic!("terms must be applications"),
@@ -1829,10 +1828,14 @@ domain D {
     assert_eq!(args, &[take, TrigTerm::Var(1)]);
 
     let [
-        TrigTerm::App {
-            head,
-            type_args,
-            args,
+        vmir::TriggerTerm {
+            term:
+                TrigTerm::App {
+                    head,
+                    type_args,
+                    args,
+                },
+            ..
         },
     ] = &only_group(axiom_forall(&p, "lit")).terms[..]
     else {

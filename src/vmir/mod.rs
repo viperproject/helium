@@ -31,6 +31,7 @@ pub use inst::{Inst, InstKind, Origin, PathConds, Polarity};
 pub use method::{Block, BlockId, Method, Preds};
 pub use quant::{
     Forall, HeapCall, HeapRead, QuantBody, QuantChunks, QuantTrigger, TrigHead, TrigTerm,
+    TriggerTerm,
 };
 pub use resource::{Precond, Resource, ResourceBody, ResourceCall};
 pub use ty::Bound;

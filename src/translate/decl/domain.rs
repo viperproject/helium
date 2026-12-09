@@ -274,7 +274,7 @@ fn generic_root(mut body: vmir::FunctionBody, n: usize) -> Option<vmir::Function
         && body.res == Val::Temp(q.binder_base)
         && q.triggers.iter().all(|g| {
             let mut fixed = HashSet::default();
-            g.terms.iter().for_each(|t| t.collect_generics(&mut fixed));
+            g.patterns().for_each(|t| t.collect_generics(&mut fixed));
             all.is_subset(&fixed)
         })
     {
@@ -320,9 +320,7 @@ fn generic_root(mut body: vmir::FunctionBody, n: usize) -> Option<vmir::Function
     let triggers: Vec<QuantTrigger> = if !minimal.is_empty() {
         minimal
             .into_iter()
-            .map(|t| QuantTrigger {
-                terms: Box::new([t]),
-            })
+            .map(|t| QuantTrigger::new([t]))
             .collect()
     } else {
         let mut open = all.clone();
@@ -341,9 +339,7 @@ fn generic_root(mut body: vmir::FunctionBody, n: usize) -> Option<vmir::Function
             });
             group.push(best.clone());
         }
-        vec![QuantTrigger {
-            terms: group.into(),
-        }]
+        vec![QuantTrigger::new(group)]
     };
     let wrapper = vmir::Forall {
         binder_base: 0,
@@ -434,7 +430,7 @@ fn forall_candidates(
     out: &mut Vec<(TrigTerm, bool)>,
 ) -> bool {
     let mut full = false;
-    for t in q.triggers.iter().flat_map(|g| g.terms.iter()) {
+    for t in q.triggers.iter().flat_map(QuantTrigger::patterns) {
         full |= trigger_candidates(t, fixes_all, out);
     }
     for inst in &q.body.insts {

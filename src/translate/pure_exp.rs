@@ -1020,9 +1020,7 @@ fn lower_forall<Ext: PureExt>(
             .iter()
             .map(|t| lower_trigger(b, t, &inner_env, hctx.value))
             .collect::<Result<Vec<_>, _>>()?;
-        triggers.push(vmir::QuantTrigger {
-            terms: terms.into(),
-        });
+        triggers.push(vmir::QuantTrigger::new(terms));
     }
 
     // Lower the body in an inner sink whose params (everything up to and including
