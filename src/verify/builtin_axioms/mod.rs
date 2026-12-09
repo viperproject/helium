@@ -547,8 +547,32 @@ impl CollAxiom {
             tys: tys.clone(),
             skolems,
         };
+        let groups: Vec<Vec<PreparedTerm>> = self
+            .triggers
+            .iter()
+            .map(|g| g.iter().map(|t| trigger(t, self.kind, &tys)).collect())
+            .collect();
+        // A guard conjunct that is itself a term of a group is a true-trigger
+        // there: the matcher finds it in the `true` class only. It stays in
+        // the off-graph guard unless it is one in every group.
+        let as_trigger: Vec<Option<PreparedTerm>> = self
+            .guard
+            .iter()
+            .map(|g| try_trigger(g, self.kind, &tys))
+            .collect();
+        let is_guard_term = |t: &PreparedTerm| as_trigger.iter().any(|g| g.as_ref() == Some(t));
+        let in_every_group = |g: &Option<PreparedTerm>| {
+            g.as_ref()
+                .is_some_and(|g| groups.iter().all(|grp| grp.contains(g)))
+        };
         let mut guard = steps();
-        let conds: Vec<Val> = self.guard.iter().map(|g| guard.emit(g)).collect();
+        let conds: Vec<Val> = self
+            .guard
+            .iter()
+            .zip(&as_trigger)
+            .filter(|(_, t)| !in_every_group(t))
+            .map(|(g, _)| guard.emit(g))
+            .collect();
         let mut body = steps();
         let concl = conj(&self.concls);
         let res = if self.conds.is_empty() {
@@ -556,12 +580,14 @@ impl CollAxiom {
         } else {
             body.emit(&ite(conj(&self.conds), concl, STerm::Bool(true)))
         };
-        let groups = self
-            .triggers
-            .iter()
+        let groups = groups
+            .into_iter()
             .map(|g| {
-                g.iter()
-                    .map(|t| PreparedTrigger::any(trigger(t, self.kind, &tys)))
+                g.into_iter()
+                    .map(|term| PreparedTrigger {
+                        must_be_true: is_guard_term(&term),
+                        term,
+                    })
                     .collect()
             })
             .collect();
@@ -698,40 +724,103 @@ fn unit_elem(kind: CollKind, tys: &[Type]) -> Type {
 /// A trigger term of a `kind` axiom at collection type arguments `tys`:
 /// always rooted at a collection term.
 fn trigger(t: &STerm, kind: CollKind, tys: &[Type]) -> PreparedTerm {
-    let app = |head, args: &[STerm]| PreparedTerm::App {
-        head,
-        args: args.iter().map(|a| trigger(a, kind, tys)).collect(),
+    try_trigger(t, kind, tys).unwrap_or_else(|| {
+        panic!("a collection-axiom trigger is built from collection terms, not {t:?}")
+    })
+}
+
+/// `t` as a trigger pattern, or `None` when it is no trigger shape (it holds
+/// an operator, an `ite` or a witness): how a guard conjunct is compared
+/// with the trigger terms.
+fn try_trigger(t: &STerm, kind: CollKind, tys: &[Type]) -> Option<PreparedTerm> {
+    let app = |head, args: &[STerm]| {
+        Some(PreparedTerm::App {
+            head,
+            args: args
+                .iter()
+                .map(|a| try_trigger(a, kind, tys))
+                .collect::<Option<_>>()?,
+        })
     };
-    match t {
+    Some(match t {
         STerm::Var(i) => PreparedTerm::Bound(*i),
         STerm::Int(n) => PreparedTerm::Lit(Literal::Int((*n).into())),
         STerm::Bool(b) => PreparedTerm::Lit(Literal::Bool(*b)),
-        STerm::Empty => app(TermHead::Coll(tys.into(), CollOp::empty(kind)), &[]),
+        STerm::Empty => app(TermHead::Coll(tys.into(), CollOp::empty(kind)), &[])?,
         STerm::Unit(e) => app(
             TermHead::CollLit(kind, unit_elem(kind, tys)),
             std::slice::from_ref(&**e),
-        ),
-        STerm::Op(op, args) => app(TermHead::Coll(op.coll_tys(tys), *op), args),
+        )?,
+        STerm::Op(op, args) => app(TermHead::Coll(op.coll_tys(tys), *op), args)?,
         STerm::OpOn(op, at, args) => app(
             TermHead::Coll(at.iter().map(|&i| tys[i].clone()).collect(), *op),
             args,
-        ),
+        )?,
         STerm::App(func, args) => app(
             TermHead::Func {
                 func: *func,
                 type_args: Box::new([]),
             },
             args,
-        ),
-        STerm::Bin(..) | STerm::Ite(..) | STerm::Skolem(..) => {
-            panic!("a collection-axiom trigger is built from collection terms, not {t:?}")
-        }
-    }
+        )?,
+        STerm::Bin(..) | STerm::Ite(..) | STerm::Skolem(..) => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use crate::vmir::CollKind;
+
+    /// A guard conjunct that is a trigger term becomes a true-trigger in the
+    /// groups that hold it, and leaves the off-graph guard only when every
+    /// group does. The axioms not listed keep their guard and ordinary
+    /// triggers: their conjuncts are arithmetic, equalities or counts.
+    #[test]
+    fn guard_conjuncts_that_are_triggers_become_true_triggers() {
+        use super::*;
+        use std::collections::BTreeMap;
+        // name -> (has a true-trigger, keeps an off-graph guard)
+        let expected: BTreeMap<&str, (bool, bool)> = [
+            ("seq-contains-witness", (true, false)),
+            ("set-unionone-contains3", (true, false)),
+            ("set-union-contains2", (true, false)),
+            ("set-union-contains3", (true, false)),
+            ("set-diff-contains2", (true, false)),
+            ("set-subset-member", (true, true)),
+            ("multiset-subset-count", (true, false)),
+            ("map-card-key", (true, false)),
+            ("map-update-value-other", (true, true)),
+            ("map-values-contains", (true, false)),
+            ("map-values-nonempty", (true, true)),
+        ]
+        .into_iter()
+        .collect();
+        let mut seen = 0;
+        for kind in [CollKind::Seq, CollKind::Set, CollKind::Multiset, CollKind::Map] {
+            let skolems = Skolems::mint(kind, {
+                let mut next = 0;
+                move |_, _| {
+                    next += 1;
+                    FuncId(3000 + next)
+                }
+            });
+            for (ax, r) in axioms(kind).iter().zip(recipes(kind, &skolems)) {
+                let true_trig = r.groups.iter().flatten().any(|t| t.must_be_true);
+                let guarded = r.guard.is_some();
+                match expected.get(ax.name) {
+                    Some(&want) => {
+                        seen += 1;
+                        assert_eq!((true_trig, guarded), want, "{}", ax.name);
+                    }
+                    None => {
+                        assert!(!true_trig, "{} has an unexpected true-trigger", ax.name);
+                        assert_eq!(guarded, !ax.guard.is_empty(), "{}", ax.name);
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, expected.len(), "an expected axiom is missing");
+    }
 
     #[test]
     fn every_trigger_group_binds_every_variable() {
