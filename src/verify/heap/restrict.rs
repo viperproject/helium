@@ -60,7 +60,7 @@ use crate::verify::heap::quantified_permissions::{eval_qp_instance, fresh_binder
 use crate::verify::heap::value::Map;
 use crate::verify::lang::{FuncId, Symbolic};
 use crate::verify::quant::{Canonical, QuantRecipe, Resolved};
-use crate::verify::rewrite::{AxiomPure, PreparedTerm, TermHead};
+use crate::verify::rewrite::{AxiomPure, PreparedTerm, PreparedTrigger, TermHead};
 use crate::vmir::{self, BinOp, InstKind, MemberId, PermInst, Polarity, Type, Val};
 
 /// How snapshots name slot `slot` of `resource`, a chunk set of `q` whose
@@ -225,7 +225,7 @@ fn mint(
             bound: bound.into(),
             n_tys: 0,
             own_tys: vec![],
-            groups: vec![vec![trigger]],
+            groups: vec![vec![PreparedTrigger::any(trigger)]],
             insts: c.insts,
             res,
             guard: None,

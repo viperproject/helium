@@ -49,7 +49,7 @@ use std::sync::LazyLock;
 use crate::verify::func_registry::SkolemSig;
 use crate::verify::lang::FuncId;
 use crate::verify::quant::{Guard, QuantRecipe};
-use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
+use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, PreparedTrigger, TermHead};
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, Type, Val};
 
 /// What a bound variable of an axiom ranges over, given the collection's type
@@ -559,7 +559,11 @@ impl CollAxiom {
         let groups = self
             .triggers
             .iter()
-            .map(|g| g.iter().map(|t| trigger(t, self.kind, &tys)).collect())
+            .map(|g| {
+                g.iter()
+                    .map(|t| PreparedTrigger::any(trigger(t, self.kind, &tys)))
+                    .collect()
+            })
             .collect();
         QuantRecipe {
             n_caps: 0,
@@ -759,7 +763,7 @@ mod tests {
             .iter()
             .position(|n| *n == "multiset-count-nonneg")
             .expect("multiset-count-nonneg");
-        let PreparedTerm::App { head, .. } = &recipes[at].groups[0][0] else {
+        let PreparedTerm::App { head, .. } = &recipes[at].groups[0][0].term else {
             panic!("multiset-count-nonneg triggers on an application");
         };
         assert!(
@@ -793,7 +797,7 @@ mod tests {
             .iter()
             .position(|n| *n == "map-domain-card")
             .expect("map-domain-card");
-        let PreparedTerm::App { head, args } = &recipes[at].groups[0][0] else {
+        let PreparedTerm::App { head, args } = &recipes[at].groups[0][0].term else {
             panic!("map-domain-card triggers on an application");
         };
         assert!(

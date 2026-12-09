@@ -56,7 +56,7 @@ use crate::verify::heap::quantified_permissions::{and, qp_perm_at};
 use crate::verify::heap::{Heap, LocationKind, QuantChunk, SetId, TakeId, Taken};
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::quant::{Canonical, QuantRecipe};
-use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
+use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, PreparedTrigger, TermHead};
 use crate::vmir::{self, BinOp, InstKind, PermInst, PermVal, Polarity, Type, Val};
 
 /// A term over a [`Builder`]'s arguments and the bound location.
@@ -774,7 +774,10 @@ pub(super) fn push_recipe(
             bound: Box::new([loc_ty.clone()]),
             n_tys: 0,
             own_tys: vec![],
-            groups,
+            groups: groups
+                .into_iter()
+                .map(|g| g.into_iter().map(PreparedTrigger::any).collect())
+                .collect(),
             insts,
             res,
             guard: None,

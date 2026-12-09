@@ -87,6 +87,25 @@ pub(crate) enum PreparedTerm {
     },
 }
 
+/// One top-level term of a prepared trigger group: its pattern, and whether
+/// it is a **true-trigger** ([`vmir::TriggerTerm`](crate::vmir::TriggerTerm)),
+/// which matches only an application the e-graph knows to be `true`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PreparedTrigger {
+    pub(crate) term: PreparedTerm,
+    pub(crate) must_be_true: bool,
+}
+
+impl PreparedTrigger {
+    /// An ordinary term, which matches whatever its application's value.
+    pub(crate) fn any(term: PreparedTerm) -> Self {
+        PreparedTrigger {
+            term,
+            must_be_true: false,
+        }
+    }
+}
+
 /// Match `term` against e-class `class` under the forall node's capture children,
 /// calling `out` with every consistent extension of `sigma` in turn (an e-class
 /// may hold several nodes matching the pattern's head, each binding σ
@@ -213,7 +232,13 @@ fn match_term_anywhere(
     caps: &[Id],
     sigma: &Sigma,
 ) -> Vec<Sigma> {
-    match_term_indexed(egraph, term, caps, sigma, &mut Buckets::default())
+    match_term_indexed(
+        egraph,
+        &PreparedTrigger::any(term.clone()),
+        caps,
+        sigma,
+        &mut Buckets::default(),
+    )
 }
 
 /// [`match_term_anywhere`], reading the op index through `buckets`.
@@ -222,13 +247,19 @@ fn match_term_anywhere(
 /// head: its op bucket, or, when [`candidates`] finds fewer, only the classes an
 /// application with the already-fixed arguments can lie in. Only bucket members
 /// are matched either way, so the matches are exactly the bucket scan's.
+///
+/// A true-trigger's application lies in the `true` literal's class, if
+/// anywhere (`ConstFold::modify` merges every class that folds to `true` into
+/// it): that one class is its only candidate, the intersection of the op
+/// bucket and the `true` class.
 fn match_term_indexed(
     egraph: &EGraph<Symbolic, ConstFold>,
-    term: &PreparedTerm,
+    trigger: &PreparedTrigger,
     caps: &[Id],
     sigma: &Sigma,
     buckets: &mut Buckets,
 ) -> Vec<Sigma> {
+    let term = &trigger.term;
     let mut out = Vec::new();
     // Only an `App` can be a top-level trigger term (typecheck-enforced).
     let PreparedTerm::App { head, .. } = term else {
@@ -248,6 +279,14 @@ fn match_term_indexed(
             });
         }
     };
+    if trigger.must_be_true {
+        if let Some(t) = egraph.lookup(Symbolic::Lit(Literal::Bool(true)))
+            && bucket.contains(&egraph.find(t))
+        {
+            visit(egraph.find(t), &mut sigma);
+        }
+        return out;
+    }
     match candidates(egraph, term, caps, &sigma, bucket.len()) {
         Some(classes) => {
             for class in classes {
@@ -623,9 +662,17 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
                 |s, &c| s.through(egraph, c),
             );
             for group in &recipe.groups {
-                let Some((anchor, rest)) = group.split_first() else {
+                // A true-trigger has one candidate class, so it anchors the
+                // join when the group has one.
+                let anchor_at = group.iter().position(|t| t.must_be_true).unwrap_or(0);
+                let Some(anchor) = group.get(anchor_at) else {
                     continue;
                 };
+                let rest = group
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != anchor_at)
+                    .map(|(_, t)| t);
                 let mut sigmas = match_term_indexed(egraph, anchor, &caps, &empty, &mut buckets);
                 for term in rest {
                     sigmas = sigmas
@@ -925,13 +972,13 @@ mod tests {
             bound: Box::new([Type::Int]),
             n_tys: 0,
             own_tys: vec![],
-            groups: vec![vec![PreparedTerm::App {
+            groups: vec![vec![PreparedTrigger::any(PreparedTerm::App {
                 head: TermHead::Func {
                     func: f,
                     type_args: Box::new([]),
                 },
                 args: vec![PreparedTerm::Bound(0)],
-            }]],
+            })]],
             insts: vec![app(g_, vec![Val::Temp(0)]), app(f, vec![Val::Temp(1)])],
             res: Val::Literal(Literal::Bool(true)),
             guard: None,
@@ -970,5 +1017,146 @@ mod tests {
         g.rebuild();
         let g = run(g);
         assert!(g_of(&g, deep).is_some());
+    }
+
+    /// A recipe over `n` `Int` binders whose groups are `groups` (terms as
+    /// `(func, binder args, must_be_true)`) and whose body builds `mark(x0)`,
+    /// in a graph where the quantifier holds.
+    fn true_trigger_rule(
+        n: usize,
+        groups: &[&[(FuncId, &[usize], bool)]],
+        mark: FuncId,
+    ) -> (Rewrite<Symbolic, ConstFold>, RecipeId) {
+        use crate::verify::quant::{QuantRecipe, RecipeTable};
+        use crate::vmir::Val;
+        let groups = groups
+            .iter()
+            .map(|g| {
+                g.iter()
+                    .map(|&(func, args, must_be_true)| PreparedTrigger {
+                        term: PreparedTerm::App {
+                            head: TermHead::Func {
+                                func,
+                                type_args: Box::new([]),
+                            },
+                            args: args.iter().map(|&i| PreparedTerm::Bound(i)).collect(),
+                        },
+                        must_be_true,
+                    })
+                    .collect()
+            })
+            .collect();
+        let (table, rid) = RecipeTable::of(QuantRecipe {
+            n_caps: 0,
+            bound: vec![Type::Int; n].into(),
+            n_tys: 0,
+            own_tys: vec![],
+            groups,
+            insts: vec![AxiomInst::Val(AxiomPure::App {
+                func: mark,
+                type_args: vec![],
+                args: vec![Val::Temp(0)],
+            })],
+            res: Val::Literal(Literal::Bool(true)),
+            guard: None,
+        });
+        (forall_rule(Arc::new(RwLock::new(table))), rid)
+    }
+
+    fn saturate(
+        g: EGraph<Symbolic, ConstFold>,
+        rule: &Rewrite<Symbolic, ConstFold>,
+    ) -> EGraph<Symbolic, ConstFold> {
+        let r = egg::Runner::default()
+            .with_egraph(g)
+            .with_iter_limit(20)
+            .run(std::slice::from_ref(rule));
+        assert!(matches!(r.stop_reason, Some(egg::StopReason::Saturated)));
+        r.egraph
+    }
+
+    fn holds(g: &mut EGraph<Symbolic, ConstFold>, rid: RecipeId) {
+        let q = g.add(Symbolic::Forall(rid, Box::new([]), Box::new([])));
+        let t = g.add(Symbolic::Lit(Literal::Bool(true)));
+        g.union(q, t);
+        g.rebuild();
+    }
+
+    /// `forall x :: {true: p(x)} mark(x)` over `p(a)` unknown, `p(b)` false and
+    /// `p(c)` true: only `c` is instantiated. Once `p(a)` becomes true, `a` is
+    /// too (a match the true-trigger skipped is not remembered).
+    #[test]
+    fn true_trigger_matches_only_true_applications() {
+        let (p, mark) = (FuncId(0), FuncId(1));
+        let (rule, rid) = true_trigger_rule(1, &[&[(p, &[0], true)]], mark);
+        let mut g = EGraph::<Symbolic, ConstFold>::default();
+        let [a, b, c] = [0, 1, 2].map(|i| g.add(Symbolic::Fresh(i)));
+        let [pa, pb, pc] =
+            [a, b, c].map(|x| g.add(Symbolic::FuncApp(p, Box::new([]), Box::new([x]))));
+        let f = g.add(Symbolic::Lit(Literal::Bool(false)));
+        let t = g.add(Symbolic::Lit(Literal::Bool(true)));
+        g.union(pb, f);
+        g.union(pc, t);
+        holds(&mut g, rid);
+        let marked = |g: &EGraph<Symbolic, ConstFold>, x| {
+            g.lookup(Symbolic::FuncApp(mark, Box::new([]), Box::new([x])))
+                .is_some()
+        };
+        let mut g = saturate(g, &rule);
+        assert!(marked(&g, c), "a true application matches");
+        assert!(!marked(&g, a), "an unknown application does not match");
+        assert!(!marked(&g, b), "a false application does not match");
+
+        g.union(pa, t);
+        g.rebuild();
+        let g = saturate(g, &rule);
+        assert!(marked(&g, a), "matched once it is known true");
+        assert!(!marked(&g, b));
+    }
+
+    /// The same quantifier with an ordinary trigger matches every application.
+    #[test]
+    fn ordinary_trigger_matches_every_application() {
+        let (p, mark) = (FuncId(0), FuncId(1));
+        let (rule, rid) = true_trigger_rule(1, &[&[(p, &[0], false)]], mark);
+        let mut g = EGraph::<Symbolic, ConstFold>::default();
+        let [a, b] = [0, 1].map(|i| g.add(Symbolic::Fresh(i)));
+        let pb = g.add(Symbolic::FuncApp(p, Box::new([]), Box::new([b])));
+        g.add(Symbolic::FuncApp(p, Box::new([]), Box::new([a])));
+        let f = g.add(Symbolic::Lit(Literal::Bool(false)));
+        g.union(pb, f);
+        holds(&mut g, rid);
+        let g = saturate(g, &rule);
+        for x in [a, b] {
+            assert!(
+                g.lookup(Symbolic::FuncApp(mark, Box::new([]), Box::new([x])))
+                    .is_some()
+            );
+        }
+    }
+
+    /// `forall x, y :: {r(x, y), true: p(y)} mark(x)`, the true-trigger second
+    /// in its group: it anchors the join, and the ordinary term then binds `x`
+    /// only for a `y` whose `p(y)` holds.
+    #[test]
+    fn true_trigger_in_a_multi_pattern() {
+        let (r, p, mark) = (FuncId(0), FuncId(1), FuncId(2));
+        let (rule, rid) = true_trigger_rule(2, &[&[(r, &[0, 1], false), (p, &[1], true)]], mark);
+        let mut g = EGraph::<Symbolic, ConstFold>::default();
+        let [x1, x2, y1, y2] = [0, 1, 2, 3].map(|i| g.add(Symbolic::Fresh(i)));
+        g.add(Symbolic::FuncApp(r, Box::new([]), Box::new([x1, y1])));
+        g.add(Symbolic::FuncApp(r, Box::new([]), Box::new([x2, y2])));
+        let py1 = g.add(Symbolic::FuncApp(p, Box::new([]), Box::new([y1])));
+        g.add(Symbolic::FuncApp(p, Box::new([]), Box::new([y2])));
+        let t = g.add(Symbolic::Lit(Literal::Bool(true)));
+        g.union(py1, t);
+        holds(&mut g, rid);
+        let g = saturate(g, &rule);
+        let marked = |x| {
+            g.lookup(Symbolic::FuncApp(mark, Box::new([]), Box::new([x])))
+                .is_some()
+        };
+        assert!(marked(x1), "`r(x1, y1)` with `p(y1)` true");
+        assert!(!marked(x2), "`p(y2)` is not known");
     }
 }
