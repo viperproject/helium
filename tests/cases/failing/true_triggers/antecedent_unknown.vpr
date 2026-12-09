@@ -1,0 +1,17 @@
+// A true-trigger withholds instances; it never makes up the antecedent. With
+// `R(x, y)` unknown, transitivity says nothing about `R(x, z)`.
+
+domain D {
+    function R(a: Int, b: Int): Bool
+
+    axiom trans {
+        forall a: Int, b: Int, c: Int :: {R(a, b), R(b, c)}
+            R(a, b) && R(b, c) ==> R(a, c)
+    }
+}
+
+method unknown(x: Int, y: Int, z: Int)
+{
+    assume R(y, z)
+    assert R(x, z)
+}

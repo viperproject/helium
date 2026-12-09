@@ -1,0 +1,23 @@
+// suite: no-z3
+// Not only axioms: a precondition's `forall` whose antecedent is its trigger,
+// in the plain and the curried form.
+
+domain D {
+    function p(i: Int): Bool
+    function q(i: Int): Bool
+    function r(i: Int): Bool
+}
+
+method plain(n: Int)
+    requires forall i: Int :: {p(i)} p(i) ==> q(i)
+    requires p(n)
+{
+    assert q(n)
+}
+
+method curried(n: Int)
+    requires forall i: Int :: {p(i), q(i)} p(i) ==> q(i) ==> r(i)
+    requires p(n) && q(n)
+{
+    assert r(n)
+}

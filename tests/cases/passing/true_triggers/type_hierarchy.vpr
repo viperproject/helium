@@ -1,0 +1,50 @@
+// suite: no-z3
+// A Nagini-style type preamble: the antecedents of transitivity, exclusion and
+// propagation are their own triggers, so they are true-triggers and only the
+// known subtype facts are combined. The proofs below need the true closure
+// (a chain of three) and a propagated exclusion.
+
+domain T {
+    unique function object(): T
+    unique function animal(): T
+    unique function dog(): T
+    unique function puppy(): T
+    unique function cat(): T
+
+    function extends_(sub: T, sup: T): Bool
+    function issubtype(sub: T, sup: T): Bool
+    function isnotsubtype(sub: T, sup: T): Bool
+
+    axiom { extends_(animal(), object()) }
+    axiom { extends_(dog(), animal()) }
+    axiom { extends_(puppy(), dog()) }
+    axiom { extends_(cat(), animal()) }
+
+    axiom extends_implies_subtype {
+        forall sub: T, sup: T :: {extends_(sub, sup)}
+            extends_(sub, sup) ==> issubtype(sub, sup)
+    }
+    axiom transitivity {
+        forall sub: T, mid: T, sup: T :: {issubtype(sub, mid), issubtype(mid, sup)}
+            issubtype(sub, mid) && issubtype(mid, sup) ==> issubtype(sub, sup)
+    }
+    axiom exclusion {
+        forall a: T, b: T, sup: T :: {extends_(a, sup), extends_(b, sup)}
+            extends_(a, sup) && extends_(b, sup) && a != b ==>
+                isnotsubtype(a, b) && isnotsubtype(b, a)
+    }
+    axiom propagation {
+        forall sub: T, mid: T, sup: T :: {issubtype(sub, mid), isnotsubtype(mid, sup)}
+            issubtype(sub, mid) && isnotsubtype(mid, sup) ==> !issubtype(sub, sup)
+    }
+}
+
+method chain()
+{
+    assert issubtype(puppy(), object())
+}
+
+method excluded()
+{
+    assert !issubtype(puppy(), cat())
+}
