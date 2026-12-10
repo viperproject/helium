@@ -9,6 +9,7 @@ use crate::verify::heap::Loc;
 use crate::verify::cert::PermRecipe;
 use crate::verify::quant::{Resolved, ResolvedRead, Stand};
 
+use crate::verify::func_registry::FuncPreToken;
 use crate::vmir::display::VmirDisplay;
 use crate::{
     verify::{
@@ -926,9 +927,10 @@ pub(crate) fn eval_pure_inst(
                     .is_none_or(|certs| certs.contains_key(&fc.function))
             {
                 let name = ctx.member_name(fc.function);
-                let tok = ctx.alloc.fn_pre_token(fc.function, &name);
-                let tok_id = ctx.add(Symbolic::FuncApp(tok, Box::new([]), args.into()));
-                ctx.assume_token_guarded(tok_id, pc_lits.iter().rev().copied());
+                if let FuncPreToken::PreToken(tok) = ctx.alloc.fn_pre_token(fc.function, &name) {
+                    let tok_id = ctx.add(Symbolic::FuncApp(tok, Box::new([]), args.into()));
+                    ctx.assume_token_guarded(tok_id, pc_lits.iter().rev().copied());
+                }
             }
             let recipe = if ctx.recipe.is_some() {
                 let args: Vec<Val> = fc
@@ -978,7 +980,7 @@ pub(crate) fn eval_pure_inst(
                     type_args: fc.type_args.clone(),
                     args: args.clone(),
                 });
-                if let Some(g_pre) = g_pre {
+                if let Some(FuncPreToken::PreToken(g_pre)) = g_pre {
                     let tok = rb.emit(AxiomPure::App {
                         func: g_pre,
                         type_args: Vec::new(),
