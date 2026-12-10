@@ -160,23 +160,50 @@ impl Applier<Symbolic, ConstFold> for ContraCongruenceApplier {
         if known_bool(egraph, eclass) != Some(false) {
             return vec![];
         }
+        // Canonical operand pairs, one per unordered pair: `eq-false-mirror` puts
+        // both orders of every disproven equality in this class, and the second
+        // order derives nothing the first did not.
+        let mut pairs: Vec<[Id; 2]> = egraph[eclass]
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Symbolic::Binary(BinOp::Eq, [l, r]) => {
+                    let (l, r) = (egraph.find(*l), egraph.find(*r));
+                    (l != r).then_some([l, r])
+                }
+                _ => None,
+            })
+            .collect();
+        let mut seen = HashSet::default();
+        pairs.retain(|&[l, r]| seen.insert(if l < r { [l, r] } else { [r, l] }));
+
         let mut contras: Vec<[Id; 2]> = Vec::new();
-        for node in &egraph[eclass].nodes {
-            let Symbolic::Binary(BinOp::Eq, [l, r]) = node else {
+        for [l, r] in pairs {
+            // Hash join on the application head. Pairing every application of
+            // `l` with every node of `r` cost |l|·|r|: the disproven class
+            // collects comparisons between classes that loop havocs grow to
+            // thousands of nodes, and one file spent 30·10⁹ inner iterations
+            // there to find 10⁷ same-head pairs.
+            let mut heads: HashMap<(FuncId, &[Type], usize), Vec<&[Id]>> = HashMap::default();
+            for rapp in &egraph[r].nodes {
+                if let Symbolic::FuncApp(f, tys, args) = rapp {
+                    heads
+                        .entry((*f, &tys[..], args.len()))
+                        .or_default()
+                        .push(&args[..]);
+                }
+            }
+            if heads.is_empty() {
                 continue;
-            };
-            let (l, r) = (egraph.find(*l), egraph.find(*r));
+            }
             for lapp in &egraph[l].nodes {
                 let Symbolic::FuncApp(lf, ltys, largs) = lapp else {
                     continue;
                 };
-                for rapp in &egraph[r].nodes {
-                    let Symbolic::FuncApp(rf, rtys, rargs) = rapp else {
-                        continue;
-                    };
-                    if lf != rf || ltys != rtys || largs.len() != rargs.len() {
-                        continue;
-                    }
+                let Some(rargss) = heads.get(&(*lf, &ltys[..], largs.len())) else {
+                    continue;
+                };
+                for rargs in rargss {
                     // Narrowing: collect the argument positions not yet proven
                     // equal. Exactly one differing ⟹ the disjunction is a unit and
                     // that pair is disequal. Zero means the apps are congruent
@@ -195,6 +222,7 @@ impl Applier<Symbolic, ConstFold> for ContraCongruenceApplier {
                         }
                     }
                     if let (false, Some([a, b])) = (multiple, diff)
+                        && !known_disequal(egraph, a, b)
                         && self.memo.insert((*lf, [a, b]))
                     {
                         contras.push([a, b]);
@@ -216,6 +244,16 @@ impl Applier<Symbolic, ConstFold> for ContraCongruenceApplier {
     fn vars(&self) -> Vec<Var> {
         vec![]
     }
+}
+
+/// Whether `a == b` (in either operand order) is already in the graph and
+/// disproven. A **lookup**: mints no node.
+fn known_disequal(egraph: &EGraph<Symbolic, ConstFold>, a: Id, b: Id) -> bool {
+    [[a, b], [b, a]].into_iter().any(|args| {
+        egraph
+            .lookup(Symbolic::Binary(BinOp::Eq, args))
+            .is_some_and(|eq| known_bool(egraph, eq) == Some(false))
+    })
 }
 
 /// Applier for `distinguishing-observation`: **congruence, contrapositive at the
