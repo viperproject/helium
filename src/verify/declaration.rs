@@ -1920,18 +1920,52 @@ fn decls_use_coll(
 /// captures enter the e-graph when an outer instance's body is built
 /// (`rewrite::build_instance`) or while evaluating a hosting method/resource body,
 /// never eagerly here.
+///
+/// The part that is the same for every unit ([`assume_program_axioms`]) is
+/// assumed and saturated **once per program**, by the first unit, and every
+/// unit starts from a clone of it
+/// ([`AxiomBase`](crate::verify::context::AxiomBase)). Sound because each of
+/// its facts follows from the axioms alone, which every unit assumes. The part
+/// that grows as units are verified ([`assume_unit_axioms`]) is added per unit.
 fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result<(), VerifyError> {
-    // Seeding the ground graph is ground-graph work. Every unit redoes it, so
-    // on a file with many units and axioms it is a large share of the verify
-    // phase, and it ran under no timer at all.
+    let base = match ctx.alloc.axiom_base.take() {
+        Some(base) => base,
+        None => {
+            let mut base = VerifyContext::new(ctx.interner, ctx.decls, ctx.groups, &mut *ctx.alloc);
+            ground_timed(|| assume_program_axioms(&mut base, program))?;
+            base.saturate();
+            base.into_axiom_base()
+        }
+    };
+    ground_timed(|| {
+        ctx.start_from(&base);
+        ctx.alloc.axiom_base = Some(base);
+        assume_unit_axioms(ctx, program);
+    });
+    Ok(())
+}
+
+/// Run `f` as ground-graph work. Seeding the ground graph is a large share of
+/// the verify phase on a file with many units and axioms, and it ran under no
+/// timer at all.
+fn ground_timed<T>(f: impl FnOnce() -> T) -> T {
     let t = std::time::Instant::now();
-    let out = assume_axioms_untimed(ctx, program);
+    let out = f();
     stats::bump(|s| s.graph_timing.0.ground += t.elapsed().as_secs_f64());
     out
 }
 
-/// [`assume_axioms`] without its timer.
-fn assume_axioms_untimed(
+/// The axioms that hold in every unit of the program: the domain axioms, the
+/// collection and value-map axioms the program's declarations call for, and
+/// the rules that instantiate them. Nothing here depends on which units were
+/// verified before, so [`assume_axioms`] assumes it once.
+///
+/// An axiom's ground call mints its callee's `f%pre` token whether or not the
+/// callee is verified yet (no `fn_certs` here, see the `FunctionCall` arm of
+/// `eval_pure_inst`), as a call in a quantified axiom's body always does
+/// (`prepare_body`). The token only lets the callee's rules fire in the units
+/// that install them.
+fn assume_program_axioms(
     ctx: &mut VerifyContext<'_>,
     program: &vmir::Program,
 ) -> Result<(), VerifyError> {
@@ -2020,10 +2054,6 @@ fn assume_axioms_untimed(
             ctx.union(q, true_);
         }
     }
-    // The definitions of the restriction functions earlier units minted
-    // (`heap::restrict`): closed, true on every path. A certificate or a
-    // call here may name one.
-    crate::verify::heap::assume_restriction_defs(ctx);
     if !qp_kinds.is_empty() {
         for (f, ret) in ctx.alloc.skolem_ret_types() {
             ctx.func_ret_types.entry(f).or_insert(ret);
@@ -2038,6 +2068,24 @@ fn assume_axioms_untimed(
     if !addr_funcs.is_empty() {
         ctx.axiom_rules
             .push(crate::verify::rewrite::address_injectivity_rule(addr_funcs));
+    }
+    Ok(())
+}
+
+/// The axioms that grow as units are verified: the definitions of the
+/// restriction functions earlier units minted, and the unfold rules of the
+/// functions verified so far. Added by every unit on top of its clone of the
+/// [`AxiomBase`](crate::verify::context::AxiomBase).
+fn assume_unit_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) {
+    // The definitions of the restriction functions earlier units minted
+    // (`heap::restrict`): closed, true on every path. A certificate or a
+    // call here may name one.
+    crate::verify::heap::assume_restriction_defs(ctx);
+    if !decls_qp_kinds(&program.decls).is_empty() {
+        for (f, ret) in ctx.alloc.skolem_ret_types() {
+            ctx.func_ret_types.entry(f).or_insert(ret);
+        }
+        ctx.egraph.rebuild();
     }
     // One lazy unfold rule per already-verified function certificate. `analyze`
     // guarantees a function only calls functions verified earlier, so every
@@ -2093,7 +2141,6 @@ fn assume_axioms_untimed(
             }
         }
     }
-    Ok(())
 }
 
 /// Resolve a trigger pattern term's heads to what the e-graph speaks — the same

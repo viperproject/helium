@@ -151,6 +151,20 @@ pub(crate) struct VerifyContext<'a> {
     pub(crate) z3translator: Z3Translation,
 }
 
+/// The program-wide start of every unit's context: the axioms that hold in
+/// every unit, assumed and saturated once, with the rules that instantiate
+/// them and the fresh values and types their evaluation minted. Taken out of
+/// the context that built it ([`VerifyContext::into_axiom_base`]) and cloned
+/// into each unit's ([`VerifyContext::start_from`]); ids carry over, since a
+/// clone keeps them.
+pub(crate) struct AxiomBase {
+    egraph: egg::EGraph<Symbolic, ConstFold>,
+    axiom_rules: Vec<egg::Rewrite<Symbolic, ConstFold>>,
+    fresh_counter: u32,
+    fresh_types: HashMap<u32, Type>,
+    func_ret_types: HashMap<FuncId, Type>,
+}
+
 /// Whether any declaration uses a `wildcard` permission. Scanned once per unit at
 /// [`VerifyContext::new`]; lets a wildcard-free program skip the wildcard rules
 /// entirely. A `wildcard` is either inline on a heap op or an arm of a permission
@@ -226,6 +240,29 @@ impl<'a> VerifyContext<'a> {
             block_dead: false,
             z3translator: Z3Translation::default(),
         }
+    }
+
+    /// This context's axiom state as an [`AxiomBase`], for units to start from.
+    pub(crate) fn into_axiom_base(self) -> AxiomBase {
+        AxiomBase {
+            egraph: self.egraph,
+            axiom_rules: self.axiom_rules,
+            fresh_counter: self.fresh_counter,
+            fresh_types: self.fresh_types,
+            func_ret_types: self.func_ret_types,
+        }
+    }
+
+    /// Start this (fresh) context from a copy of `base`. Not clean: the unit
+    /// adds rules of its own before it first saturates.
+    pub(crate) fn start_from(&mut self, base: &AxiomBase) {
+        debug_assert!(self.fresh_counter == 0 && self.axiom_rules.is_empty());
+        self.egraph = base.egraph.clone();
+        self.axiom_rules = base.axiom_rules.clone();
+        self.fresh_counter = base.fresh_counter;
+        self.fresh_types = base.fresh_types.clone();
+        self.func_ret_types = base.func_ret_types.clone();
+        self.clean = None;
     }
 
     /// The fixpoint-cache tag for the current rule sets (their sizes — growth
