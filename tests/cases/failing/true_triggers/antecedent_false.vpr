@@ -1,0 +1,18 @@
+// The antecedent is known false: the instance is never built, and the goal
+// does not follow from anything else.
+
+domain D {
+    function R(a: Int, b: Int): Bool
+
+    axiom trans {
+        forall a: Int, b: Int, c: Int :: {R(a, b), R(b, c)}
+            R(a, b) && R(b, c) ==> R(a, c)
+    }
+}
+
+method known_false(x: Int, y: Int, z: Int)
+{
+    assume !R(x, y)
+    assume R(y, z)
+    assert R(x, z)
+}

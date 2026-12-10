@@ -332,7 +332,7 @@ fn inst_deps(insts: &[Inst], out: &mut Vec<MemberId>) {
             InstKind::Pure(_, PureInst::Forall(q)) => {
                 inst_deps(&q.body.insts, out);
                 for group in q.triggers.iter() {
-                    for term in group.terms.iter() {
+                    for term in group.patterns() {
                         trig_term_deps(term, out);
                     }
                 }
@@ -343,7 +343,7 @@ fn inst_deps(insts: &[Inst], out: &mut Vec<MemberId>) {
             InstKind::Heap(HeapInst::AddForall { q, .. } | HeapInst::SubForall { q, .. }) => {
                 inst_deps(&q.body.insts, out);
                 for group in q.triggers.iter() {
-                    for term in group.terms.iter() {
+                    for term in group.patterns() {
                         trig_term_deps(term, out);
                     }
                 }

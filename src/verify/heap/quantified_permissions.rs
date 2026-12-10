@@ -60,7 +60,7 @@ use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::quant::{
     Canonical, QuantRecipe, Resolved, ResolvedCall, ResolvedRead, ResolvedSlot, Stand,
 };
-use crate::verify::rewrite::AxiomPure;
+use crate::verify::rewrite::{AxiomPure, PreparedTrigger};
 use crate::vmir::{BinOp, InstKind, PermInst, PermVal, Polarity, PureInst, QuantChunks, Val};
 
 /// One instance of a quantified permission's body at given binder values: what
@@ -300,7 +300,7 @@ fn mint_and_assume_inverse_axiom(
     if c.groups.is_empty() {
         let loc = c.rename(&q.body.loc);
         match c.pattern_of(&loc, q.bound.len()) {
-            Some(pattern) => c.groups = vec![vec![pattern]],
+            Some(pattern) => c.groups = vec![vec![PreparedTrigger::any(pattern)]],
             None => {
                 crate::verify::qp_trace::note(|| {
                     "inverse axiom: none (the location is not a trigger pattern)".to_string()
@@ -421,7 +421,7 @@ fn mint_inverses(
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct InverseShape {
     bound: Box<[vmir::Type]>,
-    groups: Vec<Vec<crate::verify::rewrite::PreparedTerm>>,
+    groups: Vec<Vec<PreparedTrigger>>,
     insts: Vec<crate::verify::rewrite::AxiomInst>,
     ante: Val,
     loc: Val,

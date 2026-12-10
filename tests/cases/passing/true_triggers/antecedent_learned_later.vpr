@@ -1,0 +1,26 @@
+// suite: no-z3
+// A match a true-trigger skips is not remembered: once its antecedent becomes
+// true, later in the method or on one branch only, the instance is built.
+
+domain D {
+    function R(a: Int, b: Int): Bool
+    function C(a: Int, b: Int): Bool
+
+    axiom step {
+        forall a: Int, b: Int :: {R(a, b)} R(a, b) ==> C(a, b)
+    }
+}
+
+method later(x: Int, y: Int)
+{
+    assume R(x, y)
+    assert C(x, y)
+}
+
+method on_a_branch(x: Int, y: Int, b: Bool)
+{
+    if (b) {
+        assume R(x, y)
+        assert C(x, y)
+    }
+}

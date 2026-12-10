@@ -870,7 +870,7 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
     }
 }
 
-pub(crate) trait PureExt: Sized + Clone + std::fmt::Debug {
+pub(crate) trait PureExt: Sized + Clone + std::fmt::Debug + PartialEq {
     fn lower_ext(
         b: &TranslationContext<'_>,
         env: &HashMap<Spur, Val>,
@@ -970,6 +970,66 @@ impl PureExt for typed::AxiomExt {
     }
 }
 
+/// The antecedent conjuncts of a body `a1 && .. && an ==> c`, including the
+/// curried `a1 ==> a2 ==> .. ==> c` and any `&&` nesting on the left; empty
+/// for a body of another shape.
+fn antecedent_conjuncts<Ext>(body: &typed::TypedPureExp<Ext>) -> Vec<&typed::TypedPureExp<Ext>> {
+    fn conjuncts<'a, Ext>(
+        e: &'a typed::TypedPureExp<Ext>,
+        out: &mut Vec<&'a typed::TypedPureExp<Ext>>,
+    ) {
+        match e.exp.as_ref() {
+            typed::PureExpKind::Binary(typed::BinOp::And, l, r) => {
+                conjuncts(l, out);
+                conjuncts(r, out);
+            }
+            _ => out.push(e),
+        }
+    }
+    let mut out = Vec::new();
+    let mut e = body;
+    while let typed::PureExpKind::Binary(typed::BinOp::Implies, l, r) = e.exp.as_ref() {
+        conjuncts(l, &mut out);
+        e = r;
+    }
+    out
+}
+
+/// Mark as a **true-trigger** every term of a group that is also an
+/// antecedent conjunct of the body (`a1 && .. && an ==> c`): an instance at a
+/// σ where that conjunct is not known `true` is `ite(.., c, true)`, which says
+/// nothing yet but adds `c`'s terms for other triggers to match. Matched only
+/// where it is `true`, the instance is built once the conjunct holds.
+///
+/// `triggers` are `q`'s groups as lowered, term for term. A conjunct is
+/// compared with the *typed* trigger terms, which typecheck has validated, so
+/// only a valid trigger term is ever marked and no conjunct needs lowering. A
+/// conjunct that is a term of only some groups leaves the others as they are.
+/// Nothing is marked when `SILVER_OXIDE_NO_TRUE_TRIGGERS` is set.
+fn mark_true_triggers<Ext: PureExt>(triggers: &mut [vmir::QuantTrigger], q: &typed::Forall<Ext>) {
+    if std::env::var_os("SILVER_OXIDE_NO_TRUE_TRIGGERS").is_some() {
+        return;
+    }
+    let conjuncts = antecedent_conjuncts(&q.body);
+    if conjuncts.is_empty() {
+        return;
+    }
+    for (lowered, group) in triggers.iter_mut().zip(&q.triggers) {
+        debug_assert_eq!(
+            lowered.terms.len(),
+            group.len(),
+            "a group is lowered term for term"
+        );
+        for (term, typed_term) in lowered.terms.iter_mut().zip(group) {
+            if let typed::TriggerTerm::Exp(e) = typed_term
+                && conjuncts.contains(&e)
+            {
+                term.must_be_true = true;
+            }
+        }
+    }
+}
+
 /// Lower a pure `forall` into an inline [`PureInst::Forall`] step of the
 /// enclosing stream. Capture is **implicit**: the body is lowered in an inner sink
 /// that continues *this* sink's temp numbering, so a free identifier resolves
@@ -1020,10 +1080,9 @@ fn lower_forall<Ext: PureExt>(
             .iter()
             .map(|t| lower_trigger(b, t, &inner_env, hctx.value))
             .collect::<Result<Vec<_>, _>>()?;
-        triggers.push(vmir::QuantTrigger {
-            terms: terms.into(),
-        });
+        triggers.push(vmir::QuantTrigger::new(terms));
     }
+    mark_true_triggers(&mut triggers, q);
 
     // Lower the body in an inner sink whose params (everything up to and including
     // the binders) occupy `Val::Temp(0..binder_base + n)`.

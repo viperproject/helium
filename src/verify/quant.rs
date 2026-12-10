@@ -28,7 +28,7 @@ use crate::verify::declaration::{prepare_body, prepare_trig_term};
 use crate::verify::error::VerifyError;
 use crate::verify::func_registry::FuncRegistry;
 use crate::verify::lang::RecipeId;
-use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm};
+use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, PreparedTrigger};
 use crate::vmir::{self, InstKind, PureInst, Type, Val};
 
 /// A compiled `forall` body: the pure steps, the boolean result, the binder arity,
@@ -58,12 +58,14 @@ pub(crate) struct QuantRecipe {
     /// that quantifier's own trigger to fix.
     pub(crate) own_tys: Vec<usize>,
     /// Alternative trigger groups; each group is a conjunctive multi-pattern.
-    pub(crate) groups: Vec<Vec<PreparedTerm>>,
+    pub(crate) groups: Vec<Vec<PreparedTrigger>>,
     pub(crate) insts: Vec<AxiomInst>,
     pub(crate) res: Val,
     /// The condition an instance waits for (see [`Guard`]). Only the built-in
-    /// collection axioms (`verify::coll_axioms`) have one today; a program's
-    /// quantifier is instantiated at every match.
+    /// collection axioms (`verify::coll_axioms`) have one, for conjuncts that
+    /// are not trigger terms; a program's quantifier waits only through its
+    /// true-triggers ([`PreparedTrigger::must_be_true`]), which the matcher
+    /// checks instead.
     pub(crate) guard: Option<Guard>,
 }
 
@@ -73,7 +75,11 @@ pub(crate) struct QuantRecipe {
 /// then skips it without memoizing it, so a later iteration builds it. For a
 /// body `a ==> b`, a guard `a` skips the instances that would say nothing yet
 /// but add terms the next round matches triggers against. The guard is
-/// evaluated by lookup only and never added to the graph.
+/// evaluated by lookup only and never added to the graph, so it also holds for
+/// a conjunct that folds to `true` without existing (`|s| == 0` once `|s|` is
+/// known `0`, `5 > 0` at σ = 5). A conjunct that is a trigger term needs no
+/// guard: it is a true-trigger, which the matcher only finds in the `true`
+/// class.
 pub(crate) struct Guard {
     /// The steps that compute the conjuncts, in their own temp space: the seed
     /// (captures ++ binders, as for the body), then one temp per value-producing
@@ -104,7 +110,7 @@ struct RecipeKey {
     bound: Box<[Type]>,
     n_tys: usize,
     own_tys: Vec<usize>,
-    groups: Vec<Vec<PreparedTerm>>,
+    groups: Vec<Vec<PreparedTrigger>>,
     insts: Vec<AxiomInst>,
     res: Val,
 }
@@ -477,7 +483,7 @@ impl Resolved {
 
 /// Whether a prepared trigger group mentions every one of the `n_bound`
 /// binders, so that a match of it determines an instance.
-fn covers(group: &[PreparedTerm], n_bound: usize) -> bool {
+fn covers(group: &[PreparedTrigger], n_bound: usize) -> bool {
     fn mark(t: &PreparedTerm, seen: &mut [bool]) {
         match t {
             PreparedTerm::Bound(i) => seen[*i] = true,
@@ -486,7 +492,7 @@ fn covers(group: &[PreparedTerm], n_bound: usize) -> bool {
         }
     }
     let mut seen = vec![false; n_bound];
-    group.iter().for_each(|t| mark(t, &mut seen));
+    group.iter().for_each(|t| mark(&t.term, &mut seen));
     seen.iter().all(|&b| b)
 }
 
@@ -565,7 +571,7 @@ pub(crate) struct Canonical {
     /// The next free temp: one past the binders and every value step so far.
     next: usize,
     pub(crate) insts: Vec<AxiomInst>,
-    pub(crate) groups: Vec<Vec<PreparedTerm>>,
+    pub(crate) groups: Vec<Vec<PreparedTrigger>>,
 }
 
 impl Canonical {
@@ -796,11 +802,16 @@ impl Canonical {
         };
         let mut groups = Vec::with_capacity(triggers.len());
         for g in triggers {
-            let group: Vec<PreparedTerm> = g
+            let group: Vec<PreparedTrigger> = g
                 .terms
                 .iter()
-                .map(|t| prepare_trig_term(alloc, t, binder_base, &c.slot, &read_trig))
-                .collect::<Result<_, _>>()?;
+                .map(|t| {
+                    Ok(PreparedTrigger {
+                        term: prepare_trig_term(alloc, &t.term, binder_base, &c.slot, &read_trig)?,
+                        must_be_true: t.must_be_true,
+                    })
+                })
+                .collect::<Result<_, VerifyError>>()?;
             // A read captured by value stands for its value at every binding,
             // so a binder its address names is gone from the pattern. Such a
             // group binds no instance; it is dropped (typecheck guarantees
@@ -1129,7 +1140,7 @@ fn forall_generics(q: &vmir::Forall, deep: bool, out: &mut crate::dhash::HashSet
     q.bound.iter().for_each(|ty| ty.collect_generics(out));
     q.triggers
         .iter()
-        .flat_map(|g| g.terms.iter())
+        .flat_map(vmir::QuantTrigger::patterns)
         .for_each(|t| trig(t, out));
     for inst in &q.body.insts {
         let InstKind::Pure(ty, pi) = &inst.kind else {

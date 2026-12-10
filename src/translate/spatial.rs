@@ -376,19 +376,15 @@ fn lower_quant_chunks<Ext: PureExt>(
             .iter()
             .map(|t| pure_exp::lower_trigger(b, t, &inner_env, hctx.value))
             .collect::<Result<Vec<_>, _>>()?;
-        triggers.push(vmir::QuantTrigger {
-            terms: terms.into(),
-        });
+        triggers.push(vmir::QuantTrigger::new(terms));
     }
     // Without user triggers, the location `f(e(xs))` is the trigger: the term
     // every read or write of a member builds. Only when typecheck found it
     // matchable (`location_can_trigger`); otherwise there is none.
     if q.location_trigger {
-        triggers.push(vmir::QuantTrigger {
-            terms: Box::new([pure_exp::location_trig_term(
-                b, &q.res, &inner_env, hctx.value,
-            )?]),
-        });
+        triggers.push(vmir::QuantTrigger::new([pure_exp::location_trig_term(
+            b, &q.res, &inner_env, hctx.value,
+        )?]));
     }
 
     // Body permission temps are local to the body, so its counter starts at 0.

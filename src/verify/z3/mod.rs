@@ -693,8 +693,8 @@ fn forall_type_args(ctxt: &VerifyContext, i: usize) -> Vec<Box<[Type]>> {
         .collect();
     let mut sort_pats: Vec<Type> = recipe.bound.to_vec();
     let mut func_pats: Vec<(FuncId, Box<[Type]>)> = Vec::new();
-    for term in recipe.groups.iter().flatten() {
-        collect_trigger_patterns(term, &mut sort_pats, &mut func_pats);
+    for t in recipe.groups.iter().flatten() {
+        collect_trigger_patterns(&t.term, &mut sort_pats, &mut func_pats);
     }
     let complete = |b: Vec<Option<Type>>| -> Option<Box<[Type]>> { b.into_iter().collect() };
     let mut out: Vec<Box<[Type]>> = Vec::new();
@@ -1275,7 +1275,9 @@ fn translate_for_all(
         let prefix = format!("q{}@g{g}", rid.0);
         let terms: Vec<Dynamic> = group
             .iter()
-            .map(|t| trigger_to_z3(ctxt, t, tys, caps, &bounds, &prefix, &mut wilds))
+            // A true-trigger is an ordinary pattern here: the body keeps its
+            // implication, so Z3 needs no restriction to stay exact.
+            .map(|t| trigger_to_z3(ctxt, &t.term, tys, caps, &bounds, &prefix, &mut wilds))
             .collect::<Option<_>>()?;
         let refs: Vec<&dyn Ast> = terms.iter().map(|t| t as &dyn Ast).collect();
         groups.push((z3::Pattern::new(&refs), wilds));

@@ -528,7 +528,7 @@ method m() { assert second(true) == true }
     assert_eq!(ax.body.insts.len(), 1);
     assert_eq!(q.ty_binders.count(), 1);
     assert_eq!(q.bound.len(), 1);
-    let vmir::TrigTerm::App { type_args, .. } = &q.triggers[0].terms[0] else {
+    let vmir::TrigTerm::App { type_args, .. } = &q.triggers[0].terms[0].term else {
         panic!("trigger is an application")
     };
     assert_eq!(type_args, &vec![vmir::Type::Generic(0)]);
@@ -1199,7 +1199,7 @@ fn only_group(q: &vmir::Forall) -> &vmir::QuantTrigger {
 /// The single term of a trigger group that has exactly one, as an application:
 /// `(head, args)`.
 fn only_app(group: &vmir::QuantTrigger) -> (&vmir::TrigHead, &[vmir::TrigTerm]) {
-    let [term] = &group.terms[..] else {
+    let [vmir::TriggerTerm { term, .. }] = &group.terms[..] else {
         panic!("expected exactly one trigger term");
     };
     let vmir::TrigTerm::App { head, args, .. } = term else {
@@ -1489,8 +1489,7 @@ domain D {
     let group = only_group(axiom_forall(&p, "both"));
     assert_eq!(group.terms.len(), 2, "one group, two terms");
     let heads: Vec<_> = group
-        .terms
-        .iter()
+        .patterns()
         .map(|t| match t {
             vmir::TrigTerm::App { head, .. } => head.clone(),
             _ => panic!("terms must be applications"),
@@ -1829,10 +1828,14 @@ domain D {
     assert_eq!(args, &[take, TrigTerm::Var(1)]);
 
     let [
-        TrigTerm::App {
-            head,
-            type_args,
-            args,
+        vmir::TriggerTerm {
+            term:
+                TrigTerm::App {
+                    head,
+                    type_args,
+                    args,
+                },
+            ..
         },
     ] = &only_group(axiom_forall(&p, "lit")).terms[..]
     else {
@@ -2406,4 +2409,80 @@ domain D {
         args: Box::new([TrigTerm::Var(0)]),
     };
     assert_eq!(args, &[unit, TrigTerm::Var(1)]);
+}
+
+/// Per trigger group, per term: whether it is a true-trigger.
+fn true_flags(q: &vmir::Forall) -> Vec<Vec<bool>> {
+    q.triggers
+        .iter()
+        .map(|g| g.terms.iter().map(|t| t.must_be_true).collect())
+        .collect()
+}
+
+/// The true-trigger flags of each named axiom's `forall` in `input`.
+fn axiom_true_flags(input: &str, names: &[&str]) -> Vec<Vec<Vec<bool>>> {
+    let p = run(input);
+    names
+        .iter()
+        .map(|n| true_flags(axiom_forall(&p, n)))
+        .collect()
+}
+
+#[test]
+fn antecedent_trigger_terms_become_true_triggers() {
+    let input = r#"
+domain D {
+    function R(a: Int, b: Int): Bool
+    function N(a: Int, b: Int): Bool
+    function f(a: Int): Int
+    axiom trans { forall a: Int, b: Int, c: Int :: {R(a, b), R(b, c)}
+        R(a, b) && R(b, c) ==> R(a, c) }
+    axiom curried { forall a: Int, b: Int, c: Int :: {R(a, b), N(b, c)}
+        R(a, b) ==> N(b, c) ==> !R(a, c) }
+    axiom nested { forall a: Int, b: Int, c: Int :: {R(a, b), R(b, c)}
+        a != c && (R(a, b) && R(b, c)) ==> R(a, c) }
+    axiom some_groups { forall a: Int, b: Int :: {R(a, b)} {R(b, a)}
+        R(a, b) && a != b ==> !R(b, a) }
+}
+"#;
+    assert_eq!(
+        axiom_true_flags(input, &["trans", "curried", "nested", "some_groups"]),
+        vec![
+            vec![vec![true, true]],
+            vec![vec![true, true]],
+            vec![vec![true, true]],
+            // The conjunct is the first group's term only: the second group
+            // stays ordinary.
+            vec![vec![true], vec![false]],
+        ]
+    );
+}
+
+#[test]
+fn other_triggers_stay_ordinary() {
+    let input = r#"
+domain D {
+    function R(a: Int, b: Int): Bool
+    function f(a: Int): Int
+    function g(a: Int): Bool
+    axiom concl_only { forall a: Int, b: Int :: {R(a, b)} a == b ==> R(a, b) }
+    axiom no_impl { forall a: Int, b: Int :: {R(a, b)} R(a, b) || a == b }
+    axiom non_bool_trigger { forall a: Int :: {f(a)} 0 <= f(a) ==> g(a) }
+    axiom other_term { forall a: Int :: {f(a)} g(a) ==> f(a) == 0 }
+    axiom negated { forall a: Int, b: Int :: {R(a, b)} !R(a, b) ==> R(b, a) }
+}
+"#;
+    assert_eq!(
+        axiom_true_flags(
+            input,
+            &[
+                "concl_only",
+                "no_impl",
+                "non_bool_trigger",
+                "other_term",
+                "negated"
+            ]
+        ),
+        vec![vec![vec![false]]; 5]
+    );
 }

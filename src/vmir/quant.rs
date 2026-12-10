@@ -93,7 +93,7 @@ impl Forall {
     /// included.
     pub fn for_each_type(&self, f: &mut impl FnMut(&Type)) {
         self.bound.iter().for_each(&mut *f);
-        for term in self.triggers.iter().flat_map(|g| g.terms.iter()) {
+        for term in self.triggers.iter().flat_map(QuantTrigger::patterns) {
             term.for_each_type(f);
         }
         self.body.for_each_type(f);
@@ -101,7 +101,11 @@ impl Forall {
 
     fn for_each_type_mut(&mut self, f: &mut impl FnMut(&mut Type)) {
         self.bound.iter_mut().for_each(&mut *f);
-        for term in self.triggers.iter_mut().flat_map(|g| g.terms.iter_mut()) {
+        for term in self
+            .triggers
+            .iter_mut()
+            .flat_map(QuantTrigger::patterns_mut)
+        {
             term.for_each_type_mut(f);
         }
         self.body.for_each_type_mut(f);
@@ -130,7 +134,7 @@ fn free_temps_of(
         }
     };
     for group in triggers {
-        for term in group.terms.iter() {
+        for term in group.patterns() {
             term.for_each_var(&mut visit);
         }
     }
@@ -471,7 +475,45 @@ impl TrigTerm {
 /// jointly cover all binders (typecheck-enforced; repeats allowed).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QuantTrigger {
-    pub terms: Box<[TrigTerm]>,
+    pub terms: Box<[TriggerTerm]>,
+}
+
+impl QuantTrigger {
+    /// A group of ordinary terms, none of them a true-trigger.
+    pub fn new(terms: impl IntoIterator<Item = TrigTerm>) -> Self {
+        QuantTrigger {
+            terms: terms.into_iter().map(TriggerTerm::new).collect(),
+        }
+    }
+
+    /// The group's patterns, without their flags.
+    pub fn patterns(&self) -> impl Iterator<Item = &TrigTerm> {
+        self.terms.iter().map(|t| &t.term)
+    }
+
+    fn patterns_mut(&mut self) -> impl Iterator<Item = &mut TrigTerm> {
+        self.terms.iter_mut().map(|t| &mut t.term)
+    }
+}
+
+/// One top-level term of a trigger group.
+///
+/// A **true-trigger** (`must_be_true`) matches only an application the e-graph
+/// knows to be `true`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TriggerTerm {
+    pub term: TrigTerm,
+    pub must_be_true: bool,
+}
+
+impl TriggerTerm {
+    /// An ordinary term, which matches whatever its application's value.
+    pub fn new(term: TrigTerm) -> Self {
+        TriggerTerm {
+            term,
+            must_be_true: false,
+        }
+    }
 }
 
 /// A trigger pattern term. A `Var` is a temp of the enclosing space, classified
@@ -540,6 +582,16 @@ pub enum TrigHead {
     /// The singleton collection of the `App`'s one argument,
     /// `PureInst::CollLit`. `type_args` is `[elem_ty]`.
     CollLit(crate::vmir::CollKind),
+}
+
+/// A group's term: its pattern, after `true: ` when it is a true-trigger.
+impl<'a> Display for VmirDisplay<'a, &'a TriggerTerm> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.item.must_be_true {
+            write!(f, "true: ")?;
+        }
+        write!(f, "{}", self.with(&self.item.term))
+    }
 }
 
 /// A trigger term, rendered in the enclosing temp syntax: every variable is an

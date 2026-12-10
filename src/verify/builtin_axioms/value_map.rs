@@ -17,6 +17,7 @@ use super::{STerm, Skolems, Steps, eq, ite, trigger, v};
 use crate::verify::func_registry::ValueFunction;
 use crate::verify::heap::LocationKind;
 use crate::verify::quant::QuantRecipe;
+use crate::verify::rewrite::PreparedTrigger;
 use crate::vmir::{CollKind, Type};
 
 /// The axioms of `kind`'s value map, its functions `f`.
@@ -75,11 +76,11 @@ fn axiom(kind: &LocationKind, bound: Box<[Type]>, read: &STerm, body: &STerm) ->
         bound,
         n_tys: 0,
         own_tys: vec![],
-        groups: vec![vec![trigger(
+        groups: vec![vec![PreparedTrigger::any(trigger(
             read,
             unused,
             std::slice::from_ref(&kind.value),
-        )]],
+        ))]],
         insts: steps.insts,
         res,
         guard: None,
