@@ -1921,6 +1921,20 @@ fn decls_use_coll(
 /// (`rewrite::build_instance`) or while evaluating a hosting method/resource body,
 /// never eagerly here.
 fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result<(), VerifyError> {
+    // Seeding the ground graph is ground-graph work. Every unit redoes it, so
+    // on a file with many units and axioms it is a large share of the verify
+    // phase, and it ran under no timer at all.
+    let t = std::time::Instant::now();
+    let out = assume_axioms_untimed(ctx, program);
+    stats::bump(|s| s.graph_timing.0.ground += t.elapsed().as_secs_f64());
+    out
+}
+
+/// [`assume_axioms`] without its timer.
+fn assume_axioms_untimed(
+    ctx: &mut VerifyContext<'_>,
+    program: &vmir::Program,
+) -> Result<(), VerifyError> {
     // One rule instantiates every `forall` in the program: quantifiers are
     // e-nodes (data), not rules, so one generic rule suffices — and a `forall`
     // materialized *during* saturation (by an outer instantiation, or by a

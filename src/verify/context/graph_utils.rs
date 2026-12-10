@@ -44,11 +44,19 @@ pub(super) fn run_rules<'r>(
 /// `run_rules` refuses to start on one, so abandoning its saturation cannot change
 /// a verdict either.
 pub(super) fn run_rules_until<'r>(
-    egraph: egg::EGraph<Symbolic, ConstFold>,
+    mut egraph: egg::EGraph<Symbolic, ConstFold>,
     rules: impl IntoIterator<Item = &'r egg::Rewrite<Symbolic, ConstFold>>,
     iter_limit: Option<usize>,
     goal: Option<egg::Id>,
 ) -> (egg::EGraph<Symbolic, ConstFold>, Vec<egg::Iteration<()>>) {
+    // `Runner::run` rebuilds the graph once before its first iteration, outside
+    // every `Iteration`'s timers — after a caller's unions (a probe's assumed
+    // path condition, a fold's snapshot merge) that rebuild is real congruence
+    // work, and it used to show up in no timer at all. Do it here instead, timed
+    // as `rebuild`; egg's own pre-loop rebuild then finds nothing dirty.
+    let t_rebuild = std::time::Instant::now();
+    egraph.rebuild();
+    stats::bump(|s| s.timing.0.rebuild += t_rebuild.elapsed().as_secs_f64());
     // A contradictory graph proves everything, so no rule can change any verdict
     // it yields — stop running them. This is the single choke point for every
     // graph (ground saturate/reduce, scratch saturate/reduce, every probe), and
@@ -177,4 +185,63 @@ pub(super) fn run_reduce<'r>(
     stats::bump(|s| s.probe_reduces += 1);
     stats::bump(|s| s.record_run(&iterations));
     out
+}
+
+/// A throwaway probe e-graph whose creation by clone and whose drop are timed
+/// as probe work (`graph_timing.probe`).
+///
+/// Cloning a several-hundred-thousand-node graph per obligation, and freeing
+/// it again, is a large share of a function body's verify time; the probe
+/// *runs* ([`run_probe`] & co.) were timed, the graphs they ran on were not.
+/// Every probe graph that the `prove` tiers clone goes through this type, so the
+/// clone is timed at [`Self::clone_of`] and the drop wherever the probe goes out of
+/// scope, early returns included.
+pub(super) struct ProbeGraph(egg::EGraph<Symbolic, ConstFold>);
+
+impl ProbeGraph {
+    /// Clone `source` into a new probe, timed.
+    pub(super) fn clone_of(source: &egg::EGraph<Symbolic, ConstFold>) -> Self {
+        Self::timed(|| source.clone())
+    }
+
+    /// A probe made by `make` (a clone of some graph), timed.
+    pub(super) fn timed(make: impl FnOnce() -> egg::EGraph<Symbolic, ConstFold>) -> Self {
+        let t = std::time::Instant::now();
+        let egraph = make();
+        stats::bump(|s| s.graph_timing.0.probe += t.elapsed().as_secs_f64());
+        Self(egraph)
+    }
+
+    /// Adopt a graph that already is a probe (one a probe run handed back), so
+    /// its drop is timed too. Nothing is copied.
+    pub(super) fn adopt(egraph: egg::EGraph<Symbolic, ConstFold>) -> Self {
+        Self(egraph)
+    }
+
+    /// Hand the graph to a probe run, which takes it by value. The empty
+    /// graph left behind drops at no measurable cost.
+    pub(super) fn take(&mut self) -> egg::EGraph<Symbolic, ConstFold> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl std::ops::Deref for ProbeGraph {
+    type Target = egg::EGraph<Symbolic, ConstFold>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ProbeGraph {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for ProbeGraph {
+    fn drop(&mut self) {
+        let t = std::time::Instant::now();
+        drop(std::mem::take(&mut self.0));
+        stats::bump(|s| s.graph_timing.0.probe += t.elapsed().as_secs_f64());
+    }
 }

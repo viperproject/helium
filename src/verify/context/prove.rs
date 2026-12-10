@@ -7,7 +7,7 @@
 //! the fixpoint cache (engine state) *and* the scratch (prover state), so the
 //! outer type keeps that coordination.
 
-use crate::verify::context::graph_utils;
+use crate::verify::context::graph_utils::{self, ProbeGraph};
 use crate::{
     verify::{
         analysis::ConstFold,
@@ -208,7 +208,7 @@ impl<'a> VerifyContext<'a> {
                 Some(Literal::Bool(b)) if *b == matches!(pol, Polarity::Positive)
             )
         }) {
-            let probe = self.egraph.clone();
+            let probe = ProbeGraph::clone_of(&self.egraph);
             let proven = self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated)
                 || self.prove_by_z3(goal, pc_lits, effort, obligation);
             if proven {
@@ -218,7 +218,7 @@ impl<'a> VerifyContext<'a> {
         }
 
         // Tier 3: clone, assume the path condition, saturate the clone, check.
-        let mut probe = self.egraph.clone();
+        let mut probe = ProbeGraph::clone_of(&self.egraph);
         let true_p = probe.add(Symbolic::Lit(Literal::Bool(true)));
         let false_p = probe.add(Symbolic::Lit(Literal::Bool(false)));
         let mut unsat_pc = false;
@@ -241,7 +241,7 @@ impl<'a> VerifyContext<'a> {
         let proven = if unsat_pc {
             true
         } else {
-            let probe = self.run_probe_until(probe, goal);
+            let probe = ProbeGraph::adopt(self.run_probe_until(probe.take(), goal));
             // Then the non-forking ite-goal decomposition, and finally Z3, which
             // adds arithmetic and real case splits.
             probe.find(goal) == probe.find(true_p)
@@ -446,7 +446,7 @@ impl<'a> VerifyContext<'a> {
                 Some(Literal::Bool(b)) if *b == matches!(pol, Polarity::Positive)
             )
         });
-        let probe_base = sc.detached_clone();
+        let probe_base = ProbeGraph::timed(|| sc.detached_clone());
 
         // Free hit: the cube already implies the pc — no extra assumption needed,
         // go straight to the goal-structural decomposition on the warm scratch.
@@ -564,7 +564,7 @@ impl<'a> VerifyContext<'a> {
         }
         // One working graph threaded across the chain, so its ids stay stable
         // and `assumed` (a set of condition classes) is a sound progress guard.
-        let mut work = probe.clone();
+        let mut work = ProbeGraph::clone_of(probe);
         let mut goal = goal;
         let mut rung = entry;
         let mut assumed: crate::dhash::HashSet<egg::Id> = crate::dhash::HashSet::default();
@@ -631,11 +631,11 @@ impl<'a> VerifyContext<'a> {
                 // never on a link that did not need them.
                 match rung {
                     Rung::Rebuilt => {
-                        work = self.run_reduce(work);
+                        work = ProbeGraph::adopt(self.run_reduce(work.take()));
                         rung = Rung::Reduced;
                     }
                     Rung::Reduced => {
-                        work = self.run_probe_until(work, goal);
+                        work = ProbeGraph::adopt(self.run_probe_until(work.take(), goal));
                         rung = Rung::Saturated;
                     }
                     Rung::Saturated => return false,
