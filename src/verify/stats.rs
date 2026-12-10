@@ -51,7 +51,8 @@ pub struct Timing {
     pub search: f64,
     /// applying the matched rewrites.
     pub apply: f64,
-    /// congruence-closure rebuild after unions.
+    /// congruence-closure rebuild after unions: egg's per-iteration rebuild
+    /// plus the one every run starts with (see `run_rules_until`).
     pub rebuild: f64,
 }
 
@@ -184,11 +185,13 @@ impl Eq for TimingTrend {}
 /// Non-deterministic — a trend, never gated.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GraphTiming {
-    /// `saturate()` + `reduce()` on the persistent ground graph.
+    /// `saturate()` + `reduce()` on the persistent ground graph, and seeding it
+    /// with the axioms (`assume_axioms`) at the start of every unit.
     pub ground: f64,
     /// `saturate_scratch()` + `reduce_scratch()` on the per-block scratch.
     pub scratch: f64,
-    /// `run_probe()` — throwaway clones (`probe`-tier goal probes, WD checks).
+    /// `run_probe()` — throwaway clones (`probe`-tier goal probes, WD checks),
+    /// including cloning each probe graph and dropping it again (`ProbeGraph`).
     pub probe: f64,
     /// Building a block scratch: the ground clone plus the cube unions/rebuild.
     pub scratch_clone: f64,
