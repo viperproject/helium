@@ -326,7 +326,7 @@ fn lower_acc<Ext: PureExt>(
     let perm = if is_wildcard(perm) {
         PermVal::Wildcard
     } else {
-        let perm_val = pure_exp::lower(b, env, sink, hctx, perm)?;
+        let perm_val = pure_exp::lower_perm(b, env, sink, hctx, perm)?;
         sink.perm_amount(perm_val)
     };
     let perm = sink.gate_perm(perm);
@@ -404,7 +404,7 @@ fn lower_quant_chunks<Ext: PureExt>(
         let perm = if is_wildcard(&q.perm) {
             PermVal::Wildcard
         } else {
-            let v = pure_exp::lower(b, &inner_env, inner, hctx, &q.perm)?;
+            let v = pure_exp::lower_perm(b, &inner_env, inner, hctx, &q.perm)?;
             inner.perm_amount(v)
         };
         Ok((loc, inner.gate_perm(perm)))
@@ -464,7 +464,7 @@ pub(crate) fn lower_assertion_bool<Ext: PureExt>(
     match &*exp.0 {
         // acc(loc, p)  ==>  perm(loc) >= p  ==  not(perm(loc) < p)
         S::Acc(res, perm) => {
-            let p = pure_exp::lower(b, env, sink, hctx, perm)?;
+            let p = pure_exp::lower_perm(b, env, sink, hctx, perm)?;
             let addr = lower_resource_addr(b, env, sink, hctx, res)?;
             let held = sink.emit_pure(Type::Real, PureInst::Perm(heap, addr));
             let lt = sink.emit_pure(Type::Bool, PureInst::Binary(vmir::BinOp::LtR, held, p));

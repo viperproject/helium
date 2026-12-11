@@ -182,7 +182,7 @@ pub(crate) fn lower_pred_call<Ext: PureExt>(
     let perm = if crate::translate::spatial::is_wildcard(&pwp.perm) {
         vmir::PermVal::Wildcard
     } else {
-        let perm_val = lower(b, env, sink, hctx, &pwp.perm)?;
+        let perm_val = lower_perm(b, env, sink, hctx, &pwp.perm)?;
         sink.perm_amount(perm_val)
     };
     let call = ResourceCall {
@@ -190,6 +190,24 @@ pub(crate) fn lower_pred_call<Ext: PureExt>(
         args,
     };
     Ok((call, perm))
+}
+
+/// Lower a permission amount. The typechecker makes every amount a `Perm`
+/// (`acc(loc, Perm)`, promoting `Int` subterms of `*` and `/`), and the
+/// untyped e-graph relies on it: an `Int` amount would meet `Real` operators.
+pub(crate) fn lower_perm<Ext: PureExt>(
+    b: &TranslationContext<'_>,
+    env: &HashMap<Spur, Val>,
+    sink: &mut Sink,
+    hctx: HeapCtx<'_>,
+    perm: &typed::TypedPureExp<Ext>,
+) -> Result<Val, TranslationError> {
+    let ty = b.lower_type(&perm.ty);
+    assert!(
+        ty == vmir::Type::Real,
+        "permission amount typed {ty:?}, not Perm: the typechecker must impose Perm"
+    );
+    lower(b, env, sink, hctx, perm)
 }
 
 pub(crate) fn lower<Ext: PureExt>(

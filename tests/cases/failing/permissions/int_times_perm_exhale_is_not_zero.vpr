@@ -1,0 +1,15 @@
+// Counterpart of passing/permissions/int_times_perm_amount.vpr: the callee
+// takes `1/2 * n` = 1/2 for n == 1 and keeps it. If `1/2 * n` were the integer
+// product `0`, the caller would exhale nothing and could still write.
+
+field f: Int
+
+method take_half(x: Ref, n: Int)
+  requires 0 < n ==> acc(x.f, 1 / 2 * n)
+
+method caller(x: Ref)
+  requires acc(x.f)
+{
+  take_half(x, 1)
+  x.f := 2
+}
