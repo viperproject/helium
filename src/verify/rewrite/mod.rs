@@ -36,9 +36,8 @@ pub(in crate::verify::rewrite) use timing::*;
 
 type Rule = Rewrite<Symbolic, ConstFold>;
 
-/// Runs a **bucket** rule — an op-bucket searcher yielding one placeholder subst
-/// per class, whose applier either re-reads the class's nodes or applies the
-/// substs `search_eclass` derived for it (the ite rule) — over one iteration's
+/// Runs a **bucket** rule — an op-bucket searcher yielding one empty subst per
+/// class, whose applier re-reads the class's nodes — over one iteration's
 /// matches without walking a class once per match.
 ///
 /// Matches go stale within an iteration: once many matched classes merge into
@@ -67,8 +66,8 @@ pub(super) struct PerClass<S, A> {
     applier: A,
 }
 
-/// A bucket rule: `searcher` picks the classes and `applier` is run, under
-/// [`PerClass`], with each subst `search_eclass` returns for a picked class.
+/// A bucket rule: `searcher` picks the classes (one empty subst each) and
+/// `applier` re-reads a picked class's nodes, run under [`PerClass`].
 pub(super) fn bucket_rule<S, A>(name: &str, searcher: S, applier: A) -> Rule
 where
     S: egg::Searcher<Symbolic, ConstFold> + Clone + Send + Sync + 'static,
@@ -82,26 +81,18 @@ where
 }
 
 impl<S: egg::Searcher<Symbolic, ConstFold>, A: egg::Applier<Symbolic, ConstFold>> PerClass<S, A> {
-    /// Applies the rule to `class` if the searcher matches it now, once per
-    /// subst the search returns (a searcher that only filters returns one empty
-    /// subst; one that derives, like the ite rule's, returns its findings).
+    /// Applies the rule to `class` if the searcher matches it now.
     fn walk(
         &self,
         egraph: &mut egg::EGraph<Symbolic, ConstFold>,
         class: egg::Id,
         rule_name: egg::Symbol,
     ) -> Vec<egg::Id> {
-        let Some(substs) = self.searcher.search_eclass(egraph, class).map(|m| m.substs) else {
+        if self.searcher.search_eclass(egraph, class).is_none() {
             return Vec::new();
-        };
-        let mut changed = Vec::new();
-        for subst in &substs {
-            changed.extend(
-                self.applier
-                    .apply_one(egraph, class, subst, None, rule_name),
-            );
         }
-        changed
+        self.applier
+            .apply_one(egraph, class, &egg::Subst::default(), None, rule_name)
     }
 }
 
