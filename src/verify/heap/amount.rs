@@ -553,7 +553,6 @@ fn mint_amount(
         .expect("the captures of a held chunk set have inferable types");
     params.push(q.loc_ty.clone());
     let func = ctx.alloc.qp_amount(params);
-    ctx.func_ret_types.insert(func, Type::Real);
 
     let free: Vec<usize> = caps.temps.iter().map(|&(k, _)| k).collect();
     let shape = caps.reads.shape();
@@ -808,15 +807,7 @@ impl Steps {
 pub(super) fn types_of(ctx: &VerifyContext<'_>, ids: &[egg::Id]) -> Option<Vec<Type>> {
     let mut memo = HashMap::default();
     ids.iter()
-        .map(|&id| {
-            crate::verify::types::infer_type(
-                &ctx.egraph,
-                &ctx.fresh_types,
-                &ctx.func_ret_types,
-                id,
-                &mut memo,
-            )
-        })
+        .map(|&id| ctx.infer_type(id, &mut memo))
         .collect()
 }
 

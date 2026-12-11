@@ -160,13 +160,7 @@ impl Snapshotter {
         // (cluster-scope `label` is the cluster's own, so no leakage).
         let mut type_memo: HashMap<egg::Id, Option<Type>> = HashMap::default();
         for class in ctx.egraph.classes() {
-            let ty = crate::verify::types::infer_type(
-                &ctx.egraph,
-                &ctx.fresh_types,
-                &ctx.func_ret_types,
-                class.id,
-                &mut type_memo,
-            );
+            let ty = ctx.infer_type(class.id, &mut type_memo);
             let mut attrs = format!("    bgcolor=\"{}\"\n", cluster_color(ty.as_ref()));
             // Cluster label: the inferred type, plus the const-fold value when
             // known (two lines).

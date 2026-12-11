@@ -1,0 +1,19 @@
+// A generic domain function used at two instantiations, one of them as the
+// guard (a capture) of a quantified permission. Type inference used to keep
+// one return type per function, the first instantiation seen (`Int` here), so
+// it typed the capture `id(b)` as `Int`. A `FuncApp`'s type now comes from its
+// function's signature at the node's own type arguments
+// (`VerifyContext::func_ret_type`), so `id(b)` is a `Bool`.
+domain D[T] {
+  function id(t: T): T
+}
+
+field f: Int
+
+method m(xs: Set[Ref], n: Int, b: Bool, y: Ref)
+  requires id(n) == n
+  requires id(b) ==> (forall x: Ref :: x in xs ==> acc(x.f))
+  requires id(b) && y in xs
+{
+  y.f := 1
+}
