@@ -361,6 +361,9 @@ impl VariantNarrowApplier {
             ..
         } = egraph[x].data;
         let unique = unique.clone();
+        // A direct data change bypasses the union hooks, so queue the class's
+        // own `Ite` nodes here (egg re-makes its parents, which queues theirs).
+        crate::verify::analysis::queue_class_ites(egraph, x);
         egraph.set_analysis_data(
             x,
             ClassData {

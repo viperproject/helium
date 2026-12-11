@@ -208,8 +208,7 @@ mod tests {
     use num::{BigInt, BigRational};
 
     /// Every rule built by [`bucket_rule`].
-    const BUCKET_RULES: [&str; 8] = [
-        "ite-reduce",
+    const BUCKET_RULES: [&str; 7] = [
         "eq-false-mirror",
         "eq-false-then",
         "eq-false-else",
