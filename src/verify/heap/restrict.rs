@@ -182,7 +182,6 @@ fn mint(
     let held = positive(&mut c, &q.body.perm, &perms);
 
     let func = ctx.alloc.qp_restrict(params.clone(), map_ty.clone());
-    ctx.func_ret_types.insert(func, map_ty.clone());
     let lookup = ctx.alloc.value_map(&kind).lookup;
     let map = Val::Temp(n);
     let restricted = c.push(AxiomPure::App {

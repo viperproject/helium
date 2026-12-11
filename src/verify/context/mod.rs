@@ -83,12 +83,11 @@ pub(crate) struct VerifyContext<'a> {
     /// Owned by `verify::verify`, threaded `&mut` through each unit so ids stay
     /// consistent across certificate grafts.
     pub(crate) alloc: &'a mut FuncRegistry,
-    /// Type side-oracle: the irreducible type sources that the type-free
-    /// e-graph nodes no longer carry. Keyed by stable node payloads (the
-    /// `Fresh` counter and the `FuncApp` member id), so no union upkeep is
-    /// needed — the visualization reads them directly to reconstruct types.
+    /// Type side-oracle: the type of each `Fresh` value, which the type-free
+    /// e-graph node no longer carries. Keyed by the stable `Fresh` counter, so
+    /// no union upkeep is needed. (A `FuncApp`'s type needs no oracle: it is
+    /// its function's signature, [`Self::func_ret_type`].)
     pub(crate) fresh_types: HashMap<u32, Type>,
-    pub(crate) func_ret_types: HashMap<FuncId, Type>,
     /// Verified non-recursive function bodies, keyed by `MemberId`. `assume_axioms`
     /// reads this to install one lazy unfold rule per entry into `axiom_rules`
     /// (see `rewrite::function_rule`). `None` in isolated contexts (unit tests)
@@ -162,7 +161,6 @@ pub(crate) struct AxiomBase {
     axiom_rules: Vec<egg::Rewrite<Symbolic, ConstFold>>,
     fresh_counter: u32,
     fresh_types: HashMap<u32, Type>,
-    func_ret_types: HashMap<FuncId, Type>,
 }
 
 /// Whether any declaration uses a `wildcard` permission. Scanned once per unit at
@@ -226,7 +224,6 @@ impl<'a> VerifyContext<'a> {
             groups,
             alloc,
             fresh_types: HashMap::default(),
-            func_ret_types: HashMap::default(),
             fn_certs: None,
             certs: None,
             recipe: None,
@@ -249,7 +246,6 @@ impl<'a> VerifyContext<'a> {
             axiom_rules: self.axiom_rules,
             fresh_counter: self.fresh_counter,
             fresh_types: self.fresh_types,
-            func_ret_types: self.func_ret_types,
         }
     }
 
@@ -261,7 +257,6 @@ impl<'a> VerifyContext<'a> {
         self.axiom_rules = base.axiom_rules.clone();
         self.fresh_counter = base.fresh_counter;
         self.fresh_types = base.fresh_types.clone();
-        self.func_ret_types = base.func_ret_types.clone();
         self.clean = None;
     }
 
@@ -362,6 +357,84 @@ impl<'a> VerifyContext<'a> {
         }
     }
 
+    /// The return type of `f[tys]`, from `f`'s signature alone: a declared
+    /// function's (or a predicate's address function's) `ret`, an ADT
+    /// constructor's head type, a projection's field type, a skolem's
+    /// signature, each instantiated at `tys`. Static, so a `FuncApp` has its
+    /// type however it entered the e-graph (evaluation, certificate graft,
+    /// quantifier instance) and at every instantiation of a generic `f`.
+    /// Panics on an id the registry never handed out.
+    pub(crate) fn func_ret_type(&self, f: FuncId, tys: &[Type]) -> Type {
+        use crate::verify::func_registry::FuncKind;
+        match self.alloc.kind(&f) {
+            FuncKind::Decl(m) | FuncKind::Limited(m) => self.function_signature(m, tys).1,
+            FuncKind::PreToken(_) | FuncKind::IsVariant { .. } => Type::Bool,
+            FuncKind::Cons { head, .. } => self.adt_type(head, tys),
+            FuncKind::Proj {
+                head,
+                variant,
+                field,
+            } => self.field_types(head, variant, tys).swap_remove(field),
+            FuncKind::Skolem(i) => self.alloc.skolem_signature(i, tys).1,
+        }
+    }
+
+    /// The type of e-class `id`, inferred (`types::infer_type`) from this
+    /// context's fresh types and the static function signatures.
+    pub(crate) fn infer_type(
+        &self,
+        id: egg::Id,
+        memo: &mut HashMap<egg::Id, Option<Type>>,
+    ) -> Option<Type> {
+        crate::verify::types::infer_type(
+            &self.egraph,
+            &self.fresh_types,
+            &|f, tys| Some(self.func_ret_type(f, tys)),
+            id,
+            memo,
+        )
+    }
+
+    /// The type of ADT head `head` (a user ADT, a predicate's snapshot, or the
+    /// builtin `Option`) at instantiation `tys`.
+    pub(crate) fn adt_type(&self, head: MemberId, tys: &[Type]) -> Type {
+        if head == crate::verify::func_registry::BUILTIN_OPTION_HEAD {
+            return Type::Option(Box::new(tys[0].clone()));
+        }
+        match &self.decls[head] {
+            Declaration::Adt(_) => Type::Domain(head, tys.into()),
+            Declaration::Resource(_) => Type::Snap(head),
+            _ => unreachable!("an ADT head is an ADT, a predicate (snapshot), or Option"),
+        }
+    }
+
+    /// The field types of variant `variant` of ADT head `head` at
+    /// instantiation `tys`.
+    pub(crate) fn field_types(&self, head: MemberId, variant: usize, tys: &[Type]) -> Vec<Type> {
+        if head == crate::verify::func_registry::BUILTIN_OPTION_HEAD {
+            // Some(T) / None
+            return if variant == 0 {
+                vec![tys[0].clone()]
+            } else {
+                vec![]
+            };
+        }
+        match &self.decls[head] {
+            Declaration::Adt(adt) => adt.variants[variant]
+                .field_types
+                .iter()
+                .map(|t| t.subst_generics(tys))
+                .collect(),
+            Declaration::Resource(r) => r
+                .derive_snapshot()
+                .expect("snapshot of a resource that is not self-framed")
+                .variants[variant]
+                .field_types
+                .clone(),
+            _ => unreachable!("an ADT head is an ADT, a predicate (snapshot), or Option"),
+        }
+    }
+
     /// Display name for an e-graph function id: a real declaration index resolves
     /// via the interner; an allocator-minted id via its name table.
     pub(crate) fn func_name(&self, f: FuncId) -> String {
@@ -429,10 +502,9 @@ impl<'a> VerifyContext<'a> {
         // type instantiation (carried in the operator identity, not a child).
         let some_id = self.alloc.option_some();
         let none_id = self.alloc.option_none();
-        let opt_ty = self.alloc.option_type(elem.clone());
         let tys: Box<[Type]> = Box::new([elem]);
-        let some = self.add_func_app_id(some_id, tys.clone(), opt_ty.clone(), Box::new([value]));
-        let none = self.add_func_app_id(none_id, tys, opt_ty, Box::new([]));
+        let some = self.add_func_app_id(some_id, tys.clone(), Box::new([value]));
+        let none = self.add_func_app_id(none_id, tys, Box::new([]));
         self.add(Symbolic::Ite([present, some, none]))
     }
 
@@ -441,8 +513,8 @@ impl<'a> VerifyContext<'a> {
     /// uninterpreted (correct — the value was never present).
     pub(crate) fn option_unwrap(&mut self, elem: Type, opt: egg::Id) -> egg::Id {
         let value_id = self.alloc.option_value();
-        let tys: Box<[Type]> = Box::new([elem.clone()]);
-        self.add_func_app_id(value_id, tys, elem, Box::new([opt]))
+        let tys: Box<[Type]> = Box::new([elem]);
+        self.add_func_app_id(value_id, tys, Box::new([opt]))
     }
 
     /// Run rewrite saturation over the e-graph in place. The rule set is the
@@ -557,15 +629,13 @@ impl<'a> VerifyContext<'a> {
     /// or an ADT constructor/projection/tester id from the allocator). Also used by
     /// grafting, which carries the id verbatim. `type_args` is the ground type
     /// instantiation — part of the node's operator identity (discriminant), not a
-    /// child.
+    /// child. Its type is the function's signature ([`Self::func_ret_type`]).
     pub(crate) fn add_func_app_id(
         &mut self,
         id: FuncId,
         type_args: Box<[Type]>,
-        ret_ty: Type,
         args: Box<[egg::Id]>,
     ) -> egg::Id {
-        self.func_ret_types.entry(id).or_insert(ret_ty);
         self.add(Symbolic::FuncApp(id, type_args, args))
     }
 

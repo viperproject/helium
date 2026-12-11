@@ -530,7 +530,7 @@ impl FuncRegistry {
     /// The value-map functions of location kind `kind` (minting them on first
     /// use): the values of a quantified chunk set are one map of type
     /// `ValueMap(Addr<kind>)`, read with `lookup` and written with `store`.
-    /// Skolems, so z3 and `skolem_ret_types` handle them as any other; their
+    /// Skolems, so z3 and type inference handle them as any other; their
     /// read-over-write axiom is assumed separately.
     pub(crate) fn value_map(&mut self, kind: &LocationKind) -> ValueFunction {
         if let Some(&f) = self.fn_value_map.get(kind) {
@@ -592,25 +592,6 @@ impl FuncRegistry {
         (params, sig.ret.subst_generics(tys))
     }
 
-    /// Every skolem function with its return type, when that is ground.
-    pub(crate) fn skolem_ret_types(&self) -> Vec<(FuncId, Type)> {
-        self.kind
-            .iter()
-            .filter_map(|(id, k)| match k {
-                FuncKind::Skolem(i)
-                    if {
-                        let mut g = crate::dhash::HashSet::default();
-                        self.skolems[*i].ret.collect_generics(&mut g);
-                        g.is_empty()
-                    } =>
-                {
-                    Some((*id, self.skolems[*i].ret.clone()))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
     /// The recipes of the built-in axioms of the collection `kind`
     /// (`verify::builtin_axioms`), compiled into the recipe table on the first
     /// call, with the skolem functions their witnesses are terms of.
@@ -637,11 +618,6 @@ impl FuncRegistry {
     // the dedicated way to request its monomorphic instance, rather than open-
     // coding `cons`/`proj`. (`Seq`/`Set`/`Map`/`Multiset` are `Type::Coll`,
     // axiomatized in `verify::builtin_axioms`.)
-
-    /// `Option[elem]` as a vmir type (the builtin parametric `Type::Option`).
-    pub fn option_type(&self, elem: Type) -> Type {
-        Type::Option(Box::new(elem))
-    }
 
     /// Constructor id of `Some` (variant 0) of `Option`.
     pub fn option_some(&mut self) -> FuncId {

@@ -1135,8 +1135,7 @@ fn slot_value(
         // A certificate walk mirrors the projection into the recipe.
         ValueSource::ProjectSnap(s, s_recipe) => {
             let proj_id = ctx.alloc.proj(w.resource, 0, i);
-            let opt_ty = ctx.alloc.option_type(elem.clone());
-            let opt = ctx.add_func_app_id(proj_id, Box::new([]), opt_ty, Box::new([*s]));
+            let opt = ctx.add_func_app_id(proj_id, Box::new([]), Box::new([*s]));
             let value = ctx.option_unwrap(elem.clone(), opt);
             let recipe = match (ctx.recipe.is_some(), s_recipe) {
                 (true, Some(sr)) => {
@@ -1286,7 +1285,7 @@ fn build_snapshot(
     members: Vec<egg::Id>,
 ) -> egg::Id {
     let cons = ctx.alloc.cons(resource, 0);
-    ctx.add_func_app_id(cons, Box::new([]), Type::Snap(resource), members.into())
+    ctx.add_func_app_id(cons, Box::new([]), members.into())
 }
 
 /// Evaluate a **value-yielding** `Sub`: remove the chunk at `loc` and hand back
@@ -2024,10 +2023,6 @@ fn assume_program_axioms(
             continue;
         }
         let ids = ctx.alloc.coll_axioms(kind);
-        // The witnesses' type, for type inference (`types::infer_type`).
-        for (f, ret) in ctx.alloc.skolem_ret_types() {
-            ctx.func_ret_types.entry(f).or_insert(ret);
-        }
         for rid in ids {
             let tys: Box<[Type]> = ctx
                 .alloc
@@ -2055,9 +2050,6 @@ fn assume_program_axioms(
         }
     }
     if !qp_kinds.is_empty() {
-        for (f, ret) in ctx.alloc.skolem_ret_types() {
-            ctx.func_ret_types.entry(f).or_insert(ret);
-        }
         ctx.egraph.rebuild();
     }
     // Field and predicate addresses are injective
@@ -2082,9 +2074,6 @@ fn assume_unit_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) {
     // call here may name one.
     crate::verify::heap::assume_restriction_defs(ctx);
     if !decls_qp_kinds(&program.decls).is_empty() {
-        for (f, ret) in ctx.alloc.skolem_ret_types() {
-            ctx.func_ret_types.entry(f).or_insert(ret);
-        }
         ctx.egraph.rebuild();
     }
     // One lazy unfold rule per already-verified function certificate. `analyze`
