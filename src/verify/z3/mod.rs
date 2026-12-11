@@ -2,11 +2,11 @@ use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use itertools::Itertools;
 
 use crate::verify::context::VerifyContext;
-use crate::verify::func_registry::{BUILTIN_OPTION_HEAD, FuncKind};
+use crate::verify::func_registry::FuncKind;
 use crate::verify::quant::RecipeTable;
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
 use crate::verify::stats;
-use crate::vmir::{BinOp, CollKind, CollOp, Literal, MemberId, Polarity, Type, Val};
+use crate::vmir::{BinOp, CollKind, CollOp, Literal, Polarity, Type, Val};
 use crate::{HashMap, vmir};
 use egg::Id;
 
@@ -299,7 +299,7 @@ pub(crate) fn assert_fact(solver: &Solver, fact: &Bool) {
 
 /// The type of e-class `id` (translation.typ, "Class sorts"), or `None` when no
 /// node of the class has a certain type. Unlike `types::infer_type` this never
-/// guesses: without a sort the class cannot be declared to Z3, so its facts are
+/// takes the first typed node of a class unchecked: without a sort the class cannot be declared to Z3, so its facts are
 /// left out instead.
 ///
 /// Cached per canonical id. Only `Some` is cached: a type survives merges,
@@ -372,18 +372,7 @@ fn local_node_type(ctxt: &VerifyContext, node: &Symbolic) -> Option<Type> {
         Symbolic::RealCast(_) => Some(Type::Real),
         Symbolic::Forall(..) => Some(Type::Bool),
         Symbolic::Ite(_) => None,
-        Symbolic::FuncApp(f, tys, _) => match ctxt.alloc.kind(f) {
-            FuncKind::Decl(m) | FuncKind::Limited(m) => Some(ctxt.function_signature(m, tys).1),
-            FuncKind::PreToken(_) => Some(Type::Bool),
-            FuncKind::Cons { head, .. } => Some(adt_type(ctxt, head, tys)),
-            FuncKind::Proj {
-                head,
-                variant,
-                field,
-            } => Some(field_types(ctxt, head, variant, tys).swap_remove(field)),
-            FuncKind::IsVariant { .. } => Some(Type::Bool),
-            FuncKind::Skolem(i) => Some(ctxt.alloc.skolem_signature(i, tys).1),
-        },
+        Symbolic::FuncApp(f, tys, _) => Some(ctxt.func_ret_type(*f, tys)),
         Symbolic::CollLit(kind, elem_ty, _) => Some(Type::coll(*kind, [(**elem_ty).clone()])),
         Symbolic::Coll(tys, op, _) => Some(op.result_type(tys)),
     }
@@ -782,10 +771,7 @@ pub(crate) fn build_pc(ctxt: &mut VerifyContext, pc: &[(egg::Id, Polarity)]) -> 
 /// sort it is made on first use and cached in [`Z3Translation::consts`].
 ///
 /// A caller may ask at another sort: an operand is read at its parameter's
-/// sort, and a parameter type can be wrong where it was inferred
-/// (`types::infer_type` keeps one return type per generic function, so a
-/// spread map minted over `Option<Vmap>.value` takes a snapshot). That gets a
-/// constant of its own, never cached, as before the cache: a different Z3
+/// sort, which can differ from the class's. That gets a constant of its own, never cached, as before the cache: a different Z3
 /// constant despite the name, so the fact it is in says nothing about the
 /// class. Weaker, still sound. So does a class without a certain sort, whose
 /// merges never reached Z3 either.
@@ -1362,41 +1348,6 @@ fn trigger_to_z3(
 }
 
 // the type build by heads constructor at instantiation typs
-fn adt_type(ctxt: &VerifyContext, head: MemberId, tys: &[Type]) -> Type {
-    if head == BUILTIN_OPTION_HEAD {
-        return Type::Option(Box::new(tys[0].clone()));
-    }
-
-    match &ctxt.decls[head] {
-        vmir::Declaration::Adt(_) => Type::Domain(head, tys.into()),
-        vmir::Declaration::Resource(_) => Type::Snap(head),
-        _ => unreachable!("an ADT head is an ADT, a predicate (snapshot), or Option"),
-    }
-}
-
-fn field_types(ctxt: &VerifyContext, head: MemberId, variant: usize, tys: &[Type]) -> Vec<Type> {
-    if head == BUILTIN_OPTION_HEAD {
-        return if variant == 0 {
-            vec![tys[0].clone()]
-        } else {
-            vec![]
-        }; // Some(T) / None
-    }
-    match &ctxt.decls[head] {
-        vmir::Declaration::Adt(adt) => adt.variants[variant]
-            .field_types
-            .iter()
-            .map(|t| t.subst_generics(tys))
-            .collect(),
-        vmir::Declaration::Resource(r) => r
-            .derive_snapshot()
-            .expect("snapshot of a resource that is not self-framed")
-            .variants[variant]
-            .field_types
-            .clone(),
-        _ => unreachable!("an ADT head is an ADT, a predicate (snapshot), or Option"),
-    }
-}
 /// `f[tys](args)` as an application of the uninterpreted Z3 function
 /// `fn{f}<tys>` with signature `params -> ret`. The name carries the type
 /// arguments because one `FuncId` serves every instantiation
@@ -1451,9 +1402,9 @@ fn param_types(ctxt: &VerifyContext, f_id: &FuncId, ty: &[Type]) -> Vec<Type> {
         FuncKind::Decl(m) | FuncKind::Limited(m) | FuncKind::PreToken(m) => {
             ctxt.function_signature(m, ty).0
         }
-        FuncKind::Cons { head, variant } => field_types(ctxt, head, variant, ty),
+        FuncKind::Cons { head, variant } => ctxt.field_types(head, variant, ty),
         FuncKind::Proj { head, .. } | FuncKind::IsVariant { head, .. } => {
-            vec![adt_type(ctxt, head, ty)]
+            vec![ctxt.adt_type(head, ty)]
         }
         FuncKind::Skolem(i) => ctxt.alloc.skolem_signature(i, ty).0,
     }
@@ -1515,7 +1466,7 @@ fn apply_function(
         }
         // ADT construction
         FuncKind::Cons { variant, head } => {
-            let adt_ty = adt_type(ctxt, head, ty);
+            let adt_ty = ctxt.adt_type(head, ty);
             let field_refs = args
                 .iter()
                 .map(|f| f as &dyn Ast)
@@ -1532,13 +1483,13 @@ fn apply_function(
             variant,
             field,
         } => {
-            let adt_ty = adt_type(ctxt, head, ty);
+            let adt_ty = ctxt.adt_type(head, ty);
             sort(ctxt, &adt_ty); // builds and caches the datatype
             ctxt.z3translator.adts[&adt_ty].variants[variant].accessors[field].apply(&[&args[0]])
         }
         // ADT tester `Adt::Ctor?`: the datatype's own recognizer for `variant`.
         FuncKind::IsVariant { head, variant } => {
-            let adt_ty = adt_type(ctxt, head, ty);
+            let adt_ty = ctxt.adt_type(head, ty);
             sort(ctxt, &adt_ty); // builds and caches the datatype
             ctxt.z3translator.adts[&adt_ty].variants[variant]
                 .tester

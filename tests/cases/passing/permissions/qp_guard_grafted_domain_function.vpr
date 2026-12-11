@@ -1,0 +1,24 @@
+// A quantified permission guarded by a domain function application. `m`'s
+// precondition is the resource `m#requires`, where `g(n)` is a capture of the
+// quantified chunk (`perm := g(n) ? .. : 0`). `m` grafts that certificate,
+// which rebuilds `g(n)` from a recipe step without going through evaluation.
+// Type inference used to read a `FuncApp`'s type from a per-unit map that only
+// evaluation filled, so the graft left `g(n)` untyped and producing the chunk
+// panicked ("the captures of a chunk set have inferable types"). A `FuncApp`'s
+// type now comes from its function's signature (`VerifyContext::func_ret_type`).
+domain D {
+  function g(i: Int): Bool
+}
+
+field f: Int
+
+method m(xs: Set[Ref], n: Int)
+  requires g(n) ==> (forall x: Ref :: x in xs ==> acc(x.f))
+{}
+
+method use_it(xs: Set[Ref], n: Int, y: Ref)
+  requires g(n) ==> (forall x: Ref :: x in xs ==> acc(x.f))
+  requires g(n) && y in xs
+{
+  y.f := 1
+}

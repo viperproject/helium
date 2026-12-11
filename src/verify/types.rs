@@ -1,7 +1,8 @@
 //! Type reconstruction for the **type-free** e-graph. `Symbolic` nodes carry no
 //! type; when the visualizer or the certificate transplanter needs one, it is
-//! recovered here from the node shape plus the irreducible `Fresh`/`FuncApp`
-//! sources recorded in `VerifyContext`'s side-oracle maps.
+//! recovered here from the node shape, the `Fresh` types recorded in
+//! `VerifyContext`'s side-oracle map, and each `FuncApp`'s static signature
+//! ([`VerifyContext::func_ret_type`](crate::verify::context::VerifyContext::func_ret_type)).
 
 use crate::dhash::HashMap;
 
@@ -14,12 +15,12 @@ use crate::vmir::{BinOp, Literal, Type};
 /// Reconstruct an e-class's type from the type-free e-graph (memoized,
 /// cycle-safe, best-effort): `Lit`→literal type, `RealCast`→Real,
 /// `Binary`→`Bool` for comparisons else operand type, `Ite`→branch type, and
-/// the irreducible `Fresh`/`FuncApp` sources from the supplied side-oracle maps.
-/// Shared by grafting and the visualization.
+/// the irreducible sources: `Fresh` from `fresh_types`, `FuncApp(f, tys, _)`
+/// from `func_ret(f, tys)`. Shared by grafting and the visualization.
 pub(crate) fn infer_type(
     egraph: &EGraph<Symbolic, ConstFold>,
     fresh_types: &HashMap<u32, Type>,
-    func_ret_types: &HashMap<FuncId, Type>,
+    func_ret: &dyn Fn(FuncId, &[Type]) -> Option<Type>,
     id: Id,
     memo: &mut HashMap<Id, Option<Type>>,
 ) -> Option<Type> {
@@ -37,15 +38,13 @@ pub(crate) fn infer_type(
             Symbolic::Fresh(u) => fresh_types.get(u).cloned(),
             // A wildcard is always a permission (`Real`).
             // Addresses are ordinary func apps: a field/predicate address function
-            // records its `Addr{..}` return type in `func_ret_types` like any other.
-            Symbolic::FuncApp(f, _, _) => func_ret_types.get(f).cloned(),
+            // has its `Addr{..}` return type in its signature like any other.
+            Symbolic::FuncApp(f, tys, _) => func_ret(*f, tys),
             Symbolic::Binary(op, [l, _]) => match op {
                 BinOp::Eq | BinOp::LtI | BinOp::LtR => Some(Type::Bool),
-                _ => infer_type(egraph, fresh_types, func_ret_types, *l, memo),
+                _ => infer_type(egraph, fresh_types, func_ret, *l, memo),
             },
-            Symbolic::Ite([_, then, _]) => {
-                infer_type(egraph, fresh_types, func_ret_types, *then, memo)
-            }
+            Symbolic::Ite([_, then, _]) => infer_type(egraph, fresh_types, func_ret, *then, memo),
             // A quantifier is a proposition.
             Symbolic::Forall(..) => Some(Type::Bool),
             Symbolic::Coll(tys, op, _) => Some(op.result_type(tys)),

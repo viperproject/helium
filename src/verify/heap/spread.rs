@@ -145,8 +145,7 @@ fn map_function(
     let n_caps = params.len();
     let loc_ty = kind.addr_type();
     let map_ty = Type::ValueMap(Box::new(loc_ty.clone()));
-    let map_fn = ctx.alloc.spread_map(params, map_ty.clone());
-    ctx.func_ret_types.insert(map_fn, map_ty);
+    let map_fn = ctx.alloc.spread_map(params, map_ty);
     let lookup = ctx.alloc.value_map(kind).lookup;
     let map = steps.push(AxiomPure::App {
         func: map_fn,

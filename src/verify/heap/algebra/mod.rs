@@ -59,8 +59,8 @@ mod tests {
 
         // A 2-arg bounded address group `g` of held type `Int`, cap `1/1`. The
         // address is an ordinary `FuncApp` to the group's address function
-        // (`FuncId(0)` here); its `Addr{..}` return type is recorded in
-        // `func_ret_types` (recovered by `location_chunks`).
+        // (`FuncId(0)` here); its `Addr{..}` return type is its signature
+        // (recovered by `location_chunks`).
         let addr_ty = Type::addr(
             g,
             Type::Int,
@@ -69,8 +69,8 @@ mod tests {
         let addr_fn = crate::verify::lang::FuncId(0);
         let (x0, y0) = (ctx.add(Symbolic::Fresh(0)), ctx.add(Symbolic::Fresh(1)));
         let (x1, y1) = (ctx.add(Symbolic::Fresh(2)), ctx.add(Symbolic::Fresh(3)));
-        let a0 = ctx.add_func_app_id(addr_fn, Box::new([]), addr_ty.clone(), Box::new([x0, y0]));
-        let a1 = ctx.add_func_app_id(addr_fn, Box::new([]), addr_ty.clone(), Box::new([x1, y1]));
+        let a0 = ctx.add_func_app_id(addr_fn, Box::new([]), Box::new([x0, y0]));
+        let a1 = ctx.add_func_app_id(addr_fn, Box::new([]), Box::new([x1, y1]));
         let k = LocationKind::from_addr_type(&addr_ty).unwrap();
         let (v0, v1) = (ctx.add(Symbolic::Fresh(4)), ctx.add(Symbolic::Fresh(5)));
         let (p0, p1) = (real(&mut ctx, 3, 4), real(&mut ctx, 1, 2)); // sum 5/4 > 1

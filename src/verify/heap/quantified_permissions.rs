@@ -391,9 +391,7 @@ fn mint_and_assume_inverse_axiom(
 /// The fresh wildcard function of a produced set of `q`, over its locations
 /// (see [`Captures::wildcard`]).
 pub(super) fn mint_wildcard(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> FuncId {
-    let f = ctx.alloc.qp_wildcard(q.loc_ty.clone());
-    ctx.func_ret_types.insert(f, vmir::Type::Real);
-    f
+    ctx.alloc.qp_wildcard(q.loc_ty.clone())
 }
 
 /// One fresh inverse per binder of `q`, over captures of the types `params`
@@ -406,11 +404,7 @@ fn mint_inverses(
     params.push(q.loc_ty.clone());
     q.bound
         .iter()
-        .map(|ret| {
-            let f = ctx.alloc.qp_inverse(params.clone(), ret.clone());
-            ctx.func_ret_types.insert(f, ret.clone());
-            f
-        })
+        .map(|ret| ctx.alloc.qp_inverse(params.clone(), ret.clone()))
         .collect()
 }
 

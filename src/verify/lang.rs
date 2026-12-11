@@ -37,8 +37,8 @@ pub enum Symbolic {
     /// value args; the [`Discriminant`] is the concept `FuncId` alone.
     /// Addresses are ordinary function applications too: a field/predicate's
     /// address function (its own `FuncId`) over its args, with the rich
-    /// `Type::Addr{group,value,bound}` as its return type (recorded in
-    /// `func_ret_types` and recoverable by `infer_type`). No dedicated location
+    /// `Type::Addr{group,value,bound}` as its return type (its signature, so
+    /// recoverable by `infer_type`). No dedicated location
     /// sort or sentinel id. (No rewrite rule matches an address `FuncId`.)
     FuncApp(FuncId, Box<[Type]>, Box<[Id]>),
     RealCast(Id),
@@ -297,7 +297,7 @@ mod tests {
         infer_type(
             g,
             &HashMap::default(),
-            &HashMap::default(),
+            &|_, _| None,
             id,
             &mut HashMap::default(),
         )
