@@ -650,6 +650,11 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
         // Nothing below adds to the graph until every match is collected.
         let mut buckets = Buckets::default();
         for (rid, tys, caps) in &quants {
+            // A recognized relation axiom: `relation-closure` derives its
+            // consequences without instantiating it.
+            if table.is_relation_handled(*rid) {
+                continue;
+            }
             let recipe = table.get(*rid);
             let trace = crate::verify::qp_trace::wants_instances(*rid);
             let caps: Vec<Id> = caps.iter().map(|&c| egraph.find(c)).collect();

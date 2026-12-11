@@ -7,6 +7,7 @@ mod inst;
 mod method;
 mod pure;
 mod quant;
+mod relation;
 mod resource;
 mod ty;
 
@@ -32,6 +33,9 @@ pub use method::{Block, BlockId, Method, Preds};
 pub use quant::{
     Forall, HeapCall, HeapRead, QuantBody, QuantChunks, QuantTrigger, TrigHead, TrigTerm,
     TriggerTerm,
+};
+pub use relation::{
+    Arg as RelArg, Extremum, Premise, RelLit, RelationError, RelationProps, Rule, check_relations,
 };
 pub use resource::{Precond, Resource, ResourceBody, ResourceCall};
 pub use ty::Bound;
@@ -81,6 +85,7 @@ pub enum Declaration {
     Method(Method),
     Resource(Resource),
     Adt(Adt),
+    Rule(Rule),
 }
 
 impl Declaration {
@@ -92,6 +97,7 @@ impl Declaration {
             Self::Method(m) => m.name,
             Self::Resource(r) => r.name,
             Self::Adt(a) => a.name,
+            Self::Rule(r) => r.name.unwrap_or_default(),
         }
     }
 }

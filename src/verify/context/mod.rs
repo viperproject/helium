@@ -353,6 +353,7 @@ impl<'a> VerifyContext<'a> {
                 unreachable!("a domain declaration only holds a name, never a function")
             }
             Declaration::Axiom(_) => unreachable!("an axiom declaration is never a function"),
+            Declaration::Rule(_) => unreachable!("a relation rule is never a function"),
             Declaration::Method(_) => {
                 unreachable!("methods are lowered to exhale/inhale; a method is never called")
             }

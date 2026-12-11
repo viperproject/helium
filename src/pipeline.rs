@@ -257,6 +257,8 @@ pub fn run_file_timed(
             }
         };
 
+        let mut vmir = vmir;
+        phase!("relations", verify::relation::raise_relations(&mut vmir));
         break phase!(
             "analyze",
             vmir::analyze(vmir).map_err(|e| PipelineError::Analyze(e.to_string()))?

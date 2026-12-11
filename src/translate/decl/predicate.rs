@@ -166,6 +166,8 @@ impl PredicateTranslator<'_, Metaed> {
                         requires: None,
                         ensures: None,
                         unique: false,
+                        relation: None,
+                        extremum: None,
                     },
                 );
                 let snap_name = definer.intern_name(&format!("{name_str}#snap"));

@@ -1,0 +1,25 @@
+// Without an antisymmetry axiom a cycle is consistent: A ->* x ->* A is no
+// contradiction, so the negative-fact check must not invent one.
+domain T {
+  function R(x: T, y: T): Bool
+  function E(x: T, y: T): Bool
+  function S(x: T, y: T): Bool
+  function good(x: T): Bool
+  function enabled(): Bool
+  function f(x: T): T
+  unique function top(): T
+  unique function A(): T
+  unique function B(): T
+  unique function C(): T
+
+  axiom R_trans {
+    (forall a: T, b: T, c: T :: { R(a, b), R(b, c) } R(a, b) && R(b, c) ==> R(a, c))
+  }
+  axiom edge { R(A(), B()) }
+}
+
+method m(x: T)
+  requires R(B(), x) && R(x, A())
+{
+  assert false
+}

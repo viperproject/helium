@@ -18,6 +18,7 @@ pub mod lang;
 mod origin;
 mod qp_trace;
 mod quant;
+pub mod relation;
 mod rewrite;
 mod stats;
 #[cfg(test)]
@@ -88,6 +89,17 @@ pub fn verify_with_stats(
     // Shared function-id registry: one per run so ADT/builtin ids stay
     // consistent across certificate grafts. Threaded `&mut` into each unit.
     let mut alloc = func_registry::FuncRegistry::new(program);
+    // The program's relation declarations (raised by
+    // `relation::raise_relations`, or written by a frontend), as the theory
+    // each unit's `assume_axioms` hands to the `relation-closure` rule.
+    let theory = relation::Theory::from_program(program);
+    if !theory.is_empty() {
+        alloc
+            .quant_table()
+            .write()
+            .expect("recipe table lock")
+            .relations = Some(std::sync::Arc::new(theory));
+    }
     // Members with no proof — failed, or skipped for depending on one that
     // did — each mapped to the member whose failure is to blame. A failed
     // member installs no facts (`failed_function_exports_no_facts`), so a
