@@ -40,35 +40,59 @@ fn operands(node: &Symbolic, op: BinOp, side: Side) -> Option<(Id, Id)> {
 
 /// `x op unit ⇒ x` (`unit` on `side`), e.g. `x + 0 ⇒ x`.
 fn unit_rule(name: &str, op: BinOp, side: Side, unit: Literal) -> Rule {
-    queue_rule(name, vec![Discriminant::Binary(op)], false, move |egraph: &mut EGraph<Symbolic, ConstFold>, class, node: &Symbolic, changed: &mut Vec<Id>| {
-        if let Some((x, u)) = operands(node, op, side)
-            && is_lit(egraph, u, &unit)
-        {
-            union_classes(egraph, class, x, changed);
-        }
-    })
+    queue_rule(
+        name,
+        vec![Discriminant::Binary(op)],
+        false,
+        move |egraph: &mut EGraph<Symbolic, ConstFold>,
+              class,
+              node: &Symbolic,
+              changed: &mut Vec<Id>| {
+            if let Some((x, u)) = operands(node, op, side)
+                && is_lit(egraph, u, &unit)
+            {
+                union_classes(egraph, class, x, changed);
+            }
+        },
+    )
 }
 
 /// `x op zero ⇒ zero` (`zero` on `side`), e.g. `x * 0 ⇒ 0`.
 fn absorb_rule(name: &str, op: BinOp, side: Side, zero: Literal) -> Rule {
-    queue_rule(name, vec![Discriminant::Binary(op)], false, move |egraph: &mut EGraph<Symbolic, ConstFold>, class, node: &Symbolic, changed: &mut Vec<Id>| {
-        if let Some((_, z)) = operands(node, op, side)
-            && is_lit(egraph, z, &zero)
-        {
-            union_lit(egraph, class, zero.clone(), changed);
-        }
-    })
+    queue_rule(
+        name,
+        vec![Discriminant::Binary(op)],
+        false,
+        move |egraph: &mut EGraph<Symbolic, ConstFold>,
+              class,
+              node: &Symbolic,
+              changed: &mut Vec<Id>| {
+            if let Some((_, z)) = operands(node, op, side)
+                && is_lit(egraph, z, &zero)
+            {
+                union_lit(egraph, class, zero.clone(), changed);
+            }
+        },
+    )
 }
 
 /// `x op x ⇒ result`, e.g. `x - x ⇒ 0`. Fires once the operands share a class.
 fn self_rule(name: &str, op: BinOp, result: Literal) -> Rule {
-    queue_rule(name, vec![Discriminant::Binary(op)], false, move |egraph: &mut EGraph<Symbolic, ConstFold>, class, node: &Symbolic, changed: &mut Vec<Id>| {
-        if let Some((l, r)) = operands(node, op, Side::Right)
-            && l == r
-        {
-            union_lit(egraph, class, result.clone(), changed);
-        }
-    })
+    queue_rule(
+        name,
+        vec![Discriminant::Binary(op)],
+        false,
+        move |egraph: &mut EGraph<Symbolic, ConstFold>,
+              class,
+              node: &Symbolic,
+              changed: &mut Vec<Id>| {
+            if let Some((l, r)) = operands(node, op, Side::Right)
+                && l == r
+            {
+                union_lit(egraph, class, result.clone(), changed);
+            }
+        },
+    )
 }
 
 /// The equality identities that read one `==` node.
@@ -76,15 +100,28 @@ fn eq_rule(
     name: &str,
     rule: impl Fn(&mut EGraph<Symbolic, ConstFold>, Id, Id, Id, &mut Vec<Id>) + Send + Sync + 'static,
 ) -> Rule {
-    queue_rule(name, vec![Discriminant::Binary(BinOp::Eq)], false, move |egraph: &mut EGraph<Symbolic, ConstFold>, class, node: &Symbolic, changed: &mut Vec<Id>| {
-        if let Symbolic::Binary(BinOp::Eq, [l, r]) = node {
-            rule(egraph, class, *l, *r, changed);
-        }
-    })
+    queue_rule(
+        name,
+        vec![Discriminant::Binary(BinOp::Eq)],
+        false,
+        move |egraph: &mut EGraph<Symbolic, ConstFold>,
+              class,
+              node: &Symbolic,
+              changed: &mut Vec<Id>| {
+            if let Symbolic::Binary(BinOp::Eq, [l, r]) = node {
+                rule(egraph, class, *l, *r, changed);
+            }
+        },
+    )
 }
 
 /// `b == false` is `!b`, i.e. `ite(b, false, true)`.
-fn eq_false_is_not(egraph: &mut EGraph<Symbolic, ConstFold>, class: Id, b: Id, changed: &mut Vec<Id>) {
+fn eq_false_is_not(
+    egraph: &mut EGraph<Symbolic, ConstFold>,
+    class: Id,
+    b: Id,
+    changed: &mut Vec<Id>,
+) {
     let f = egraph.add(Symbolic::Lit(Literal::Bool(false)));
     let t = egraph.add(Symbolic::Lit(Literal::Bool(true)));
     let not = egraph.add(Symbolic::Ite([b, f, t]));
@@ -227,9 +264,17 @@ fn lt_asymmetry_rules() -> Vec<Rule> {
                 BinOp::LtI => "lt-asymmetry-int",
                 _ => "lt-asymmetry-real",
             };
-            queue_rule(name, vec![Discriminant::Binary(op)], false, move |egraph: &mut EGraph<Symbolic, ConstFold>, class, node: &Symbolic, changed: &mut Vec<Id>| {
-                lt_asymmetry(egraph, op, class, node, changed)
-            })
+            queue_rule(
+                name,
+                vec![Discriminant::Binary(op)],
+                false,
+                move |egraph: &mut EGraph<Symbolic, ConstFold>,
+                      class,
+                      node: &Symbolic,
+                      changed: &mut Vec<Id>| {
+                    lt_asymmetry(egraph, op, class, node, changed)
+                },
+            )
         })
         .collect()
 }

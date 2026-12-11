@@ -144,7 +144,12 @@ fn make_unions(
 
 /// One `Ite` node: derive, and make the unions. An inconsistent class (`true`
 /// merged with `false`) has nothing left to derive.
-fn reduce(egraph: &mut EGraph<Symbolic, ConstFold>, class: Id, node: &Symbolic, changed: &mut Vec<Id>) {
+fn reduce(
+    egraph: &mut EGraph<Symbolic, ConstFold>,
+    class: Id,
+    node: &Symbolic,
+    changed: &mut Vec<Id>,
+) {
     let Symbolic::Ite(kids) = node else {
         unreachable!("ite-reduce queued a non-`Ite` node: {node:?}");
     };
@@ -182,5 +187,10 @@ fn reduce(egraph: &mut EGraph<Symbolic, ConstFold>, class: Id, node: &Symbolic, 
 /// structurally at construction by [`ChunkPerm::collapse_same_cond`], with no scan
 /// and no budget.
 pub(super) fn terminating_ite_rules() -> Vec<Rule> {
-    vec![queue_rule("ite-reduce", vec![Discriminant::Ite], false, reduce)]
+    vec![queue_rule(
+        "ite-reduce",
+        vec![Discriminant::Ite],
+        false,
+        reduce,
+    )]
 }

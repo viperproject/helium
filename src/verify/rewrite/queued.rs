@@ -5,7 +5,9 @@
 
 use std::sync::Arc;
 
-use egg::{Applier, EGraph, Id, Language, PatternAst, Rewrite, SearchMatches, Searcher, Subst, Symbol, Var};
+use egg::{
+    Applier, EGraph, Id, Language, PatternAst, Rewrite, SearchMatches, Searcher, Subst, Symbol, Var,
+};
 
 use crate::dhash::HashSet;
 use crate::verify::analysis::ConstFold;
@@ -94,7 +96,11 @@ impl Searcher<Symbolic, ConstFold> for QueueSearcher {
             return vec![];
         }
         // Any class: the applier does not read it.
-        let eclass = egraph.classes().next().expect("queued work in an empty graph").id;
+        let eclass = egraph
+            .classes()
+            .next()
+            .expect("queued work in an empty graph")
+            .id;
         vec![SearchMatches {
             eclass,
             substs: vec![Subst::default()],

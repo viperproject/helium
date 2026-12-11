@@ -78,11 +78,10 @@ impl NodeQueues {
         let queue = queues.queues.len();
         let mut seed = Vec::new();
         for op in ops {
-            queues
-                .subs
-                .entry(op.clone())
-                .or_default()
-                .push(Sub { queue, created_only });
+            queues.subs.entry(op.clone()).or_default().push(Sub {
+                queue,
+                created_only,
+            });
             for class in egraph.classes_for_op(op).into_iter().flatten() {
                 seed.extend(
                     egraph[class]
@@ -139,7 +138,9 @@ pub(crate) fn on_child_changed(egraph: &EGraph<Symbolic, ConstFold>, class: Id) 
         return;
     }
     for p in egraph[class].parents() {
-        queues.push(&egraph.id_to_node(p).discriminant(), false, || Item::Enode(p));
+        queues.push(&egraph.id_to_node(p).discriminant(), false, || {
+            Item::Enode(p)
+        });
     }
 }
 

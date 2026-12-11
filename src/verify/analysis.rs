@@ -503,7 +503,9 @@ fn queue_union(egraph: &EGraph<Symbolic, ConstFold>, id1: Id, id2: Id) {
         return;
     }
     let (pa, pb) = (egraph[a].parents().len(), egraph[b].parents().len());
-    let (a_changes, b_changes) = egraph.analysis.read_change(&egraph[a].data, &egraph[b].data);
+    let (a_changes, b_changes) = egraph
+        .analysis
+        .read_change(&egraph[a].data, &egraph[b].data);
     for (side, changes, absorbed) in [(a, a_changes, pa <= pb), (b, b_changes, pb <= pa)] {
         if absorbed || changes {
             node_queue::on_child_changed(egraph, side);
