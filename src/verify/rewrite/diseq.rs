@@ -85,45 +85,20 @@ impl Searcher<Symbolic, ConstFold> for EqBucketSearcher {
     }
 }
 
-/// Applier for `eq-false-mirror`: **disequality symmetry**. A disproven
-/// `a == b` implies the mirrored `b == a` is false too — land it in the same
-/// class so a goal built in the other operand order sees the known boolean.
-/// Proven equalities need no mirror — `eq-true-union` merges the args and
-/// congruence collapses both orders.
-pub(super) struct EqFalseMirrorApplier;
-
-impl Applier<Symbolic, ConstFold> for EqFalseMirrorApplier {
-    fn apply_one(
-        &self,
-        egraph: &mut EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        _subst: &Subst,
-        _searcher_ast: Option<&PatternAst<Symbolic>>,
-        _rule_name: Symbol,
-    ) -> Vec<Id> {
-        if known_bool(egraph, eclass) != Some(false) {
-            return vec![];
-        }
-        let mirrors: Vec<[Id; 2]> = egraph[eclass]
-            .nodes
-            .iter()
-            .filter_map(|n| match n {
-                Symbolic::Binary(BinOp::Eq, [l, r]) if l != r => Some([*r, *l]),
-                _ => None,
-            })
-            .collect();
-        let mut changed = Vec::new();
-        for [r, l] in mirrors {
-            let mirrored = egraph.add(Symbolic::Binary(BinOp::Eq, [r, l]));
-            if egraph.union(eclass, mirrored) {
-                changed.push(egraph.find(eclass));
-            }
-        }
-        changed
-    }
-
-    fn vars(&self) -> Vec<Var> {
-        vec![]
+/// `eq-false-mirror`: **disequality symmetry**. A disproven `a == b` implies the
+/// mirrored `b == a` is false too — land it in the same class so a goal built in
+/// the other operand order sees the known boolean. Proven equalities need no
+/// mirror — `eq-true-union` merges the args and congruence collapses both orders.
+pub(super) fn eq_false_mirror(
+    egraph: &mut EGraph<Symbolic, ConstFold>,
+    class: Id,
+    l: Id,
+    r: Id,
+    changed: &mut Vec<Id>,
+) {
+    if l != r && known_bool(egraph, class) == Some(false) {
+        let mirrored = egraph.add(Symbolic::Binary(BinOp::Eq, [r, l]));
+        union_classes(egraph, class, mirrored, changed);
     }
 }
 
@@ -545,43 +520,6 @@ impl Applier<Symbolic, ConstFold> for EqFalseUnitApplier {
 
     fn vars(&self) -> Vec<Var> {
         vec![]
-    }
-}
-
-/// Applier for `eq-true-union`: when a matched `Eq` e-class is proven `true`,
-/// union its two argument e-classes. Sound (proven `a == b` ⇒ same value) and
-/// size-non-increasing (only merges existing e-classes, never adds nodes).
-pub(super) struct UnionEqArgs {
-    pub(super) a: Var,
-    pub(super) b: Var,
-}
-
-impl Applier<Symbolic, ConstFold> for UnionEqArgs {
-    fn apply_one(
-        &self,
-        egraph: &mut EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        subst: &Subst,
-        _searcher_ast: Option<&PatternAst<Symbolic>>,
-        _rule_name: Symbol,
-    ) -> Vec<Id> {
-        // Only fire once the equality is actually known true. `Assume` seeds
-        // this by unioning the `Eq` e-class with `Lit(true)`, which
-        // `ConstFold` records as `Data::Known(Bool(true))`.
-        if !matches!(egraph[eclass].data.known(), Some(Literal::Bool(true))) {
-            return vec![];
-        }
-        let a = subst[self.a];
-        let b = subst[self.b];
-        if egraph.union(a, b) {
-            vec![egraph.find(a)]
-        } else {
-            vec![]
-        }
-    }
-
-    fn vars(&self) -> Vec<Var> {
-        vec![self.a, self.b]
     }
 }
 

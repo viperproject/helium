@@ -4,7 +4,7 @@
 //! `ConstFold` variant sets (`Data::Adt`); the testers read those sets, and
 //! decided testers narrow them.
 
-use crate::dhash::{HashMap, HashSet};
+use crate::dhash::HashMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -39,14 +39,14 @@ pub fn proj_rule(accessor: FuncId, ctor: FuncId, index: usize) -> Rule {
 /// and `bᵢ`. Congruence alone runs only *forward*; the accessor terms give the
 /// backward direction even where the program never projects.
 pub fn accessor_rule(ctor: FuncId, accessors: Box<[FuncId]>) -> Rule {
-    timed(
-        Rewrite::new(
-            format!("accessor-{}", ctor.0),
-            AxiomTriggerSearcher { func: ctor },
-            AccessorApplier { ctor, accessors },
-        )
-        .expect("valid accessor rewrite"),
-    )
+    // Created nodes only: `Cᵢ(x) ≡ aᵢ` survives every later union by
+    // congruence, so a constructor application needs it once.
+    timed(queue_rule(
+        &format!("accessor-{}", ctor.0),
+        vec![Discriminant::FuncApp(ctor)],
+        true,
+        AccessorRule { ctor, accessors },
+    ))
 }
 
 /// Build the tester reduction for the tester `is_fn` of constructor `ctor`: the
@@ -55,14 +55,12 @@ pub fn accessor_rule(ctor: FuncId, accessors: Box<[FuncId]>) -> Rule {
 /// single-variant ADT, whose tester is always `true`. Sound because ADT
 /// constructors are free and exhaustive.
 pub fn is_rule(is_fn: FuncId, ctor: FuncId, sole: bool) -> Rule {
-    timed(
-        Rewrite::new(
-            format!("is-{}", is_fn.0),
-            UnaryAppSearcher { func: is_fn },
-            IsApplier { ctor, sole },
-        )
-        .expect("valid is rewrite"),
-    )
+    timed(queue_rule(
+        &format!("is-{}", is_fn.0),
+        vec![Discriminant::FuncApp(is_fn)],
+        false,
+        IsRule { is_fn, ctor, sole },
+    ))
 }
 
 /// The pattern variable bound to the argument of a unary application.
@@ -142,11 +140,13 @@ impl Searcher<Symbolic, ConstFold> for UnaryAppSearcher {
     }
 }
 
-/// Applier for [`is_rule`]: reads the argument's variant set from its
-/// `ConstFold` data (no node scan) and unions the tester with `true` when the
-/// set is `{ctor}`, with `false` when the set excludes `ctor`. While several
-/// variants are still possible (or nothing is known), the tester is left alone.
-pub(super) struct IsApplier {
+/// [`is_rule`]: reads the argument's variant set from its `ConstFold` data (no
+/// node scan) and unions the tester with `true` when the set is `{ctor}`, with
+/// `false` when the set excludes `ctor`. While several variants are still
+/// possible (or nothing is known), the tester is left alone.
+pub(super) struct IsRule {
+    /// The tester.
+    pub(super) is_fn: FuncId,
     /// The constructor this tester tests for (`cons(adt, variant)`).
     pub(super) ctor: FuncId,
     /// `ctor` is its head's only constructor, so the tester holds whatever is
@@ -154,32 +154,28 @@ pub(super) struct IsApplier {
     pub(super) sole: bool,
 }
 
-impl Applier<Symbolic, ConstFold> for IsApplier {
-    fn apply_one(
+impl NodeRule for IsRule {
+    fn apply_node(
         &self,
         egraph: &mut EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        subst: &Subst,
-        _: Option<&PatternAst<Symbolic>>,
-        _: Symbol,
-    ) -> Vec<Id> {
-        let xc = egraph.find(subst[arg_x()]);
-        let holds = match &egraph[xc].data.value {
+        class: Id,
+        node: &Symbolic,
+        changed: &mut Vec<Id>,
+    ) {
+        let Symbolic::FuncApp(f, _, args) = node else {
+            return;
+        };
+        if *f != self.is_fn || args.len() != 1 {
+            return;
+        }
+        let holds = match &egraph[args[0]].data.value {
             _ if self.sole => true,
             Data::Adt(adt) if !adt.possible.contains(&self.ctor) => false,
             Data::Adt(adt) if adt.possible.len() == 1 => true,
             // Several variants still possible, or nothing known yet.
-            _ => return vec![],
+            _ => return,
         };
-        let lit = egraph.add(Symbolic::Lit(Literal::Bool(holds)));
-        if egraph.union(eclass, lit) {
-            vec![egraph.find(eclass)]
-        } else {
-            vec![]
-        }
-    }
-    fn vars(&self) -> Vec<Var> {
-        vec![arg_x()]
+        union_lit(egraph, class, Literal::Bool(holds), changed);
     }
 }
 
@@ -195,75 +191,16 @@ impl Applier<Symbolic, ConstFold> for IsApplier {
 /// walk those classes again. `ctors` and `testers` are indexed by variant.
 pub fn variant_narrow_rule(head: MemberId, ctors: Arc<[FuncId]>, testers: Arc<[FuncId]>) -> Rule {
     let variant_of = testers.iter().enumerate().map(|(v, &t)| (t, v)).collect();
-    timed(
-        Rewrite::new(
-            format!("variant-narrow-{}", head.0),
-            DecidedTesterSearcher {
-                testers: testers.clone(),
-            },
-            VariantNarrowApplier {
-                head,
-                ctors,
-                variant_of,
-            },
-        )
-        .expect("valid variant-narrow rewrite"),
-    )
-}
-
-/// Searcher for [`variant_narrow_rule`]: every class that holds a tester of the head
-/// and whose value is known. Reads the testers' `classes_by_op` buckets and one
-/// class datum per class; inspects no node. One empty subst per class; the
-/// applier re-reads the nodes.
-#[derive(Clone)]
-pub(super) struct DecidedTesterSearcher {
-    pub(super) testers: Arc<[FuncId]>,
-}
-
-impl Searcher<Symbolic, ConstFold> for DecidedTesterSearcher {
-    fn search_eclass_with_limit(
-        &self,
-        egraph: &EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        _limit: usize,
-    ) -> Option<SearchMatches<'_, Symbolic>> {
-        (known_bool(egraph, eclass).is_some()
-            && egraph[eclass]
-                .nodes
-                .iter()
-                .any(|n| matches!(n, Symbolic::FuncApp(f, ..) if self.testers.contains(f))))
-        .then(|| SearchMatches {
-            eclass,
-            substs: vec![Subst::default()],
-            ast: None,
-        })
-    }
-
-    fn search_with_limit(
-        &self,
-        egraph: &EGraph<Symbolic, ConstFold>,
-        limit: usize,
-    ) -> Vec<SearchMatches<'_, Symbolic>> {
-        // `true` and `false` hold testers of several variants, so they sit in
-        // several buckets: report each class once.
-        let mut seen = HashSet::default();
-        self.testers
-            .iter()
-            .filter_map(|&t| egraph.classes_for_op(&Discriminant::FuncApp(t)))
-            .flatten()
-            .filter(|&c| known_bool(egraph, c).is_some() && seen.insert(c))
-            .take(limit)
-            .map(|eclass| SearchMatches {
-                eclass,
-                substs: vec![Subst::default()],
-                ast: None,
-            })
-            .collect()
-    }
-
-    fn vars(&self) -> Vec<Var> {
-        vec![]
-    }
+    timed(queue_rule(
+        &format!("variant-narrow-{}", head.0),
+        testers.iter().map(|&t| Discriminant::FuncApp(t)).collect(),
+        false,
+        VariantNarrowApplier {
+            head,
+            ctors,
+            variant_of,
+        },
+    ))
 }
 
 /// Applier for [`variant_narrow_rule`].
@@ -277,35 +214,6 @@ pub(super) struct VariantNarrowApplier {
 }
 
 impl VariantNarrowApplier {
-    /// Narrows the argument of every tester node of `eclass` in **one** walk.
-    ///
-    /// A decided tester sits in the `true` or `false` class, which holds one
-    /// such node per decided value and every assumed fact besides. Applying per
-    /// match and re-scanning the class to recover the matched node's type args
-    /// would cost `|class|` per match, so `|class|²` per iteration. Here each
-    /// node is read once and carries its own variant, type args and argument.
-    fn apply_class(&self, egraph: &mut EGraph<Symbolic, ConstFold>, eclass: Id) -> Vec<Id> {
-        let Some(&Literal::Bool(holds)) = egraph[eclass].data.known() else {
-            return vec![];
-        };
-        // Collect first: narrowing below needs `&mut egraph`.
-        let apps: Vec<(usize, Box<[Type]>, Id)> = egraph[eclass]
-            .nodes
-            .iter()
-            .filter_map(|n| match n {
-                Symbolic::FuncApp(f, tys, args) => {
-                    self.variant_of.get(f).map(|&v| (v, tys.clone(), args[0]))
-                }
-                _ => None,
-            })
-            .collect();
-        let mut changed = vec![];
-        for (variant, tys, x) in apps {
-            self.apply_app(egraph, holds, variant, tys, x, &mut changed);
-        }
-        changed
-    }
-
     /// Narrows `x` by one tester application `is_C[tys](x)`, `C` the
     /// `variant`-th, known to be `holds`. Writes the data only when the set
     /// shrinks (or `x` had none), and reports `x` as changed then: a data-only
@@ -361,9 +269,8 @@ impl VariantNarrowApplier {
             ..
         } = egraph[x].data;
         let unique = unique.clone();
-        // A direct data change bypasses the union hooks, so queue the class's
-        // own `Ite` nodes here (egg re-makes its parents, which queues theirs).
-        crate::verify::analysis::queue_class_ites(egraph, x);
+        // A direct data change bypasses the union and rebuild hooks.
+        crate::verify::node_queue::on_data_changed(egraph, x);
         egraph.set_analysis_data(
             x,
             ClassData {
@@ -377,95 +284,61 @@ impl VariantNarrowApplier {
     }
 }
 
-impl Applier<Symbolic, ConstFold> for VariantNarrowApplier {
-    /// One [`VariantNarrowApplier::apply_class`] per matched class. Matches that an
-    /// earlier rule of this iteration merged into one class are walked once.
-    fn apply_matches(
+impl NodeRule for VariantNarrowApplier {
+    /// One decided tester node: narrow its argument.
+    fn apply_node(
         &self,
         egraph: &mut EGraph<Symbolic, ConstFold>,
-        matches: &[SearchMatches<Symbolic>],
-        _: Symbol,
-    ) -> Vec<Id> {
-        let mut walked = HashSet::default();
-        let mut changed = vec![];
-        for m in matches {
-            if walked.insert(egraph.find(m.eclass)) {
-                changed.extend(self.apply_class(egraph, m.eclass));
-            }
+        class: Id,
+        node: &Symbolic,
+        changed: &mut Vec<Id>,
+    ) {
+        let Some(&Literal::Bool(holds)) = egraph[class].data.known() else {
+            return;
+        };
+        if let Symbolic::FuncApp(f, tys, args) = node
+            && let Some(&variant) = self.variant_of.get(f)
+        {
+            self.apply_app(egraph, holds, variant, tys.clone(), args[0], changed);
         }
-        changed
-    }
-
-    fn apply_one(
-        &self,
-        egraph: &mut EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        _: &Subst,
-        _: Option<&PatternAst<Symbolic>>,
-        _: Symbol,
-    ) -> Vec<Id> {
-        self.apply_class(egraph, eclass)
-    }
-    fn vars(&self) -> Vec<Var> {
-        vec![]
     }
 }
 
-/// Applier for [`accessor_rule`]: for every application of `ctor` in the matched
-/// e-class, adds `accessorᵢ(class)` at the application's own type args and
-/// unions it with the `i`-th argument. The accessor node is hash-consed, so after
-/// the first application it is a lookup and a no-op union.
-pub(super) struct AccessorApplier {
+/// [`accessor_rule`]: for an application `C(a₀, …, aₙ)` of `ctor` in class `x`,
+/// adds `accessorᵢ(x)` at the application's own type args and unions it with
+/// `aᵢ`.
+pub(super) struct AccessorRule {
     pub(super) ctor: FuncId,
     /// The constructor's field accessors, indexed by field.
     pub(super) accessors: Box<[FuncId]>,
 }
 
-impl Applier<Symbolic, ConstFold> for AccessorApplier {
-    fn apply_one(
+impl NodeRule for AccessorRule {
+    fn apply_node(
         &self,
         egraph: &mut EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        _subst: &Subst,
-        _searcher_ast: Option<&PatternAst<Symbolic>>,
-        _rule_name: Symbol,
-    ) -> Vec<Id> {
-        let x = egraph.find(eclass);
-        // Collect first: the adds and unions below need `&mut egraph`. An
-        // accessor is applied at its constructor's type args, so each
-        // application carries the ones its accessor terms need.
-        let apps: Vec<(Box<[Type]>, Box<[Id]>)> = egraph[x]
-            .nodes
-            .iter()
-            .filter_map(|n| match n {
-                Symbolic::FuncApp(f, tys, args) if *f == self.ctor => {
-                    Some((tys.clone(), args.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        let mut changed = Vec::new();
-        for (tys, args) in apps {
-            assert_eq!(
-                args.len(),
-                self.accessors.len(),
-                "constructor {:?} applied to {} args but has {} accessors",
-                self.ctor,
-                args.len(),
-                self.accessors.len()
-            );
-            for (&accessor, &arg) in self.accessors.iter().zip(&args) {
-                let app = egraph.add(Symbolic::FuncApp(accessor, tys.clone(), Box::new([x])));
-                if egraph.union(app, arg) {
-                    changed.push(egraph.find(arg));
-                }
-            }
+        class: Id,
+        node: &Symbolic,
+        changed: &mut Vec<Id>,
+    ) {
+        let Symbolic::FuncApp(f, tys, args) = node else {
+            return;
+        };
+        if *f != self.ctor {
+            return;
         }
-        changed
-    }
-
-    fn vars(&self) -> Vec<Var> {
-        vec![]
+        assert_eq!(
+            args.len(),
+            self.accessors.len(),
+            "constructor {:?} applied to {} args but has {} accessors",
+            self.ctor,
+            args.len(),
+            self.accessors.len()
+        );
+        for (&accessor, &arg) in self.accessors.iter().zip(args) {
+            let app = egraph.add(Symbolic::FuncApp(accessor, tys.clone(), Box::new([class])));
+            union_classes(egraph, app, arg, changed);
+        }
     }
 }
 

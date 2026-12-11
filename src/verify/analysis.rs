@@ -6,6 +6,7 @@ use egg::{Analysis, DidMerge, EGraph, Id, Justification, Language};
 use num::BigRational;
 
 use crate::verify::lang::{FuncId, Symbolic};
+use crate::verify::node_queue;
 use crate::vmir::{BinOp, Literal, MemberId, Type};
 
 /// What [`Data::Adt`] knows about an ADT value: the variants it may still be.
@@ -270,10 +271,9 @@ pub struct ConstFold {
     /// While a bucket rule is applied (`rewrite::PerClass`), the classes whose
     /// nodes read differently after each union; see [`Analysis::pre_union`].
     pub(crate) union_log: std::cell::RefCell<Option<Vec<Id>>>,
-    /// The `Ite` nodes `ite-reduce` has to look at again: every one created or
-    /// whose inputs changed since the rule last drained the queue. See
-    /// [`IteQueue`].
-    pub(crate) ite_queue: std::cell::RefCell<IteQueue>,
+    /// Per-rule queues of the nodes whose neighborhood changed; see
+    /// [`node_queue`](crate::verify::node_queue).
+    pub(crate) node_queues: std::cell::RefCell<node_queue::NodeQueues>,
     /// The generation of the quantifier instance whose body is being added, 0
     /// outside one: the least generation a node added now is created at (see
     /// [`ClassData::generation`]).
@@ -286,7 +286,7 @@ impl ConstFold {
             ctors,
             uniques,
             union_log: Default::default(),
-            ite_queue: Default::default(),
+            node_queues: Default::default(),
             building: Default::default(),
         }
     }
@@ -491,56 +491,13 @@ impl ConstFold {
     }
 }
 
-/// The `Ite` nodes whose inputs changed since `ite-reduce` last ran, each as the
-/// class it was in and its `[c, t, e]` children, both possibly stale (the rule
-/// canonicalizes them). The rule reads, per node, exactly: the roots of `c`, `t`
-/// and `e`, the [`ClassData::known`] / [`ClassData::fingerprint`] of those three
-/// and of the node's own class. So a node is queued when
-///
-/// * it is created ([`Analysis::make`]);
-/// * a child stops being a root: it is a parent of a class absorbed by a union
-///   ([`Analysis::pre_union`]);
-/// * a child's data changes: during a union ([`Analysis::pre_union`]) or when
-///   the change propagates in a rebuild ([`Analysis::remake`], which egg calls on
-///   exactly the parents of a class whose data changed);
-/// * its own class's data changes, or it moves into a class with different data
-///   (the same three hooks, and [`queue_class_ites`] for a direct
-///   `set_analysis_data`).
-///
-/// A node whose inputs did not change derives only unions the rule already
-/// made, so draining the queue reaches the same fixpoint as walking every `Ite`
-/// class every iteration, at a cost proportional to what changed.
-///
-/// Part of the analysis, so it is cloned with the graph: a unit's graph cloned
-/// from a saturated axiom base inherits an empty queue.
-pub(crate) type IteQueue = Vec<(Id, [Id; 3])>;
-
-/// Queue every `Ite` node of `class` (its data changed).
-pub(crate) fn queue_class_ites(egraph: &EGraph<Symbolic, ConstFold>, class: Id) {
-    let class = egraph.find(class);
-    let mut queue = egraph.analysis.ite_queue.borrow_mut();
-    queue.extend(egraph[class].nodes.iter().filter_map(|n| match n {
-        Symbolic::Ite(kids) => Some((class, *kids)),
-        _ => None,
-    }));
-}
-
-/// Queue every `Ite` node that has `class` as a child (the child's root or data
-/// changed).
-fn queue_parent_ites(egraph: &EGraph<Symbolic, ConstFold>, class: Id) {
-    let mut queue = egraph.analysis.ite_queue.borrow_mut();
-    queue.extend(egraph[class].parents().filter_map(|p| match egraph.id_to_node(p) {
-        Symbolic::Ite(kids) => Some((p, *kids)),
-        _ => None,
-    }));
-}
-
-/// Queue the `Ite` nodes a union of `id1` and `id2` affects: the `Ite` parents
-/// of the absorbed class (a child stops being a root), the `Ite` nodes of a
-/// side whose data the merge changes, and the `Ite` parents of a side whose
-/// data changes. On a tie in parent counts both sides count as absorbed, so the
-/// queue does not depend on which one egg keeps.
-fn queue_union_ites(egraph: &EGraph<Symbolic, ConstFold>, id1: Id, id2: Id) {
+/// Queue the nodes a union of `id1` and `id2` affects (see
+/// [`node_queue`](crate::verify::node_queue)): the parents of the absorbed class
+/// (a child stops being a root), the nodes of a side whose data the merge
+/// changes, and the parents of a side whose data changes. On a tie in parent
+/// counts both sides count as absorbed, so the queues do not depend on which one
+/// egg keeps.
+fn queue_union(egraph: &EGraph<Symbolic, ConstFold>, id1: Id, id2: Id) {
     let (a, b) = (egraph.find(id1), egraph.find(id2));
     if a == b {
         return;
@@ -549,10 +506,10 @@ fn queue_union_ites(egraph: &EGraph<Symbolic, ConstFold>, id1: Id, id2: Id) {
     let (a_changes, b_changes) = egraph.analysis.read_change(&egraph[a].data, &egraph[b].data);
     for (side, changes, absorbed) in [(a, a_changes, pa <= pb), (b, b_changes, pb <= pa)] {
         if absorbed || changes {
-            queue_parent_ites(egraph, side);
+            node_queue::on_child_changed(egraph, side);
         }
         if changes {
-            queue_class_ites(egraph, side);
+            node_queue::on_class_changed(egraph, side);
         }
     }
 }
@@ -561,7 +518,7 @@ impl ConstFold {
     /// Whether merging `b` into `a` changes what a rule reads of the class data
     /// (value and unique constant), as seen from each side: `(a changes, b
     /// changes)`. Mirrors [`Analysis::merge`] on those two fields; the generation
-    /// and `has_forall` are not read by `ite-reduce`.
+    /// and `has_forall` are not read by any queued rule.
     fn read_change(&self, a: &ClassData, b: &ClassData) -> (bool, bool) {
         if a.value == b.value && a.unique == b.unique {
             return (false, false);
@@ -587,9 +544,7 @@ impl Analysis<Symbolic> for ConstFold {
     type Data = ClassData;
 
     fn make(egraph: &mut EGraph<Symbolic, Self>, enode: &Symbolic, id: Id) -> Self::Data {
-        if let Symbolic::Ite(kids) = enode {
-            egraph.analysis.ite_queue.borrow_mut().push((id, *kids));
-        }
+        node_queue::on_created(egraph, id, enode);
         // A term is at least as deep as its subterms, whichever rule built it:
         // otherwise a rule that builds new terms out of an instance's terms would
         // hand the next instance generation-0 bindings again.
@@ -610,10 +565,9 @@ impl Analysis<Symbolic> for ConstFold {
     /// value changed) must not lower it to its children's current ones, so it
     /// reports its class's.
     ///
-    /// egg calls this on exactly the parents of a class whose data changed, so
-    /// it is also where the [`IteQueue`] learns that an `Ite` node's child data
-    /// changed, and (when this node's data changes its class's) that the
-    /// class's own data did.
+    /// It is also where the [`node_queue`](crate::verify::node_queue)s learn of a
+    /// data change during a rebuild: when this node's data changes its class's,
+    /// the class's nodes and its parents are queued.
     fn remake(egraph: &mut EGraph<Symbolic, Self>, enode: &Symbolic, id: Id) -> Self::Data {
         let data = ClassData {
             value: Self::make_value(egraph, enode),
@@ -621,11 +575,9 @@ impl Analysis<Symbolic> for ConstFold {
             generation: egraph[id].data.generation,
             has_forall: Self::reaches_forall(egraph, enode),
         };
-        if let Symbolic::Ite(kids) = enode {
-            egraph.analysis.ite_queue.borrow_mut().push((id, *kids));
-        }
         if egraph.analysis.read_change(&egraph[id].data, &data).0 {
-            queue_class_ites(egraph, id);
+            node_queue::on_class_changed(egraph, id);
+            node_queue::on_child_changed(egraph, id);
         }
         data
     }
@@ -669,9 +621,10 @@ impl Analysis<Symbolic> for ConstFold {
     /// parents as the root, the first on a tie; were that to change, only which
     /// classes get walked again would, never what a walk may derive.
     ///
-    /// It also feeds the [`IteQueue`] ([`queue_union_ites`]).
+    /// It also feeds the [`node_queue`](crate::verify::node_queue)s
+    /// ([`queue_union`]).
     fn pre_union(egraph: &EGraph<Symbolic, Self>, id1: Id, id2: Id, _: &Option<Justification>) {
-        queue_union_ites(egraph, id1, id2);
+        queue_union(egraph, id1, id2);
         let mut log = egraph.analysis.union_log.borrow_mut();
         let Some(log) = log.as_mut() else {
             return;

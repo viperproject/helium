@@ -5,73 +5,13 @@
 //! same node loop: **decomposition** (the class's known value constrains its
 //! parts) and **reduction** (the parts' known values collapse the class).
 
-use egg::{Applier, EGraph, Id, PatternAst, Rewrite, SearchMatches, Searcher, Subst, Symbol, Var};
-
-use crate::dhash::HashSet;
+use egg::{EGraph, Id};
 
 use crate::verify::analysis::ConstFold;
-use crate::verify::lang::Symbolic;
+use crate::verify::lang::{Discriminant, Symbolic};
 use crate::vmir::Literal;
 
 use super::*;
-
-/// Searcher for the fused ite rule: one placeholder match whenever the graph's
-/// [`IteQueue`](crate::verify::analysis::IteQueue) holds work, none otherwise.
-/// The applier drains the queue and ignores the match, so there is no scan of
-/// the `Ite` bucket.
-#[derive(Clone)]
-pub(super) struct IteQueueSearcher;
-
-impl Searcher<Symbolic, ConstFold> for IteQueueSearcher {
-    fn search_with_limit(
-        &self,
-        egraph: &EGraph<Symbolic, ConstFold>,
-        limit: usize,
-    ) -> Vec<SearchMatches<'_, Symbolic>> {
-        let queue = egraph.analysis.ite_queue.borrow();
-        match queue.first() {
-            Some(&(class, _)) if limit > 0 => vec![SearchMatches {
-                eclass: egraph.find(class),
-                substs: vec![Subst::default()],
-                ast: None,
-            }],
-            _ => vec![],
-        }
-    }
-
-    /// Every class holding an `Ite` node, as the bucket searcher did: what
-    /// [`IteReduceApplier::apply_one`] walks.
-    fn search_eclass_with_limit(
-        &self,
-        egraph: &EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        _limit: usize,
-    ) -> Option<SearchMatches<'_, Symbolic>> {
-        egraph[eclass]
-            .nodes
-            .iter()
-            .any(|n| matches!(n, Symbolic::Ite(..)))
-            .then(|| SearchMatches {
-                eclass,
-                substs: vec![Subst::default()],
-                ast: None,
-            })
-    }
-
-    fn vars(&self) -> Vec<Var> {
-        vec![]
-    }
-}
-
-/// The known boolean of a class, per `ConstFold`. Subsumes matching a literal
-/// node (the analysis is seeded by literals), so this fires at least wherever
-/// the old `true`/`false` patterns did.
-pub(super) fn known_bool(egraph: &EGraph<Symbolic, ConstFold>, class: Id) -> Option<bool> {
-    match egraph[class].data.known() {
-        Some(Literal::Bool(b)) => Some(*b),
-        _ => None,
-    }
-}
 
 /// What a derived union merges its source class with.
 #[derive(Clone, Copy)]
@@ -186,115 +126,34 @@ fn derive(
     }
 }
 
-/// Makes the derived unions. One that already holds is skipped without touching
-/// the graph: a class whose `ConstFold` value is `true` already holds the `true`
-/// literal (`ConstFold::modify` merges it in), so `?a ≡ true` is a no-op exactly
-/// when `?a` is known `true`. Most derivations are such repeats.
+/// Makes the derived unions, skipping the ones that already hold (see
+/// [`union_lit`]). Most derivations are such repeats.
 fn make_unions(
     egraph: &mut EGraph<Symbolic, ConstFold>,
-    unions: &mut Vec<(Id, Target)>,
+    unions: Vec<(Id, Target)>,
     changed: &mut Vec<Id>,
 ) {
-    for (source, target) in unions.drain(..) {
-        let source = egraph.find(source);
-        let target = match target {
-            Target::Class(id) if egraph.find(id) == source => continue,
-            Target::True if known_bool(egraph, source) == Some(true) => continue,
-            Target::False if known_bool(egraph, source) == Some(false) => continue,
-            Target::Class(id) => id,
-            Target::True => egraph.add(Symbolic::Lit(Literal::Bool(true))),
-            Target::False => egraph.add(Symbolic::Lit(Literal::Bool(false))),
-        };
-        if egraph.union(source, target) {
-            changed.push(egraph.find(source));
+    for (source, target) in unions {
+        match target {
+            Target::Class(id) => union_classes(egraph, source, id, changed),
+            Target::True => union_lit(egraph, source, Literal::Bool(true), changed),
+            Target::False => union_lit(egraph, source, Literal::Bool(false), changed),
         }
     }
 }
 
-/// Applier for the fused ite rule: drains the
-/// [`IteQueue`](crate::verify::analysis::IteQueue) to a fixpoint. Its own unions
-/// queue the nodes they affect (through `ConstFold::pre_union`), so derivations
-/// chain within the iteration — an `ite(c, x, y)` reduces once a node pins `c`
-/// — at a cost proportional to what changed. Only for derivations that
-/// terminate on their own: unions of existing classes plus the two literals.
-pub(super) struct IteReduceApplier;
-
-impl IteReduceApplier {
-    /// Derive from one node and make the unions. An inconsistent class (`true`
-    /// merged with `false`) has nothing left to derive.
-    fn reduce(
-        egraph: &mut EGraph<Symbolic, ConstFold>,
-        class: Id,
-        kids: [Id; 3],
-        unions: &mut Vec<(Id, Target)>,
-        changed: &mut Vec<Id>,
-    ) {
-        if egraph[class].data.is_inconsistent() {
-            return;
-        }
-        derive(egraph, class, kids, unions);
-        make_unions(egraph, unions, changed);
+/// One `Ite` node: derive, and make the unions. An inconsistent class (`true`
+/// merged with `false`) has nothing left to derive.
+fn reduce(egraph: &mut EGraph<Symbolic, ConstFold>, class: Id, node: &Symbolic, changed: &mut Vec<Id>) {
+    let Symbolic::Ite(kids) = node else {
+        unreachable!("ite-reduce queued a non-`Ite` node: {node:?}");
+    };
+    if egraph[class].data.is_inconsistent() {
+        return;
     }
-}
-
-impl Applier<Symbolic, ConstFold> for IteReduceApplier {
-    fn apply_matches(
-        &self,
-        egraph: &mut EGraph<Symbolic, ConstFold>,
-        _matches: &[SearchMatches<Symbolic>],
-        _rule_name: Symbol,
-    ) -> Vec<Id> {
-        let mut changed = Vec::new();
-        let mut unions = Vec::new();
-        let mut seen = HashSet::default();
-        loop {
-            let batch = std::mem::take(&mut *egraph.analysis.ite_queue.borrow_mut());
-            if batch.is_empty() {
-                break;
-            }
-            // A node queued twice in one batch is looked at once; one whose
-            // inputs change after that is queued again by the change.
-            seen.clear();
-            for (class, kids) in batch {
-                let class = egraph.find(class);
-                let kids = kids.map(|k| egraph.find(k));
-                if seen.insert((class, kids)) {
-                    Self::reduce(egraph, class, kids, &mut unions, &mut changed);
-                }
-            }
-        }
-        changed
-    }
-
-    /// Walks every `Ite` node of `eclass`, regardless of the queue.
-    fn apply_one(
-        &self,
-        egraph: &mut EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        _subst: &Subst,
-        _searcher_ast: Option<&PatternAst<Symbolic>>,
-        _rule_name: Symbol,
-    ) -> Vec<Id> {
-        let nodes: Vec<[Id; 3]> = egraph[egraph.find(eclass)]
-            .nodes
-            .iter()
-            .filter_map(|n| match n {
-                Symbolic::Ite(kids) => Some(*kids),
-                _ => None,
-            })
-            .collect();
-        let (mut unions, mut changed) = (Vec::new(), Vec::new());
-        for kids in nodes {
-            let class = egraph.find(eclass);
-            let kids = kids.map(|k| egraph.find(k));
-            Self::reduce(egraph, class, kids, &mut unions, &mut changed);
-        }
-        changed
-    }
-
-    fn vars(&self) -> Vec<Var> {
-        vec![]
-    }
+    let mut unions = Vec::new();
+    derive(egraph, class, *kids, &mut unions);
+    make_unions(egraph, unions, changed);
 }
 
 /// Terminating `ite` simplifications, shared by the saturation rule set and the
@@ -305,9 +164,8 @@ impl Applier<Symbolic, ConstFold> for IteReduceApplier {
 /// they cost ~70% of all search time, since the nested two-level patterns pay a
 /// backtracking cross-product over a bucket holding thousands of classes. The
 /// fused rule visits only the `Ite` nodes whose inputs changed since it last ran
-/// (see [`IteQueue`](crate::verify::analysis::IteQueue)): rescanning the whole
-/// bucket every iteration spent 99% of its walks re-deriving unions it had
-/// already made.
+/// (a [`queue_rule`]): rescanning the whole bucket every iteration spent 99% of
+/// its walks re-deriving unions it had already made.
 ///
 /// Shapes, all decided from a single `Ite` node and its two branch classes:
 /// - `ite(true, x, y) ⇒ x`, `ite(false, x, y) ⇒ y` (via `ConstFold` on `c`)
@@ -324,5 +182,5 @@ impl Applier<Symbolic, ConstFold> for IteReduceApplier {
 /// structurally at construction by [`ChunkPerm::collapse_same_cond`], with no scan
 /// and no budget.
 pub(super) fn terminating_ite_rules() -> Vec<Rule> {
-    vec![Rewrite::new("ite-reduce", IteQueueSearcher, IteReduceApplier).expect("ite rule")]
+    vec![queue_rule("ite-reduce", vec![Discriminant::Ite], false, reduce)]
 }

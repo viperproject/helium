@@ -5,10 +5,10 @@
 //! Independent of quantifiers — `forall` triggering (see `super::forall`) is one
 //! consumer of `build_instance`, and function unfolding is another.
 
-use egg::{EGraph, Id, SearchMatches, Searcher, Subst, Var};
+use egg::{EGraph, Id};
 
 use crate::verify::analysis::ConstFold;
-use crate::verify::lang::{Discriminant, FuncId, RecipeId, Symbolic};
+use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, Polarity, Type, Val};
 
 use super::*;
@@ -134,61 +134,6 @@ pub(crate) fn subst_types(insts: &[AxiomInst], tys: &[Type]) -> Vec<AxiomInst> {
             other => other.clone(),
         })
         .collect()
-}
-
-/// Searcher: any e-class containing an application of the trigger function
-/// (type-blind — every ground instantiation lives in one `classes_by_op`
-/// bucket, as in [`UnaryAppSearcher`]). σ extraction happens in the applier,
-/// which re-reads the matched e-class's nodes (an egg `Subst` cannot carry
-/// types).
-pub(super) struct AxiomTriggerSearcher {
-    pub(super) func: FuncId,
-}
-
-impl Searcher<Symbolic, ConstFold> for AxiomTriggerSearcher {
-    fn search_with_limit(
-        &self,
-        egraph: &EGraph<Symbolic, ConstFold>,
-        limit: usize,
-    ) -> Vec<SearchMatches<'_, Symbolic>> {
-        let Some(ids) = egraph.classes_for_op(&Discriminant::FuncApp(self.func)) else {
-            return vec![];
-        };
-        let mut ms = Vec::new();
-        let mut limit = limit;
-        for eclass in ids {
-            if limit == 0 {
-                break;
-            }
-            if let Some(m) = self.search_eclass_with_limit(egraph, eclass, limit) {
-                limit -= m.substs.len();
-                ms.push(m);
-            }
-        }
-        ms
-    }
-
-    fn search_eclass_with_limit(
-        &self,
-        egraph: &EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        _limit: usize,
-    ) -> Option<SearchMatches<'_, Symbolic>> {
-        let hit = egraph[eclass]
-            .nodes
-            .iter()
-            .any(|n| matches!(n, Symbolic::FuncApp(f, _, _) if *f == self.func));
-        hit.then(|| SearchMatches {
-            eclass,
-            // One empty subst: the applier extracts σ from the e-class itself.
-            substs: vec![Subst::default()],
-            ast: None,
-        })
-    }
-
-    fn vars(&self) -> Vec<Var> {
-        vec![]
-    }
 }
 
 /// Add a prepared body (of an axiom, a quantifier, or a function definition) to

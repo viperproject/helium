@@ -1,15 +1,95 @@
-//! The declarative arithmetic and equality identities — plain `rw!` patterns with
-//! no hand-written searcher or applier.
+//! The arithmetic and equality identities. The one-level ones read only a
+//! node's neighborhood, so they are [`queue_rule`]s; the two-level cancellations
+//! stay plain `rw!` patterns.
 
-use egg::{
-    Applier, EGraph, Id, PatternAst, SearchMatches, Searcher, Subst, Symbol, Var, rewrite as rw,
-};
+use egg::{EGraph, Id, rewrite as rw};
+use num::{BigInt, BigRational};
 
 use crate::verify::analysis::ConstFold;
 use crate::verify::lang::{Discriminant, Symbolic};
 use crate::vmir::{BinOp, Literal};
 
 use super::*;
+
+fn int(n: i64) -> Literal {
+    Literal::Int(BigInt::from(n))
+}
+
+fn real(n: i64) -> Literal {
+    Literal::Real(BigRational::from_integer(BigInt::from(n)))
+}
+
+/// Which operand of a binary node a rule's literal sits in.
+#[derive(Clone, Copy)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// The operands of `node` if it is an `op` node: `(x, other)`, `other` the one
+/// on `side`.
+fn operands(node: &Symbolic, op: BinOp, side: Side) -> Option<(Id, Id)> {
+    match node {
+        Symbolic::Binary(o, [l, r]) if *o == op => Some(match side {
+            Side::Right => (*l, *r),
+            Side::Left => (*r, *l),
+        }),
+        _ => None,
+    }
+}
+
+/// `x op unit ⇒ x` (`unit` on `side`), e.g. `x + 0 ⇒ x`.
+fn unit_rule(name: &str, op: BinOp, side: Side, unit: Literal) -> Rule {
+    queue_rule(name, vec![Discriminant::Binary(op)], false, move |egraph: &mut EGraph<Symbolic, ConstFold>, class, node: &Symbolic, changed: &mut Vec<Id>| {
+        if let Some((x, u)) = operands(node, op, side)
+            && is_lit(egraph, u, &unit)
+        {
+            union_classes(egraph, class, x, changed);
+        }
+    })
+}
+
+/// `x op zero ⇒ zero` (`zero` on `side`), e.g. `x * 0 ⇒ 0`.
+fn absorb_rule(name: &str, op: BinOp, side: Side, zero: Literal) -> Rule {
+    queue_rule(name, vec![Discriminant::Binary(op)], false, move |egraph: &mut EGraph<Symbolic, ConstFold>, class, node: &Symbolic, changed: &mut Vec<Id>| {
+        if let Some((_, z)) = operands(node, op, side)
+            && is_lit(egraph, z, &zero)
+        {
+            union_lit(egraph, class, zero.clone(), changed);
+        }
+    })
+}
+
+/// `x op x ⇒ result`, e.g. `x - x ⇒ 0`. Fires once the operands share a class.
+fn self_rule(name: &str, op: BinOp, result: Literal) -> Rule {
+    queue_rule(name, vec![Discriminant::Binary(op)], false, move |egraph: &mut EGraph<Symbolic, ConstFold>, class, node: &Symbolic, changed: &mut Vec<Id>| {
+        if let Some((l, r)) = operands(node, op, Side::Right)
+            && l == r
+        {
+            union_lit(egraph, class, result.clone(), changed);
+        }
+    })
+}
+
+/// The equality identities that read one `==` node.
+fn eq_rule(
+    name: &str,
+    rule: impl Fn(&mut EGraph<Symbolic, ConstFold>, Id, Id, Id, &mut Vec<Id>) + Send + Sync + 'static,
+) -> Rule {
+    queue_rule(name, vec![Discriminant::Binary(BinOp::Eq)], false, move |egraph: &mut EGraph<Symbolic, ConstFold>, class, node: &Symbolic, changed: &mut Vec<Id>| {
+        if let Symbolic::Binary(BinOp::Eq, [l, r]) = node {
+            rule(egraph, class, *l, *r, changed);
+        }
+    })
+}
+
+/// `b == false` is `!b`, i.e. `ite(b, false, true)`.
+fn eq_false_is_not(egraph: &mut EGraph<Symbolic, ConstFold>, class: Id, b: Id, changed: &mut Vec<Id>) {
+    let f = egraph.add(Symbolic::Lit(Literal::Bool(false)));
+    let t = egraph.add(Symbolic::Lit(Literal::Bool(true)));
+    let not = egraph.add(Symbolic::Ite([b, f, t]));
+    union_classes(egraph, class, not, changed);
+}
 
 /// The static (ADT-independent) rule set run during saturation.
 pub(super) fn static_rules() -> Vec<Rule> {
@@ -21,27 +101,27 @@ pub(super) fn static_rules() -> Vec<Rule> {
         // one e-class is a type error the analysis panics on.
         //
         // x + 0 => x
-        rw!("add-zero-int-r"; "(+i ?x 0)" => "?x"),
-        rw!("add-zero-int-l"; "(+i 0 ?x)" => "?x"),
-        rw!("add-zero-real-r"; "(+r ?x 0/1)" => "?x"),
-        rw!("add-zero-real-l"; "(+r 0/1 ?x)" => "?x"),
+        unit_rule("add-zero-int-r", BinOp::AddI, Side::Right, int(0)),
+        unit_rule("add-zero-int-l", BinOp::AddI, Side::Left, int(0)),
+        unit_rule("add-zero-real-r", BinOp::AddR, Side::Right, real(0)),
+        unit_rule("add-zero-real-l", BinOp::AddR, Side::Left, real(0)),
         // x - 0 => x
-        rw!("sub-zero-int"; "(-i ?x 0)" => "?x"),
-        rw!("sub-zero-real"; "(-r ?x 0/1)" => "?x"),
+        unit_rule("sub-zero-int", BinOp::SubI, Side::Right, int(0)),
+        unit_rule("sub-zero-real", BinOp::SubR, Side::Right, real(0)),
         // x * 1 => x
-        rw!("mul-one-real-r"; "(*r ?x 1/1)" => "?x"),
-        rw!("mul-one-real-l"; "(*r 1/1 ?x)" => "?x"),
-        rw!("mul-one-int-r"; "(*i ?x 1)" => "?x"),
-        rw!("mul-one-int-l"; "(*i 1 ?x)" => "?x"),
+        unit_rule("mul-one-real-r", BinOp::MulR, Side::Right, real(1)),
+        unit_rule("mul-one-real-l", BinOp::MulR, Side::Left, real(1)),
+        unit_rule("mul-one-int-r", BinOp::MulI, Side::Right, int(1)),
+        unit_rule("mul-one-int-l", BinOp::MulI, Side::Left, int(1)),
         // x * 0 => 0
-        rw!("mul-zero-real-r"; "(*r ?x 0/1)" => "0/1"),
-        rw!("mul-zero-real-l"; "(*r 0/1 ?x)" => "0/1"),
-        rw!("mul-zero-int-r"; "(*i ?x 0)" => "0"),
-        rw!("mul-zero-int-l"; "(*i 0 ?x)" => "0"),
+        absorb_rule("mul-zero-real-r", BinOp::MulR, Side::Right, real(0)),
+        absorb_rule("mul-zero-real-l", BinOp::MulR, Side::Left, real(0)),
+        absorb_rule("mul-zero-int-r", BinOp::MulI, Side::Right, int(0)),
+        absorb_rule("mul-zero-int-l", BinOp::MulI, Side::Left, int(0)),
         // x / 1 => x. No `x / x => 1` or `0 / x => 0`: division by zero is
         // unspecified (see `eval_binary`), so neither holds at `x = 0`.
-        rw!("div-one-real"; "(/r ?x 1/1)" => "?x"),
-        rw!("div-one-int"; "(/i ?x 1)" => "?x"),
+        unit_rule("div-one-real", BinOp::DivR, Side::Right, real(1)),
+        unit_rule("div-one-int", BinOp::DivI, Side::Right, int(1)),
         // (x - p) + p => x, and mirrors. A consume/produce cycle at one location
         // leaves the chunk's permission in this shape. Both operand orders are
         // spelled out because there is no commutativity rule (it blows the graph
@@ -57,39 +137,60 @@ pub(super) fn static_rules() -> Vec<Rule> {
         // x - x => 0. The cancel rules above need nested `-`/`+` and so miss a
         // bare self-subtraction, which is what a give-back leaves when the
         // returned share is not the outer addend (`(p - p) + 1/1`).
-        rw!("sub-self-int"; "(-i ?x ?x)" => "0"),
-        rw!("sub-self-real"; "(-r ?x ?x)" => "0/1"),
+        self_rule("sub-self-int", BinOp::SubI, int(0)),
+        self_rule("sub-self-real", BinOp::SubR, real(0)),
         // x < x => false   (irreflexivity)
-        rw!("lt-irrefl-real"; "(<r ?x ?x)" => "false"),
-        rw!("lt-irrefl-int"; "(<i ?x ?x)" => "false"),
+        self_rule("lt-irrefl-real", BinOp::LtR, Literal::Bool(false)),
+        self_rule("lt-irrefl-int", BinOp::LtI, Literal::Bool(false)),
         // x == x => true   (reflexivity; also fires once congruence has merged
         // the two operands into one e-class)
-        rw!("eq-refl"; "(== ?x ?x)" => "true"),
-        // (a == b) proven true  =>  a ≡ b   (congruence)
-        rw!("eq-true-union"; "(== ?a ?b)" => {
-            UnionEqArgs { a: var("?a"), b: var("?b") }
+        eq_rule("eq-refl", |egraph, class, l, r, changed| {
+            if l == r {
+                union_lit(egraph, class, Literal::Bool(true), changed);
+            }
+        }),
+        // (a == b) proven true  =>  a ≡ b   (congruence). Only once the equality
+        // is actually known true: `Assume` seeds this by unioning the `Eq`
+        // e-class with `Lit(true)`, which `ConstFold` records as
+        // `Data::Known(Bool(true))`.
+        eq_rule("eq-true-union", |egraph, class, a, b, changed| {
+            if known_bool(egraph, class) == Some(true) {
+                union_classes(egraph, a, b, changed);
+            }
         }),
         // `b == false` is `!b`, which lowers to `ite(b, false, true)`
         // (`translate/pure_exp.rs`, `UnOp::Not`). An equivalence, so no `Known`
         // gate. It also normalizes goals into the `Ite` spelling that
         // `Context::prove_by_ite_decomposition` decomposes — Prusti emits MIR asserts as `== false`,
         // which that tier would otherwise not recognize.
-        rw!("eq-false-is-not-r"; "(== ?b false)" => "(ite ?b false true)"),
-        rw!("eq-false-is-not-l"; "(== false ?b)" => "(ite ?b false true)"),
+        eq_rule("eq-false-is-not-r", |egraph, class, b, f, changed| {
+            if is_lit(egraph, f, &Literal::Bool(false)) {
+                eq_false_is_not(egraph, class, b, changed);
+            }
+        }),
+        eq_rule("eq-false-is-not-l", |egraph, class, f, b, changed| {
+            if is_lit(egraph, f, &Literal::Bool(false)) {
+                eq_false_is_not(egraph, class, b, changed);
+            }
+        }),
         // `b == true` is `b` itself — a pure union, minting no node.
-        rw!("eq-true-is-self-r"; "(== ?b true)" => "?b"),
-        rw!("eq-true-is-self-l"; "(== true ?b)" => "?b"),
+        eq_rule("eq-true-is-self-r", |egraph, class, b, t, changed| {
+            if is_lit(egraph, t, &Literal::Bool(true)) {
+                union_classes(egraph, class, b, changed);
+            }
+        }),
+        eq_rule("eq-true-is-self-l", |egraph, class, t, b, changed| {
+            if is_lit(egraph, t, &Literal::Bool(true)) {
+                union_classes(egraph, class, b, changed);
+            }
+        }),
         // The boolean decompositions (and-true, or-false, not-true) live in the
         // fused `ite-reduce` pass — they are `Ite`-bucket shapes conditioned on
         // the class's proven boolean, exactly what its applier already inspects.
     ]);
     // Disequality reasoning over disproven `==` classes — standalone rules that
     // share the `Eq` bucket + the `Known(false)` gate.
-    rules.push(bucket_rule(
-        "eq-false-mirror",
-        EqBucketSearcher,
-        EqFalseMirrorApplier,
-    ));
+    rules.push(eq_rule("eq-false-mirror", eq_false_mirror));
     rules.push(bucket_rule(
         "contra-congruence",
         EqBucketSearcher,
@@ -126,97 +227,36 @@ fn lt_asymmetry_rules() -> Vec<Rule> {
                 BinOp::LtI => "lt-asymmetry-int",
                 _ => "lt-asymmetry-real",
             };
-            bucket_rule(name, LtBucketSearcher(op), LtAsymmetryApplier(op))
+            queue_rule(name, vec![Discriminant::Binary(op)], false, move |egraph: &mut EGraph<Symbolic, ConstFold>, class, node: &Symbolic, changed: &mut Vec<Id>| {
+                lt_asymmetry(egraph, op, class, node, changed)
+            })
         })
         .collect()
 }
 
-/// Searcher over the `<` op bucket for one operand sort. One empty subst per
-/// class; the applier re-reads the nodes.
-#[derive(Clone)]
-struct LtBucketSearcher(BinOp);
-
-impl Searcher<Symbolic, ConstFold> for LtBucketSearcher {
-    fn search_with_limit(
-        &self,
-        egraph: &EGraph<Symbolic, ConstFold>,
-        limit: usize,
-    ) -> Vec<SearchMatches<'_, Symbolic>> {
-        let Some(classes) = egraph.classes_for_op(&Discriminant::Binary(self.0)) else {
-            return vec![];
-        };
-        classes
-            .take(limit)
-            // Only a class already *proven* true can refute anything, and that is
-            // a rare shape — filtering here keeps the applier off every `<` node.
-            .filter(|eclass| known_bool(egraph, *eclass) == Some(true))
-            .map(|eclass| SearchMatches {
-                eclass,
-                substs: vec![Subst::default()],
-                ast: None,
-            })
-            .collect()
+/// One `a < b` node of `class`. It is either side of the asymmetry, so both
+/// directions are checked here: `a < b` proven true refutes its mirror if the
+/// mirror is in the graph, and a mirror `b < a` proven true refutes `a < b`. The
+/// second covers a mirror minted after the proven node was last looked at.
+fn lt_asymmetry(
+    egraph: &mut EGraph<Symbolic, ConstFold>,
+    op: BinOp,
+    class: Id,
+    node: &Symbolic,
+    changed: &mut Vec<Id>,
+) {
+    let Symbolic::Binary(o, [a, b]) = node else {
+        return;
+    };
+    if *o != op {
+        return;
     }
-
-    fn search_eclass_with_limit(
-        &self,
-        egraph: &EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        _limit: usize,
-    ) -> Option<SearchMatches<'_, Symbolic>> {
-        (known_bool(egraph, eclass) == Some(true)
-            && egraph[eclass]
-                .nodes
-                .iter()
-                .any(|n| matches!(n, Symbolic::Binary(op, _) if *op == self.0)))
-        .then(|| SearchMatches {
-            eclass,
-            substs: vec![Subst::default()],
-            ast: None,
-        })
-    }
-
-    fn vars(&self) -> Vec<Var> {
-        vec![]
-    }
-}
-
-struct LtAsymmetryApplier(BinOp);
-
-impl Applier<Symbolic, ConstFold> for LtAsymmetryApplier {
-    fn apply_one(
-        &self,
-        egraph: &mut EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        _subst: &Subst,
-        _searcher_ast: Option<&PatternAst<Symbolic>>,
-        _rule_name: Symbol,
-    ) -> Vec<Id> {
-        // Collect first: the lookup needs `&egraph`, the union `&mut`.
-        let mirrors: Vec<Id> = egraph[eclass]
-            .nodes
-            .iter()
-            .filter_map(|node| match node {
-                Symbolic::Binary(op, [a, b]) if *op == self.0 => {
-                    egraph.lookup(Symbolic::Binary(*op, [*b, *a]))
-                }
-                _ => None,
-            })
-            .collect();
-        if mirrors.is_empty() {
-            return vec![];
-        }
-        let f = egraph.add(Symbolic::Lit(Literal::Bool(false)));
-        let mut changed = Vec::new();
-        for mirror in mirrors {
-            if egraph.union(mirror, f) {
-                changed.push(egraph.find(mirror));
-            }
-        }
-        changed
-    }
-
-    fn vars(&self) -> Vec<Var> {
-        vec![]
+    let Some(mirror) = egraph.lookup(Symbolic::Binary(op, [*b, *a])) else {
+        return;
+    };
+    if known_bool(egraph, class) == Some(true) {
+        union_lit(egraph, mirror, Literal::Bool(false), changed);
+    } else if known_bool(egraph, mirror) == Some(true) {
+        union_lit(egraph, class, Literal::Bool(false), changed);
     }
 }
