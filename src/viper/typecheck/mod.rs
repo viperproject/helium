@@ -181,6 +181,7 @@ impl<'g> LocalEnv<'g> {
         // `Option[Bool]`) is caught at the root.
         c.impose_type(root, expected, &HashMap::default())?;
         c.resolve_shared_destructors()?;
+        c.resolve_arith()?;
         let table = c.tc.type_check().map_err(TypeError::from)?;
         LoweringCtx::new(self, &table).lower_pure::<Ext>(exp)
     }
@@ -201,6 +202,7 @@ impl<'g> LocalEnv<'g> {
         let root = c.constrain_pure(exp)?;
         c.impose_type(root, &Type::Bool, &HashMap::default())?;
         c.resolve_shared_destructors()?;
+        c.resolve_arith()?;
         // Peek at the solved variants (preliminary pass on a clone; the real
         // checker stays open for the defaulting impositions below).
         let prelim =
@@ -237,6 +239,7 @@ impl<'g> LocalEnv<'g> {
         let mut c = ConstraintCtx::new(self, None);
         c.constrain_spatial(exp)?;
         c.resolve_shared_destructors()?;
+        c.resolve_arith()?;
         let table = c.tc.type_check().map_err(TypeError::from)?;
         LoweringCtx::new(self, &table).lower_spatial::<Ext>(exp)
     }
@@ -249,8 +252,9 @@ impl<'g> LocalEnv<'g> {
         let mut c = ConstraintCtx::new(self, None);
         c.constrain_resource(&mut acc.loc)?;
         let pk = c.constrain_pure(&mut acc.perm)?;
-        c.tc.impose(pk.concretizes_explicit(ViperTcType::Numeric))?;
+        c.tc.impose(pk.concretizes_explicit(ViperTcType::Real))?;
         c.resolve_shared_destructors()?;
+        c.resolve_arith()?;
         let table = c.tc.type_check().map_err(TypeError::from)?;
 
         let lowerer = LoweringCtx::new(self, &table);
@@ -291,6 +295,16 @@ struct ConstraintCtx<'a, 'g> {
     /// key, result key): the owner is picked by
     /// `resolve_shared_destructors` once the receiver's type is known.
     shared_dtors: Vec<(Spur, TcKey, TcKey)>,
+    /// Every `*` and `/`, operands before the operation (post-order), for
+    /// `resolve_arith`.
+    arith: Vec<Arith>,
+}
+
+/// A `*` or `/` node: its result key and its operand keys.
+struct Arith {
+    mult: bool,
+    key: TcKey,
+    operands: [TcKey; 2],
 }
 
 impl<'a, 'g> ConstraintCtx<'a, 'g> {
@@ -303,6 +317,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             rigid_generics: HashSet::default(),
             generic_insts: Vec::new(),
             shared_dtors: Vec::new(),
+            arith: Vec::new(),
         }
     }
 }
@@ -1063,6 +1078,62 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         self.impose_type(key, &info.ty, &subst)
     }
 
+    /// Tie each `*` and `/` result to its operands by Silver's signatures,
+    /// which allow promoting an `Int` operand to `Perm` but never demoting a
+    /// `Perm` (`*`: `Int×Int→Int`, `Perm×Perm`, `Int×Perm`, `Perm×Int→Perm`;
+    /// `/`: also `Int×Int→Perm`). With `Int ⊑ Perm` that is "the result is at
+    /// least the join of the operands", which a meet constraint cannot say, so
+    /// it is solved here, over preliminary solves, as two forced rules:
+    ///
+    /// - *promote*: a `Perm` operand makes the result `Perm`;
+    /// - *no demotion*: an `Int` result makes both operands `Int` (a `Perm`
+    ///   operand then fails as the `Int`/`Perm` mismatch Silver reports),
+    ///
+    /// and, once neither applies, one default: a `*` result still open with an
+    /// `Int` operand and no `Perm` one is `Int` (Silver has no `Int×Int→Perm`
+    /// `*`). Any other open result keeps the `Numeric` default, `Perm`, so an
+    /// unconstrained `1/2` stays a fraction. Translation casts each `Int`
+    /// operand of a `Perm` result (`real_cast_if`). Every rule refines a key,
+    /// so the loop ends; a declaration without `*` or `/` pays nothing.
+    fn resolve_arith(&mut self) -> Result<(), TypeError> {
+        use ViperTcType::{Int, Real};
+        if self.arith.is_empty() {
+            return Ok(());
+        }
+        loop {
+            let prelim = self.tc.clone().type_check_preliminary()?;
+            let is = |k: TcKey, t: ViperTcType| prelim.get(&k).is_some_and(|p| p.variant == t);
+            let mut changed = false;
+            for a in &self.arith {
+                if !is(a.key, Real) && a.operands.iter().any(|&o| is(o, Real)) {
+                    self.tc.impose(a.key.concretizes_explicit(Real))?;
+                    changed = true;
+                }
+                if is(a.key, Int) {
+                    for &o in a.operands.iter().filter(|&&o| !is(o, Int)) {
+                        self.tc.impose(o.concretizes_explicit(Int))?;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                continue;
+            }
+            for a in self.arith.iter().filter(|a| a.mult) {
+                if is(a.key, ViperTcType::Numeric)
+                    && a.operands.iter().any(|&o| is(o, Int))
+                    && !a.operands.iter().any(|&o| is(o, Real))
+                {
+                    self.tc.impose(a.key.concretizes_explicit(Int))?;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return Ok(());
+            }
+        }
+    }
+
     /// Pick the owner of each destructor in `shared_dtors` by its receiver's
     /// type, once the whole expression is constrained. One preliminary solve
     /// settles every destructor whose receiver it determines, however many;
@@ -1248,7 +1319,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 self.tc
                     .impose(key.concretizes_explicit(ViperTcType::Bool))?;
             }
-            SBinOp::Plus | SBinOp::Minus | SBinOp::Mult => {
+            SBinOp::Plus | SBinOp::Minus => {
                 self.tc
                     .impose(lk.concretizes_explicit(ViperTcType::Numeric))?;
                 self.tc
@@ -1261,13 +1332,22 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 self.tc.impose(rk.concretizes_explicit(ViperTcType::Int))?;
                 self.tc.impose(key.concretizes_explicit(ViperTcType::Int))?;
             }
-            SBinOp::Div => {
+            // `*` and `/` may promote an `Int` operand to `Perm` (Silver's
+            // `IntPermMul`, `PermDiv`, `FractionalPerm`), which no meet
+            // constraint expresses: the result is left independent of the
+            // operands here and tied to them by `resolve_arith`.
+            SBinOp::Mult | SBinOp::Div => {
                 self.tc
                     .impose(lk.concretizes_explicit(ViperTcType::Numeric))?;
                 self.tc
                     .impose(rk.concretizes_explicit(ViperTcType::Numeric))?;
                 self.tc
                     .impose(key.concretizes_explicit(ViperTcType::Numeric))?;
+                self.arith.push(Arith {
+                    mult: matches!(op, SBinOp::Mult),
+                    key,
+                    operands: [lk, rk],
+                });
             }
             // `a ++ b`: both sides and the result are one sequence type.
             SBinOp::Concat => {
@@ -1556,9 +1636,12 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             }
             ExpKind::Acc(acc_exp) => {
                 self.constrain_resource(&mut acc_exp.loc)?;
+                // Silver's `acc(loc, Perm)`: a permission amount is a `Perm`.
+                // An `Int` subterm reaches it only through `*` or `/`, which
+                // promote it (`resolve_arith`).
                 let perm_key = self.constrain_pure(&mut acc_exp.perm)?;
                 self.tc
-                    .impose(perm_key.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(perm_key.concretizes_explicit(ViperTcType::Real))?;
                 Ok(())
             }
             ExpKind::BinOp(viper::BinOp::And | viper::BinOp::InhaleExhale, l, r) => {

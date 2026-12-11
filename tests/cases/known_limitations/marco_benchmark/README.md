@@ -52,7 +52,7 @@ upper bounds.
 | `chained_comparison.vpr` | cannot unify `Bool` and a number | 13 | 9 | 450 | `Vi/viper/dp` |
 | `forperm.vpr` | unsupported construct: `forperm` | 13 | 13 | 463 | RSL2Viper |
 | `acc_in_let.vpr` | unsupported pure expression: `Acc(..)` | 9 | 5 | 472 | Gobra |
-| `int_times_perm.vpr` | cannot unify `Int` and `Perm` | 7 | 4 | 479 | 2vyper |
+| *(fixed: `passing/permissions/int_times_perm_amount.vpr`)* | cannot unify `Int` and `Perm` | 7 | 4 | 479 | 2vyper |
 | *(no case)* | 11 smaller errors, listed below | 26 | 2 | 505 | |
 
 

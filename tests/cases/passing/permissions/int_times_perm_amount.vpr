@@ -1,0 +1,53 @@
+// An `Int` operand of `*` or `/` in a permission amount is promoted to `Perm`
+// (Silver's `IntPermMul`, `FractionalPerm`, `PermDiv`): `1/2 * n` is the
+// fraction n/2, not the integer product `(1 \ 2) * n = 0`. Reduced from
+// VerCors' `PrefixSum/Kogge-Stone.cu.vpr`, which crashed the verifier with an
+// `Int` permission amount meeting `Real` operators in the e-graph.
+
+field f: Int
+
+// Holding n/2 with n == 2 is a full permission, so the body may write.
+method half_times_n(x: Ref, n: Int)
+  requires n == 2 && acc(x.f, 1 / 2 * n)
+  ensures acc(x.f, n * (1 / 2))
+{
+  x.f := 1
+}
+
+method perm_div_times_n(x: Ref, n: Int)
+  requires n == 2 && acc(x.f, write / 2 * n)
+  ensures acc(x.f)
+{
+  x.f := 1
+}
+
+// The callee takes and returns n/2: with n == 1 the caller keeps the other
+// half, which with the returned half is enough to write again.
+method caller(x: Ref)
+  requires acc(x.f)
+  ensures acc(x.f)
+{
+  half_of(x, 1)
+  x.f := 2
+}
+
+method half_of(x: Ref, n: Int)
+  requires 0 < n ==> acc(x.f, 1 / 2 * n)
+  ensures 0 < n ==> acc(x.f, 1 / 2 * n)
+
+// `Int * Perm` outside an `acc`, as 2vyper emits it.
+predicate P(x: Int)
+
+method int_times_write(x: Int)
+  requires acc(P(x))
+{
+  assert perm(P(x)) == 1 * write
+}
+
+// In an `Int` context `1 / 2` stays integer division.
+method int_context(x: Ref, n: Int)
+  requires acc(x.f) && n == 3
+{
+  x.f := 1 / 2 * n
+  assert x.f == 0
+}
