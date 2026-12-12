@@ -15,6 +15,7 @@ mod eval;
 mod func_registry;
 mod heap;
 pub mod lang;
+mod node_queue;
 mod origin;
 mod qp_trace;
 mod quant;

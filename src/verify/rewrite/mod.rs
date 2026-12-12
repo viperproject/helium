@@ -9,11 +9,13 @@ use crate::verify::lang::Symbolic;
 
 pub(crate) mod adt;
 pub(crate) mod arith;
+pub(crate) mod class_ops;
 pub(crate) mod diseq;
 pub(crate) mod forall;
 pub(crate) mod function;
 pub(crate) mod ite;
 pub(crate) mod memo;
+pub(crate) mod queued;
 pub(crate) mod recipe;
 pub(crate) mod timing;
 
@@ -28,9 +30,11 @@ pub(crate) use recipe::{
 pub(crate) use timing::take_rule_timing;
 
 pub(in crate::verify::rewrite) use arith::*;
+pub(in crate::verify::rewrite) use class_ops::*;
 pub(in crate::verify::rewrite) use diseq::*;
 pub(in crate::verify::rewrite) use function::*;
 pub(in crate::verify::rewrite) use ite::*;
+pub(in crate::verify::rewrite) use queued::*;
 pub(in crate::verify::rewrite) use recipe::*;
 pub(in crate::verify::rewrite) use timing::*;
 
@@ -208,15 +212,12 @@ mod tests {
     use num::{BigInt, BigRational};
 
     /// Every rule built by [`bucket_rule`].
-    const BUCKET_RULES: [&str; 8] = [
-        "ite-reduce",
-        "eq-false-mirror",
+    /// (The queue-driven rules, `queued::queue_rule`, ignore their matches.)
+    const BUCKET_RULES: [&str; 4] = [
         "eq-false-then",
         "eq-false-else",
         "contra-congruence",
         "distinguishing-observation",
-        "lt-asymmetry-int",
-        "lt-asymmetry-real",
     ];
 
     struct Order {

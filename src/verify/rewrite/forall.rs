@@ -106,6 +106,42 @@ impl PreparedTrigger {
     }
 }
 
+/// Classes with fewer nodes than this are scanned for a head; larger ones go
+/// through the [`HeadIndex`].
+const HEAD_INDEX_MIN: usize = 32;
+
+/// The positions of a class's nodes, grouped by operator, each group in node order.
+type ClassHeads = crate::dhash::HashMap<Discriminant, Vec<u32>>;
+
+/// Per large class, where in its node list the nodes of each operator sit, so
+/// that matching an application against the class visits only the nodes of the
+/// application's head instead of the whole class.
+///
+/// What this is for is the `true` class: every class that folds to `true`
+/// merges into it, so it holds thousands of nodes, and a true-trigger is matched
+/// against it once per partial match of its group. Indexing it once per
+/// application of the rule turns each of those scans into a lookup.
+///
+/// Like [`Buckets`], valid only while the e-graph is unchanged: the applier
+/// collects every match before it builds any instance. Keyed by canonical class.
+#[derive(Default)]
+pub(super) struct HeadIndex(std::cell::RefCell<crate::dhash::HashMap<Id, std::rc::Rc<ClassHeads>>>);
+
+impl HeadIndex {
+    /// The operator groups of `class` (canonical), indexed on first use. A shared
+    /// handle, so no borrow is held while the caller recurses into other classes.
+    fn of(&self, egraph: &EGraph<Symbolic, ConstFold>, class: Id) -> std::rc::Rc<ClassHeads> {
+        let mut map = self.0.borrow_mut();
+        std::rc::Rc::clone(map.entry(class).or_insert_with(|| {
+            let mut heads = ClassHeads::default();
+            for (i, node) in egraph[class].nodes.iter().enumerate() {
+                heads.entry(node.discriminant()).or_default().push(i as u32);
+            }
+            std::rc::Rc::new(heads)
+        }))
+    }
+}
+
 /// Match `term` against e-class `class` under the forall node's capture children,
 /// calling `out` with every consistent extension of `sigma` in turn (an e-class
 /// may hold several nodes matching the pattern's head, each binding σ
@@ -113,8 +149,11 @@ impl PreparedTrigger {
 /// so a partial match allocates nothing. An application also fixes the generic
 /// quantifier's open type parameters its type arguments mention. Each extension
 /// is at least as deep as every class it matched (see [`Sigma::generation`]).
+/// A class of [`HEAD_INDEX_MIN`] nodes or more is read through `heads`, which
+/// yields the same nodes of the head in the same order as a scan.
 fn match_term(
     egraph: &EGraph<Symbolic, ConstFold>,
+    heads: &HeadIndex,
     term: &PreparedTerm,
     class: Id,
     caps: &[Id],
@@ -143,19 +182,30 @@ fn match_term(
                 .any(|n| matches!(n, Symbolic::Lit(l) if l == lit)) => {}
         PreparedTerm::Capture(_) | PreparedTerm::Lit(_) | PreparedTerm::Wild => out(sigma),
         PreparedTerm::App { head, args } => {
-            for node in &egraph[class].nodes {
+            let nodes = &egraph[class].nodes;
+            let mut visit = |node: &Symbolic, sigma: &mut Sigma| {
                 let Some((pats, tys, children)) = head.children_of(node) else {
-                    continue;
+                    return;
                 };
                 if children.len() != args.len() {
-                    continue;
+                    return;
                 }
                 let Some(tys) = match_types(pats, tys, &sigma.tys) else {
-                    continue;
+                    return;
                 };
                 let outer_tys = std::mem::replace(&mut sigma.tys, tys);
-                match_args(egraph, args, children, caps, sigma, out);
+                match_args(egraph, heads, args, children, caps, sigma, out);
                 sigma.tys = outer_tys;
+            };
+            if nodes.len() >= HEAD_INDEX_MIN {
+                let groups = heads.of(egraph, class);
+                for &i in groups.get(&head.discriminant()).into_iter().flatten() {
+                    visit(&nodes[i as usize], sigma);
+                }
+            } else {
+                for node in nodes {
+                    visit(node, sigma);
+                }
             }
         }
     }
@@ -166,6 +216,7 @@ fn match_term(
 /// consistent way each of them matches.
 fn match_args(
     egraph: &EGraph<Symbolic, ConstFold>,
+    heads: &HeadIndex,
     args: &[PreparedTerm],
     children: &[Id],
     caps: &[Id],
@@ -175,8 +226,8 @@ fn match_args(
     let Some((arg, rest)) = args.split_first() else {
         return out(sigma);
     };
-    match_term(egraph, arg, children[0], caps, sigma, &mut |s| {
-        match_args(egraph, rest, &children[1..], caps, s, out)
+    match_term(egraph, heads, arg, children[0], caps, sigma, &mut |s| {
+        match_args(egraph, heads, rest, &children[1..], caps, s, out)
     });
 }
 
@@ -208,14 +259,22 @@ fn match_types(pats: &[Type], ground: &[Type], tys: &[Type]) -> Option<Vec<Type>
 
 /// The `classes_by_op` buckets read while one forall application collects its
 /// matches, each as a set of canonical classes, so that a candidate class can be
-/// tested for membership. Valid only while the e-graph is unchanged: the applier
-/// collects every match before it builds any instance.
+/// tested for membership, and the [`HeadIndex`] of the large classes matched.
+/// Valid only while the e-graph is unchanged: the applier collects every match
+/// before it builds any instance.
 #[derive(Default)]
-pub(super) struct Buckets(crate::dhash::HashMap<Discriminant, HashSet<Id>>);
+pub(super) struct Buckets {
+    ops: crate::dhash::HashMap<Discriminant, HashSet<Id>>,
+    heads: HeadIndex,
+}
 
 impl Buckets {
-    fn get(&mut self, egraph: &EGraph<Symbolic, ConstFold>, op: &Discriminant) -> &HashSet<Id> {
-        self.0.entry(op.clone()).or_insert_with(|| {
+    fn get<'b>(
+        ops: &'b mut crate::dhash::HashMap<Discriminant, HashSet<Id>>,
+        egraph: &EGraph<Symbolic, ConstFold>,
+        op: &Discriminant,
+    ) -> &'b HashSet<Id> {
+        ops.entry(op.clone()).or_insert_with(|| {
             egraph
                 .classes_for_op(op)
                 .map(|classes| classes.map(|c| egraph.find(c)).collect())
@@ -266,7 +325,8 @@ fn match_term_indexed(
         return out;
     };
     let op = head.discriminant();
-    let bucket = buckets.get(egraph, &op);
+    let Buckets { ops, heads } = buckets;
+    let bucket = Buckets::get(ops, egraph, &op);
     if bucket.is_empty() {
         return out;
     }
@@ -274,7 +334,7 @@ fn match_term_indexed(
     let mut seen = HashSet::default();
     let mut visit = |class: Id, sigma: &mut Sigma| {
         if seen.insert(class) {
-            match_term(egraph, term, class, caps, sigma, &mut |s| {
+            match_term(egraph, heads, term, class, caps, sigma, &mut |s| {
                 out.push(s.clone())
             });
         }
