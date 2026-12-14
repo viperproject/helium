@@ -1,0 +1,24 @@
+// `E(a, b) ==> R(a, b)` makes E-edges R-edges, not R-edges E-edges.
+domain T {
+  function R(x: T, y: T): Bool
+  function E(x: T, y: T): Bool
+  function S(x: T, y: T): Bool
+  function good(x: T): Bool
+  function enabled(): Bool
+  function f(x: T): T
+  unique function top(): T
+  unique function A(): T
+  unique function B(): T
+  unique function C(): T
+
+  axiom R_trans {
+    (forall a: T, b: T, c: T :: { R(a, b), R(b, c) } R(a, b) && R(b, c) ==> R(a, c))
+  }
+  axiom E_R { (forall a: T, b: T :: { E(a, b) } E(a, b) ==> R(a, b)) }
+  axiom edges { R(A(), B()) }
+}
+
+method m()
+{
+  assert E(A(), B())
+}

@@ -1,0 +1,27 @@
+// Symmetry `R(a, b) ==> R(b, a)` plus transitivity is an equivalence, and
+// R(A, B) && R(B, C) then gives R(C, A), but not R(A, D) for an unrelated D.
+// Guards against treating any second R-axiom as a recognized one.
+domain T {
+  function R(x: T, y: T): Bool
+  function E(x: T, y: T): Bool
+  function S(x: T, y: T): Bool
+  function good(x: T): Bool
+  function enabled(): Bool
+  function f(x: T): T
+  unique function top(): T
+  unique function A(): T
+  unique function B(): T
+  unique function C(): T
+
+  axiom R_trans {
+    (forall a: T, b: T, c: T :: { R(a, b), R(b, c) } R(a, b) && R(b, c) ==> R(a, c))
+  }
+  axiom R_sym { (forall a: T, b: T :: { R(a, b) } R(a, b) ==> R(b, a)) }
+  axiom edges { R(A(), B()) && R(B(), C()) }
+  unique function D(): T
+}
+
+method m()
+{
+  assert R(A(), D())
+}

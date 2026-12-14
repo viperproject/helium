@@ -18,7 +18,7 @@
 //! rules into a running `Runner`, but it does see a new *e-node* on the next
 //! iteration.
 
-use crate::dhash::HashMap;
+use crate::dhash::{HashMap, HashSet};
 use std::sync::Arc;
 
 use typed_index_collections::TiVec;
@@ -133,6 +133,13 @@ pub(crate) struct RecipeTable {
     value_map_axioms: HashMap<crate::verify::heap::LocationKind, Vec<RecipeId>>,
     /// The inverse axioms of chunk sets, by shape and capture types.
     pub(crate) inverse_axioms: crate::verify::heap::InverseAxioms,
+    /// The theory of the program's relation declarations (`verify::relation`),
+    /// set once per run before any unit. `None`: the program declares none.
+    pub(crate) relations: Option<Arc<crate::verify::relation::Theory>>,
+    /// The recipes of recognized relation axioms: `forall-instantiate` skips
+    /// them, the `relation-closure` rule derives their consequences instead.
+    /// Their `forall` nodes stay in the graph (Z3 reads them on a retry).
+    relation_handled: HashSet<RecipeId>,
 }
 
 impl RecipeTable {
@@ -184,6 +191,18 @@ impl RecipeTable {
     /// inverse functions and so can never equal an existing recipe.
     pub(crate) fn push_fresh(&mut self, recipe: QuantRecipe) -> RecipeId {
         self.recipes.push_and_get_key(recipe)
+    }
+
+    /// Hand the recipe `id` of a recognized relation axiom to the
+    /// `relation-closure` rule: e-matching no longer instantiates it.
+    pub(crate) fn mark_relation_handled(&mut self, id: RecipeId) {
+        self.relation_handled.insert(id);
+    }
+
+    /// Whether `id` is a recognized relation axiom's recipe (see
+    /// [`Self::mark_relation_handled`]).
+    pub(crate) fn is_relation_handled(&self, id: RecipeId) -> bool {
+        self.relation_handled.contains(&id)
     }
 
     /// Whether `id` is one of the built-in collection axioms' recipes.

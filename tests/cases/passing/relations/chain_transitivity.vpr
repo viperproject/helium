@@ -1,0 +1,75 @@
+// suite: no-z3
+// A subtype relation over a fixed hierarchy, in the shape Nagini emits for
+// `issubtype`: a generating relation `extends_`, transitivity, reflexivity and
+// a top element `object`. The hierarchy is one chain
+//   A <: B <: C <: D <: E <: object
+// and every goal is a reachability question on it: a path of length 0
+// (reflexivity), 1 (`extends_`), several (transitivity), or to the top.
+domain Ty {
+  function extends_(sub: Ty, super: Ty): Bool
+  function issubtype(sub: Ty, super: Ty): Bool
+
+  unique function object(): Ty
+  unique function A(): Ty
+  unique function B(): Ty
+  unique function C(): Ty
+  unique function D(): Ty
+  unique function E(): Ty
+
+  axiom issubtype_transitivity {
+    (forall sub: Ty, middle: Ty, super: Ty ::
+      { issubtype(sub, middle), issubtype(middle, super) }
+      { issubtype(sub, super), issubtype(middle, super) }
+      { issubtype(sub, middle), issubtype(sub, super) }
+      issubtype(sub, middle) && issubtype(middle, super) ==> issubtype(sub, super))
+  }
+
+  axiom issubtype_reflexivity {
+    (forall t: Ty :: { issubtype(t, t) } issubtype(t, t))
+  }
+
+  axiom extends_implies_subtype {
+    (forall sub: Ty, super: Ty ::
+      { extends_(sub, super) }
+      extends_(sub, super) ==> issubtype(sub, super))
+  }
+
+  axiom issubtype_object {
+    (forall t: Ty :: { issubtype(t, object()) } issubtype(t, object()))
+  }
+
+  axiom subtype_A { extends_(A(), B()) }
+  axiom subtype_B { extends_(B(), C()) }
+  axiom subtype_C { extends_(C(), D()) }
+  axiom subtype_D { extends_(D(), E()) }
+  axiom subtype_E { extends_(E(), object()) }
+}
+
+method reflexive(t: Ty)
+{
+  assert issubtype(t, t)
+  assert issubtype(C(), C())
+}
+
+method one_step()
+{
+  assert issubtype(A(), B())
+  assert issubtype(D(), E())
+}
+
+method two_steps()
+{
+  assert issubtype(A(), C())
+}
+
+method long_path()
+{
+  assert issubtype(A(), E())
+  assert issubtype(B(), E())
+}
+
+method to_top(t: Ty)
+{
+  assert issubtype(t, object())
+  assert issubtype(A(), object())
+}

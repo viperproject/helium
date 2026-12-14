@@ -1,0 +1,26 @@
+// A path A ->* C does not give C ->* A: without an antisymmetry axiom
+// `R(C, A)` is unknown, not false.
+domain T {
+  function R(x: T, y: T): Bool
+  function E(x: T, y: T): Bool
+  function S(x: T, y: T): Bool
+  function good(x: T): Bool
+  function enabled(): Bool
+  function f(x: T): T
+  unique function top(): T
+  unique function A(): T
+  unique function B(): T
+  unique function C(): T
+
+  axiom R_trans {
+    (forall a: T, b: T, c: T :: { R(a, b), R(b, c) } R(a, b) && R(b, c) ==> R(a, c))
+  }
+  axiom R_refl { (forall a: T :: { R(a, a) } R(a, a)) }
+  axiom E_R { (forall a: T, b: T :: { E(a, b) } E(a, b) ==> R(a, b)) }
+  axiom edges { E(A(), B()) && E(B(), C()) }
+}
+
+method m()
+{
+  assert R(C(), A())
+}

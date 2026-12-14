@@ -159,6 +159,8 @@ impl DomainTranslator<'_, Metaed> {
                     requires: None,
                     ensures: None,
                     unique: df.unique,
+                    relation: None,
+                    extremum: None,
                 },
             );
         }
@@ -207,6 +209,7 @@ impl DomainTranslator<'_, Metaed> {
                 vmir::Axiom {
                     name: Some(name),
                     body,
+                    raised: false,
                 },
             );
         }

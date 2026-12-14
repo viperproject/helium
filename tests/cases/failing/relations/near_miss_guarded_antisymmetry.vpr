@@ -1,0 +1,27 @@
+// Antisymmetry with an extra guard `good(a)` is not antisymmetry: a 2-cycle
+// of distinct nodes stays consistent while `good` is unknown.
+domain T {
+  function R(x: T, y: T): Bool
+  function E(x: T, y: T): Bool
+  function S(x: T, y: T): Bool
+  function good(x: T): Bool
+  function enabled(): Bool
+  function f(x: T): T
+  unique function top(): T
+  unique function A(): T
+  unique function B(): T
+  unique function C(): T
+
+  axiom R_trans {
+    (forall a: T, b: T, c: T :: { R(a, b), R(b, c) } R(a, b) && R(b, c) ==> R(a, c))
+  }
+  axiom R_anti {
+    (forall a: T, b: T :: { R(a, b) } R(a, b) && a != b && good(a) ==> !R(b, a))
+  }
+}
+
+method m(x: T, y: T)
+  requires x != y && R(x, y) && R(y, x)
+{
+  assert false
+}

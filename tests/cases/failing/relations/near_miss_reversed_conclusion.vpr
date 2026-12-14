@@ -1,0 +1,24 @@
+// Transitivity's premises with the conclusion reversed: R(a, b) && R(b, c)
+// ==> R(c, a). It does not give R(a, c).
+domain T {
+  function R(x: T, y: T): Bool
+  function E(x: T, y: T): Bool
+  function S(x: T, y: T): Bool
+  function good(x: T): Bool
+  function enabled(): Bool
+  function f(x: T): T
+  unique function top(): T
+  unique function A(): T
+  unique function B(): T
+  unique function C(): T
+
+  axiom R_odd {
+    (forall a: T, b: T, c: T :: { R(a, b), R(b, c) } R(a, b) && R(b, c) ==> R(c, a))
+  }
+  axiom edges { R(A(), B()) && R(B(), C()) }
+}
+
+method m()
+{
+  assert R(A(), C())
+}

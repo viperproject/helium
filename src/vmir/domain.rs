@@ -35,6 +35,12 @@ pub struct Domain {
 pub struct Axiom {
     pub name: Option<Spur>,
     pub body: FunctionBody,
+    /// Relation declarations (`Function::relation`, `Function::extremum`,
+    /// `Declaration::Rule`) express exactly this axiom; set only by the raise
+    /// pass (`verify::relation::raise_relations`). E-matching skips a raised
+    /// axiom and the declarations stand in for it, but it is still asserted, so
+    /// the Z3 rung keeps reading it until the declarations are lowered to Z3.
+    pub raised: bool,
 }
 
 impl<'a> Display for VmirDisplay<'a, &'a Domain> {
@@ -46,6 +52,9 @@ impl<'a> Display for VmirDisplay<'a, &'a Domain> {
 
 impl<'a> Display for VmirDisplay<'a, &'a Axiom> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.item.raised {
+            writeln!(f, "#[raised]")?;
+        }
         write!(f, "axiom")?;
         if let Some(n) = &self.item.name {
             write!(f, " {}", self.interner.resolve(n))?;

@@ -1981,10 +1981,22 @@ fn assume_program_axioms(
     let table = std::sync::Arc::clone(ctx.alloc.quant_table());
     ctx.axiom_rules
         .push(crate::verify::rewrite::forall_rule(table));
-    for decl in program.decls.iter() {
+    // The raised relation axioms (`vmir::Axiom::raised`): still asserted
+    // below, so their `forall` nodes are true in the graph (Z3 reads them), but
+    // e-matching skips them and `relation-closure` decides their consequences
+    // from the program's relation declarations.
+    let relations = ctx
+        .alloc
+        .quant_table()
+        .read()
+        .expect("recipe table lock")
+        .relations
+        .clone();
+    for decl in &program.decls {
         let vmir::Declaration::Axiom(ax) = decl else {
             continue;
         };
+        let handled = ax.raised;
         let mut state = EvalState::new();
         for inst in &ax.body.insts {
             match &inst.kind {
@@ -2008,9 +2020,32 @@ fn assume_program_axioms(
             }
         }
         let res = state.get_val(ctx, &ax.body.res);
+        if handled {
+            // A recognized axiom is one root `forall` (`relation::root_forall`),
+            // so its result class holds exactly that quantifier's node.
+            let rid = ctx.egraph[res]
+                .nodes
+                .iter()
+                .find_map(|n| match n {
+                    Symbolic::Forall(rid, ..) => Some(*rid),
+                    _ => None,
+                })
+                .expect("a raised relation axiom is a root forall");
+            ctx.alloc
+                .quant_table()
+                .write()
+                .expect("recipe table lock")
+                .mark_relation_handled(rid);
+        }
         let true_ = expr!(ctx, true);
         ctx.union(res, true_);
         ctx.egraph.rebuild();
+    }
+    if let Some(theory) = relations {
+        ctx.axiom_rules
+            .push(crate::verify::relation::relation_closure_rule(
+                theory.as_ref().clone(),
+            ));
     }
     // The built-in collection axioms (`verify::builtin_axioms`): each a closed
     // `forall` node, true, whose element type stays open for its trigger
