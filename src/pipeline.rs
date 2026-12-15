@@ -19,6 +19,7 @@
 //! and their dependents, and lower again. The loop runs at most once per
 //! rejected unit and terminates because every round removes at least one.
 
+use crate::config::Config;
 use crate::dhash::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -118,8 +119,8 @@ impl std::fmt::Display for PhaseTimings {
 
 /// Run the full pipeline on a `.vpr` file. Returns one row per unit, or a
 /// `PipelineError` if the file could not be parsed at all.
-pub fn run_file(path: &Path) -> Result<Vec<MemberResult>, PipelineError> {
-    run_file_timed(path).map(|(results, _, _, _)| results)
+pub fn run_file(path: &Path, config: &Config) -> Result<Vec<MemberResult>, PipelineError> {
+    run_file_timed(path, config).map(|(results, _, _, _)| results)
 }
 
 /// Like [`run_file`] but also returns the [`PhaseTimings`] for each phase and the
@@ -128,6 +129,7 @@ pub fn run_file(path: &Path) -> Result<Vec<MemberResult>, PipelineError> {
 /// was rejected are not counted.
 pub fn run_file_timed(
     path: &Path,
+    config: &Config,
 ) -> Result<
     (
         Vec<MemberResult>,
@@ -243,7 +245,7 @@ pub fn run_file_timed(
             return Err(PipelineError::Typecheck(format!("{type_errors:?}")));
         }
 
-        let vmir = match phase!("translate", translate::translate_reporting(&typed)) {
+        let vmir = match phase!("translate", translate::translate_reporting(&typed, config)) {
             Ok(vmir) => vmir,
             Err(errs) => {
                 if reject(
@@ -266,7 +268,7 @@ pub fn run_file_timed(
     let (verified, member_times, stats) = {
         let start = Instant::now();
         let _log = verify::log_queries_for_file(path);
-        let out = verify::verify_with_stats(&analyzed);
+        let out = verify::verify_with_stats(&analyzed, config);
         let elapsed = start.elapsed();
         match timings.phases.iter_mut().find(|(n, _)| *n == "verify") {
             Some(slot) => slot.1 = elapsed,

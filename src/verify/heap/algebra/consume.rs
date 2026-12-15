@@ -477,9 +477,9 @@ fn heap_subtract_summarized_fallbacks(
 
 /// Env-gated diagnostics for a consume that resolved nowhere. Two different
 /// questions, so two different dumps: with no ground match the useful thing is the
-/// demanded address against the held ones (`SILVER_OXIDE_TRACE_MISS`); with a match
+/// demanded address against the held ones (`HELIUM_TRACE_MISS`); with a match
 /// that proved insufficient it is the two permission terms
-/// (`SILVER_OXIDE_DUMP_PERM`).
+/// (`HELIUM_DUMP_PERM`).
 fn subtract_miss_trace(
     ctx: &mut VerifyContext<'_>,
     h1: &Heap,
@@ -503,7 +503,7 @@ fn subtract_miss_trace(
             }
         }
         None => {
-            if std::env::var_os("SILVER_OXIDE_TRACE_MISS").is_some() {
+            if std::env::var_os("HELIUM_TRACE_MISS").is_some() {
                 eprintln!(
                     "[miss] group {:?} demanded addr:\n{}held addrs ({}):",
                     kind.group,

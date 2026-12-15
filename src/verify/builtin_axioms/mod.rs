@@ -33,7 +33,7 @@
 //! true-trigger there instead (`CollAxiom::recipe`), and leaves the guard when
 //! it is one in every group; the rest (arithmetic, equalities, counts) stay in
 //! the guard, which the probe can fold without the term existing.
-//! `SILVER_OXIDE_NO_TRUE_TRIGGERS` keeps the whole guard and marks nothing.
+//! `triggers.true_triggers = false` ([`crate::config`]) keeps the whole guard and marks nothing.
 //!
 //! Every axiom of one table is about one collection kind: its [`VarSort::Coll`]
 //! binders, [`STerm::Empty`] and [`STerm::Unit`] are of that kind, and so is
@@ -528,12 +528,15 @@ impl Ax {
 
 /// One recipe per axiom of `kind`, in [`axioms`] order, its witnesses
 /// applications of `skolems`. See the module docs.
-pub(crate) fn recipes(kind: CollKind, skolems: &Skolems) -> Vec<QuantRecipe> {
-    axioms(kind).iter().map(|ax| ax.recipe(skolems)).collect()
+pub(crate) fn recipes(kind: CollKind, skolems: &Skolems, true_triggers: bool) -> Vec<QuantRecipe> {
+    axioms(kind)
+        .iter()
+        .map(|ax| ax.recipe(skolems, true_triggers))
+        .collect()
 }
 
 impl CollAxiom {
-    fn recipe(&self, skolems: &Skolems) -> QuantRecipe {
+    fn recipe(&self, skolems: &Skolems, true_triggers: bool) -> QuantRecipe {
         // A range is a `Seq[Int]` whatever `E` is, so its axioms are ground.
         // Otherwise the collection's type arguments are the recipe's own,
         // `Generic(0..arity)`.
@@ -560,9 +563,8 @@ impl CollAxiom {
         // A guard conjunct that is itself a term of a group is a true-trigger
         // there: the matcher finds it in the `true` class only. It stays in
         // the off-graph guard unless it is one in every group. With
-        // `SILVER_OXIDE_NO_TRUE_TRIGGERS` set no conjunct counts as a trigger
+        // `true_triggers` off no conjunct counts as a trigger
         // term: nothing is marked and the whole guard stays.
-        let true_triggers = std::env::var_os("SILVER_OXIDE_NO_TRUE_TRIGGERS").is_none();
         let as_trigger: Vec<Option<PreparedTerm>> = self
             .guard
             .iter()
@@ -821,7 +823,7 @@ mod tests {
                     FuncId(3000 + next)
                 }
             });
-            for (ax, r) in axioms(kind).iter().zip(recipes(kind, &skolems)) {
+            for (ax, r) in axioms(kind).iter().zip(recipes(kind, &skolems, true)) {
                 let true_trig = r.groups.iter().flatten().any(|t| t.must_be_true);
                 let guarded = r.guard.is_some();
                 match expected.get(ax.name) {
@@ -860,7 +862,7 @@ mod tests {
                 FuncId(2000 + next)
             }
         });
-        let recipes = recipes(CollKind::Multiset, &skolems);
+        let recipes = recipes(CollKind::Multiset, &skolems, true);
         let names: Vec<&str> = axioms(CollKind::Multiset).iter().map(|a| a.name).collect();
         for (r, name) in recipes.iter().zip(&names) {
             assert_eq!(r.n_tys, 1, "{name}");
@@ -894,7 +896,7 @@ mod tests {
                 FuncId(1000 + next)
             }
         });
-        let recipes = recipes(CollKind::Map, &skolems);
+        let recipes = recipes(CollKind::Map, &skolems, true);
         let names: Vec<&str> = axioms(CollKind::Map).iter().map(|a| a.name).collect();
         for (r, name) in recipes.iter().zip(&names) {
             assert_eq!(r.n_tys, 2, "{name}");

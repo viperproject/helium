@@ -1,0 +1,38 @@
+# Every option of Helium's config file, at its default.
+#
+# This file is a template and is not loaded by itself. To use it, pass it with
+# `--config config.toml`, or copy it to `helium.toml`, which `verify` and
+# `translate` pick up from the current directory. Every key may be left out; an
+# unknown key or a bad value is an error.
+
+# The last rung of the prover: goals that every e-graph tier failed on.
+[z3]
+# Whether such a goal goes to Z3. When false it counts as not proven, so only the
+# e-graph tiers decide.
+enabled = true
+# Z3's resource limit per check; a check that runs out counts as not proven.
+# The default is about 2 s on the benchmark suite. 0 means no limit.
+rlimit = 1500000
+
+# How quantifier triggers are lowered.
+[triggers]
+# Whether a trigger term that is also a guard of the quantifier (`a` in
+# `forall x :: { a } a ==> c`) matches only where it is known to be true. When
+# false it is an ordinary trigger and matches wherever the term occurs.
+true_triggers = true
+
+# The e-graph tiers of the prover.
+[prover]
+# Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`.
+ite_decompose = true
+# Whether proven conditional goals are remembered in a set next to the e-graph
+# rather than merged into its `true` class. Keeps the graph smaller, but a goal
+# no longer propagates once its condition holds.
+oob_memo = false
+
+# The e-graph's rewrite rules.
+[rewrite]
+# Static rules to leave out, by name, for ablation studies, for example
+# ["contra-congruence", "ite-reduce"]. Can lose proofs, never adds wrong ones. An
+# unknown name is an error that lists the valid ones.
+drop_rules = []

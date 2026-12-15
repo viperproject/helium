@@ -209,10 +209,8 @@ method subset_count(a: Multiset[Int], b: Multiset[Int], x: Int)
 }
 "#;
     let program = lower(input);
-    crate::verify::without_z3(|| {
-        assert_verifies(
-            &program,
-            &["singleton", "empty", "union_count", "subset_count"],
-        )
-    });
+    for method in ["singleton", "empty", "union_count", "subset_count"] {
+        let result = verify_named_method_with(&program, method, &crate::Config::without_z3());
+        assert!(result.is_ok(), "{method}: expected Ok, got {result:?}");
+    }
 }

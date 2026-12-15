@@ -278,7 +278,7 @@ impl BlockScratch {
         self.egraph = saturate_flat(graph, rules);
         self.dirty = false;
         self.dirty_reduce = false;
-        if std::env::var_os("SILVER_OXIDE_TRACE_SCRATCH").is_some() {
+        if std::env::var_os("HELIUM_TRACE_SCRATCH").is_some() {
             let (n1, c1, t1) = self.sizes();
             eprintln!(
                 "[scratch-sat] {n0}n/{c0}c -> {n1}n/{c1}c true={t1} ({} iters)",
@@ -302,7 +302,7 @@ impl BlockScratch {
         let graph = std::mem::take(&mut self.egraph);
         self.egraph = saturate_flat(graph, rules);
         self.dirty_reduce = false;
-        if std::env::var_os("SILVER_OXIDE_TRACE_SCRATCH").is_some() {
+        if std::env::var_os("HELIUM_TRACE_SCRATCH").is_some() {
             let (n1, c1, _) = self.sizes();
             eprintln!("[scratch-red] {n0}n/{c0}c -> {n1}n/{c1}c");
         }

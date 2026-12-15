@@ -1,26 +1,36 @@
 //! Parse a Silver file, typecheck it, lower to VMIR, and print the resulting
 //! `vmir::Program`.
 //!
-//! Usage: `cargo run --bin translate -- cases/foo.vpr [--derived]`
+//! Usage: `cargo run --bin translate -- cases/foo.vpr [--derived] [--config <helium.toml>]`
+//!
+//! The config file is found as for `verify`; of its keys only
+//! `triggers.true_triggers` changes the translation.
 //!
 //! With `--derived`, also dump each resource's derived members (its address
 //! location and snapshot) — which are *not* stored in plain VMIR but computed on
 //! demand via `Resource::derive_location` / `derive_snapshot`.
 
-use silver_oxide::translate;
 use silver_oxide::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
     walk::AstWalkable,
 };
-use std::{error::Error, fs};
+use silver_oxide::{Config, translate};
+use std::{error::Error, fs, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let derived = args.iter().any(|a| a == "--derived");
-    let file = args
-        .iter()
-        .find(|a| !a.starts_with("--"))
-        .ok_or("usage: translate <file.vpr> [--derived]")?;
+    const USAGE: &str = "usage: translate <file.vpr> [--derived] [--config <helium.toml>]";
+    let (mut file, mut derived, mut config) = (None, false, None);
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--derived" => derived = true,
+            "--config" => config = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            flag if flag.starts_with("--") => {}
+            _ => file = Some(arg),
+        }
+    }
+    let file = file.ok_or(USAGE)?;
+    let (config, _) = Config::load(config.as_deref()).map_err(|e| e.to_string())?;
     let input = fs::read_to_string(file)?;
 
     let mut program = viper_parser::vpr_program(&input)?;
@@ -39,7 +49,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let typed = typecheck_program(&mut program, interner, &globals)
         .map_err(|e| format!("typecheck failed: {e:?}"))?;
 
-    let vmir = translate::translate(&typed).map_err(|e| format!("translation failed: {e:?}"))?;
+    let vmir =
+        translate::translate(&typed, &config).map_err(|e| format!("translation failed: {e:?}"))?;
 
     println!("{}", vmir);
     if derived {

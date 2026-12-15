@@ -149,7 +149,7 @@ impl<'a> VerifyContext<'a> {
         // *conditional* obligation lives in `proven_imps` rather than the `true`
         // class, so consult it too.
         if self.egraph.find(imp) == self.egraph.find(true_)
-            || (self.oob_memo && self.proven_imps.contains(&self.egraph.find(imp)))
+            || (self.config.prover.oob_memo && self.proven_imps.contains(&self.egraph.find(imp)))
         {
             stats::bump(|s| s.prove_memo += 1);
             return true;
@@ -318,7 +318,7 @@ impl<'a> VerifyContext<'a> {
         // `prove_under_pc`. (The implication form would be strictly weaker —
         // const-fold does not collapse the `ite` chain of an unsatisfiable pc.)
         self.block_dead = sc.is_inconsistent();
-        if std::env::var_os("SILVER_OXIDE_TRACE_SCRATCH").is_some() {
+        if std::env::var_os("HELIUM_TRACE_SCRATCH").is_some() {
             eprintln!(
                 "[scratch-build] ground {}n/{}c ids {} cube {} | clone+union+rebuild {:?}",
                 self.egraph.total_number_of_nodes(),
@@ -373,8 +373,8 @@ impl<'a> VerifyContext<'a> {
     ) -> bool {
         // Ground size at the moment the `probe` tier is reached, before the scratch is built or
         // touched — paired below with the scratch size the obligation actually
-        // reasons over (`SILVER_OXIDE_TRACE_SCRATCH`).
-        let trace = std::env::var_os("SILVER_OXIDE_TRACE_SCRATCH").is_some();
+        // reasons over (`HELIUM_TRACE_SCRATCH`).
+        let trace = std::env::var_os("HELIUM_TRACE_SCRATCH").is_some();
         let g0 = if trace {
             let t = self.egraph.find(self.true_id_cached());
             (
@@ -505,7 +505,7 @@ impl<'a> VerifyContext<'a> {
     /// growth driver) when the verdict alone is what the memo needs. The cost is
     /// losing auto-propagation of `goal` once its pc lands unconditionally.
     fn record_proven(&mut self, imp: egg::Id, true_: egg::Id, pc_empty: bool) {
-        if self.oob_memo && !pc_empty {
+        if self.config.prover.oob_memo && !pc_empty {
             let canon = self.egraph.find(imp);
             self.proven_imps.insert(canon);
         } else {
@@ -538,7 +538,7 @@ impl<'a> VerifyContext<'a> {
     ///
     /// Terminates without a depth cap: each iteration assumes one
     /// *previously-unknown* condition and the e-graph has finitely many, which the
-    /// `assumed` set makes explicit. `SILVER_OXIDE_NO_ITE_DECOMPOSE=1` disables it.
+    /// `assumed` set makes explicit. `prover.ite_decompose = false` disables it.
     ///
     /// **Cost model.** A link only needs the *terminating* reductions: assuming
     /// `cᵢ` const-folds the `ite` and the next link is the surviving arm's own
@@ -559,7 +559,7 @@ impl<'a> VerifyContext<'a> {
         goal: egg::Id,
         entry: Rung,
     ) -> bool {
-        if std::env::var_os("SILVER_OXIDE_NO_ITE_DECOMPOSE").is_some() {
+        if !self.config.prover.ite_decompose {
             return false;
         }
         // One working graph threaded across the chain, so its ids stay stable
@@ -673,7 +673,7 @@ impl<'a> VerifyContext<'a> {
         effort: Effort,
         obligation: Obligation,
     ) -> bool {
-        if !crate::verify::z3::enabled() {
+        if !self.config.z3.enabled {
             return false;
         }
         if effort == Effort::Probe {

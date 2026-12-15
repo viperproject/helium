@@ -40,7 +40,7 @@
 //! its fresh amount, not part of the amount, and is not restated here: without
 //! it a positivity may stay undecided, never wrong.
 //!
-//! `SILVER_CHECK_AMOUNTS` checks the mirror at every address a set is read at:
+//! `HELIUM_CHECK_AMOUNTS` checks the mirror at every address a set is read at:
 //! the term here, evaluated there, against [`qp_perm_at`] ([`check`]).
 //!
 //! [`qp_perm_at`]: super::quantified_permissions::qp_perm_at
@@ -652,7 +652,7 @@ fn amount_of(
     }
 }
 
-/// [`SILVER_CHECK_AMOUNTS`](self): whether the term of `set`'s amount at `addr`
+/// [`HELIUM_CHECK_AMOUNTS`](self): whether the term of `set`'s amount at `addr`
 /// is provably `perm`, what [`qp_perm_at`] gave there. Reports a mismatch on
 /// stderr; never changes the live graph.
 pub(super) fn check(
@@ -663,7 +663,7 @@ pub(super) fn check(
     perm: egg::Id,
 ) {
     thread_local! {
-        static ON: bool = std::env::var_os("SILVER_CHECK_AMOUNTS").is_some();
+        static ON: bool = std::env::var_os("HELIUM_CHECK_AMOUNTS").is_some();
     }
     if !ON.with(|on| *on) {
         return;
@@ -700,7 +700,7 @@ pub(super) fn check(
     });
     match ok {
         Ok(true) => {
-            if std::env::var_os("SILVER_CHECK_AMOUNTS").is_some_and(|v| v == "verbose") {
+            if std::env::var_os("HELIUM_CHECK_AMOUNTS").is_some_and(|v| v == "verbose") {
                 let kinds: Vec<&str> = set
                     .taken
                     .iter()

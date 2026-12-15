@@ -22,7 +22,8 @@ pub(crate) fn fresh_ctx(interner: &lasso::Rodeo) -> VerifyContext<'_> {
         vmir::Declaration,
     >::new()));
     let groups: &'static _ = Box::leak(Box::new(lasso::Rodeo::<lasso::Spur>::new()));
-    VerifyContext::new(interner, decls, groups, alloc)
+    let config: &'static _ = Box::leak(Box::new(crate::Config::default()));
+    VerifyContext::new(interner, decls, groups, config, alloc)
 }
 
 /// The rational literal `n/d`.

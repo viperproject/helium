@@ -28,9 +28,9 @@ mod viz;
 mod z3;
 
 pub use error::VerifyError;
+pub(crate) use rewrite::static_rule_names;
 pub use stats::VerifyStats;
 pub(crate) use z3::log::for_file as log_queries_for_file;
-pub use z3::without_z3;
 
 /// Result for one verification unit (method or resource): its name and whether
 /// verification succeeded.
@@ -40,8 +40,8 @@ pub type VerifyResult = (String, Result<(), VerifyError>);
 /// per verification unit. Resources are verified self-contained (well-formed
 /// side conditions) ahead of the methods that use them; methods are then
 /// verified, reusing the resources' established proofs.
-pub fn verify(analyzed: &vmir::AnalyzedProgram) -> Vec<VerifyResult> {
-    verify_with_stats(analyzed).0
+pub fn verify(analyzed: &vmir::AnalyzedProgram, config: &crate::Config) -> Vec<VerifyResult> {
+    verify_with_stats(analyzed, config).0
 }
 
 /// Like [`verify`], but also returns per-member wall-clock verify times
@@ -50,6 +50,7 @@ pub fn verify(analyzed: &vmir::AnalyzedProgram) -> Vec<VerifyResult> {
 /// by the performance regression tests.
 pub fn verify_with_stats(
     analyzed: &vmir::AnalyzedProgram,
+    config: &crate::Config,
 ) -> (
     Vec<VerifyResult>,
     Vec<(String, std::time::Duration)>,
@@ -127,6 +128,7 @@ pub fn verify_with_stats(
                 let start = std::time::Instant::now();
                 let outcome = match declaration::verify_function(
                     program,
+                    config,
                     &name,
                     id,
                     f,
@@ -161,8 +163,9 @@ pub fn verify_with_stats(
         let start = std::time::Instant::now();
         let outcome = match &program.decls[id] {
             vmir::Declaration::Resource(r) => {
-                match declaration::verify_resource(program, &name, r, &certs, &fn_certs, &mut alloc)
-                {
+                match declaration::verify_resource(
+                    program, config, &name, r, &certs, &fn_certs, &mut alloc,
+                ) {
                     Ok(cert) => {
                         certs.insert(id, cert);
                         Some(Ok(()))
@@ -172,7 +175,7 @@ pub fn verify_with_stats(
             }
             vmir::Declaration::Function(f) => {
                 match declaration::verify_function(
-                    program, &name, id, f, &certs, &fn_certs, None, &mut alloc,
+                    program, config, &name, id, f, &certs, &fn_certs, None, &mut alloc,
                 ) {
                     Ok(None) => None,
                     Ok(Some(cert)) => {
@@ -185,7 +188,7 @@ pub fn verify_with_stats(
                 }
             }
             vmir::Declaration::Method(m) => Some(declaration::verify_method(
-                program, &name, m, &certs, &fn_certs, &mut alloc,
+                program, config, &name, m, &certs, &fn_certs, &mut alloc,
             )),
             _ => None,
         };

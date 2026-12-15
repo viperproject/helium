@@ -40,7 +40,7 @@ fn lower(input: &str) -> vmir::Program {
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck");
     // `Option` is a verifier builtin (the mono allocator registers it), not a
     // program declaration — nothing to inject here.
-    translate::translate(&typed).expect("translate")
+    translate::translate(&typed, &crate::Config::default()).expect("translate")
 }
 
 #[test]
@@ -386,12 +386,13 @@ fn verify_named_resource(program: &vmir::Program, name: &str) -> Result<(), Veri
     let vmir::Declaration::Resource(r) = &program.decls[id] else {
         panic!("{name} must be a Resource");
     };
+    let config = &crate::Config::default();
     let mut alloc = crate::verify::func_registry::FuncRegistry::new(program);
     // Build certificates for the *other* resources (dependency order ≈ decl
     // order for these small fixtures), tolerating failures, so a body that
     // unfolds another predicate can graft its certificate. The target itself is
     // skipped so a deliberately-failing target still returns `Err`.
-    let fn_certs = build_fn_certs(program, &mut alloc);
+    let fn_certs = build_fn_certs(program, config, &mut alloc);
     let mut certs = HashMap::default();
     for (cid, decl) in program.decls.iter_enumerated() {
         if cid == id {
@@ -399,12 +400,14 @@ fn verify_named_resource(program: &vmir::Program, name: &str) -> Result<(), Veri
         }
         if let vmir::Declaration::Resource(cr) = decl {
             let cname = program.name(cid).to_string();
-            if let Ok(cert) = verify_resource(program, &cname, cr, &certs, &fn_certs, &mut alloc) {
+            if let Ok(cert) =
+                verify_resource(program, config, &cname, cr, &certs, &fn_certs, &mut alloc)
+            {
                 certs.insert(cid, cert);
             }
         }
     }
-    verify_resource(program, name, r, &certs, &fn_certs, &mut alloc).map(|_| ())
+    verify_resource(program, config, name, r, &certs, &fn_certs, &mut alloc).map(|_| ())
 }
 
 /// Verify every function in `program` except `skip` (test helper), caching
@@ -415,6 +418,7 @@ fn verify_named_resource(program: &vmir::Program, name: &str) -> Result<(), Veri
 /// map suffices.
 fn build_fn_certs_except(
     program: &vmir::Program,
+    config: &crate::Config,
     skip: Option<MemberId>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> HashMap<MemberId, Arc<FunctionDefinition>> {
@@ -428,9 +432,9 @@ fn build_fn_certs_except(
             }
             if let vmir::Declaration::Function(f) = decl {
                 let name = program.name(id).to_string();
-                if let Ok(Some(cert)) =
-                    verify_function(program, &name, id, f, &no_certs, &fn_certs, None, alloc)
-                {
+                if let Ok(Some(cert)) = verify_function(
+                    program, config, &name, id, f, &no_certs, &fn_certs, None, alloc,
+                ) {
                     fn_certs.insert(id, cert);
                     progress = true;
                 }
@@ -446,9 +450,10 @@ fn build_fn_certs_except(
 /// Verify every function in `program` (test helper). See [`build_fn_certs_except`].
 fn build_fn_certs(
     program: &vmir::Program,
+    config: &crate::Config,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> HashMap<MemberId, Arc<FunctionDefinition>> {
-    build_fn_certs_except(program, None, alloc)
+    build_fn_certs_except(program, config, None, alloc)
 }
 
 #[test]
@@ -505,6 +510,7 @@ method m(x: Int)
 #[allow(clippy::type_complexity)]
 fn build_all_certs(
     program: &vmir::Program,
+    config: &crate::Config,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> (
     HashMap<MemberId, ResourceDefinition>,
@@ -518,16 +524,18 @@ fn build_all_certs(
             match decl {
                 vmir::Declaration::Resource(r) if !certs.contains_key(&id) => {
                     let name = program.name(id).to_string();
-                    if let Ok(cert) = verify_resource(program, &name, r, &certs, &fn_certs, alloc) {
+                    if let Ok(cert) =
+                        verify_resource(program, config, &name, r, &certs, &fn_certs, alloc)
+                    {
                         certs.insert(id, cert);
                         progress = true;
                     }
                 }
                 vmir::Declaration::Function(f) if !fn_certs.contains_key(&id) => {
                     let name = program.name(id).to_string();
-                    if let Ok(Some(cert)) =
-                        verify_function(program, &name, id, f, &certs, &fn_certs, None, alloc)
-                    {
+                    if let Ok(Some(cert)) = verify_function(
+                        program, config, &name, id, f, &certs, &fn_certs, None, alloc,
+                    ) {
                         fn_certs.insert(id, cert);
                         progress = true;
                     }
@@ -544,6 +552,15 @@ fn build_all_certs(
 
 /// Verify the method `name`, panicking if missing or not a `Method`.
 fn verify_named_method(program: &vmir::Program, name: &str) -> Result<(), VerifyError> {
+    verify_named_method_with(program, name, &crate::Config::default())
+}
+
+/// [`verify_named_method`] under `config`.
+fn verify_named_method_with(
+    program: &vmir::Program,
+    name: &str,
+    config: &crate::Config,
+) -> Result<(), VerifyError> {
     let id = program
         .id(name)
         .unwrap_or_else(|| panic!("missing method {name}"));
@@ -551,8 +568,8 @@ fn verify_named_method(program: &vmir::Program, name: &str) -> Result<(), Verify
         panic!("{name} must be a Method");
     };
     let mut alloc = crate::verify::func_registry::FuncRegistry::new(program);
-    let (certs, fn_certs) = build_all_certs(program, &mut alloc);
-    verify_method(program, name, m, &certs, &fn_certs, &mut alloc)
+    let (certs, fn_certs) = build_all_certs(program, config, &mut alloc);
+    verify_method(program, config, name, m, &certs, &fn_certs, &mut alloc)
 }
 
 /// Verify the function `name` with all other members' certs built (test
@@ -565,12 +582,16 @@ fn verify_named_function(program: &vmir::Program, name: &str) -> Result<(), Veri
     let vmir::Declaration::Function(f) = &program.decls[id] else {
         panic!("{name} must be a Function");
     };
+    let config = &crate::Config::default();
     let mut alloc = crate::verify::func_registry::FuncRegistry::new(program);
-    let (certs, mut fn_certs) = build_all_certs(program, &mut alloc);
+    let (certs, mut fn_certs) = build_all_certs(program, config, &mut alloc);
     // Re-verify the target itself so a failing target returns its `Err` (the
     // fixpoint helper swallowed it).
     fn_certs.remove(&id);
-    verify_function(program, name, id, f, &certs, &fn_certs, None, &mut alloc).map(|_| ())
+    verify_function(
+        program, config, name, id, f, &certs, &fn_certs, None, &mut alloc,
+    )
+    .map(|_| ())
 }
 
 #[test]
@@ -1499,7 +1520,7 @@ method m(x: Ref)
     inline_macros(&mut program, &interner).expect("macros");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck");
     assert!(
-        translate::translate(&typed).is_err(),
+        translate::translate(&typed, &crate::Config::default()).is_err(),
         "old[L] before label L must fail translation"
     );
 }
@@ -2714,6 +2735,7 @@ method quantified() {
         };
         m
     };
+    let config = &crate::Config::default();
     let mut alloc = crate::verify::func_registry::FuncRegistry::new(&program);
     let recipes = |alloc: &crate::verify::func_registry::FuncRegistry| {
         alloc.quant_table().read().expect("recipe table lock").len()
@@ -2724,9 +2746,10 @@ method quantified() {
         "nothing compiled by registry construction"
     );
 
-    let (certs, fn_certs) = build_all_certs(&program, &mut alloc);
+    let (certs, fn_certs) = build_all_certs(&program, config, &mut alloc);
     verify_method(
         &program,
+        config,
         "plain",
         method("plain"),
         &certs,
@@ -2742,6 +2765,7 @@ method quantified() {
 
     verify_method(
         &program,
+        config,
         "quantified",
         method("quantified"),
         &certs,
@@ -3374,7 +3398,7 @@ method m(x: Int)
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("recursive function SCC accepted");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
@@ -3401,7 +3425,7 @@ method m(x: Int) {
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("acyclic");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     let get = |n: &str| {
         results
             .iter()
@@ -3483,7 +3507,7 @@ method m(y: Ref)
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("acyclic");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
@@ -3540,7 +3564,7 @@ method m(y: Ref)
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("recursive function SCC accepted");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
@@ -3576,7 +3600,7 @@ method round_trip(a: Int, b: Int)
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("abstract function SCC accepted");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
@@ -3609,7 +3633,7 @@ method components(p: Pair)
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("analyze");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
@@ -3634,7 +3658,7 @@ method disequal(x: Int, l: List)
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("analyze");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
@@ -3660,7 +3684,7 @@ method absurd(x: Int, l: List)
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("analyze");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
@@ -3899,7 +3923,7 @@ method exhaustive(v: s_MaybeInt, _2p: Ref)
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("analyze");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
@@ -4067,7 +4091,7 @@ method step(_1p: Ref, _2p: Ref, _3p: Ref)
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("analyze");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
@@ -4126,7 +4150,7 @@ method exhaustive(v: s_MaybeInt, _0p: Ref)
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("analyze");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
@@ -4182,7 +4206,7 @@ method exhaustive(v: TwoCase) {
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("analyze");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
@@ -4221,7 +4245,7 @@ method exhaustive(v: ThreeCase) {
 "#;
     let program = lower(input);
     let analyzed = crate::vmir::analyze(program).expect("analyze");
-    let results = crate::verify::verify(&analyzed);
+    let results = crate::verify::verify(&analyzed, &crate::Config::default());
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }

@@ -617,6 +617,7 @@ impl FuncRegistry {
     pub(crate) fn coll_axioms(
         &mut self,
         kind: crate::vmir::CollKind,
+        true_triggers: bool,
     ) -> Vec<crate::verify::lang::RecipeId> {
         let slot = kind as usize;
         if self.coll_skolems[slot].is_none() {
@@ -629,7 +630,7 @@ impl FuncRegistry {
         self.quant_table
             .write()
             .expect("recipe table lock")
-            .coll_axioms(kind, skolems)
+            .coll_axioms(kind, skolems, true_triggers)
     }
 
     // ---- Builtin `Option` resolution -------------------------------------

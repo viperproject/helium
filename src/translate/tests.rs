@@ -17,7 +17,7 @@ fn run(input: &str) -> vmir::Program {
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck failed");
-    translate(&typed).expect("translation failed")
+    translate(&typed, &crate::Config::default()).expect("translation failed")
 }
 
 /// Run the pipeline through translation, expecting it to fail, and return the
@@ -33,7 +33,7 @@ fn run_err(input: &str) -> TranslationError {
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck failed");
-    translate(&typed)
+    translate(&typed, &crate::Config::default())
         .expect_err("expected translation to fail")
         .into_iter()
         .next()
@@ -1120,7 +1120,7 @@ predicate broken(this: Ref) {
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck failed");
 
     // Must return `Err` cleanly — no panic from the unfilled `DeclSlot`.
-    match translate(&typed) {
+    match translate(&typed, &crate::Config::default()) {
         Err(errors) => assert!(!errors.is_empty(), "expected at least one error"),
         Ok(_) => panic!("expected translation to reject the wildcard permission"),
     }

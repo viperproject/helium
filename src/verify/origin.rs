@@ -78,7 +78,7 @@ pub(crate) enum Obligation {
     QpInjective,
     /// Two heap value maps agree at a location (or at every location).
     ValueAgree,
-    /// The `SILVER_CHECK_AMOUNTS` self-check: a set amount equals its ground form.
+    /// The `HELIUM_CHECK_AMOUNTS` self-check: a set amount equals its ground form.
     AmountCheck,
 }
 

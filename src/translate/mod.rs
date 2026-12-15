@@ -54,10 +54,11 @@ pub(crate) use context::{MethodContracts, TranslationContext};
 /// names.
 pub fn translate_reporting(
     program: &typed::Program,
+    config: &crate::Config,
 ) -> Result<vmir::Program, Vec<(String, TranslationError)>> {
     let decls = &program.decls;
     let mut builder = Builder::new();
-    let mut ctx = TranslationContext::new(&program.interner);
+    let mut ctx = TranslationContext::new(&program.interner, &config.triggers);
 
     // ── Phase 1: declare ──
     // Allocate every slot and publish dependency-free meta into `ctx`. One
@@ -203,8 +204,11 @@ fn decl_name(decl: &typed::Declaration, interner: &crate::viper::Interner) -> St
 }
 
 /// All-or-nothing translation, discarding the declaration names.
-pub fn translate(program: &typed::Program) -> Result<vmir::Program, Vec<TranslationError>> {
-    translate_reporting(program).map_err(|es| es.into_iter().map(|(_, e)| e).collect())
+pub fn translate(
+    program: &typed::Program,
+    config: &crate::Config,
+) -> Result<vmir::Program, Vec<TranslationError>> {
+    translate_reporting(program, config).map_err(|es| es.into_iter().map(|(_, e)| e).collect())
 }
 
 pub(crate) use types::lower_type;

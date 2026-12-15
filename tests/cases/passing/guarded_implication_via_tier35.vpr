@@ -9,8 +9,8 @@
 // Tier 3.5 does exactly that WITHOUT a fork: it reads the `true` else-arm off
 // the goal, assumes the condition `x==y` (the positive `c ⟹ e` direction),
 // re-saturates the single surviving arm, and closes it — `prove_tier35: 1`,
-// `prove_tier4: 0`. Disable both tiers (`SILVER_OXIDE_NO_TIER35=1
-// SILVER_OXIDE_NO_TIER4=1`) and this no longer verifies.
+// `prove_tier4: 0`. With `prover.ite_decompose = false` and
+// `z3.enabled = false` in `helium.toml` this no longer verifies.
 domain D {
   function f(x: Int): Int
 }

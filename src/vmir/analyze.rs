@@ -212,7 +212,7 @@ fn build_dep_graph(program: &Program) -> DepGraph {
     graph
 }
 
-/// Env-gated (`SILVER_OXIDE_VIZ`) dump of the dependency graph to
+/// Env-gated (`HELIUM_VIZ`) dump of the dependency graph to
 /// `<dir>/callgraph.dot` for debugging. Node labels are member names;
 /// edges are unlabeled.
 fn dump_callgraph(graph: &DepGraph, program: &Program) {

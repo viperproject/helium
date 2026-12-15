@@ -18,7 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-use silver_oxide::pipeline;
+use silver_oxide::{Config, pipeline};
 
 const GATED: &[&str] = &[
     "saturations",
@@ -103,7 +103,8 @@ fn verification_cost_matches_baseline() {
     for bench in benches {
         let name = bench.file_stem().unwrap().to_str().unwrap().to_string();
         let (results, _timings, _member_times, stats) =
-            pipeline::run_file_timed(&bench).unwrap_or_else(|e| panic!("{name}: pipeline {e}"));
+            pipeline::run_file_timed(&bench, &Config::default())
+                .unwrap_or_else(|e| panic!("{name}: pipeline {e}"));
         // A benchmark must verify clean — a failing program has no stable cost.
         for (unit, outcome) in &results {
             assert!(

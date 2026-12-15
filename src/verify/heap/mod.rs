@@ -34,7 +34,7 @@ use crate::vmir::{Bound, Literal, Polarity, Type};
 use cond::{Cube, Lit};
 use holder::{Chunk, QuantChunk, SetBody};
 
-/// S0 merge instrumentation (gated by `SILVER_OXIDE_TRACE_MERGE`). Counts the
+/// S0 merge instrumentation (gated by `HELIUM_TRACE_MERGE`). Counts the
 /// join-merge structures the pc-hoist plan aims to flatten: branches actually
 /// built (a `Select`, or one literal added to a `Gate` — the one-sided branch a
 /// zero-armed `Select` was), `0`-leaf constructions (absence encoded as a `?:0`
@@ -62,7 +62,7 @@ impl MergeTrace {
         MERGE_TRACE_ON.with(|c| match c.get() {
             Some(b) => b,
             None => {
-                let b = std::env::var_os("SILVER_OXIDE_TRACE_MERGE").is_some();
+                let b = std::env::var_os("HELIUM_TRACE_MERGE").is_some();
                 c.set(Some(b));
                 b
             }
