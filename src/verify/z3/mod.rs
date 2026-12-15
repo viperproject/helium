@@ -181,7 +181,7 @@ fn set_silicon_params() {
 /// "not proven". Unlike a timeout, the limit gives the same verdict on every
 /// machine. Z3 applies `rlimit` to each check, although its `rlimit count`
 /// statistic keeps running over all solvers of the thread's Z3 context.
-fn new_solver(rlimit: u32) -> Solver {
+pub(super) fn new_solver(rlimit: u32) -> Solver {
     let t = std::time::Instant::now();
     set_silicon_params();
     let solver = Solver::new();
