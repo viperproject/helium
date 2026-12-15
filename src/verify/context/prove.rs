@@ -697,7 +697,7 @@ impl<'a> VerifyContext<'a> {
         effort: Effort,
         obligation: Obligation,
     ) -> bool {
-        if !self.config.z3.enabled {
+        if !self.config.smt.enabled {
             return false;
         }
         let foralls = match effort {

@@ -212,7 +212,7 @@ method subset_member(a: Set[Int], b: Set[Int], x: Int)
 "#;
     let program = lower(input);
     for method in ["singleton", "empty", "union_member", "subset_member"] {
-        let result = verify_named_method_with(&program, method, &crate::Config::without_z3());
+        let result = verify_named_method_with(&program, method, &crate::Config::without_smt());
         assert!(result.is_ok(), "{method}: expected Ok, got {result:?}");
     }
 }
