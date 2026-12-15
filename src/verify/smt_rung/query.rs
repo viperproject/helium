@@ -7,7 +7,11 @@
 //! tries were made, and only this module makes them: the memo is not a
 //! caller's to read or to write.
 
-use super::{QueryKey, assert_program_foralls, build_query, has_program_foralls, log, sync_facts};
+use super::classes::build_query;
+use super::failed::QueryKey;
+use super::instantiate::{assert_program_foralls, has_program_foralls};
+use super::log;
+use super::sync::sync_facts;
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::origin::Obligation;
