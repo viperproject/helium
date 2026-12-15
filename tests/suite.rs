@@ -37,7 +37,7 @@ fn run_case(path: &Path) -> Result<Vec<pipeline::MemberResult>, pipeline::Pipeli
     let no_z3 = std::fs::read_to_string(path)
         .is_ok_and(|src| src.lines().any(|l| l.trim() == "// suite: no-z3"));
     let config = if no_z3 {
-        Config::without_z3()
+        Config::without_smt()
     } else {
         Config::default()
     };

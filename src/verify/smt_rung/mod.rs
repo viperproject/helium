@@ -3,13 +3,12 @@
 //! This is the Helium side, what a goal, an e-graph and a quantifier recipe say
 //! as SMT-LIB terms. How a solver is talked to is `verify::smt`'s business,
 //! which knows nothing of Helium; everything here goes through its
-//! [`Solver`] trait, except for [`solver`], which picks the solver.
+//! [`Solver`] trait, except for [`new_solver`], which picks the solver.
 //!
 //! The prover (`VerifyContext::prove_by_smt`) calls [`sync_facts`], then
 //! [`build_query`], and on a retry [`assert_program_foralls`]. This file holds
 //! the state those share; the rest is one job per file:
 //!
-//! * [`solver`]: which solver.
 //! * [`sync`]: assert what the e-graph learned since the last query, using
 //!   [`nodes`] (an e-node as a term), [`unique`] (unique constants differ) and
 //!   [`instantiate`] (which quantifiers, at which types).
@@ -41,7 +40,9 @@ pub(crate) use scratch::{enter_scratch, leave_scratch};
 pub(crate) use sync::sync_facts;
 
 use crate::HashMap;
+use crate::config::{SmtConfig, SmtSolver};
 use crate::verify::lang::FuncId;
+use crate::verify::smt::z3::Z3Solver;
 use crate::verify::smt::{DatatypeDec, Declaration, FunctionDec, Solver, Sort, Symbol, Term};
 use crate::verify::stats;
 use crate::vmir::Type;
@@ -50,8 +51,6 @@ use egg::Id;
 use expr::{Expr, app};
 use failed::FailedQueries;
 use unique::UniqueSort;
-use crate::config::Z3Config;
-use crate::verify::smt::z3::Z3Solver;
 
 /// A declared function and its return sort.
 #[derive(Clone)]
@@ -106,15 +105,25 @@ pub(crate) struct SmtTranslation {
     pub(crate) solver: Box<dyn Solver>,
 }
 
-pub(super) fn new_solver(config: &Z3Config) -> Box<dyn Solver> {
+/// The solver one context keeps for all its queries, as `config` selects it;
+/// its creation is counted as `z3_timing.init`. Panics if this build lacks the
+/// solver, which `Config::load` reports as an error.
+fn new_solver(config: &SmtConfig) -> Box<dyn Solver> {
     let t = std::time::Instant::now();
-    let solver = Box::new(Z3Solver::new(config.rlimit));
+    let solver: Box<dyn Solver> = match config.solver {
+        SmtSolver::Z3 => Box::new(Z3Solver::new(config.rlimit)),
+        #[cfg(feature = "cvc5")]
+        SmtSolver::Cvc5 => Box::new(crate::verify::smt::cvc5::Cvc5Solver::new(config.rlimit)),
+        #[cfg(not(feature = "cvc5"))]
+        SmtSolver::Cvc5 => panic!("smt.solver = \"cvc5\" needs the Cargo feature `cvc5`"),
+    };
     stats::bump(|s| s.z3_timing.0.init += t.elapsed().as_secs_f64());
     solver
 }
+
 impl SmtTranslation {
-    /// Empty caches and a solver limited to `rlimit` units per check.
-    pub(crate) fn new(config: &Z3Config) -> Self {
+    /// Empty caches and the solver `config` selects.
+    pub(crate) fn new(config: &SmtConfig) -> Self {
         Self {
             sorts: HashMap::default(),
             adts: HashMap::default(),
