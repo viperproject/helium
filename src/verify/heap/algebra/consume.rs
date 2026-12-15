@@ -386,7 +386,7 @@ fn debit_wildcard_walk(
             // refutes is skipped, and a wildcard leaf is positive by construction.
             if !prove_perm_positive(
                 ctx,
-                held,
+                &PermSum::of(held),
                 pc_lits,
                 Effort::Obligation,
                 crate::verify::origin::Obligation::PermHeld,

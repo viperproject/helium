@@ -43,7 +43,7 @@ use crate::verify::eval::{
     eval_perm_structural, eval_pure_inst, pc_lits_raw,
 };
 use crate::verify::heap::QpCheck;
-use crate::verify::heap::algebra::{prove_framed_aligned, prove_sufficient_aligned};
+use crate::verify::heap::algebra::{PermSum, WildcardAsks, prove_sufficient_aligned};
 use crate::verify::heap::amount::types_of;
 use crate::verify::heap::interface::{Captures, Value};
 use crate::verify::heap::spread::spread_value;
@@ -180,16 +180,9 @@ fn arms(perm: &ChunkPerm) -> Vec<(Id, Vec<(Id, Polarity)>)> {
     out
 }
 
-/// When what is held at a location covers what a set has there, per branch:
-/// `prove_sufficient_aligned` compares amounts; `prove_framed_aligned` also
-/// lets a `wildcard` demand ask for a positive share only, for a consume's
-/// demand that a frame checks. A *held* set's wildcard is a real amount
-/// (`Captures::wildcard`), so comparing two held sets compares amounts.
-type Covers = fn(&mut VerifyContext<'_>, &ChunkPerm, &ChunkPerm, &[(Id, Polarity)], Effort) -> bool;
-
 /// The permission held at an address, guards folded in. Supplied by the caller,
 /// which owns the lookup (`qp_perm_at`, or a sum over all holders).
-type HeldAt<'s> = dyn FnMut(&mut VerifyContext<'_>, Id) -> Result<ChunkPerm, VerifyError> + 's;
+type HeldAt<'s> = dyn FnMut(&mut VerifyContext<'_>, Id) -> Result<PermSum, VerifyError> + 's;
 
 /// Whether the exhaled quantified permission `q` is covered by a held chunk set
 /// under the exhale's path condition `pc`: every location it names has at least
@@ -202,8 +195,8 @@ type HeldAt<'s> = dyn FnMut(&mut VerifyContext<'_>, Id) -> Result<ChunkPerm, Ver
 ///
 /// Proven by skolemization, as the injectivity check: `ys` are fresh constants
 /// on a scratch graph (nothing leaks into the live one; the certificate recipe
-/// is paused likewise), and the comparison is discharged per branch by `covers`
-/// (where the binding's condition fails, `p'` is `0`). This is what makes recording the
+/// is paused likewise), and the comparison is discharged per branch
+/// by [`prove_sufficient_aligned`] (where the binding's condition fails, `p'` is `0`). This is what makes recording the
 /// exhaled set as taken from the held one sound: no location goes negative.
 fn check_qp_contained(
     ctx: &mut VerifyContext<'_>,
@@ -211,7 +204,7 @@ fn check_qp_contained(
     pc: &[(Id, Polarity)],
     instantiate: &mut Instantiate<'_>,
     held_at: &mut HeldAt<'_>,
-    covers: Covers,
+    wildcard: WildcardAsks,
     effort: Effort,
 ) -> Result<bool, VerifyError> {
     ctx.pause_recipe(|ctx| {
@@ -219,7 +212,9 @@ fn check_qp_contained(
             let ys = fresh_binders(ctx, q);
             let inst = instantiate(ctx, &ys)?;
             let avail = held_at(ctx, inst.addr)?;
-            Ok(covers(ctx, &avail, &inst.perm, pc, effort))
+            Ok(prove_sufficient_aligned(
+                ctx, &avail, &inst.perm, wildcard, pc, effort,
+            ))
         })
     })
 }
@@ -898,7 +893,8 @@ pub(super) fn qp_perm_at(
                     .expect("a whole-set take reads back as a set");
                 let taken = qp_perm_at(ctx, &set, addr)?;
                 if set.caps.wildcard.is_some() {
-                    bound_wildcard_take(ctx, &taken, &perm, &set.eval_pc());
+                    let before = perm.to_id(ctx);
+                    bound_wildcard_take(ctx, &taken, before, &set.eval_pc());
                 }
                 taken
             }
@@ -936,12 +932,12 @@ pub(super) fn qp_perm_at(
 fn bound_wildcard_take(
     ctx: &mut VerifyContext<'_>,
     taken: &ChunkPerm,
-    before: &ChunkPerm,
+    before: Id,
     pc: &[(Id, Polarity)],
 ) {
-    let (t, b) = (taken.to_id(ctx), before.to_id(ctx));
+    let t = taken.to_id(ctx);
     let took = expr!(ctx, (0 / 1) < r { t });
-    let below = expr!(ctx, { t } < r { b });
+    let below = expr!(ctx, { t } < r { before });
     let guards = std::iter::once((took, Polarity::Positive)).chain(pc.iter().rev().copied());
     ctx.assume_guarded(below, guards);
 }
@@ -960,14 +956,16 @@ fn gate_at(ctx: &mut VerifyContext<'_>, perm: ChunkPerm, at: Id, addr: Id) -> Ch
 /// Whether the set `sub` is within what `held_at` says is held: at every
 /// location `sub` names, its amount is at most that ([`check_qp_contained`]).
 /// Proven under `sub`'s own evaluation pc and `extra_pc`. Every containment
-/// question about chunk sets is this one, with a different `held_at` and
-/// [`Covers`].
+/// question about chunk sets is this one, with a different `held_at`. A *held* set's
+/// wildcard is a real amount (`Captures::wildcard`), so comparing two held sets
+/// asks for [`WildcardAsks::ItsAmount`]; a consume's demand, which a frame checks,
+/// for [`WildcardAsks::AnyShare`].
 fn set_within(
     ctx: &mut VerifyContext<'_>,
     sub: &QuantChunk,
     extra_pc: &[(Id, Polarity)],
     held_at: &mut HeldAt<'_>,
-    covers: Covers,
+    wildcard: WildcardAsks,
     effort: Effort,
 ) -> Result<bool, VerifyError> {
     let pc: Vec<_> = sub
@@ -981,7 +979,7 @@ fn set_within(
         &pc,
         &mut |ctx, binders| eval_qp_instance(ctx, &sub.caps, &sub.q, binders, &pc),
         held_at,
-        covers,
+        wildcard,
         effort,
     )
 }
@@ -992,15 +990,15 @@ fn set_within_set(
     sub: &QuantChunk,
     extra_pc: &[(Id, Polarity)],
     held: &QuantChunk,
-    covers: Covers,
+    wildcard: WildcardAsks,
     effort: Effort,
 ) -> Result<bool, VerifyError> {
     set_within(
         ctx,
         sub,
         extra_pc,
-        &mut |ctx, addr| qp_perm_at(ctx, held, addr),
-        covers,
+        &mut |ctx, addr| Ok(PermSum::of(&qp_perm_at(ctx, held, addr)?)),
+        wildcard,
         effort,
     )
 }
@@ -1016,7 +1014,14 @@ pub(super) fn find_covering_qp(
     exhaled: &QuantChunk,
 ) -> Result<Option<usize>, VerifyError> {
     for (i, held) in heap.qp_chunks_of(kind).iter().enumerate() {
-        if set_within_set(ctx, exhaled, &[], held, prove_framed_aligned, Effort::Probe)? {
+        if set_within_set(
+            ctx,
+            exhaled,
+            &[],
+            held,
+            WildcardAsks::AnyShare,
+            Effort::Probe,
+        )? {
             return Ok(Some(i));
         }
     }
@@ -1033,7 +1038,7 @@ pub(super) fn same_footprint(
     effort: Effort,
 ) -> bool {
     let within = |ctx: &mut VerifyContext<'_>, sub, held| {
-        set_within_set(ctx, sub, &[], held, prove_sufficient_aligned, effort)
+        set_within_set(ctx, sub, &[], held, WildcardAsks::ItsAmount, effort)
             // The bodies evaluated once already, at their inhales.
             .unwrap_or_else(|e| panic!("chunk set body failed to re-evaluate: {e:?}"))
     };
@@ -1050,15 +1055,14 @@ pub(super) fn covered_by_sum(
     exhaled: &QuantChunk,
 ) -> Result<bool, VerifyError> {
     let pc = exhaled.eval_pc();
-    let mut held_at = |ctx: &mut VerifyContext<'_>, addr| {
-        Ok(heap.view(&pc).all_shares(ctx, kind, addr)?.total(ctx))
-    };
+    let mut held_at =
+        |ctx: &mut VerifyContext<'_>, addr| Ok(heap.view(&pc).all_shares(ctx, kind, addr)?.total());
     set_within(
         ctx,
         exhaled,
         &[],
         &mut held_at,
-        prove_framed_aligned,
+        WildcardAsks::AnyShare,
         Effort::Obligation,
     )
 }
@@ -1086,8 +1090,8 @@ fn share_at(
     let kind = LocationKind::from_addr_type(&demand.q.loc_ty).expect("QP loc_ty must be Addr");
     let shares = before.view(guard).all_shares(ctx, &kind, addr)?;
     if demand.caps.wildcard.is_some() {
-        let total = shares.total(ctx);
-        bound_wildcard_take(ctx, &d, &total, guard);
+        let total = shares.total().to_id(ctx);
+        bound_wildcard_take(ctx, &d, total, guard);
     }
     let d = d.to_id(ctx);
     let takes = shares.greedy_takes(ctx, d);
@@ -1171,7 +1175,7 @@ fn emptied_by(ctx: &mut VerifyContext<'_>, held: &QuantChunk, exhaled: &QuantChu
         held,
         &exhaled.eval_pc(),
         exhaled,
-        prove_sufficient_aligned,
+        WildcardAsks::ItsAmount,
         Effort::Probe,
     )
     // The body evaluated once already, at its inhale.

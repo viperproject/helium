@@ -42,8 +42,8 @@ use std::rc::Rc;
 use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::algebra::{
-    Demand, find_chunk_consolidated, heap_union, merge_heaps, perm_value, prove_perm_positive,
-    prove_perm_write, subtract_location, union_heaps,
+    Demand, PermSum, find_chunk_consolidated, heap_union, merge_heaps, perm_value,
+    prove_perm_positive, prove_perm_write, subtract_location, union_heaps,
 };
 use crate::verify::heap::amount;
 use crate::verify::heap::quantified_permissions::{
@@ -171,25 +171,6 @@ pub(crate) struct QuantSpec {
 impl QuantSpec {
     pub(crate) fn kind(&self) -> LocationKind {
         LocationKind::from_addr_type(&self.q.loc_ty).expect("QP loc_ty must be Addr")
-    }
-}
-
-impl ChunkPerm {
-    /// Whether `0 < self` holds under `pc`, proven per leaf (a branch-structured
-    /// permission is never materialized).
-    pub(crate) fn prove_positive(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        pc: &[(egg::Id, Polarity)],
-        effort: Effort,
-    ) -> bool {
-        prove_perm_positive(
-            ctx,
-            self,
-            pc,
-            effort,
-            crate::verify::origin::Obligation::PermPositive,
-        )
     }
 }
 
@@ -345,7 +326,7 @@ impl Heap {
         if let Some(s) = shares.iter().find(|s| {
             prove_perm_positive(
                 ctx,
-                &s.perm,
+                &PermSum::of(&s.perm),
                 pc,
                 Effort::Probe,
                 crate::verify::origin::Obligation::PermPositive,
@@ -353,10 +334,13 @@ impl Heap {
         }) {
             return Ok(Some((s.at, s.value)));
         }
-        match shares
-            .total(ctx)
-            .prove_positive(ctx, pc, Effort::Obligation)
-        {
+        match prove_perm_positive(
+            ctx,
+            &shares.total(),
+            pc,
+            Effort::Obligation,
+            crate::verify::origin::Obligation::PermPositive,
+        ) {
             true => Ok(None),
             false => Err(VerifyError::InsufficientPermission),
         }
@@ -371,11 +355,8 @@ impl Heap {
         pc: &[(egg::Id, Polarity)],
     ) -> Result<egg::Id, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
-        let total = self
-            .view(pc)
-            .all_shares(ctx, &loc.kind, loc.addr)?
-            .total(ctx);
-        Ok(perm_value(ctx, total))
+        let total = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?.total();
+        Ok(perm_value(ctx, &total))
     }
 
     /// Add `access` holding `value` (a location's value, or a chunk set's value
@@ -519,7 +500,7 @@ impl Heap {
             "a consumed chunk set must have its injectivity checked"
         );
         // A wildcard demand asks for a positive share
-        // (`prove_framed_aligned`); a take then debits a fresh amount below
+        // (`WildcardAsks::AnyShare`); a take then debits a fresh amount below
         // what the covering set held (`Captures::wildcard`). A body at a
         // `wildcard` scale (`fold acc(P(..), wildcard)`) is one too: `scaled`
         // marks its every leaf wild, and the take is bounded the same way.
@@ -624,7 +605,7 @@ impl Heap {
         let pc = &self.effective_pc(ctx, pc)[..];
         // The common case: one chunk sits exactly at `loc` with write permission.
         if let Some(mut c) = self.chunk(&loc.kind, loc.addr).cloned() {
-            let perm = c.gated_perm(ctx);
+            let perm = PermSum::of(&c.gated_perm(ctx));
             // A probe: on `false` the sum over every holder is asked below.
             if prove_perm_write(ctx, &perm, &loc.kind.bound, pc, Effort::Probe) {
                 let new = c
@@ -635,7 +616,7 @@ impl Heap {
             }
         }
         let holders = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
-        let total = holders.total(ctx);
+        let total = holders.total();
         if !prove_perm_write(ctx, &total, &loc.kind.bound, pc, Effort::Obligation) {
             return Err(VerifyError::InsufficientPermission);
         }
@@ -766,7 +747,7 @@ impl Heap {
         // held`, proven per leaf (the held `Select` is never materialized).
         let (_, existing) = find_chunk_consolidated(ctx, self, &loc.kind, loc.addr, pc, true);
         let framed = existing.is_some_and(|c| {
-            let held = c.gated_perm(ctx);
+            let held = PermSum::of(&c.gated_perm(ctx));
             prove_perm_positive(
                 ctx,
                 &held,
@@ -777,7 +758,7 @@ impl Heap {
         }) || {
             let holders = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
             !holders.is_empty() && {
-                let total = holders.total(ctx);
+                let total = holders.total();
                 prove_perm_positive(
                     ctx,
                     &total,
