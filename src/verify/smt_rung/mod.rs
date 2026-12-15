@@ -9,7 +9,7 @@
 //! [`build_query`], and on a retry [`assert_program_foralls`]. This file holds
 //! the state those share; the rest is one job per file:
 //!
-//! * [`solver`]: which solver, with what options.
+//! * [`solver`]: which solver.
 //! * [`sync`]: assert what the e-graph learned since the last query, using
 //!   [`nodes`] (an e-node as a term), [`unique`] (unique constants differ) and
 //!   [`instantiate`] (which quantifiers, at which types).
@@ -30,7 +30,6 @@ pub(crate) mod log;
 mod nodes;
 mod quantifiers;
 mod scratch;
-mod solver;
 mod sorts;
 mod sync;
 mod unique;
@@ -51,6 +50,8 @@ use egg::Id;
 use expr::{Expr, app};
 use failed::FailedQueries;
 use unique::UniqueSort;
+use crate::config::Z3Config;
+use crate::verify::smt::z3::Z3Solver;
 
 /// A declared function and its return sort.
 #[derive(Clone)]
@@ -105,9 +106,15 @@ pub(crate) struct SmtTranslation {
     pub(crate) solver: Box<dyn Solver>,
 }
 
+pub(super) fn new_solver(config: &Z3Config) -> Box<dyn Solver> {
+    let t = std::time::Instant::now();
+    let solver = Box::new(Z3Solver::new(config.rlimit));
+    stats::bump(|s| s.z3_timing.0.init += t.elapsed().as_secs_f64());
+    solver
+}
 impl SmtTranslation {
     /// Empty caches and a solver limited to `rlimit` units per check.
-    pub(crate) fn new(rlimit: u32) -> Self {
+    pub(crate) fn new(config: &Z3Config) -> Self {
         Self {
             sorts: HashMap::default(),
             adts: HashMap::default(),
@@ -125,7 +132,7 @@ impl SmtTranslation {
             coll_axiom_instances: Default::default(),
             failed: FailedQueries::default(),
             consts: Vec::new(),
-            solver: solver::new_solver(rlimit),
+            solver: new_solver(config),
         }
     }
 

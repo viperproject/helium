@@ -9,13 +9,33 @@ use z3::ast::{Ast, Bool, Dynamic, Int, Real, quantifier_const};
 use z3::datatype_builder::create_datatypes;
 use z3::{DatatypeAccessor, DatatypeBuilder, FuncDecl, Params, Pattern, StatisticsValue};
 
-/// Set Z3's process-wide parameters. They are read when a thread's context is
-/// made, so this has to run before the first use of Z3 on any thread that
-/// should see them.
-pub fn set_global_params(params: &[(&str, &str)]) {
-    for (name, value) in params {
-        z3::set_global_param(name, value);
-    }
+/// The options Silicon sets in its preamble (`z3config.smt2`) that change how
+/// Z3 solves. MBQI is off, so quantifiers are instantiated only through their
+/// triggers, and arithmetic uses the old simplex solver (2) rather than Z3's
+/// default (6). `auto_config false` keeps Z3 from choosing its own settings per
+/// query over these. Silicon's other options only concern its SMT-LIB pipe
+/// (`print-success`, `global-decls`, `type_check`) or how models and numbers
+/// are printed (`model.*`, `pp.*`).
+const DEFAULT_PARAMS: &[(&str, &str)] = &[
+    ("auto_config", "false"),
+    ("smt.case_split", "3"),
+    ("smt.delay_units", "true"),
+    ("smt.mbqi", "false"),
+    ("smt.qi.eager_threshold", "100"),
+    ("smt.arith.solver", "2"),
+    ("smt.qi.max_multi_patterns", "1000"),
+];
+
+/// Set [`DEFAULT_PARAMS`] once per process. They are global parameters, and
+/// `auto_config` is read when a context is made, so this has to run before the
+/// first z3 call on any thread creates that thread's context.
+pub(super) fn set_default_params() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for (name, value) in DEFAULT_PARAMS {
+            z3::set_global_param(name, value);
+        }
+    });
 }
 
 /// The variables in scope, innermost last, with the Z3 term each stands for.
@@ -41,9 +61,10 @@ pub struct Z3Solver {
 }
 
 impl Z3Solver {
-    /// A solver limited to `rlimit` resource units per check, `0` for no
-    /// limit.
+    /// A solver with Silicon's options ([`params`]), limited to `rlimit`
+    /// resource units per check, `0` for no limit.
     pub fn new(rlimit: u32) -> Self {
+        set_default_params();
         let solver = z3::Solver::new();
         let mut params = Params::new();
         params.set_u32("rlimit", rlimit);
