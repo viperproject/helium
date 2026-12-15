@@ -9,7 +9,7 @@
 //! the state of the rung; the rest is one job per file:
 //!
 //! * [`query`]: one question to the solver, start to finish.
-//! * [`solver`]: which solver, with what options.
+//! * [`solver`]: which solver.
 //! * [`sync`]: assert what the e-graph learned since the last query, using
 //!   [`nodes`] (an e-node as a term), [`unique`] (unique constants differ) and
 //!   [`instantiate`] (which quantifiers, at which types).
@@ -31,7 +31,6 @@ mod nodes;
 mod quantifiers;
 mod query;
 mod scratch;
-mod solver;
 mod sorts;
 mod sync;
 mod unique;
@@ -40,8 +39,10 @@ pub(crate) use query::{Foralls, prove};
 pub(crate) use scratch::{enter_scratch, leave_scratch};
 
 use crate::HashMap;
+use crate::config::Z3Config;
 use crate::verify::egraph::Id;
 use crate::verify::lang::FuncId;
+use crate::verify::smt::z3::Z3Solver;
 use crate::verify::smt::{DatatypeDec, Declaration, FunctionDec, Solver, Sort, Symbol, Term};
 use crate::verify::stats;
 use crate::vmir::Type;
@@ -103,9 +104,15 @@ pub(crate) struct SmtTranslation {
     solver: Box<dyn Solver>,
 }
 
+pub(super) fn new_solver(config: &Z3Config) -> Box<dyn Solver> {
+    let t = std::time::Instant::now();
+    let solver = Box::new(Z3Solver::new(config.rlimit));
+    stats::bump(|s| s.z3_timing.0.init += t.elapsed().as_secs_f64());
+    solver
+}
 impl SmtTranslation {
     /// Empty caches and a solver limited to `rlimit` units per check.
-    pub(crate) fn new(rlimit: u32) -> Self {
+    pub(crate) fn new(config: &Z3Config) -> Self {
         Self {
             sorts: HashMap::default(),
             adts: HashMap::default(),
@@ -123,7 +130,7 @@ impl SmtTranslation {
             coll_axiom_instances: Default::default(),
             failed: FailedQueries::default(),
             consts: Vec::new(),
-            solver: solver::new_solver(rlimit),
+            solver: new_solver(config),
         }
     }
 

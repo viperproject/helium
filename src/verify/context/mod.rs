@@ -220,7 +220,7 @@ impl<'a> VerifyContext<'a> {
             in_block: false,
             scratch: None,
             block_dead: false,
-            smt: SmtTranslation::new(config.z3.rlimit),
+            smt: SmtTranslation::new(&config.z3),
             config,
         }
     }
