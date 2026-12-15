@@ -59,7 +59,7 @@ pub struct ClassData {
     /// The class holds a [`Symbolic::Forall`] node, or a node with a child
     /// class that [reaches](ClassData::reaches_forall) one. An
     /// over-approximation: it is OR-ed on merge and never cleared, so a parent
-    /// keeps it after the child folds to a literal. Read by the Z3 rung to decide
+    /// keeps it after the child folds to a literal. Read by the SMT rung to decide
     /// whether a goal needs the quantifiers it otherwise leaves out.
     pub has_forall: bool,
 }

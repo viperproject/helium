@@ -40,7 +40,7 @@ impl Case {
             let declarations = self.declarations.iter().map(|d| format!("{d}\n"));
             let asserts = assertions.iter().map(|t| format!("(assert {t})\n"));
             let text: String = declarations.chain(asserts).collect();
-            let solver = crate::verify::z3::new_solver(1_500_000);
+            let solver = ::z3::Solver::new();
             solver.from_string(text.as_str());
             // Z3 skips a text it cannot parse, which would pass for `sat`.
             assert_eq!(solver.get_assertions().len(), assertions.len(), "{text}");

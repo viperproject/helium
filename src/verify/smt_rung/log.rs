@@ -1,5 +1,5 @@
 //! `HELIUM_Z3_LOG=<path>`: append one JSON object per line to `<path>`
-//! for every query the Z3 rung runs.
+//! for every query the SMT rung runs.
 //!
 //! Each line stands on its own — build, file, unit, block, instruction, origin,
 //! verdict, cost and the query itself — so lines from many runs (and many
@@ -21,7 +21,7 @@
 //! - **L4** (`l4`): L3 cut off below depth [`L4_DEPTH`].
 //!
 //! At every level, pc literals that already hold are dropped and the rest
-//! sorted and deduplicated. The facts `sync_facts` hands Z3 from the ground
+//! sorted and deduplicated. The facts `sync_facts` hands the solver from the ground
 //! graph are not part of the query — only what this query adds.
 //!
 //! Lines are appended with one `write` each and the file is opened in append
@@ -32,7 +32,6 @@ use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 
 use egg::Language;
-use z3::SatResult;
 
 use crate::dhash::{HashMap, HashSet};
 use crate::json::Json;
@@ -41,6 +40,7 @@ use crate::verify::context::VerifyContext;
 use crate::verify::func_registry::{BUILTIN_OPTION_HEAD, FuncKind};
 use crate::verify::lang::{FuncId, Symbolic};
 use crate::verify::origin::{self, Obligation};
+use crate::verify::smt::SatResult;
 use crate::vmir::{Declaration, Literal, MemberId, Polarity, Type};
 
 /// Bump when a field changes meaning or goes away.

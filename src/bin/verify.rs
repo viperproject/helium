@@ -15,7 +15,7 @@
 //! run can be checked with `strings verify | grep helium-build`.
 //!
 //! `--breakdown` (`-b`) prints per-member verify times, slowest first, then
-//! rule timings and the Z3 rung's build/solve time.
+//! rule timings and the SMT rung's build/solve time.
 //!
 //! `--json` prints one JSON object on stdout instead of the text rows: every
 //! member's status, the phase timings, per-member verify times, the full

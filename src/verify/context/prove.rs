@@ -16,11 +16,11 @@ use crate::{
             scratch::{BlockScratch, ScratchId},
         },
         lang::Symbolic,
-        stats,
+        smt::{SatResult, Term},
+        smt_rung, stats,
     },
     vmir::{Literal, Polarity},
 };
-use z3::SatResult;
 
 pub(crate) use crate::verify::origin::Obligation;
 
@@ -174,7 +174,7 @@ impl<'a> VerifyContext<'a> {
             // Z3 is the last rung: it runs on ground plus the cube, never on the
             // scratch (translation.typ, "Inputs").
             let proven = self.prove_via_scratch(goal, pc_lits)
-                || self.prove_by_z3(goal, pc_lits, effort, obligation);
+                || self.prove_by_smt(goal, pc_lits, effort, obligation);
             if proven {
                 // Export under the **full** path condition. `pc_lits` is only the
                 // instruction's delta; the block's cube is ambient — assumed by the
@@ -210,7 +210,7 @@ impl<'a> VerifyContext<'a> {
         }) {
             let probe = ProbeGraph::clone_of(&self.egraph);
             let proven = self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated)
-                || self.prove_by_z3(goal, pc_lits, effort, obligation);
+                || self.prove_by_smt(goal, pc_lits, effort, obligation);
             if proven {
                 self.record_proven(imp, true_, pc_lits.is_empty());
             }
@@ -246,7 +246,7 @@ impl<'a> VerifyContext<'a> {
             // adds arithmetic and real case splits.
             probe.find(goal) == probe.find(true_p)
                 || self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated)
-                || self.prove_by_z3(goal, pc_lits, effort, obligation)
+                || self.prove_by_smt(goal, pc_lits, effort, obligation)
         };
 
         // Persist the result so future identical obligations hit the `memo` tier.
@@ -666,7 +666,7 @@ impl<'a> VerifyContext<'a> {
         }
     }
 
-    fn prove_by_z3(
+    fn prove_by_smt(
         &mut self,
         goal: egg::Id,
         pc_lits: &[(egg::Id, Polarity)],
@@ -682,8 +682,8 @@ impl<'a> VerifyContext<'a> {
         }
         let t_build = std::time::Instant::now();
         let solve_before = stats::with_stats(|s| s.z3_timing.0.solve);
-        let logging = crate::verify::z3::log::enabled();
-        let rlimit_before = logging.then(|| self.z3_rlimit_count()).flatten();
+        let logging = smt_rung::log::enabled();
+        let rlimit_before = logging.then(|| self.smt.solver.resources_used()).flatten();
 
         // A goal that reaches a quantifier needs the program's quantifiers, so
         // it skips the try without them. One analysis read.
@@ -692,7 +692,7 @@ impl<'a> VerifyContext<'a> {
             stats::bump(|s| s.prove_z3_skipped += 1);
             return false;
         }
-        crate::verify::z3::sync_facts(self);
+        smt_rung::sync_facts(self);
 
         // The block's cube is ambient (assumed by the scratch, not in `pc_lits`),
         // so it has to be added here for its guarded facts to apply.
@@ -701,16 +701,13 @@ impl<'a> VerifyContext<'a> {
         // Only successes are memoized in the graph, so a failed query comes back
         // unchanged: a residue asked once per demand leaf, a value read once per
         // holder. Z3 answers it the same way on the same facts.
-        let query_key = self.z3_query_key(goal, &pc);
-        if self.z3translator.failed_before(&query_key) {
+        let query_key = self.smt_query_key(goal, &pc);
+        if self.smt.failed_before(&query_key) {
             stats::bump(|s| s.z3_timing.0.failed_memo_hits += 1);
             return false;
         }
 
-        let goal_z3 = crate::verify::z3::build_goal(self, goal);
-        let pc_cond = crate::verify::z3::build_pc(self, &pc);
-
-        let query = [pc_cond, vec![!goal_z3]].concat();
+        let query = smt_rung::build_query(self, goal, &pc);
 
         stats::bump(|s| s.z3_timing.0.build += t_build.elapsed().as_secs_f64());
 
@@ -718,31 +715,30 @@ impl<'a> VerifyContext<'a> {
         // more with them in a solver scope of their own: without them a model
         // is no counterexample, and a quantifier that loops costs only this
         // query.
-        let first = (!needs_foralls).then(|| self.check_z3(&query));
-        let has_retry =
-            effort != Effort::QuantifierFree && crate::verify::z3::has_program_foralls(self);
+        let first = (!needs_foralls).then(|| self.check_smt(&query));
+        let has_retry = effort != Effort::QuantifierFree && smt_rung::has_program_foralls(self);
         let res = match first {
             Some(SatResult::Unsat) => SatResult::Unsat,
             _ if has_retry => {
                 stats::bump(|s| s.z3_timing.0.retries += u64::from(first.is_some()));
                 let t_retry = std::time::Instant::now();
-                self.z3translator.solver.push();
-                crate::verify::z3::assert_program_foralls(self);
+                self.smt.solver.push(1);
+                smt_rung::assert_program_foralls(self);
                 // The scope is this query's alone, so the path condition and the
                 // negated goal are asserted rather than assumed: Z3 simplifies
                 // with an assertion before it instantiates, where an assumption
                 // leaves it instantiating a multi-pattern over every pair of
                 // terms (`insert_sorted`'s sortedness: 30k instances).
                 for fact in &query {
-                    crate::verify::z3::assert_fact(&self.z3translator.solver, fact);
+                    self.smt.assert(fact);
                 }
                 stats::bump(|s| s.z3_timing.0.build += t_retry.elapsed().as_secs_f64());
-                let res = self.check_z3(&[]);
-                self.z3translator.solver.pop(1);
+                let res = self.check_smt(&[]);
+                self.smt.solver.pop(1);
                 res
             }
             Some(res) => res,
-            None => self.check_z3(&query),
+            None => self.check_smt(&query),
         };
         // Attribute the query to its origin (`verify::origin`): which unit,
         // construct and obligation sent it, what Z3 answered, at what cost.
@@ -757,15 +753,15 @@ impl<'a> VerifyContext<'a> {
                 .record(res, retried, total_secs)
         });
         if logging {
-            // `check_z3` adds each check's time to the stats sink, so the
+            // `check_smt` adds each check's time to the stats sink, so the
             // query's solve time is what the sink grew by.
             let solve_secs = stats::with_stats(|s| s.z3_timing.0.solve) - solve_before;
-            let rlimit_used = rlimit_delta(rlimit_before, self.z3_rlimit_count());
-            crate::verify::z3::log::log_query(
+            let rlimit_used = rlimit_delta(rlimit_before, self.smt.solver.resources_used());
+            smt_rung::log::log_query(
                 self,
                 goal,
                 &pc,
-                crate::verify::z3::log::Outcome {
+                smt_rung::log::Outcome {
                     obligation,
                     verdict: res,
                     needs_foralls,
@@ -777,28 +773,14 @@ impl<'a> VerifyContext<'a> {
             );
         }
         if res != SatResult::Unsat {
-            self.z3translator.record_failed(query_key);
+            self.smt.record_failed(query_key);
         }
         res == SatResult::Unsat
     }
 
-    /// Z3's running `rlimit count` on the context's solver. It keeps counting
-    /// over the solver's life, so a query's cost is the difference around it
-    /// ([`rlimit_delta`]).
-    fn z3_rlimit_count(&self) -> Option<z3::StatisticsValue> {
-        self.z3translator
-            .solver
-            .get_statistics()
-            .value("rlimit count")
-    }
-
-    /// A Z3 query by canonical class: its goal, and its path condition sorted
+    /// A query by canonical class: its goal, and its path condition sorted
     /// and deduplicated (the same literals in another order ask the same).
-    fn z3_query_key(
-        &self,
-        goal: egg::Id,
-        pc: &[(egg::Id, Polarity)],
-    ) -> crate::verify::z3::QueryKey {
+    fn smt_query_key(&self, goal: egg::Id, pc: &[(egg::Id, Polarity)]) -> smt_rung::QueryKey {
         let mut lits: Vec<_> = pc
             .iter()
             .map(|(id, pol)| (self.egraph.find(*id), *pol))
@@ -808,11 +790,11 @@ impl<'a> VerifyContext<'a> {
         (self.egraph.find(goal), lits.into_boxed_slice())
     }
 
-    /// One `check_assumptions` of `query` on the context's solver, counted in
+    /// One `check-sat-assuming` of `query` on the context's solver, counted in
     /// `z3_timing`.
-    fn check_z3(&mut self, query: &[z3::ast::Bool]) -> SatResult {
+    fn check_smt(&mut self, query: &[Term]) -> SatResult {
         let t_solve = std::time::Instant::now();
-        let res = self.z3translator.solver.check_assumptions(query);
+        let res = self.smt.solver.check_sat_assuming(query);
         stats::bump(|s| {
             s.z3_timing.0.solve += t_solve.elapsed().as_secs_f64();
             s.z3_timing.0.calls += 1;
@@ -940,9 +922,9 @@ impl<'a> VerifyContext<'a> {
         let clean = self.clean;
         let scratch = self.scratch.take();
         let in_block = std::mem::replace(&mut self.in_block, false);
-        let solver_state = crate::verify::z3::enter_scratch(self);
+        let solver_state = smt_rung::enter_scratch(self);
         let out = f(self);
-        crate::verify::z3::leave_scratch(self, solver_state);
+        smt_rung::leave_scratch(self, solver_state);
         self.in_block = in_block;
         self.scratch = scratch;
         self.egraph = live;
@@ -951,18 +933,9 @@ impl<'a> VerifyContext<'a> {
     }
 }
 
-/// The `rlimit count` spent between two readings. Z3 reports the running count
-/// as a `u32` while it fits, so the difference is taken wrapping: one query is
+/// The resources spent between two readings of the solver's running count. Z3
+/// keeps the count in 32 bits, so the difference is taken wrapping: one query is
 /// capped far below 2³² by `rlimit`, while the count over a solver's life is not.
-fn rlimit_delta(
-    before: Option<z3::StatisticsValue>,
-    after: Option<z3::StatisticsValue>,
-) -> Option<u64> {
-    use z3::StatisticsValue::{Double, UInt};
-    match (before?, after?) {
-        (UInt(b), UInt(a)) => Some(u64::from(a.wrapping_sub(b))),
-        (UInt(b), Double(a)) => Some((a - f64::from(b)).max(0.0) as u64),
-        (Double(b), Double(a)) => Some((a - b).max(0.0) as u64),
-        (Double(_), UInt(_)) => None,
-    }
+fn rlimit_delta(before: Option<u64>, after: Option<u64>) -> Option<u64> {
+    Some(u64::from((after? as u32).wrapping_sub(before? as u32)))
 }

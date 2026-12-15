@@ -45,7 +45,7 @@ pub(crate) struct QuantRecipe {
     /// arity of every `Symbolic::Forall` node naming this recipe.
     pub(crate) n_caps: usize,
     /// The binder types, in binder order. Z3 reads them to declare its bound
-    /// variables (`verify::z3`); a generic quantifier's mention its `Generic(i)`.
+    /// variables (`verify::smt_rung`); a generic quantifier's mention its `Generic(i)`.
     pub(crate) bound: Box<[Type]>,
     /// The type arity: one past the highest `Generic(i)` the quantifier (binders,
     /// triggers, body, nested quantifiers) mentions, hence the length of every

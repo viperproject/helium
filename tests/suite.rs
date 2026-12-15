@@ -31,7 +31,7 @@ fn collect_vpr_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Run one corpus case. A case whose source has a `// suite: no-z3` line is
-/// verified with the Z3 rung off, so its expected outcome is what the e-graph
+/// verified with the SMT rung off, so its expected outcome is what the e-graph
 /// tiers decide on their own and Z3 cannot mask a change to them.
 fn run_case(path: &Path) -> Result<Vec<pipeline::MemberResult>, pipeline::PipelineError> {
     let no_z3 = std::fs::read_to_string(path)
