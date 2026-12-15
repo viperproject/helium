@@ -13,9 +13,10 @@ enabled = true
 # The solver: "z3" or "cvc5". cvc5 needs a build with `--features cvc5`.
 solver = "z3"
 # The solver's resource limit per check; a check that runs out counts as not
-# proven. 0 means no limit. The units are the solver's own: the default is chosen
-# for Z3, where it is about 2 s on the benchmark suite.
-rlimit = 1500000
+# proven. 0 means no limit. The units are the solver's own, so each solver has its
+# own default, used when this key is left out:
+# rlimit = 1500000  # z3
+# rlimit = 100000  # cvc5
 
 # How quantifier triggers are lowered.
 [triggers]

@@ -93,6 +93,27 @@ fn command_line_overrides_environment_then_file() {
     );
 }
 
+/// `smt.rlimit` is unset by default, but the environment can still set it.
+#[test]
+fn environment_sets_the_resource_limit() {
+    let run = |rlimit: &str| {
+        Command::new(env!("CARGO_BIN_EXE_verify"))
+            .args([
+                "--json",
+                "--config",
+                "config.toml",
+                "tests/cases/passing/adt/tester_as_trigger.vpr",
+            ])
+            .env_clear()
+            .env("HELIUM_SMT_RLIMIT", rlimit)
+            .output()
+            .unwrap()
+    };
+    let json = String::from_utf8(run("500000").stdout).unwrap();
+    assert!(field(&json, "overrides").starts_with(r#"["HELIUM_SMT_RLIMIT=500000"]"#));
+    assert!(!run("-1").status.success());
+}
+
 #[test]
 fn both_commands_reject_bad_settings() {
     for bin in [
