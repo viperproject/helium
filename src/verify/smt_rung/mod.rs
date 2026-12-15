@@ -111,9 +111,9 @@ pub(crate) struct SmtTranslation {
 fn new_solver(config: &SmtConfig) -> Box<dyn Solver> {
     let t = std::time::Instant::now();
     let solver: Box<dyn Solver> = match config.solver {
-        SmtSolver::Z3 => Box::new(Z3Solver::new(config.rlimit)),
+        SmtSolver::Z3 => Box::new(Z3Solver::new(config.rlimit())),
         #[cfg(feature = "cvc5")]
-        SmtSolver::Cvc5 => Box::new(crate::verify::smt::cvc5::Cvc5Solver::new(config.rlimit)),
+        SmtSolver::Cvc5 => Box::new(crate::verify::smt::cvc5::Cvc5Solver::new(config.rlimit())),
         #[cfg(not(feature = "cvc5"))]
         SmtSolver::Cvc5 => panic!("smt.solver = \"cvc5\" needs the Cargo feature `cvc5`"),
     };

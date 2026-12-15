@@ -41,9 +41,17 @@ pub struct SmtConfig {
     /// The solver such a goal goes to.
     pub solver: SmtSolver,
     /// The solver's resource limit per check; a check that runs out is "not
-    /// proven". `0` means no limit. The units are the solver's own: the default
-    /// is chosen for Z3, where it is about 2 s on the benchmark suite.
-    pub rlimit: u32,
+    /// proven". `0` means no limit. The units are the solver's own, so left out
+    /// it is [`SmtSolver::default_rlimit`]; read it with
+    /// [`SmtConfig::rlimit`].
+    pub rlimit: Option<u32>,
+}
+
+impl SmtConfig {
+    /// The resource limit per check: the one given, else the solver's default.
+    pub fn rlimit(&self) -> u32 {
+        self.rlimit.unwrap_or(self.solver.default_rlimit())
+    }
 }
 
 /// The SMT solvers Helium can use (`verify::smt` has one backend for each).
@@ -65,6 +73,18 @@ impl SmtSolver {
             SmtSolver::Cvc5 => cfg!(feature = "cvc5"),
         }
     }
+
+    /// The resource limit per check when the config gives none.
+    pub const fn default_rlimit(self) -> u32 {
+        match self {
+            // About 2 s on the benchmark suite.
+            SmtSolver::Z3 => 1_500_000,
+            // The least of the limits tried at which cvc5 loses none of the
+            // proofs Z3 finds at its default on the test cases and benchmarks
+            // (65k loses one). More only makes failing queries slower.
+            SmtSolver::Cvc5 => 100_000,
+        }
+    }
 }
 
 impl fmt::Display for SmtSolver {
@@ -81,7 +101,7 @@ impl Default for SmtConfig {
         SmtConfig {
             enabled: true,
             solver: SmtSolver::Z3,
-            rlimit: 1_500_000,
+            rlimit: None,
         }
     }
 }
@@ -256,7 +276,7 @@ mod tests {
         assert_eq!(parse("").unwrap(), Config::default());
         let config = parse("[smt]\nenabled = false\n").unwrap();
         assert_eq!(config, Config::without_smt());
-        assert_eq!(config.smt.rlimit, 1_500_000);
+        assert_eq!(config.smt.rlimit(), 1_500_000);
     }
 
     #[test]
@@ -272,7 +292,7 @@ mod tests {
             smt: SmtConfig {
                 enabled: false,
                 solver: SmtSolver::Z3,
-                rlimit: 7,
+                rlimit: Some(7),
             },
             triggers: TriggerConfig {
                 true_triggers: false,
@@ -311,6 +331,19 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn the_default_rlimit_follows_the_solver() {
+        let smt = |solver, rlimit| SmtConfig {
+            solver,
+            rlimit,
+            ..SmtConfig::default()
+        };
+        assert_eq!(smt(SmtSolver::Z3, None).rlimit(), 1_500_000);
+        assert_eq!(smt(SmtSolver::Cvc5, None).rlimit(), 100_000);
+        assert_eq!(smt(SmtSolver::Cvc5, Some(7)).rlimit(), 7);
+        assert_eq!(smt(SmtSolver::Cvc5, Some(0)).rlimit(), 0);
+    }
+
     /// Asking for a solver the build lacks must not silently run another one.
     #[test]
     fn cvc5_needs_its_feature() {
@@ -337,7 +370,8 @@ mod tests {
         ));
     }
 
-    /// `config.toml` has every key, each at its real default.
+    /// `config.toml` has every key, each at its real default. `smt.rlimit` is
+    /// commented out, since its default depends on the solver.
     #[test]
     fn the_template_is_complete_and_current() {
         let template = include_str!("../config.toml");
@@ -346,5 +380,9 @@ mod tests {
             toml::Table::try_from(Config::default()).unwrap()
         );
         assert_eq!(parse(template).unwrap(), Config::default());
+        for solver in [SmtSolver::Z3, SmtSolver::Cvc5] {
+            let line = format!("# rlimit = {}  # {solver}", solver.default_rlimit());
+            assert!(template.lines().any(|l| l == line), "no line `{line}`");
+        }
     }
 }

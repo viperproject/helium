@@ -156,7 +156,7 @@ pub(crate) fn log_query(
         ("build_secs", Json::from(out.build_secs)),
         ("solve_secs", Json::from(out.solve_secs)),
         ("solver", Json::from(ctx.config.smt.solver.to_string())),
-        ("rlimit", Json::from(u64::from(ctx.config.smt.rlimit))),
+        ("rlimit", Json::from(u64::from(ctx.config.smt.rlimit()))),
         ("rlimit_used", Json::opt(out.rlimit_used, Json::from)),
         ("pc_lits", Json::from(shapes.pc_lits)),
         ("l2", Json::from(shapes.l2)),
