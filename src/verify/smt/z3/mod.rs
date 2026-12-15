@@ -4,11 +4,19 @@ use super::{
     Binder, DatatypeDec, Declaration, Function, FunctionDec, Literal, Op, Quantifier, SatResult,
     Solver, Sort, Symbol, Term, lookup,
 };
-use crate::HashMap;
-use crate::verify::z3::new_solver;
+use rustc_hash::FxHashMap;
 use z3::ast::{Ast, Bool, Dynamic, Int, Real, quantifier_const};
 use z3::datatype_builder::create_datatypes;
-use z3::{DatatypeAccessor, DatatypeBuilder, FuncDecl, Pattern};
+use z3::{DatatypeAccessor, DatatypeBuilder, FuncDecl, Params, Pattern, StatisticsValue};
+
+/// Set Z3's process-wide parameters. They are read when a thread's context is
+/// made, so this has to run before the first use of Z3 on any thread that
+/// should see them.
+pub fn set_global_params(params: &[(&str, &str)]) {
+    for (name, value) in params {
+        z3::set_global_param(name, value);
+    }
+}
 
 /// The variables in scope, innermost last, with the Z3 term each stands for.
 type Scope = Vec<(Symbol, Dynamic)>;
@@ -21,27 +29,36 @@ struct Fun {
 }
 
 pub struct Z3Solver {
+    /// The solver of the innermost scope, holding the assertions of every open
+    /// one.
     solver: z3::Solver,
-    /// The number of open scopes: Z3 ignores a `pop` of more.
-    levels: u32,
-    sorts: HashMap<Symbol, z3::Sort>,
+    /// The solvers of the scopes around it, outermost first.
+    ///
+    /// Z3's own `push` and `pop` are not used. They can change how Z3 solves
+    /// even after the `pop` (<https://github.com/Z3Prover/z3/issues/9220>), and
+    /// verdicts flipped because of it. A scope is a solver of its own with the
+    /// assertions copied, so nothing done in it reaches the ones around it.
+    outer: Vec<z3::Solver>,
+    rlimit: u32,
+    sorts: FxHashMap<Symbol, z3::Sort>,
     /// Declared functions, constructors and selectors, which share one
     /// namespace in SMT-LIB.
-    funs: HashMap<Symbol, Fun>,
+    funs: FxHashMap<Symbol, Fun>,
     /// The tester of each constructor.
-    testers: HashMap<Symbol, Fun>,
+    testers: FxHashMap<Symbol, Fun>,
 }
 
 impl Z3Solver {
-    /// A solver with Silicon's options, limited to `rlimit` resource units per
-    /// check.
+    /// A solver limited to `rlimit` resource units per check, `0` for no
+    /// limit.
     pub fn new(rlimit: u32) -> Self {
         Self {
-            solver: new_solver(rlimit),
-            levels: 0,
-            sorts: HashMap::default(),
-            funs: HashMap::default(),
-            testers: HashMap::default(),
+            solver: limited_solver(rlimit),
+            outer: Vec::new(),
+            rlimit,
+            sorts: FxHashMap::default(),
+            funs: FxHashMap::default(),
+            testers: FxHashMap::default(),
         }
     }
 
@@ -211,14 +228,19 @@ impl Solver for Z3Solver {
     }
 
     fn push(&mut self, levels: u32) {
-        (0..levels).for_each(|_| self.solver.push());
-        self.levels += levels;
+        for _ in 0..levels {
+            let inner = limited_solver(self.rlimit);
+            for assertion in self.solver.get_assertions() {
+                inner.assert(&assertion);
+            }
+            self.outer.push(std::mem::replace(&mut self.solver, inner));
+        }
     }
 
     fn pop(&mut self, levels: u32) {
-        assert!(levels <= self.levels, "pop of a scope that is not open");
-        self.solver.pop(levels);
-        self.levels -= levels;
+        for _ in 0..levels {
+            self.solver = self.outer.pop().expect("pop of a scope that is not open");
+        }
     }
 
     fn check_sat_assuming(&mut self, assumptions: &[Term]) -> SatResult {
@@ -229,6 +251,22 @@ impl Solver for Z3Solver {
             z3::SatResult::Unknown => SatResult::Unknown,
         }
     }
+
+    fn resources_used(&self) -> Option<u64> {
+        match self.solver.get_statistics().value("rlimit count")? {
+            StatisticsValue::UInt(count) => Some(u64::from(count)),
+            StatisticsValue::Double(count) => Some(count as u64),
+        }
+    }
+}
+
+/// A Z3 solver without assertions, limited to `rlimit` resource units per check.
+fn limited_solver(rlimit: u32) -> z3::Solver {
+    let solver = z3::Solver::new();
+    let mut params = Params::new();
+    params.set_u32("rlimit", rlimit);
+    solver.set_params(&params);
+    solver
 }
 
 fn as_asts(terms: &[Dynamic]) -> Vec<&dyn Ast> {
@@ -240,7 +278,7 @@ fn as_bool(term: &Dynamic) -> Bool {
         .unwrap_or_else(|| panic!("expected a Bool: {term}"))
 }
 
-fn apply(funs: &HashMap<Symbol, Fun>, name: &Symbol, args: &[Dynamic]) -> Dynamic {
+fn apply(funs: &FxHashMap<Symbol, Fun>, name: &Symbol, args: &[Dynamic]) -> Dynamic {
     let fun = funs
         .get(name)
         .unwrap_or_else(|| panic!("function {name} is not declared"));

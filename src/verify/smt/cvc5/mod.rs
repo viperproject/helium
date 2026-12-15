@@ -5,8 +5,8 @@ use super::{
     Binder, DatatypeDec, Declaration, Function, FunctionDec, Literal, Op, Quantifier, SatResult,
     Solver, Sort, Symbol, Term, lookup,
 };
-use crate::HashMap;
 use cvc5::{Kind, TermManager};
+use rustc_hash::FxHashMap;
 
 /// The variables in scope, innermost last, with the cvc5 term each stands for.
 type Scope = Vec<(Symbol, cvc5::Term)>;
@@ -20,12 +20,12 @@ struct Fun {
 
 pub struct Cvc5Solver {
     solver: cvc5::Solver,
-    sorts: HashMap<Symbol, cvc5::Sort>,
+    sorts: FxHashMap<Symbol, cvc5::Sort>,
     /// Declared functions, constructors and selectors, which share one
     /// namespace in SMT-LIB.
-    funs: HashMap<Symbol, Fun>,
+    funs: FxHashMap<Symbol, Fun>,
     /// The tester of each constructor.
-    testers: HashMap<Symbol, Fun>,
+    testers: FxHashMap<Symbol, Fun>,
     terms: TermManager,
 }
 
@@ -40,9 +40,9 @@ impl Cvc5Solver {
         ok(solver.set_option("rlimit-per", &rlimit.to_string()));
         Self {
             solver,
-            sorts: HashMap::default(),
-            funs: HashMap::default(),
-            testers: HashMap::default(),
+            sorts: FxHashMap::default(),
+            funs: FxHashMap::default(),
+            testers: FxHashMap::default(),
             terms,
         }
     }
@@ -241,7 +241,7 @@ fn ok<T>(result: cvc5::Result<T>) -> T {
 
 fn apply(
     terms: &mut TermManager,
-    funs: &HashMap<Symbol, Fun>,
+    funs: &FxHashMap<Symbol, Fun>,
     name: &Symbol,
     mut args: Vec<cvc5::Term>,
 ) -> cvc5::Term {

@@ -61,6 +61,12 @@ pub trait Solver {
     /// `(check-sat-assuming (assumptions))`. The standard allows only literals
     /// here; like Z3's and cvc5's own interfaces, this takes any `Bool` term.
     fn check_sat_assuming(&mut self, assumptions: &[Term]) -> SatResult;
+    /// The resource units spent over the solver's life, as in `(get-info
+    /// :all-statistics)`, in the units of its resource limit. `None` if the
+    /// backend does not report them.
+    fn resources_used(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// What a name means inside a term: the innermost quantifier or `let` binding

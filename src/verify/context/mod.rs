@@ -8,7 +8,7 @@ use scratch::BlockScratch;
 use crate::dhash::HashMap;
 
 use crate::verify::egraph::{EGraph, Id, Level};
-use crate::verify::z3::Z3Translation;
+use crate::verify::smt_rung::SmtTranslation;
 use crate::{
     verify::{
         func_registry::FuncRegistry,
@@ -127,8 +127,8 @@ pub(crate) struct VerifyContext<'a> {
     /// must never be consulted outside the block that established it.
     block_dead: bool,
 
-    /// Sort and datatype caches of the Z3 translation (`verify::z3`).
-    pub(crate) z3translator: Z3Translation,
+    /// The SMT rung's solver and translation caches (`verify::smt_rung`).
+    pub(crate) smt: SmtTranslation,
 }
 
 /// The program-wide start of every unit's context: the axioms that hold in
@@ -220,7 +220,7 @@ impl<'a> VerifyContext<'a> {
             in_block: false,
             scratch: None,
             block_dead: false,
-            z3translator: Z3Translation::new(config.z3.rlimit),
+            smt: SmtTranslation::new(config.z3.rlimit),
             config,
         }
     }

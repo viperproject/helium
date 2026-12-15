@@ -186,7 +186,7 @@ impl Config {
         Ok(self)
     }
 
-    /// The defaults with the Z3 rung off: what the e-graph tiers prove on their
+    /// The defaults with the SMT rung off: what the e-graph tiers prove on their
     /// own.
     pub fn without_z3() -> Config {
         Config {

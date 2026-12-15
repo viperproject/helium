@@ -3,6 +3,7 @@
 //! a fixed rule set + input gives fixed counts) are gated as exact-match snapshots; the timing
 //! fields are a non-gating trend (see `plans/verification-perf-regression.md`).
 
+use crate::verify::smt::SatResult;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -163,9 +164,9 @@ pub struct VerifyStats {
     pub timing: TimingTrend,
     /// Per-e-graph wall clock (ground vs block scratch vs probes vs clones).
     pub graph_timing: GraphTimingTrend,
-    /// Z3 rung wall clock: problem building vs solving.
+    /// SMT rung wall clock: problem building vs solving.
     pub z3_timing: Z3TimingTrend,
-    /// Z3-rung queries by origin `(unit, construct, obligation)` — see
+    /// SMT-rung queries by origin `(unit, construct, obligation)` — see
     /// `verify::origin`. Holds a wall clock, so excluded from `Eq` like the rest.
     pub z3_by_origin: Z3ByOriginTrend,
     /// Per-rule search/apply wall clock (excluded from `Eq` / the snapshot).
@@ -212,7 +213,7 @@ impl PartialEq for GraphTimingTrend {
 }
 impl Eq for GraphTimingTrend {}
 
-/// Wall-clock seconds spent in the Z3 rung (`z3::prove`), split into building
+/// Wall-clock seconds spent in the SMT rung (`smt_rung::prove`), split into building
 /// the problem and solving it, plus how often the rung ran and what Z3 answered.
 /// Non-deterministic — a trend, never gated.
 #[derive(Debug, Clone, Copy, Default)]
@@ -237,10 +238,10 @@ pub struct Z3Timing {
     /// something that had to be discarded afterwards.
     pub scratch_scopes: u64,
     /// Queries Z3 failed without the program's quantifiers and was asked
-    /// again with them (`z3::prove`).
+    /// again with them (`smt_rung::prove`).
     pub retries: u64,
     /// Queries not sent: Z3 already failed the same one, on the same facts
-    /// up to new term definitions (`z3::FailedQueries`).
+    /// up to new term definitions (`smt_rung::FailedQueries`).
     pub failed_memo_hits: u64,
 }
 
@@ -255,7 +256,7 @@ impl PartialEq for Z3TimingTrend {
 }
 impl Eq for Z3TimingTrend {}
 
-/// The Z3-rung queries of one origin: how many, what Z3 finally answered, how
+/// The SMT-rung queries of one origin: how many, what Z3 finally answered, how
 /// many needed the retry with the program's quantifiers, and the rung's wall
 /// clock for them (building and solving, retry included).
 #[derive(Debug, Clone, Copy, Default)]
@@ -269,12 +270,12 @@ pub struct Z3OriginCounts {
 }
 
 impl Z3OriginCounts {
-    pub(crate) fn record(&mut self, verdict: z3::SatResult, retried: bool, seconds: f64) {
+    pub(crate) fn record(&mut self, verdict: SatResult, retried: bool, seconds: f64) {
         self.queries += 1;
         match verdict {
-            z3::SatResult::Unsat => self.unsat += 1,
-            z3::SatResult::Sat => self.sat += 1,
-            z3::SatResult::Unknown => self.unknown += 1,
+            SatResult::Unsat => self.unsat += 1,
+            SatResult::Sat => self.sat += 1,
+            SatResult::Unknown => self.unknown += 1,
         }
         self.retried += u64::from(retried);
         self.seconds += seconds;
