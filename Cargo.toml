@@ -23,6 +23,14 @@ rustc-hash = "2"
 z3 = { version = "0.21.1", features = ["gh-release", "num"] }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+cvc5 = { version = "0.6.1", optional = true }
+
+[features]
+# The cvc5 backend (`src/verify/smt/cvc5`). Needs libclang, and cvc5 1.4
+# installed: `CVC5_LIB_DIR` names its library directory.
+cvc5 = ["dep:cvc5"]
+# The same with cvc5 built from source and linked statically (Linux and macOS).
+cvc5-static = ["cvc5", "cvc5/static"]
 
 [lints.clippy]
 # Style lints the existing code trips; the CI clippy gate runs with `-D warnings`.

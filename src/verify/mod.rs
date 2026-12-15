@@ -20,6 +20,7 @@ mod origin;
 mod qp_trace;
 mod quant;
 mod rewrite;
+pub mod smt;
 mod stats;
 #[cfg(test)]
 pub(crate) mod test_support;
