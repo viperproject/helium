@@ -31,8 +31,8 @@ use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::agree::assume_agree;
 use crate::verify::heap::algebra::{
-    chunk_share_at, chunk_under_pc, gate_amount_by_pc, perm_add, perm_sub, perm_sub_aligned,
-    prove_perm_positive, prove_sufficient, prove_sufficient_aligned,
+    PermSum, WildcardAsks, chunk_share_at, chunk_under_pc, gate_amount_by_pc, perm_sub,
+    perm_sub_aligned, prove_perm_positive, prove_sufficient, prove_sufficient_aligned,
 };
 use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::interface::{ReadRecipe, Value};
@@ -177,7 +177,7 @@ impl<'a> View<'a> {
             // quantifiers are in.
             if prove_perm_positive(
                 ctx,
-                &perm,
+                &PermSum::of(&perm),
                 self.pc,
                 Effort::Probe,
                 crate::verify::origin::Obligation::PermPositive,
@@ -416,7 +416,7 @@ impl Shares {
     ///   taken. A single chunk's remainder is aligned against the demand's arms
     ///   too, so a guarded consume cancels per arm (`c ? 0 : 1/1`) rather than
     ///   leaving `1/1 - (c ? 1/1 : 0/1)` in every leaf.
-    /// - **Otherwise** — the total is proven to cover `needed`, per leaf (a holder
+    /// - **Otherwise** — the total is proven to cover `needed`, per path (a holder
     ///   present on one arm only contributes a branch on its literal, and each leaf
     ///   is discharged with it in the pc: flattening to one goal was the whole of
     ///   the `&mut`-reborrow incompleteness). The debit is then **distributed**
@@ -464,7 +464,14 @@ impl Shares {
         if let [s] = &self.shares[..]
             && s.when.is_empty()
         {
-            if !prove_sufficient_aligned(ctx, &s.hold, needed, pc, effort) {
+            if !prove_sufficient_aligned(
+                ctx,
+                &PermSum::of(&s.hold),
+                needed,
+                WildcardAsks::ItsAmount,
+                pc,
+                effort,
+            ) {
                 return Err(VerifyError::InsufficientPermission);
             }
             // `held ≥ needed > 0`: the holder holds a positive share.
@@ -490,7 +497,7 @@ impl Shares {
         }
 
         let needed = needed.to_id(ctx);
-        let total = self.total(ctx);
+        let total = self.total();
         if !prove_sufficient(ctx, &total, needed, pc, effort) {
             if crate::verify::viz::dump_perm_enabled() {
                 let total = total.to_id(ctx);
@@ -557,7 +564,7 @@ impl Shares {
         needed: &ChunkPerm,
     ) -> Result<(Heap, Value), VerifyError> {
         let [s] = &self.shares[..] else {
-            let total = self.total(ctx);
+            let total = self.total();
             let debit = wildcard_debit(ctx, &total, needed, &mut self.pc.clone())?;
             if matches!(debit, ChunkPerm::Zero) {
                 return Ok((out, self.resolve(ctx, None)));
@@ -573,7 +580,7 @@ impl Shares {
             unreachable!("a set is never held conditionally")
         }
         let mut pc = self.pc.clone();
-        let debit = wildcard_debit(ctx, &s.hold, needed, &mut pc)?;
+        let debit = wildcard_debit(ctx, &PermSum::of(&s.hold), needed, &mut pc)?;
         if matches!(debit, ChunkPerm::Zero) {
             return Ok((out, self.resolve(ctx, None)));
         }
@@ -614,7 +621,7 @@ impl Shares {
             [] => false,
             _ if self.sole => true,
             _ => {
-                let total = self.total(ctx);
+                let total = self.total();
                 prove_perm_positive(
                     ctx,
                     &total,
@@ -631,12 +638,10 @@ impl Shares {
     }
 
     /// The sum of the shares: everything held at the address.
-    pub(super) fn total(&self, ctx: &mut VerifyContext<'_>) -> ChunkPerm {
-        let mut total = ChunkPerm::Zero;
-        for s in &self.shares {
-            total = perm_add(ctx, &total, &s.perm);
-        }
-        total
+    /// Newest chunk first: older ones tend to be drained, and a proof over the sum
+    /// stops at the first addend that covers it (`prove_perm_leaves`).
+    pub(super) fn total(&self) -> PermSum {
+        PermSum(self.shares.iter().rev().map(|s| s.perm.clone()).collect())
     }
 
     /// Split `demand` greedily over the shares, in order: each gives
@@ -717,7 +722,7 @@ impl Share {
             Positivity::Proven => true,
             Positivity::Open => prove_perm_positive(
                 ctx,
-                &self.perm,
+                &PermSum::of(&self.perm),
                 pc,
                 effort,
                 crate::verify::origin::Obligation::PermPositive,
@@ -734,7 +739,7 @@ impl Share {
 /// `exhale b ==> acc(x.f, wildcard)` takes only where `b` holds.
 fn wildcard_debit(
     ctx: &mut VerifyContext<'_>,
-    held: &ChunkPerm,
+    held: &PermSum,
     needed: &ChunkPerm,
     pc: &mut Vec<Lit>,
 ) -> Result<ChunkPerm, VerifyError> {

@@ -52,8 +52,8 @@ pub(in crate::verify::heap) fn chunk_share_at(
             // leaf, and `prove_perm_leaves` then has nothing to split on:
             // sufficiency has to be shown against
             // `ite(a==c, p, 0) + ite(b==c, q, 0)` with every alias gate
-            // still open. Kept as a `Select`, `perm_add` distributes it,
-            // and each leaf is proven under its own gate polarities.
+            // still open. Kept as a gate, `prove_perm_leaves` splits on it,
+            // and each path is proven under its own gate polarities.
             let cube = vec![(eq, Polarity::Positive)];
             (
                 ChunkPerm::select(ctx, eq, held, ChunkPerm::Zero),

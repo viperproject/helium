@@ -13,6 +13,7 @@ use std::ops::Deref;
 use std::rc::Rc;
 
 use crate::verify::context::{Effort, VerifyContext};
+use crate::verify::lang::Symbolic;
 use crate::vmir::Polarity;
 
 /// One literal of a cube: an e-class and the polarity it is assumed with.
@@ -148,4 +149,36 @@ pub(crate) fn meet(ctx: &VerifyContext<'_>, a: &[Lit], b: &[Lit]) -> Option<Vec<
         }
     }
     Some(out)
+}
+
+/// `fact ∧ cube`, as a nested `ite` over `false` — the boolean twin of
+/// [`VerifyContext::gate_amount_by_pc`]. With an empty cube this is `fact`
+/// unchanged (no node).
+pub(super) fn gate_bool_by_cube(
+    ctx: &mut VerifyContext<'_>,
+    fact: egg::Id,
+    cube: &[(egg::Id, Polarity)],
+) -> egg::Id {
+    let false_ = expr!(ctx, false);
+    cube.iter().fold(fact, |acc, (lit, pol)| {
+        let arms = if matches!(pol, Polarity::Positive) {
+            [*lit, acc, false_]
+        } else {
+            [*lit, false_, acc]
+        };
+        ctx.add(Symbolic::Ite(arms))
+    })
+}
+
+/// `¬cube` as one literal. The negation of several literals is a disjunction, which
+/// no cube expresses, so their conjunction becomes one term.
+pub(super) fn negate_cube(ctx: &mut VerifyContext<'_>, cube: &[Lit]) -> Lit {
+    match cube {
+        [(id, Polarity::Positive)] => (*id, Polarity::Negative),
+        [(id, Polarity::Negative)] => (*id, Polarity::Positive),
+        _ => {
+            let true_ = expr!(ctx, true);
+            (gate_bool_by_cube(ctx, true_, cube), Polarity::Negative)
+        }
+    }
 }

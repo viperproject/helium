@@ -1,5 +1,6 @@
 //! Producing: adding a chunk to a heap, merging it with one already at its address, value agreement and the location axioms.
 
+use crate::verify::heap::cond::gate_bool_by_cube;
 use crate::verify::heap::holder::Cell;
 use crate::verify::{
     context::VerifyContext,
@@ -129,25 +130,6 @@ fn location_chunks(ctx: &VerifyContext<'_>, h: &Heap) -> Vec<LocationChunk> {
         });
     }
     out
-}
-
-/// `fact ∧ cube`, as a nested `ite` over `false` — the boolean twin of
-/// [`VerifyContext::gate_amount_by_pc`]. With an empty cube this is `fact`
-/// unchanged (no node).
-fn gate_bool_by_cube(
-    ctx: &mut VerifyContext<'_>,
-    fact: egg::Id,
-    cube: &[(egg::Id, Polarity)],
-) -> egg::Id {
-    let false_ = expr!(ctx, false);
-    cube.iter().fold(fact, |acc, (lit, pol)| {
-        let arms = if matches!(pol, Polarity::Positive) {
-            [*lit, acc, false_]
-        } else {
-            [*lit, false_, acc]
-        };
-        ctx.add(Symbolic::Ite(arms))
-    })
 }
 
 /// Emit the location axioms over `h` after a consolidation. Both are e-graph
