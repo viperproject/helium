@@ -1005,11 +1005,8 @@ fn antecedent_conjuncts<Ext>(body: &typed::TypedPureExp<Ext>) -> Vec<&typed::Typ
 /// compared with the *typed* trigger terms, which typecheck has validated, so
 /// only a valid trigger term is ever marked and no conjunct needs lowering. A
 /// conjunct that is a term of only some groups leaves the others as they are.
-/// Nothing is marked when `SILVER_OXIDE_NO_TRUE_TRIGGERS` is set.
+/// Only called when `triggers.true_triggers` is on ([`crate::config`]).
 fn mark_true_triggers<Ext: PureExt>(triggers: &mut [vmir::QuantTrigger], q: &typed::Forall<Ext>) {
-    if std::env::var_os("SILVER_OXIDE_NO_TRUE_TRIGGERS").is_some() {
-        return;
-    }
     let conjuncts = antecedent_conjuncts(&q.body);
     if conjuncts.is_empty() {
         return;
@@ -1082,7 +1079,9 @@ fn lower_forall<Ext: PureExt>(
             .collect::<Result<Vec<_>, _>>()?;
         triggers.push(vmir::QuantTrigger::new(terms));
     }
-    mark_true_triggers(&mut triggers, q);
+    if b.triggers.true_triggers {
+        mark_true_triggers(&mut triggers, q);
+    }
 
     // Lower the body in an inner sink whose params (everything up to and including
     // the binders) occupy `Val::Temp(0..binder_base + n)`.

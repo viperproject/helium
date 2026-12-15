@@ -55,7 +55,8 @@ mod tests {
         let mut groups = lasso::Rodeo::<lasso::Spur>::new();
         let g = groups.get_or_intern("g");
         let mut alloc = crate::verify::func_registry::FuncRegistry::empty();
-        let mut ctx = VerifyContext::new(&interner, &decls, &groups, &mut alloc);
+        let config = crate::Config::default();
+        let mut ctx = VerifyContext::new(&interner, &decls, &groups, &config, &mut alloc);
 
         // A 2-arg bounded address group `g` of held type `Int`, cap `1/1`. The
         // address is an ordinary `FuncApp` to the group's address function

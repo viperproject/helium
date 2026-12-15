@@ -149,10 +149,11 @@ impl RecipeTable {
         &mut self,
         kind: crate::vmir::CollKind,
         skolems: &crate::verify::builtin_axioms::Skolems,
+        true_triggers: bool,
     ) -> Vec<RecipeId> {
         let slot = &mut self.coll_axioms[kind as usize];
         if slot.is_none() {
-            let ids = crate::verify::builtin_axioms::recipes(kind, skolems)
+            let ids = crate::verify::builtin_axioms::recipes(kind, skolems, true_triggers)
                 .into_iter()
                 .map(|r| self.recipes.push_and_get_key(r))
                 .collect();

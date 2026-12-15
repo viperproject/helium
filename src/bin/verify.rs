@@ -1,6 +1,13 @@
 //! Parse + typecheck + translate + verify.
 //!
-//! Usage: `cargo run --bin verify -- [--breakdown] [--json] [--viper-metrics] cases/foo.vpr`
+//! Usage: `cargo run --bin verify -- [--config <helium.toml>] [--breakdown] [--json]
+//! [--viper-metrics] cases/foo.vpr`
+//!
+//! `--config` names the config file ([`silver_oxide::config`]); without it,
+//! `helium.toml` in the current directory is used if there is one, else the
+//! defaults. A file that was used is named on stderr, or as `config` in the
+//! `--json` output. A config that cannot be read or has a mistake in it is an
+//! error, reported before anything is verified.
 //!
 //! `--version` (`-V`) prints the crate version and the git commit the binary
 //! was built from (with `-dirty` if tracked files had uncommitted changes).
@@ -30,8 +37,12 @@ use silver_oxide::json::Json;
 use silver_oxide::pipeline::{MemberResult, PhaseTimings, PipelineError};
 use silver_oxide::verify::VerifyStats;
 use silver_oxide::viper::metrics::ViperMetrics;
-use silver_oxide::{peak_memory, pipeline, viper_parser};
-use std::{path::Path, process::ExitCode, time::Duration};
+use silver_oxide::{Config, peak_memory, pipeline, viper_parser};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
 
 /// What `--version` prints; the `helium-build` prefix makes it greppable.
 const VERSION: &str = concat!(
@@ -57,6 +68,7 @@ type Outcome = Result<
 
 struct Args {
     file: String,
+    config: Option<PathBuf>,
     breakdown: bool,
     json: bool,
     metrics: bool,
@@ -64,8 +76,11 @@ struct Args {
 
 fn parse_args() -> Option<Args> {
     let (mut file, mut breakdown, mut json, mut metrics) = (None, false, false, false);
-    for arg in std::env::args().skip(1) {
+    let mut config = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--config" => config = Some(PathBuf::from(args.next()?)),
             "--breakdown" | "-b" => breakdown = true,
             "--json" => json = true,
             "--viper-metrics" => metrics = true,
@@ -74,6 +89,7 @@ fn parse_args() -> Option<Args> {
     }
     Some(Args {
         file: file?,
+        config,
         breakdown,
         json,
         metrics,
@@ -89,16 +105,29 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let Some(args) = parse_args() else {
-        eprintln!("usage: verify [--breakdown] [--json] [--viper-metrics] <file.vpr> | --version");
+        eprintln!(
+            "usage: verify [--config <helium.toml>] [--breakdown] [--json] [--viper-metrics] \
+             <file.vpr> | --version"
+        );
         return ExitCode::FAILURE;
     };
     if args.metrics && !args.json {
         return report_metrics(&args.file);
     }
-    let outcome = pipeline::run_file_timed(Path::new(&args.file));
+    let (config, config_path) = match Config::load(args.config.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            eprintln!("[CONFIG-ERROR] {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let outcome = pipeline::run_file_timed(Path::new(&args.file), &config);
     if args.json {
-        report_json(&args, &outcome)
+        report_json(&args, config_path.as_deref(), &outcome)
     } else {
+        if let Some(path) = config_path {
+            eprintln!("[CONFIG] {}", path.display());
+        }
         report_text(&outcome, args.breakdown)
     }
 }
@@ -144,9 +173,13 @@ fn report_metrics(file: &str) -> ExitCode {
 }
 
 /// `--json`: one JSON object on stdout (see the module docs).
-fn report_json(args: &Args, outcome: &Outcome) -> ExitCode {
+fn report_json(args: &Args, config: Option<&Path>, outcome: &Outcome) -> ExitCode {
     let mut out = build_info();
     out.push(("file", Json::from(args.file.as_str())));
+    out.push((
+        "config",
+        Json::opt(config, |p| Json::from(p.display().to_string())),
+    ));
     let clean = match outcome {
         Err(e) => {
             out.push(("ok", Json::Bool(false)));

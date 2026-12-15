@@ -114,15 +114,16 @@ pub(crate) struct VerifyContext<'a> {
     /// program without wildcards skips the per-subtract `contains_wildcard` scan
     /// entirely, so non-wildcard verification pays nothing for the feature.
     pub(crate) has_wildcard: bool,
-    /// `SILVER_OXIDE_OOB_MEMO`: keep proven **conditional** obligations in an
-    /// out-of-band set instead of unioning `pc ⇒ goal` into the `true` e-class.
-    /// The union memoizes the proof but drags the whole `ite(pc.., goal, true)`
-    /// chain permanently into `true` (the #1 growth driver — the graph has no GC),
-    /// where the set memoizes the *verdict* alone. Empty-pc goals still union
-    /// (productive: `eq-true-union`/congruence off a proven `Eq`).
-    oob_memo: bool,
+    /// The run's options.
+    pub(crate) config: &'a crate::Config,
     /// Canonical class ids of implications already proven `true`, consulted at
-    /// the `memo` tier when `oob_memo` is on. Keyed by `egraph.find(imp)`: two distinct
+    /// the `memo` tier when `prover.oob_memo` is on: then a proven **conditional**
+    /// obligation is kept here instead of unioning `pc ⇒ goal` into the `true`
+    /// e-class. The union memoizes the proof but drags the whole
+    /// `ite(pc.., goal, true)` chain permanently into `true` (the #1 growth driver
+    /// — the graph has no GC), where the set memoizes the *verdict* alone.
+    /// Empty-pc goals still union (productive: `eq-true-union`/congruence off a
+    /// proven `Eq`). Keyed by `egraph.find(imp)`: two distinct
     /// obligations only share a class via congruence — which means their goals
     /// and pcs are pairwise equal, i.e. the *same* obligation — so a hit is
     /// sound; a stale leader after an unrelated merge only causes a safe
@@ -205,6 +206,7 @@ impl<'a> VerifyContext<'a> {
         interner: &'a Rodeo,
         decls: &'a TiVec<MemberId, Declaration>,
         groups: &'a Rodeo<Spur>,
+        config: &'a crate::Config,
         alloc: &'a mut FuncRegistry,
     ) -> Self {
         Self {
@@ -214,8 +216,8 @@ impl<'a> VerifyContext<'a> {
                 rewrite::new_memo_unit();
                 egg::EGraph::new(ConstFold::new(alloc.ctor_table(), alloc.unique_table()))
             },
-            static_rules: rewrite::rules(),
-            static_reduce: rewrite::reduce_rules(),
+            static_rules: rewrite::rules(&config.rewrite),
+            static_reduce: rewrite::reduce_rules(&config.rewrite),
             axiom_rules: Vec::new(),
             fresh_counter: 0,
             heap_id_counter: 0,
@@ -232,13 +234,13 @@ impl<'a> VerifyContext<'a> {
             recipe: None,
             clean: None,
             has_wildcard: decls_have_wildcard(decls),
-            oob_memo: std::env::var_os("SILVER_OXIDE_OOB_MEMO").is_some(),
             proven_imps: crate::dhash::HashSet::default(),
             current_cube: Vec::new(),
             in_block: false,
             scratch: None,
             block_dead: false,
-            z3translator: Z3Translation::default(),
+            z3translator: Z3Translation::new(config.z3.rlimit),
+            config,
         }
     }
 
@@ -457,7 +459,7 @@ impl<'a> VerifyContext<'a> {
         let (n0, c0) = (egraph.total_number_of_nodes(), egraph.number_of_classes());
         let it0 = stats::with_stats(|s| s.sat_iterations);
         self.egraph = saturate_flat(egraph, self.full_rules());
-        if std::env::var_os("SILVER_OXIDE_TRACE_SCRATCH").is_some() {
+        if std::env::var_os("HELIUM_TRACE_SCRATCH").is_some() {
             eprintln!(
                 "[ground-sat] {n0}n/{c0}c -> {}n/{}c true={} ({} iters)",
                 self.egraph.total_number_of_nodes(),

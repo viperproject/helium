@@ -6,7 +6,7 @@
 use super::*;
 
 fn assert_fails_with(program: &vmir::Program, method: &str, want: fn(&VerifyError) -> bool) {
-    let result = crate::verify::z3::without_z3(|| verify_named_method(program, method));
+    let result = verify_named_method_with(program, method, &crate::Config::without_z3());
     assert!(
         matches!(result, Err(ref err) if want(err.root_cause())),
         "{method}: expected the given failure, got {result:?}"
@@ -15,7 +15,7 @@ fn assert_fails_with(program: &vmir::Program, method: &str, want: fn(&VerifyErro
 
 fn assert_verifies(program: &vmir::Program, methods: &[&str]) {
     for method in methods {
-        let result = crate::verify::z3::without_z3(|| verify_named_method(program, method));
+        let result = verify_named_method_with(program, method, &crate::Config::without_z3());
         assert!(result.is_ok(), "{method}: expected Ok, got {result:?}");
     }
 }

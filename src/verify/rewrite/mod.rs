@@ -1,5 +1,6 @@
 //! Structural egg rewrite rules for the verifier.
 
+use crate::config::RewriteConfig;
 use crate::dhash::HashSet;
 
 use egg::{Rewrite, Var};
@@ -171,35 +172,41 @@ fn var(name: &str) -> Var {
 /// The static structural rule set. The per-ADT rules (`is`, `accessor`, `proj`,
 /// `variant-narrow`) are minted by the `FuncRegistry` and appended by
 /// `VerifyContext::new`.
-pub fn rules() -> Vec<Rule> {
-    static_rules().into_iter().filter(kept).map(timed).collect()
+pub fn rules(config: &RewriteConfig) -> Vec<Rule> {
+    static_rules()
+        .into_iter()
+        .filter(|r| kept(config, r))
+        .map(timed)
+        .collect()
 }
 
-/// Ablation gate: `SILVER_OXIDE_DROP_RULES=name1,name2` removes those rules from
-/// the saturation and reduction sets. Dropping a rewrite is incomplete, never
-/// unsound.
-fn kept(rule: &Rule) -> bool {
-    use std::sync::OnceLock;
-    static DROP: OnceLock<HashSet<String>> = OnceLock::new();
-    let drop = DROP.get_or_init(|| {
-        std::env::var("SILVER_OXIDE_DROP_RULES")
-            .unwrap_or_default()
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect()
-    });
-    drop.is_empty() || !drop.contains(rule.name.as_str())
+/// Ablation gate: `rewrite.drop_rules` removes those rules from the saturation
+/// and reduction sets. Dropping a rewrite is incomplete, never unsound.
+fn kept(config: &RewriteConfig, rule: &Rule) -> bool {
+    !config.drop_rules.iter().any(|d| d == rule.name.as_str())
+}
+
+/// The names `rewrite.drop_rules` may use: every rule [`rules`] and
+/// [`reduce_rules`] can return.
+pub(crate) fn static_rule_names() -> Vec<String> {
+    let mut names: Vec<String> = static_rules()
+        .iter()
+        .chain(&terminating_ite_rules())
+        .map(|r| r.name.to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// The terminating structural reductions used to **normalize** the e-graph after
 /// heap-producing ops (`fold`/`unfold`). The registry's ADT reductions are
 /// appended by `VerifyContext::new`. Kept separate from [`rules`] so that
 /// *non-terminating* rules run only during full saturation.
-pub fn reduce_rules() -> Vec<Rule> {
+pub fn reduce_rules(config: &RewriteConfig) -> Vec<Rule> {
     terminating_ite_rules()
         .into_iter()
-        .filter(kept)
+        .filter(|r| kept(config, r))
         .map(timed)
         .collect()
 }
@@ -333,7 +340,7 @@ mod tests {
         let runner = Runner::default()
             .with_egraph(g)
             .with_iter_limit(10)
-            .run(&rules());
+            .run(&rules(&RewriteConfig::default()));
         let g = &runner.egraph;
         for o in &orders {
             assert_eq!(known(g, o.mirror), Some(false));

@@ -119,7 +119,7 @@ fn build_perm(
 /// left to check is the *suffix* half, and that is a plain emptiness test on the
 /// delta — no e-graph, no `cube_eq`.
 ///
-/// Still gated on `SILVER_OXIDE_ASSERT_BLOCK_PC` rather than promoted to an
+/// Still gated on `HELIUM_ASSERT_BLOCK_PC` rather than promoted to an
 /// always-on `debug_assert`, because the suffix half has a **known, deliberate
 /// counterexample**: `unfolding p in e` is a Viper *expression* that lowers to
 /// statement-level instructions, so under a ternary it legitimately carries a
@@ -129,7 +129,7 @@ fn build_perm(
 /// fabricates no permission, so it is the invariant that is too strong. Until
 /// `unfolding` becomes a scoped node, this stays an opt-in corpus check.
 fn assert_statement_pc_is_block_cube(ctx: &mut VerifyContext<'_>, inst: &Inst) {
-    if !ctx.in_block() || std::env::var_os("SILVER_OXIDE_ASSERT_BLOCK_PC").is_none() {
+    if !ctx.in_block() || std::env::var_os("HELIUM_ASSERT_BLOCK_PC").is_none() {
         return;
     }
     let statement_level = matches!(
@@ -441,7 +441,7 @@ fn eval_resource_body_inst(
                 Effort::Obligation,
                 crate::verify::origin::Obligation::Assert,
             ) {
-                if std::env::var_os("SILVER_OXIDE_TRACE_ASSERT").is_some() {
+                if std::env::var_os("HELIUM_TRACE_ASSERT").is_some() {
                     eprintln!(
                         "[assert-fail] Assert inst, pc={} lits:\n{}",
                         pc_lits.len(),
@@ -523,7 +523,7 @@ fn eval_method_inst(
                 Effort::Obligation,
                 crate::verify::origin::Obligation::Assert,
             ) {
-                if std::env::var_os("SILVER_OXIDE_TRACE_ASSERT").is_some() {
+                if std::env::var_os("HELIUM_TRACE_ASSERT").is_some() {
                     eprintln!(
                         "[assert-fail] Assert inst, pc={} lits:\n{}",
                         pc_lits.len(),
@@ -774,7 +774,7 @@ fn walk_footprint(
                 Effort::Obligation,
                 crate::verify::origin::Obligation::ResourceBool,
             ) {
-                if std::env::var_os("SILVER_OXIDE_TRACE_ASSERT").is_some() {
+                if std::env::var_os("HELIUM_TRACE_ASSERT").is_some() {
                     eprintln!(
                         "[assert-fail] resource-bool consume, pc={} lits:\n{}",
                         bool_guard.len(),
@@ -1931,7 +1931,13 @@ fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result
     let base = match ctx.alloc.axiom_base.take() {
         Some(base) => base,
         None => {
-            let mut base = VerifyContext::new(ctx.interner, ctx.decls, ctx.groups, &mut *ctx.alloc);
+            let mut base = VerifyContext::new(
+                ctx.interner,
+                ctx.decls,
+                ctx.groups,
+                ctx.config,
+                &mut *ctx.alloc,
+            );
             ground_timed(|| assume_program_axioms(&mut base, program))?;
             base.saturate();
             base.into_axiom_base()
@@ -2023,7 +2029,9 @@ fn assume_program_axioms(
         if !needed {
             continue;
         }
-        let ids = ctx.alloc.coll_axioms(kind);
+        let ids = ctx
+            .alloc
+            .coll_axioms(kind, ctx.config.triggers.true_triggers);
         // The witnesses' type, for type inference (`types::infer_type`).
         for (f, ret) in ctx.alloc.skolem_ret_types() {
             ctx.func_ret_types.entry(f).or_insert(ret);
@@ -2550,6 +2558,7 @@ fn walk_body(
 
 pub(crate) fn verify_method(
     program: &vmir::Program,
+    config: &crate::Config,
     method_name: &str,
     method: &Method,
     certs: &HashMap<MemberId, ResourceDefinition>,
@@ -2558,7 +2567,13 @@ pub(crate) fn verify_method(
 ) -> Result<(), VerifyError> {
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Method, method_name);
-    let mut ctx = VerifyContext::new(&program.interner, &program.decls, &program.groups, alloc);
+    let mut ctx = VerifyContext::new(
+        &program.interner,
+        &program.decls,
+        &program.groups,
+        config,
+        alloc,
+    );
     ctx.fn_certs = Some(fn_certs);
     ctx.certs = Some(certs);
     assume_axioms(&mut ctx, program)?;
@@ -2679,6 +2694,7 @@ pub(crate) fn verify_method(
 /// sites reuse it without re-checking (see [`eval_resource_call`]).
 pub(crate) fn verify_resource(
     program: &vmir::Program,
+    config: &crate::Config,
     resource_name: &str,
     resource: &Resource,
     certs: &HashMap<MemberId, ResourceDefinition>,
@@ -2689,7 +2705,13 @@ pub(crate) fn verify_resource(
 
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Resource, resource_name);
-    let mut ctx = VerifyContext::new(&program.interner, &program.decls, &program.groups, alloc);
+    let mut ctx = VerifyContext::new(
+        &program.interner,
+        &program.decls,
+        &program.groups,
+        config,
+        alloc,
+    );
     ctx.fn_certs = Some(fn_certs);
     ctx.certs = Some(certs);
     assume_axioms(&mut ctx, program)?;
@@ -2793,6 +2815,7 @@ pub(crate) fn verify_resource(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn verify_function(
     program: &vmir::Program,
+    config: &crate::Config,
     function_name: &str,
     self_id: MemberId,
     function: &Function,
@@ -2820,7 +2843,13 @@ pub(crate) fn verify_function(
 
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Function, function_name);
-    let mut ctx = VerifyContext::new(&program.interner, &program.decls, &program.groups, alloc);
+    let mut ctx = VerifyContext::new(
+        &program.interner,
+        &program.decls,
+        &program.groups,
+        config,
+        alloc,
+    );
     ctx.fn_certs = Some(fn_certs);
     ctx.certs = Some(certs);
     assume_axioms(&mut ctx, program)?;

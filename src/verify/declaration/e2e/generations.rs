@@ -6,7 +6,8 @@ use crate::verify::rewrite::forall::MAX_GENERATION;
 
 fn verify_all(input: &str) -> (Vec<crate::verify::VerifyResult>, crate::verify::VerifyStats) {
     let analyzed = crate::vmir::analyze(lower(input)).expect("acyclic");
-    let (results, _, stats) = crate::verify::verify_with_stats(&analyzed);
+    let (results, _, stats) =
+        crate::verify::verify_with_stats(&analyzed, &crate::Config::default());
     (results, stats)
 }
 

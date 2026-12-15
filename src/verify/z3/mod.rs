@@ -116,8 +116,9 @@ impl Z3Translation {
     }
 }
 
-impl Default for Z3Translation {
-    fn default() -> Self {
+impl Z3Translation {
+    /// Empty caches and a solver limited to `rlimit` units per check.
+    pub(crate) fn new(rlimit: u32) -> Self {
         Self {
             sorts: HashMap::default(),
             adts: HashMap::default(),
@@ -133,38 +134,9 @@ impl Default for Z3Translation {
             coll_axiom_instances: Default::default(),
             failed: FailedQueries::default(),
             consts: Vec::new(),
-            solver: new_solver(),
+            solver: new_solver(rlimit),
         }
     }
-}
-
-thread_local! {
-    /// Set by [`without_z3`] for the duration of one run. Thread-local for the
-    /// same reason the stats sink is (`verify::stats`): one verification runs on
-    /// one thread, and parallel tests must not bleed into each other.
-    static DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether the Z3 rung may run. Off when `SILVER_OXIDE_NO_Z3` is set, or inside
-/// [`without_z3`]; then the rung answers "not proven", like an `unknown`, and
-/// only the e-graph tiers decide.
-pub(crate) fn enabled() -> bool {
-    !DISABLED.get() && std::env::var_os("SILVER_OXIDE_NO_Z3").is_none()
-}
-
-/// Run `f` with the Z3 rung off on this thread, to see what the e-graph tiers
-/// prove on their own (the per-run form of `SILVER_OXIDE_NO_Z3`, which the test
-/// suite uses for cases marked `// suite: no-z3`).
-pub fn without_z3<T>(f: impl FnOnce() -> T) -> T {
-    /// Restores the previous setting even if `f` panics.
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            DISABLED.set(self.0);
-        }
-    }
-    let _restore = Restore(DISABLED.replace(true));
-    f()
 }
 
 /// The options Silicon sets in its preamble (`z3config.smt2`) that change how
@@ -199,29 +171,18 @@ fn set_silicon_params() {
 /// The solver one context keeps for all its queries; its creation is counted as
 /// `z3_timing.init`.
 ///
-/// Every check is limited to `SILVER_OXIDE_Z3_RLIMIT` resource units (default
-/// 1,500,000, about 2 s on the benchmark suite). The persistent solver can get
-/// stuck on one query for minutes; running out of units ends it as `unknown`,
-/// which the rung treats as "not proven". Unlike a timeout, the limit gives the
-/// same verdict on every machine. Z3 applies `rlimit` to each check, although
-/// its `rlimit count` statistic keeps running over the solver's life.
-/// The per-check resource limit: `SILVER_OXIDE_Z3_RLIMIT`, default 1,500,000.
-pub(crate) fn rlimit() -> u32 {
-    static RLIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *RLIMIT.get_or_init(|| {
-        std::env::var("SILVER_OXIDE_Z3_RLIMIT")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1_500_000)
-    })
-}
-
-pub(crate) fn new_solver() -> Solver {
+/// Every check is limited to `rlimit` resource units (`z3.rlimit` in
+/// [`crate::config`]). The persistent solver can get stuck on one query for
+/// minutes; running out of units ends it as `unknown`, which the rung treats as
+/// "not proven". Unlike a timeout, the limit gives the same verdict on every
+/// machine. Z3 applies `rlimit` to each check, although its `rlimit count`
+/// statistic keeps running over the solver's life.
+pub(crate) fn new_solver(rlimit: u32) -> Solver {
     let t = std::time::Instant::now();
     set_silicon_params();
     let solver = Solver::new();
     let mut params = z3::Params::new();
-    params.set_u32("rlimit", rlimit());
+    params.set_u32("rlimit", rlimit);
     solver.set_params(&params);
     crate::verify::stats::bump(|s| s.z3_timing.0.init += t.elapsed().as_secs_f64());
     solver

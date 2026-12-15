@@ -1,4 +1,4 @@
-//! `SILVER_OXIDE_Z3_LOG=<path>`: append one JSON object per line to `<path>`
+//! `HELIUM_Z3_LOG=<path>`: append one JSON object per line to `<path>`
 //! for every query the Z3 rung runs.
 //!
 //! Each line stands on its own — build, file, unit, block, instruction, origin,
@@ -55,16 +55,13 @@ const L4_DEPTH: usize = 3;
 fn sink() -> Option<&'static Mutex<File>> {
     static SINK: OnceLock<Option<Mutex<File>>> = OnceLock::new();
     SINK.get_or_init(|| {
-        let path = std::env::var_os("SILVER_OXIDE_Z3_LOG")?;
+        let path = std::env::var_os("HELIUM_Z3_LOG")?;
         let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .unwrap_or_else(|e| {
-                panic!(
-                    "SILVER_OXIDE_Z3_LOG: cannot open {}: {e}",
-                    path.to_string_lossy()
-                )
+                panic!("HELIUM_Z3_LOG: cannot open {}: {e}", path.to_string_lossy())
             });
         Some(Mutex::new(file))
     })
@@ -158,7 +155,7 @@ pub(crate) fn log_query(
         ("retried", Json::from(out.retried)),
         ("build_secs", Json::from(out.build_secs)),
         ("solve_secs", Json::from(out.solve_secs)),
-        ("rlimit", Json::from(u64::from(crate::verify::z3::rlimit()))),
+        ("rlimit", Json::from(u64::from(ctx.config.z3.rlimit))),
         ("rlimit_used", Json::opt(out.rlimit_used, Json::from)),
         ("pc_lits", Json::from(shapes.pc_lits)),
         ("l2", Json::from(shapes.l2)),
@@ -171,7 +168,7 @@ pub(crate) fn log_query(
     // this process, and append mode keeps them whole across processes.
     let mut f = sink.lock().unwrap_or_else(|e| e.into_inner());
     f.write_all(text.as_bytes())
-        .unwrap_or_else(|e| panic!("SILVER_OXIDE_Z3_LOG: write failed: {e}"));
+        .unwrap_or_else(|e| panic!("HELIUM_Z3_LOG: write failed: {e}"));
 }
 
 /// How far a query's rendering abstracts (see the module doc).

@@ -1,4 +1,5 @@
 #![feature(never_type)]
+pub mod config;
 pub mod json;
 pub mod peak_memory;
 pub mod pipeline;
@@ -16,5 +17,6 @@ mod util;
 pub mod verify;
 pub mod viper;
 pub mod vmir;
+pub use config::Config;
 pub use util::*;
 pub use viper::viper_parser;

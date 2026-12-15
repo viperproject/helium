@@ -1,6 +1,6 @@
 //! Per-instruction Graphviz snapshots of the e-graph + heap.
 //!
-//! Enabled by the `SILVER_OXIDE_VIZ` env var (its value is the output base
+//! Enabled by the `HELIUM_VIZ` env var (its value is the output base
 //! directory; empty → `./log`). Disabled = zero work beyond an env read at
 //! method entry. One snapshot is taken after every executed instruction
 //! (method body + resource bodies); each dumps the *raw* live e-graph (no
@@ -50,7 +50,7 @@ impl Snapshotter {
         }
     }
 
-    /// Whether snapshots are being recorded (`SILVER_OXIDE_VIZ` set). Callers
+    /// Whether snapshots are being recorded (`HELIUM_VIZ` set). Callers
     /// use this to skip building the snapshot inputs (heap clones, rendered
     /// instruction text) on the hot path.
     pub(crate) fn enabled(&self) -> bool {
@@ -340,9 +340,9 @@ fn run(program: &str, args: &[&std::ffi::OsStr]) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether the perm-term diagnostic dump is enabled (`SILVER_OXIDE_DUMP_PERM`).
+/// Whether the perm-term diagnostic dump is enabled (`HELIUM_DUMP_PERM`).
 pub(crate) fn dump_perm_enabled() -> bool {
-    std::env::var_os("SILVER_OXIDE_DUMP_PERM").is_some()
+    std::env::var_os("HELIUM_DUMP_PERM").is_some()
 }
 
 /// Diagnostic: render the term DAG rooted at `root` as a flat class listing,

@@ -2,10 +2,10 @@
 //! permissions (inhale, exhale, inverse axioms) and pure `forall`s whose body
 //! reads the heap or calls a heap-dependent function.
 //!
-//! Enabled by `SILVER_OXIDE_TRACE_QP`. Its value selects the verification
+//! Enabled by `HELIUM_TRACE_QP`. Its value selects the verification
 //! units: empty, `1` or `all` traces every unit; otherwise it is a
 //! comma-separated list of substrings, and a unit is traced when its name
-//! contains one of them (`SILVER_OXIDE_TRACE_QP=foo,bar`). Disabled = one
+//! contains one of them (`HELIUM_TRACE_QP=foo,bar`). Disabled = one
 //! cached env read per unit and nothing else.
 //!
 //! The trace goes to stderr, one block per event, every line prefixed with
@@ -51,7 +51,7 @@ fn filter() -> Option<&'static [String]> {
     static FILTER: OnceLock<Option<Vec<String>>> = OnceLock::new();
     FILTER
         .get_or_init(|| {
-            let v = std::env::var("SILVER_OXIDE_TRACE_QP").ok()?;
+            let v = std::env::var("HELIUM_TRACE_QP").ok()?;
             let v = v.trim();
             if v.is_empty() || v == "1" || v == "all" {
                 return Some(Vec::new());

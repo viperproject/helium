@@ -88,7 +88,7 @@ Useful option:
 cargo run --bin verify -- --breakdown tests/cases/passing/field.vpr
 ```
 
-This prints the verification status of each member and, with `--breakdown`, the slowest verification steps, rule timings, and the time the Z3 rung spent building and solving its problems. The Z3 rung is on by default; set `SILVER_OXIDE_NO_Z3=1` to see what the e-graph tiers prove on their own.
+This prints the verification status of each member and, with `--breakdown`, the slowest verification steps, rule timings, and the time the Z3 rung spent building and solving its problems. The Z3 rung is on by default; turn it off in the [configuration](#configuration) to see what the e-graph tiers prove on their own.
 
 For tools, `--json` prints one JSON object instead (statuses, phase timings, per-member times, all verifier counters, peak memory, the build's git commit), and `--viper-metrics` prints shape metrics of the parsed program without verifying:
 
@@ -96,6 +96,14 @@ For tools, `--json` prints one JSON object instead (statuses, phase timings, per
 cargo run --release --bin verify -- --json tests/cases/passing/field.vpr
 cargo run --release --bin verify -- --viper-metrics tests/cases/passing/field.vpr
 ```
+
+## Configuration
+
+Options that change how a program is verified live in a TOML file. `verify` and `translate` read the file given with `--config <path>`, else `helium.toml` in the current directory if there is one, else use the defaults. Every key is optional; an unknown key, a bad value or an unknown rule name is an error.
+
+[`config.toml`](config.toml) is a template that lists and explains every key at its default. Copy it to `helium.toml` and edit it, or pass it with `--config`.
+
+The tests and perf baselines always use the defaults. Tracing and self-checks are not configuration: they stay environment variables named `HELIUM_*` (`HELIUM_VIZ`, `HELIUM_Z3_LOG`, `HELIUM_TRACE_QP`, ...).
 
 ## Benchmark pipeline
 

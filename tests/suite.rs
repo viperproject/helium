@@ -1,9 +1,9 @@
-use silver_oxide::{pipeline, verify};
+use silver_oxide::{Config, pipeline};
 use std::path::{Path, PathBuf};
 
 fn cases_dir() -> PathBuf {
     // Env var override for CI / unusual layouts.
-    if let Ok(dir) = std::env::var("SILVER_CASES_DIR") {
+    if let Ok(dir) = std::env::var("HELIUM_CASES_DIR") {
         return PathBuf::from(dir);
     }
     // The corpus is version-controlled with this crate under `tests/cases/`.
@@ -36,11 +36,12 @@ fn collect_vpr_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn run_case(path: &Path) -> Result<Vec<pipeline::MemberResult>, pipeline::PipelineError> {
     let no_z3 = std::fs::read_to_string(path)
         .is_ok_and(|src| src.lines().any(|l| l.trim() == "// suite: no-z3"));
-    if no_z3 {
-        verify::without_z3(|| pipeline::run_file(path))
+    let config = if no_z3 {
+        Config::without_z3()
     } else {
-        pipeline::run_file(path)
-    }
+        Config::default()
+    };
+    pipeline::run_file(path, &config)
 }
 
 fn file_name(p: &Path) -> &str {
@@ -238,7 +239,7 @@ fn unsupported_cases_are_named_and_survived() {
 #[test]
 fn rejection_is_local_but_infects_dependents() {
     let path = cases_dir().join("unsupported/dependent_is_skipped.vpr");
-    let results = pipeline::run_file(&path).expect("file must still lower");
+    let results = pipeline::run_file(&path, &Config::default()).expect("file must still lower");
     let status = |name: &str| {
         results
             .iter()
@@ -256,7 +257,7 @@ fn rejection_is_local_but_infects_dependents() {
     );
 
     let path = cases_dir().join("unsupported/rest_of_file_still_verifies.vpr");
-    let results = pipeline::run_file(&path).expect("file must still lower");
+    let results = pipeline::run_file(&path, &Config::default()).expect("file must still lower");
     assert!(
         results.iter().any(|(n, s)| n == "fine" && s.is_ok()),
         "the untouched method must still verify: {results:?}"
