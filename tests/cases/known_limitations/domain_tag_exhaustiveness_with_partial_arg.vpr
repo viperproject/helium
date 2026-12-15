@@ -2,7 +2,7 @@
 // exhaustiveness axiom triggered on `tag(t)`). With three constructors, the
 // precondition `b` of `check(b, y)` is not proven once the other argument `y`
 // has a precondition of its own (`pos(1)`); with `y` a plain value it
-// verifies. Axiom instantiation grows to ~200k facts, and the Z3 rung answers
+// verifies. Axiom instantiation grows to ~200k facts, and the SMT rung answers
 // `unknown`. Reduced from Gobra's dafny_book/chap04 (`Eval`, where `y` is a
 // map lookup); not collection-specific.
 domain E {

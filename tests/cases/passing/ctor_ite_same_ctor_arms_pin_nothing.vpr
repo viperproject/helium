@@ -6,7 +6,7 @@
 // therefore cannot pin `b`.
 //
 // The assert is still valid: with `!b` the assumption becomes `c1(y) == c1(x)`,
-// injectivity gives `y == x`, and that contradicts `x != y`. The Z3 rung proves
+// injectivity gives `y == x`, and that contradicts `x != y`. The SMT rung proves
 // it. This case was once a soundness canary in failing/, which was a
 // misclassification: `b` is entailed, so pinning it is not unsound.
 

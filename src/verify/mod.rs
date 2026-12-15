@@ -20,17 +20,18 @@ mod origin;
 mod qp_trace;
 mod quant;
 mod rewrite;
+pub mod smt;
+mod smt_rung;
 mod stats;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod types;
 mod viz;
-mod z3;
 
 pub use error::VerifyError;
 pub(crate) use rewrite::static_rule_names;
+pub(crate) use smt_rung::log::for_file as log_queries_for_file;
 pub use stats::VerifyStats;
-pub(crate) use z3::log::for_file as log_queries_for_file;
 
 /// Result for one verification unit (method or resource): its name and whether
 /// verification succeeded.
