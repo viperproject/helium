@@ -100,7 +100,7 @@ impl Default for SmtConfig {
     fn default() -> Self {
         SmtConfig {
             enabled: true,
-            solver: SmtSolver::Z3,
+            solver: SmtSolver::Cvc5,
             rlimit: None,
         }
     }

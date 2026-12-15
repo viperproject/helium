@@ -31,6 +31,7 @@ cvc5 = { version = "0.6.1", optional = true }
 cvc5 = ["dep:cvc5"]
 # The same with cvc5 built from source and linked statically (Linux and macOS).
 cvc5-static = ["cvc5", "cvc5/static"]
+default = ["cvc5-static"]
 
 [lints.clippy]
 # Style lints the existing code trips; the CI clippy gate runs with `-D warnings`.
