@@ -410,6 +410,28 @@ fn verify_named_resource(program: &vmir::Program, name: &str) -> Result<(), Veri
     verify_resource(program, config, name, r, &certs, &fn_certs, &mut alloc).map(|_| ())
 }
 
+/// What the non-recursive function `id` exports, or why its body fails (test
+/// helper). `None`: abstract, without a postcondition.
+#[allow(clippy::too_many_arguments)]
+fn certify_function(
+    program: &vmir::Program,
+    config: &crate::Config,
+    name: &str,
+    id: MemberId,
+    f: &Function,
+    certs: &HashMap<MemberId, ResourceDefinition>,
+    fn_certs: &HashMap<MemberId, Arc<FunctionDefinition>>,
+    alloc: &mut crate::verify::func_registry::FuncRegistry,
+) -> Result<Option<Arc<FunctionDefinition>>, VerifyError> {
+    match &f.body {
+        Some(body) => verify_function(
+            program, config, name, id, f, body, certs, fn_certs, None, alloc,
+        )
+        .map(Some),
+        None => Ok(contract_post_definition(alloc, program, id, f, false)),
+    }
+}
+
 /// Verify every function in `program` except `skip` (test helper), caching
 /// certificates. Iterates to a fixpoint so callees are certified before callers
 /// (a function whose ensures/callees aren't yet grafted fails and is retried on a
@@ -432,9 +454,9 @@ fn build_fn_certs_except(
             }
             if let vmir::Declaration::Function(f) = decl {
                 let name = program.name(id).to_string();
-                if let Ok(Some(cert)) = verify_function(
-                    program, config, &name, id, f, &no_certs, &fn_certs, None, alloc,
-                ) {
+                if let Ok(Some(cert)) =
+                    certify_function(program, config, &name, id, f, &no_certs, &fn_certs, alloc)
+                {
                     fn_certs.insert(id, cert);
                     progress = true;
                 }
@@ -533,9 +555,9 @@ fn build_all_certs(
                 }
                 vmir::Declaration::Function(f) if !fn_certs.contains_key(&id) => {
                     let name = program.name(id).to_string();
-                    if let Ok(Some(cert)) = verify_function(
-                        program, config, &name, id, f, &certs, &fn_certs, None, alloc,
-                    ) {
+                    if let Ok(Some(cert)) =
+                        certify_function(program, config, &name, id, f, &certs, &fn_certs, alloc)
+                    {
                         fn_certs.insert(id, cert);
                         progress = true;
                     }
@@ -588,10 +610,7 @@ fn verify_named_function(program: &vmir::Program, name: &str) -> Result<(), Veri
     // Re-verify the target itself so a failing target returns its `Err` (the
     // fixpoint helper swallowed it).
     fn_certs.remove(&id);
-    verify_function(
-        program, config, name, id, f, &certs, &fn_certs, None, &mut alloc,
-    )
-    .map(|_| ())
+    certify_function(program, config, name, id, f, &certs, &fn_certs, &mut alloc).map(|_| ())
 }
 
 #[test]
@@ -3404,42 +3423,103 @@ method m(x: Int)
     }
 }
 
-#[test]
-fn failed_function_exports_no_facts() {
-    // Success gating: `g` cannot prove `foo`'s precondition, so `g` itself
-    // fails — and none of its axioms (definition, facts) may install. `m`
-    // depends on `g`, so it is skipped rather than verified: it can neither
-    // receive facts proven from a refuted premise nor do without them.
-    let input = r#"
-domain D { function ok(y: Int): Bool }
-
-function foo(y: Int): Int
-    requires ok(y)
-    ensures result == 10
-
-function g(x: Int): Int { foo(x) + 1 }
-
-method m(x: Int) {
-    assert g(x) == 11
-}
-"#;
-    let program = lower(input);
-    let analyzed = crate::vmir::analyze(program).expect("acyclic");
+/// Verify `input` and compare the rows of the members named in `expected`:
+/// `"ok"`, `"fail"`, or the member a skipped one is blamed on.
+fn assert_outcomes(input: &str, expected: &[(&str, &str)]) {
+    use crate::verify::VerifyError;
+    let analyzed = crate::vmir::analyze(lower(input)).expect("analyzes");
     let results = crate::verify::verify(&analyzed, &crate::Config::default());
-    let get = |n: &str| {
-        results
+    for (name, want) in expected {
+        let (_, got) = results
             .iter()
-            .find(|(name, _)| name == n)
-            .unwrap_or_else(|| panic!("no result for {n}"))
-    };
-    assert!(get("g").1.is_err(), "g cannot prove foo's precondition");
-    assert!(
-        matches!(
-            &get("m").1,
-            Err(crate::verify::VerifyError::DependsOnFailed { on }) if on == "g"
-        ),
-        "m depends on the failed g, so it must be skipped; got {:?}",
-        get("m").1
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("no result for {name}"));
+        let tag = match got {
+            Ok(()) => "ok",
+            Err(VerifyError::DependsOnFailed { on }) => on,
+            Err(_) => "fail",
+        };
+        assert_eq!(tag, *want, "{name}: {got:?}");
+    }
+}
+
+#[test]
+fn failed_function_exports_only_its_contract() {
+    // `g`'s body violates `foo`'s precondition, so its definition must not reach
+    // a caller; its contract must, also through `h`.
+    assert_outcomes(
+        r#"
+function foo(y: Int): Int
+    requires y > 0
+    ensures result == 10
+function g(x: Int): Int
+    ensures result > 0
+{ foo(x) + 1 }
+function h(x: Int): Int { g(x) }
+
+method contract(x: Int) { assert g(x) > 0 }
+method transitive(x: Int) { assert h(x) > 0 }
+method definition(x: Int) { assert g(x) == 11 }
+"#,
+        &[
+            ("g", "fail"),
+            ("h", "ok"),
+            ("contract", "ok"),
+            ("transitive", "ok"),
+            ("definition", "fail"),
+        ],
+    );
+}
+
+#[test]
+fn failed_recursive_function_exports_its_contract() {
+    // `uses_a` needs `b`'s contract, which it reaches only by unfolding `a`.
+    assert_outcomes(
+        r#"
+function a(x: Int): Int
+{ x <= 0 ? 1 : b(x - 1) }
+function b(x: Int): Int
+    ensures result > 0
+{ a(x - 1) > 0 ? 5 : 0 - 6 }
+
+method uses_a() { assert a(3) > 0 }
+method uses_b() { assert b(3) > 0 }
+method definition() { assert b(3) == 5 }
+"#,
+        &[
+            ("a", "ok"),
+            ("b", "fail"),
+            ("uses_a", "ok"),
+            ("uses_b", "ok"),
+            ("definition", "fail"),
+        ],
+    );
+}
+
+#[test]
+fn failed_contract_skips_dependents() {
+    // An ill-formed contract exports nothing, so there is nothing to verify a
+    // caller against, whether or not the function is recursive.
+    assert_outcomes(
+        r#"
+function g(x: Int): Int
+    ensures result > 1 / x
+{ 5 }
+function r(x: Int): Int
+    requires 1 / x > 0
+{ x <= 1 ? 1 : r(x - 1) }
+
+method m() { assert g(1) > 0 }
+method n() { assert r(1) > 0 }
+"#,
+        &[
+            ("g#ensures", "fail"),
+            ("g", "g#ensures"),
+            ("m", "g#ensures"),
+            ("r#requires", "fail"),
+            ("r", "r#requires"),
+            ("n", "r#requires"),
+        ],
     );
 }
 
