@@ -354,6 +354,7 @@ impl TriggerChanges {
 pub(super) struct JoinIndex<'a> {
     types: &'a [Type],
     work: usize,
+    threshold: usize,
     rows: Option<HashMap<Vec<Id>, Vec<(Id, &'a Symbolic)>>>,
 }
 
@@ -362,14 +363,155 @@ impl<'a> JoinIndex<'a> {
         Self {
             types,
             work: 0,
+            threshold: 0,
             rows: None,
+        }
+    }
+
+    /// Index only direct arguments bound before this term. Their positions
+    /// are identical for every probe, even when their values and types vary.
+    fn lookup(
+        &mut self,
+        m: &Matcher<'a, '_>,
+        head: &TermHead,
+        args: &[PreparedTerm],
+        s: &Sigma,
+        class: Option<Id>,
+        delta: Option<&'a Delta>,
+    ) -> Option<&[(Id, &'a Symbolic)]> {
+        let g = m.graph;
+        let fixed = || {
+            args.iter().enumerate().filter_map(|(pos, arg)| match arg {
+                PreparedTerm::Bound(i) => s.vals[*i].map(|id| (pos, id)),
+                _ => None,
+            })
+        };
+        if self.rows.is_none() && self.work >= self.threshold && fixed().next().is_some() {
+            let all = m.source(head, class, delta, self.types);
+            // First price an operator by class count. Once we reach
+            // that lower bound, compute and retain the full cost.
+            let lower = all.cost(g, self.types, 0);
+            if self.threshold <= lower {
+                self.threshold = if self.work < lower {
+                    lower
+                } else {
+                    all.cost(g, self.types, usize::MAX)
+                };
+            }
+            if self.work >= self.threshold {
+                let rows = self.rows.insert(HashMap::default());
+                let mut initial = Sigma {
+                    tys: self.types.to_vec(),
+                    vals: vec![None; s.vals.len()],
+                    ..Default::default()
+                };
+                all.visit(g, &mut initial, |c, n, empty| {
+                    if let Some((_, _, children)) = head.children_of(n)
+                        && children.len() == args.len()
+                        && args
+                            .iter()
+                            .zip(children)
+                            .all(|(a, &v)| m.accepts(a, v, empty))
+                    {
+                        let key = fixed().map(|(pos, _)| children[pos]).collect::<Vec<_>>();
+                        rows.entry(key).or_default().push((c, n));
+                    }
+                });
+            }
+        }
+
+        let rows = self.rows.as_ref()?;
+        let key: Vec<_> = fixed().map(|(_, id)| id).collect();
+        Some(rows.get(&key).map_or(&[], Vec::as_slice))
+    }
+}
+
+/// The scan and its cost must agree even when the intersection is empty.
+/// In particular, a changed true trigger examines the smaller input.
+#[derive(Clone, Copy)]
+enum Scan<'a, 'p> {
+    Class(Id, &'a [Symbolic], Option<&'a Delta>),
+    Changed(&'a Delta, Option<Id>),
+    Operator(&'p TermHead),
+    Key(&'p [(Id, &'a Symbolic)]),
+}
+
+impl<'a> Scan<'a, '_> {
+    fn cost(self, g: &Graph, tys: &[Type], limit: usize) -> usize {
+        match self {
+            Self::Class(_, nodes, _) => nodes.len(),
+            Self::Changed(d, _) => d.len(),
+            Self::Operator(head) => head.scan_cost(g, tys, limit),
+            Self::Key(rows) => rows.len(),
+        }
+    }
+
+    fn visit(
+        self,
+        g: &'a Graph,
+        s: &mut Sigma,
+        mut visit: impl FnMut(Id, &'a Symbolic, &mut Sigma),
+    ) -> usize {
+        match self {
+            Self::Class(c, nodes, delta) => {
+                for n in nodes {
+                    if delta.is_none_or(|d| d.contains_key(n)) {
+                        visit(c, n, s);
+                    }
+                }
+                nodes.len()
+            }
+            Self::Changed(delta, class) => {
+                for (node, &c) in delta {
+                    if class.is_none_or(|x| x == c) {
+                        visit(c, node, s);
+                    }
+                }
+                delta.len()
+            }
+            Self::Operator(head) => {
+                let mut cost = 0;
+                if let Some(classes) = g.classes_for_op(&head.discriminant()) {
+                    for c in classes {
+                        let nodes = head.in_class(g, c, &s.tys);
+                        cost += nodes.len().max(1);
+                        for n in nodes {
+                            visit(c, n, s);
+                        }
+                    }
+                }
+                cost
+            }
+            Self::Key(rows) => {
+                for &(c, n) in rows {
+                    visit(c, n, s);
+                }
+                rows.len()
+            }
         }
     }
 }
 
 impl<'a> Matcher<'a, '_> {
-    /// A delta or truth restriction gives a cheap upper bound. An unchanged
-    /// operator can be smaller still, e.g. a few reads beside many updates.
+    fn source<'p>(
+        &self,
+        head: &'p TermHead,
+        class: Option<Id>,
+        delta: Option<&'a Delta>,
+        tys: &[Type],
+    ) -> Scan<'a, 'p> {
+        if let Some(c) = class {
+            let nodes = head.in_class(self.graph, c, tys);
+            if delta.is_none_or(|d| nodes.len() < d.len()) {
+                return Scan::Class(c, nodes, delta);
+            }
+        }
+        match delta {
+            Some(d) => Scan::Changed(d, class),
+            None => Scan::Operator(head),
+        }
+    }
+
     pub(super) fn scan_size(
         &self,
         t: &PreparedTrigger,
@@ -380,20 +522,18 @@ impl<'a> Matcher<'a, '_> {
         let PreparedTerm::App { head, .. } = &t.term else {
             unreachable!()
         };
-        let mut size = if changed {
-            self.batch.deltas[&head.discriminant()].len()
+        let class = if t.must_be_true {
+            let Some(c) = self.truth else { return 0 };
+            Some(c)
         } else {
-            usize::MAX
+            None
         };
-        if t.must_be_true {
-            size = size.min(
-                self.truth
-                    .map_or(0, |c| head.in_class(self.graph, c, tys).len()),
-            );
-        } else if !changed && limit < usize::MAX {
-            size = head.scan_cost(self.graph, tys, limit);
+        let delta = changed.then(|| &self.batch.deltas[&head.discriminant()]);
+        match self.source(head, class, delta, tys) {
+            // The first pass only needs the cheap bounds from restricted inputs.
+            Scan::Operator(_) if limit == usize::MAX => usize::MAX,
+            scan => scan.cost(self.graph, tys, limit),
         }
-        size
     }
 
     /// Visit each canonical application once, whether the source is a
@@ -411,67 +551,22 @@ impl<'a> Matcher<'a, '_> {
             unreachable!()
         };
         let g = self.graph;
-        let op = head.discriminant();
-        let delta = changed.then(|| &self.batch.deltas[&op]);
-        // A result class can contain thousands of applications, possibly
-        // of other operators. Price the same slices the scan would visit,
-        // stopping as soon as we know the parent walk is cheaper.
-        let slice = class.map(|c| (c, head.in_class(g, c, &s.tys)));
-        let cheaper =
-            |cost: usize, tys: &[Type], slice: Option<(Id, &[Symbolic])>| match (delta, slice) {
-                (Some(d), Some((_, ns))) => cost < d.len().min(ns.len()),
-                (Some(d), None) => cost < d.len(),
-                (None, Some((_, ns))) => cost < ns.len(),
-                _ => cost < head.scan_cost(g, tys, cost + 1),
-            };
-        // Repeated probes can walk the same parents for every binding of
-        // another variable. Once they cost a scan, share that scan by key.
+        let delta = changed.then(|| &self.batch.deltas[&head.discriminant()]);
+        let mut scan = self.source(head, class, delta, &s.tys);
         if let Some(idx) = index.as_deref_mut()
             && idx.work > 0
+            && let Some(rows) = idx.lookup(self, head, args, s, class, delta)
         {
-            let fixed = || {
-                args.iter().enumerate().filter_map(|(pos, arg)| match arg {
-                    PreparedTerm::Bound(i) => s.vals[*i].map(|id| (pos, id)),
-                    _ => None,
-                })
-            };
-            if idx.rows.is_none() && fixed().next().is_some() {
-                let all = if idx.types == s.tys {
-                    slice
-                } else {
-                    class.map(|c| (c, head.in_class(g, c, idx.types)))
-                };
-                if !cheaper(idx.work, idx.types, all) {
-                    let mut rows = HashMap::default();
-                    let mut initial = Sigma {
-                        tys: idx.types.to_vec(),
-                        ..Default::default()
-                    };
-                    self.scan(head, all, delta, &mut initial, |c, n, _| {
-                        if let Some((_, _, children)) = head.children_of(n)
-                            && children.len() == args.len()
-                        {
-                            let key = fixed().map(|(pos, _)| children[pos]).collect::<Vec<_>>();
-                            rows.entry(key).or_insert_with(Vec::new).push((c, n));
-                        }
-                    });
-                    idx.rows = Some(rows);
-                }
-            }
-            if let Some(rows) = &idx.rows {
-                let key: Vec<_> = fixed().map(|(_, id)| id).collect();
-                if let Some(matches) = rows.get(&key) {
-                    for &(c, n) in matches {
-                        visit(c, n, s);
-                    }
-                }
+            if rows.is_empty() {
                 return;
             }
+            scan = Scan::Key(rows);
         }
+        let cheaper = |cost: usize| cost < scan.cost(g, &s.tys, cost + 1);
         let mut work = 0;
-        if cheaper(1, &s.tys, slice)
+        if cheaper(1)
             && let Some(ids) = self.parents(term, s, usize::MAX, &mut |cost| {
-                let take = cheaper(cost, &s.tys, slice);
+                let take = cheaper(cost);
                 if take {
                     work += cost;
                 }
@@ -492,45 +587,10 @@ impl<'a> Matcher<'a, '_> {
                 }
             }
         } else {
-            self.scan(head, slice, delta, s, |c, n, s| {
-                work += 1;
-                visit(c, n, s)
-            });
+            work += scan.visit(g, s, visit);
         }
         if let Some(idx) = index {
             idx.work += work;
-        }
-    }
-
-    fn scan(
-        &self,
-        head: &TermHead,
-        slice: Option<(Id, &'a [Symbolic])>,
-        delta: Option<&'a Delta>,
-        s: &mut Sigma,
-        mut visit: impl FnMut(Id, &'a Symbolic, &mut Sigma),
-    ) {
-        let g = self.graph;
-        if let Some((c, nodes)) = slice
-            && delta.is_none_or(|d| nodes.len() < d.len())
-        {
-            for n in nodes {
-                if delta.is_none_or(|d| d.contains_key(n)) {
-                    visit(c, n, s)
-                }
-            }
-        } else if let Some(delta) = delta {
-            for (node, &c) in delta {
-                if slice.is_none_or(|(x, _)| x == c) {
-                    visit(c, node, s);
-                }
-            }
-        } else if let Some(classes) = g.classes_for_op(&head.discriminant()) {
-            for c in classes {
-                for n in head.in_class(g, c, &s.tys) {
-                    visit(c, n, s)
-                }
-            }
         }
     }
 }
@@ -700,6 +760,25 @@ mod tests {
             assert_eq!(hits, expected.as_slice());
         }
         assert!(index.rows.is_some());
+    }
+
+    #[test]
+    fn empty_intersection_charges_the_smaller_input() {
+        let mut g = Graph::default();
+        let t = g.add(Symbolic::Lit(Literal::Bool(true)));
+        let x = g.add(Symbolic::Fresh(0));
+        g.rebuild();
+        let mut delta = Delta::default();
+        delta.insert(Symbolic::Fresh(0), x);
+        for scan in [
+            Scan::Changed(&delta, Some(t)),
+            Scan::Class(t, &g[t].nodes, Some(&delta)),
+        ] {
+            let cost = scan.visit(&g, &mut Sigma::default(), |_, _, _| {
+                panic!("empty intersection")
+            });
+            assert_eq!(cost, 1);
+        }
     }
 
     #[test]
