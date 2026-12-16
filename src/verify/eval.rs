@@ -892,12 +892,7 @@ pub(crate) fn eval_pure_inst(
             // `rewrite::function_rule`, not eagerly here.
             let args: Vec<egg::Id> = fc.args.iter().map(|v| state.get_val(ctx, v)).collect();
             let func_id = crate::verify::func_registry::func_id_for_member(fc.function);
-            let id = ctx.add_func_app_id(
-                func_id,
-                fc.type_args.clone().into(),
-                ty.clone(),
-                args.clone().into(),
-            );
+            let id = ctx.add_func_app_id(func_id, fc.type_args.clone().into(), args.clone().into());
             // Silicon's `f%pre`, assumed only at call sites. Every genuine
             // value-position call mints the callee's `f%pre(args)` token node,
             // whose *presence* lets `rewrite::function_rule` materialize the
@@ -1123,8 +1118,7 @@ pub(crate) fn eval_pure_inst(
         } => {
             let cons = ctx.alloc.cons(*adt, *variant);
             let arg_ids: Vec<egg::Id> = args.iter().map(|v| state.get_val(ctx, v)).collect();
-            let id =
-                ctx.add_func_app_id(cons, type_args.clone().into(), ty.clone(), arg_ids.into());
+            let id = ctx.add_func_app_id(cons, type_args.clone().into(), arg_ids.into());
             let recipe = if ctx.recipe.is_some() {
                 let args: Vec<Val> = args
                     .iter()
@@ -1150,12 +1144,7 @@ pub(crate) fn eval_pure_inst(
         } => {
             let proj = ctx.alloc.proj(*adt, *variant, *field);
             let base_id = state.get_val(ctx, base);
-            let id = ctx.add_func_app_id(
-                proj,
-                type_args.clone().into(),
-                ty.clone(),
-                Box::new([base_id]),
-            );
+            let id = ctx.add_func_app_id(proj, type_args.clone().into(), Box::new([base_id]));
             let recipe = if ctx.recipe.is_some() {
                 let base = state.require_recipe(base, OPERAND_RECIPE)?;
                 let rb = ctx.recipe.as_mut().unwrap();
@@ -1179,12 +1168,7 @@ pub(crate) fn eval_pure_inst(
         } => {
             let tester = ctx.alloc.adt_is(*adt, *variant);
             let base_id = state.get_val(ctx, base);
-            let id = ctx.add_func_app_id(
-                tester,
-                type_args.clone().into(),
-                Type::Bool,
-                Box::new([base_id]),
-            );
+            let id = ctx.add_func_app_id(tester, type_args.clone().into(), Box::new([base_id]));
             let recipe = if ctx.recipe.is_some() {
                 let base = state.require_recipe(base, OPERAND_RECIPE)?;
                 let rb = ctx.recipe.as_mut().unwrap();
