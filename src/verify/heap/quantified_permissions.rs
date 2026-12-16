@@ -366,6 +366,7 @@ fn mint_and_assume_inverse_axiom(
                 insts: c.insts,
                 res,
                 guard: None,
+                deep_guard: None,
             });
             table
                 .inverse_axioms

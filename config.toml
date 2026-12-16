@@ -14,12 +14,19 @@ enabled = true
 # The default is about 2 s on the benchmark suite. 0 means no limit.
 rlimit = 1500000
 
-# How quantifier triggers are lowered.
+# How quantifiers are triggered and instantiated.
 [triggers]
 # Whether a trigger term that is also a guard of the quantifier (`a` in
 # `forall x :: { a } a ==> c`) matches only where it is known to be true. When
 # false it is an ordinary trigger and matches wherever the term occurs.
 true_triggers = true
+# From which generation on an instance of `forall x :: { t } a ==> c` is built only
+# once `a` is known to be true. Generation 1 is an instance on the program's own
+# terms, generation 2 one on a term that a generation-1 instance built, and so on.
+# A matching loop stops where its condition is no longer known. Lower is faster on
+# loops but loses more proofs (1 waits everywhere); 0 never waits. Never adds wrong
+# proofs.
+guard_from_generation = 3
 
 # The e-graph tiers of the prover.
 [prover]

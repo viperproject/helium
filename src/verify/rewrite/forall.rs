@@ -510,7 +510,10 @@ impl Searcher<Symbolic, ConstFold> for ForallSearcher {
 /// An instance's generation is one more than the deepest class its trigger
 /// matched (captures included); one deeper than [`MAX_GENERATION`] is deferred:
 /// not built and not memoized, so it is built once a union makes a matched class
-/// shallower.
+/// shallower. One that must wait for a guard (the recipe's
+/// [`guard`](crate::verify::quant::QuantRecipe::guard), or from generation
+/// `guard_from` on its `deep_guard`) is skipped the same way until the guard is
+/// known `true`.
 ///
 /// The table is interned into as bodies are walked, so this holds it behind the
 /// shared lock rather than a snapshot. Only reads happen here: a nested recipe is
@@ -519,6 +522,9 @@ impl Searcher<Symbolic, ConstFold> for ForallSearcher {
 pub(super) struct ForallApplier {
     pub(super) table: Arc<RwLock<RecipeTable>>,
     pub(super) memo: Arc<Memo<(RecipeId, Vec<Type>, Vec<Id>)>>,
+    /// The first generation whose instances wait for their quantifier's
+    /// antecedent; `None` when none do (`triggers.guard_from_generation`).
+    pub(super) guard_from: Option<u32>,
 }
 
 /// One body step evaluated against the e-graph **without adding to it**: the
@@ -774,14 +780,18 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
                     }
                     // Like a deferred instance, a skipped one is not memoized:
                     // it is built once its guard becomes true.
-                    if let Some(guard) = &recipe.guard {
-                        let guard_start = std::time::Instant::now();
-                        let holds = guard_holds(egraph, guard, &key.2, &key.1);
-                        guard_time += guard_start.elapsed();
-                        if !holds {
-                            skipped += 1;
-                            continue;
-                        }
+                    let deep = self.guard_from.is_some_and(|from| generation >= from);
+                    let deep_guard = recipe.deep_guard.as_ref().filter(|_| deep);
+                    let guard_start = std::time::Instant::now();
+                    let holds = recipe
+                        .guard
+                        .iter()
+                        .chain(deep_guard)
+                        .all(|guard| guard_holds(egraph, guard, &key.2, &key.1));
+                    guard_time += guard_start.elapsed();
+                    if !holds {
+                        skipped += 1;
+                        continue;
                     }
                     let (_, tys, vals) = key.clone();
                     let inserted = self.memo.insert(key);
@@ -862,11 +872,15 @@ fn note_phase(name: &str, time: std::time::Duration) {
 /// The one rule that instantiates **every** `forall` in the program. Quantifiers
 /// are e-nodes, so this replaces the old per-quantifier, per-trigger-group rule
 /// minting entirely.
-pub(crate) fn forall_rule(table: Arc<RwLock<RecipeTable>>) -> Rule {
+///
+/// `guard_from` is `triggers.guard_from_generation`: the first generation whose
+/// instances wait for their quantifier's antecedent, 0 for none.
+pub(crate) fn forall_rule(table: Arc<RwLock<RecipeTable>>, guard_from: u32) -> Rule {
     let searcher = ForallSearcher;
     let applier = ForallApplier {
         table,
         memo: Arc::new(Memo::new()),
+        guard_from: (guard_from > 0).then_some(guard_from),
     };
     timed(Rewrite::new("forall-instantiate", searcher, applier).expect("forall rule"))
 }
@@ -1042,8 +1056,9 @@ mod tests {
             insts: vec![app(g_, vec![Val::Temp(0)]), app(f, vec![Val::Temp(1)])],
             res: Val::Literal(Literal::Bool(true)),
             guard: None,
+            deep_guard: None,
         });
-        let rules = [forall_rule(Arc::new(RwLock::new(table)))];
+        let rules = [forall_rule(Arc::new(RwLock::new(table)), 0)];
         let mut g = EGraph::<Symbolic, ConstFold>::default();
         let a = g.add(Symbolic::Fresh(0));
         g.add(Symbolic::FuncApp(f, Box::new([]), Box::new([a])));
@@ -1119,8 +1134,9 @@ mod tests {
             })],
             res: Val::Literal(Literal::Bool(true)),
             guard: None,
+            deep_guard: None,
         });
-        (forall_rule(Arc::new(RwLock::new(table))), rid)
+        (forall_rule(Arc::new(RwLock::new(table)), 0), rid)
     }
 
     fn saturate(

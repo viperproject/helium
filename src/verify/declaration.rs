@@ -1985,8 +1985,9 @@ fn assume_program_axioms(
     // nothing until a `Forall` node exists — its searcher scans one
     // `classes_by_op` bucket.
     let table = std::sync::Arc::clone(ctx.alloc.quant_table());
+    let guard_from = ctx.config.triggers.guard_from_generation;
     ctx.axiom_rules
-        .push(crate::verify::rewrite::forall_rule(table));
+        .push(crate::verify::rewrite::forall_rule(table, guard_from));
     for decl in program.decls.iter() {
         let vmir::Declaration::Axiom(ax) = decl else {
             continue;
