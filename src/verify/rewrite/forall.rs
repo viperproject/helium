@@ -122,8 +122,8 @@ type ClassHeads = crate::dhash::HashMap<Discriminant, Vec<u32>>;
 /// against it once per partial match of its group. Indexing it once per
 /// application of the rule turns each of those scans into a lookup.
 ///
-/// Like [`Buckets`], valid only while the e-graph is unchanged: the applier
-/// collects every match before it builds any instance. Keyed by canonical class.
+/// Valid only while the e-graph is unchanged: the applier collects every match
+/// across all `Forall` e-classes before it builds any instance. Keyed by canonical class.
 #[derive(Default)]
 pub(super) struct HeadIndex(std::cell::RefCell<crate::dhash::HashMap<Id, std::rc::Rc<ClassHeads>>>);
 
@@ -257,32 +257,6 @@ fn match_types(pats: &[Type], ground: &[Type], tys: &[Type]) -> Option<Vec<Type>
     )
 }
 
-/// The `classes_by_op` buckets read while one forall application collects its
-/// matches, each as a set of canonical classes, so that a candidate class can be
-/// tested for membership, and the [`HeadIndex`] of the large classes matched.
-/// Valid only while the e-graph is unchanged: the applier collects every match
-/// before it builds any instance.
-#[derive(Default)]
-pub(super) struct Buckets {
-    ops: crate::dhash::HashMap<Discriminant, HashSet<Id>>,
-    heads: HeadIndex,
-}
-
-impl Buckets {
-    fn get<'b>(
-        ops: &'b mut crate::dhash::HashMap<Discriminant, HashSet<Id>>,
-        egraph: &EGraph<Symbolic, ConstFold>,
-        op: &Discriminant,
-    ) -> &'b HashSet<Id> {
-        ops.entry(op.clone()).or_insert_with(|| {
-            egraph
-                .classes_for_op(op)
-                .map(|classes| classes.map(|c| egraph.find(c)).collect())
-                .unwrap_or_default()
-        })
-    }
-}
-
 /// Every σ that matches `term` somewhere in the e-graph, extending `sigma`.
 #[cfg(test)]
 fn match_term_anywhere(
@@ -291,32 +265,32 @@ fn match_term_anywhere(
     caps: &[Id],
     sigma: &Sigma,
 ) -> Vec<Sigma> {
+    let true_class = egraph
+        .lookup(Symbolic::Lit(Literal::Bool(true)))
+        .map(|t| egraph.find(t));
     match_term_indexed(
         egraph,
         &PreparedTrigger::any(term.clone()),
         caps,
         sigma,
-        &mut Buckets::default(),
+        &HeadIndex::default(),
+        true_class,
     )
 }
 
-/// [`match_term_anywhere`], reading the op index through `buckets`.
+/// [`match_term_anywhere`], reusing `heads` and `true_class` across the batch.
 ///
-/// The candidates are the classes holding an application of the term's root
-/// head: its op bucket, or, when [`candidates`] finds fewer, only the classes an
-/// application with the already-fixed arguments can lie in. Only bucket members
-/// are matched either way, so the matches are exactly the bucket scan's.
-///
-/// A true-trigger's application lies in the `true` literal's class, if
-/// anywhere (`ConstFold::modify` merges every class that folds to `true` into
-/// it): that one class is its only candidate, the intersection of the op
-/// bucket and the `true` class.
+/// A true-trigger's application lies in `true_class` if anywhere (`ConstFold::modify`
+/// merges every class that folds to `true` into it). Otherwise [`candidates`] walks
+/// up from a fixed argument when fewer parent entries than the op bucket's size
+/// would be read; failing that, the op bucket itself is scanned.
 fn match_term_indexed(
     egraph: &EGraph<Symbolic, ConstFold>,
     trigger: &PreparedTrigger,
     caps: &[Id],
     sigma: &Sigma,
-    buckets: &mut Buckets,
+    heads: &HeadIndex,
+    true_class: Option<Id>,
 ) -> Vec<Sigma> {
     let term = &trigger.term;
     let mut out = Vec::new();
@@ -325,39 +299,39 @@ fn match_term_indexed(
         return out;
     };
     let op = head.discriminant();
-    let Buckets { ops, heads } = buckets;
-    let bucket = Buckets::get(ops, egraph, &op);
-    if bucket.is_empty() {
+    let Some(raw_classes) = egraph.classes_for_op(&op) else {
+        return out;
+    };
+    let bucket_len = raw_classes.len();
+    if bucket_len == 0 {
         return out;
     }
     let mut sigma = sigma.clone();
-    let mut seen = HashSet::default();
-    let mut visit = |class: Id, sigma: &mut Sigma| {
-        if seen.insert(class) {
-            match_term(egraph, heads, term, class, caps, sigma, &mut |s| {
+    if trigger.must_be_true {
+        if let Some(tc) = true_class {
+            match_term(egraph, heads, term, tc, caps, &mut sigma, &mut |s| {
                 out.push(s.clone())
             });
         }
-    };
-    if trigger.must_be_true {
-        if let Some(t) = egraph.lookup(Symbolic::Lit(Literal::Bool(true)))
-            && bucket.contains(&egraph.find(t))
-        {
-            visit(egraph.find(t), &mut sigma);
-        }
         return out;
     }
-    match candidates(egraph, term, caps, &sigma, bucket.len()) {
+    match candidates(egraph, term, caps, &sigma, bucket_len) {
         Some(classes) => {
             for class in classes {
-                if bucket.contains(&class) {
-                    visit(class, &mut sigma);
-                }
+                match_term(egraph, heads, term, class, caps, &mut sigma, &mut |s| {
+                    out.push(s.clone())
+                });
             }
         }
         None => {
-            for class in egraph.classes_for_op(&op).into_iter().flatten() {
-                visit(egraph.find(class), &mut sigma);
+            let mut seen = HashSet::default();
+            for class in raw_classes {
+                let class = egraph.find(class);
+                if seen.insert(class) {
+                    match_term(egraph, heads, term, class, caps, &mut sigma, &mut |s| {
+                        out.push(s.clone())
+                    });
+                }
             }
         }
     }
@@ -413,11 +387,13 @@ fn candidates(
         }
     }
     let (pos, seeds, cost) = best?;
+    if cost == 0 {
+        return Some(Vec::new());
+    }
     if cost >= limit {
         return None;
     }
     let mut out = Vec::new();
-    let mut seen = HashSet::default();
     for &x in &seeds {
         for p in egraph[x].parents() {
             let Some((_, _, children)) = head.children_of(egraph.id_to_node(p)) else {
@@ -430,12 +406,13 @@ fn candidates(
                 .iter()
                 .zip(children.iter())
                 .all(|(arg, &child)| fixed_at(arg).is_none_or(|y| egraph.find(child) == y));
-            let class = egraph.find(p);
-            if agrees && seen.insert(class) {
-                out.push(class);
+            if agrees {
+                out.push(egraph.find(p));
             }
         }
     }
+    out.sort_unstable();
+    out.dedup();
     Some(out)
 }
 
@@ -676,54 +653,51 @@ fn probe_shape<'a>(inst: &'a AxiomInst, tys: &[Type]) -> Option<(Symbolic, Vec<&
 }
 
 impl Applier<Symbolic, ConstFold> for ForallApplier {
-    fn apply_one(
+    fn apply_matches(
         &self,
         egraph: &mut EGraph<Symbolic, ConstFold>,
-        eclass: Id,
-        _subst: &Subst,
-        _searcher_ast: Option<&PatternAst<Symbolic>>,
+        matches: &[SearchMatches<Symbolic>],
         _rule_name: Symbol,
     ) -> Vec<Id> {
-        // Distinct capture tuples in one e-class are distinct quantifiers (each
-        // yields its own instances); the guard is this e-class either way.
-        let quants: Vec<(RecipeId, Box<[Type]>, Box<[Id]>)> = egraph[eclass]
-            .nodes
-            .iter()
-            .filter_map(|n| match n {
-                Symbolic::Forall(rid, tys, caps) => Some((*rid, tys.clone(), caps.clone())),
-                _ => None,
-            })
-            .collect();
+        let mut seen = HashSet::default();
+        let mut quants: Vec<(Id, RecipeId, Box<[Type]>, Box<[Id]>)> = Vec::new();
+        for mat in matches {
+            let eclass = egraph.find(mat.eclass);
+            if !seen.insert(eclass) {
+                continue;
+            }
+            for n in &egraph[eclass].nodes {
+                if let Symbolic::Forall(rid, tys, caps) = n {
+                    quants.push((eclass, *rid, tys.clone(), caps.clone()));
+                }
+            }
+        }
+        if quants.is_empty() {
+            return Vec::new();
+        }
 
         let table = self.table.read().expect("recipe table lock");
-        // Collect the instances first: `build_instance` needs `&mut egraph`.
-        let mut instances: Vec<(RecipeId, Vec<Type>, Vec<Id>, u32)> = Vec::new();
-        let mut deferred = 0;
-        let mut skipped = 0;
-        let mut matches = 0;
-        let mut memo_hits = 0;
-        // Wall clock per phase (`verify --breakdown`): trigger matching, guard
-        // evaluation, and instance building. Together they are this rule's apply
-        // time, minus the memo and bookkeeping between them.
-        let start = std::time::Instant::now();
-        let mut guard_time = std::time::Duration::ZERO;
-        // Nothing below adds to the graph until every match is collected.
-        let mut buckets = Buckets::default();
-        for (rid, tys, caps) in &quants {
-            let recipe = table.get(*rid);
-            let trace = crate::verify::qp_trace::wants_instances(*rid);
+        let mut pending: Vec<(Id, RecipeId, Vec<Type>, Vec<Id>, u32, usize)> = Vec::new();
+        let (mut deferred, mut skipped, mut total_matches, mut memo_hits) = (0, 0, 0, 0);
+
+        let match_start = std::time::Instant::now();
+        let heads = HeadIndex::default();
+        let true_class = egraph
+            .lookup(Symbolic::Lit(Literal::Bool(true)))
+            .map(|t| egraph.find(t));
+        for &(eclass, rid, ref tys, ref caps) in &quants {
+            let recipe = table.get(rid);
             let caps: Vec<Id> = caps.iter().map(|&c| egraph.find(c)).collect();
-            let empty = caps.iter().fold(
-                Sigma {
-                    vals: vec![None; recipe.bound.len()],
-                    tys: tys.to_vec(),
-                    generation: 0,
-                },
-                |s, &c| s.through(egraph, c),
-            );
+            let empty = Sigma {
+                vals: vec![None; recipe.bound.len()],
+                tys: tys.to_vec(),
+                generation: caps
+                    .iter()
+                    .map(|&c| egraph[c].data.generation)
+                    .max()
+                    .unwrap_or(0),
+            };
             for group in &recipe.groups {
-                // A true-trigger has one candidate class, so it anchors the
-                // join when the group has one.
                 let anchor_at = group.iter().position(|t| t.must_be_true).unwrap_or(0);
                 let Some(anchor) = group.get(anchor_at) else {
                     continue;
@@ -733,11 +707,14 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
                     .enumerate()
                     .filter(|&(i, _)| i != anchor_at)
                     .map(|(_, t)| t);
-                let mut sigmas = match_term_indexed(egraph, anchor, &caps, &empty, &mut buckets);
+                let mut sigmas =
+                    match_term_indexed(egraph, anchor, &caps, &empty, &heads, true_class);
                 for term in rest {
                     sigmas = sigmas
                         .iter()
-                        .flat_map(|s| match_term_indexed(egraph, term, &caps, s, &mut buckets))
+                        .flat_map(|s| {
+                            match_term_indexed(egraph, term, &caps, s, &heads, true_class)
+                        })
                         .collect();
                     if sigmas.is_empty() {
                         break;
@@ -745,14 +722,9 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
                 }
                 for sigma in sigmas {
                     let generation = sigma.generation + 1;
-                    // A group covers every binder (typecheck-enforced), so a
-                    // complete match leaves no slot open.
                     let Some(bound): Option<Vec<Id>> = sigma.vals.into_iter().collect() else {
                         continue;
                     };
-                    // Each group, with what the payload already fixes, binds every
-                    // type parameter this level uses (translation-enforced,
-                    // `check_typed`); one only a nested quantifier uses may stay open.
                     assert!(
                         recipe.own_tys.iter().all(|&i| is_ground(&sigma.tys[i])),
                         "a trigger match of a generic quantifier must fix the types it uses"
@@ -761,61 +733,64 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
                         deferred += 1;
                         continue;
                     }
-                    matches += 1;
-                    // The seed is the body's leading temps: captures then binders.
+                    total_matches += 1;
                     let mut vals = caps.clone();
                     vals.extend(bound);
-                    let key = (*rid, sigma.tys, vals);
-                    // An instance already built needs neither its guard nor a
-                    // build: only a match not yet built pays for the guard.
+                    let key = (rid, sigma.tys, vals);
                     if self.memo.contains(&key) {
                         memo_hits += 1;
                         continue;
                     }
-                    // Like a deferred instance, a skipped one is not memoized:
-                    // it is built once its guard becomes true.
-                    if let Some(guard) = &recipe.guard {
-                        let guard_start = std::time::Instant::now();
-                        let holds = guard_holds(egraph, guard, &key.2, &key.1);
-                        guard_time += guard_start.elapsed();
-                        if !holds {
-                            skipped += 1;
-                            continue;
-                        }
-                    }
-                    let (_, tys, vals) = key.clone();
-                    let inserted = self.memo.insert(key);
-                    debug_assert!(inserted, "memo checked just above");
-                    if trace {
-                        let binders = &vals[caps.len()..];
-                        crate::verify::qp_trace::record_instance(egraph, *rid, binders, generation);
-                    }
-                    instances.push((*rid, tys, vals, generation));
+                    pending.push((eclass, key.0, key.1, key.2, generation, caps.len()));
                 }
             }
         }
+        note_phase("forall-instantiate:match", match_start.elapsed());
+
+        let guard_start = std::time::Instant::now();
+        let mut instances: Vec<(Id, RecipeId, Vec<Type>, Vec<Id>, u32)> = Vec::new();
+        for (eclass, rid, tys, vals, generation, n_caps) in pending {
+            let key = (rid, tys, vals);
+            if self.memo.contains(&key) {
+                memo_hits += 1;
+                continue;
+            }
+            if let Some(guard) = &table.get(rid).guard
+                && !guard_holds(egraph, guard, &key.2, &key.1)
+            {
+                skipped += 1;
+                continue;
+            }
+            let (_, tys, vals) = key.clone();
+            let inserted = self.memo.insert(key);
+            debug_assert!(inserted, "memo checked just above");
+            if crate::verify::qp_trace::wants_instances(rid) {
+                crate::verify::qp_trace::record_instance(egraph, rid, &vals[n_caps..], generation);
+            }
+            instances.push((eclass, rid, tys, vals, generation));
+        }
+        note_phase("forall-instantiate:guard", guard_start.elapsed());
+
         if deferred > 0 {
             stats::bump(|s| s.inst_deferred += deferred);
         }
         if skipped > 0 {
             stats::bump(|s| s.inst_guard_skips += skipped);
         }
-        if matches > 0 {
+        if total_matches > 0 {
             stats::bump(|s| {
-                s.inst_matches += matches;
+                s.inst_matches += total_matches;
                 s.inst_memo_hits += memo_hits;
             });
         }
-        let collect_time = start.elapsed();
-        note_phase("forall-instantiate:match", collect_time - guard_time);
-        note_phase("forall-instantiate:guard", guard_time);
+
         let build_start = std::time::Instant::now();
-        if let Some(peak) = instances.iter().map(|i| i.3).max() {
+        if let Some(peak) = instances.iter().map(|i| i.4).max() {
             stats::bump(|s| s.inst_generation_peak = s.inst_generation_peak.max(peak.into()));
         }
 
         let mut changed = Vec::new();
-        for (rid, tys, vals, generation) in instances {
+        for (eclass, rid, tys, vals, generation) in instances {
             let recipe = table.get(rid);
             let insts = if tys.is_empty() {
                 std::borrow::Cow::Borrowed(&recipe.insts)
@@ -827,12 +802,7 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
                 recipe.n_caps + recipe.bound.len(),
                 "instance seed is captures ++ sigma"
             );
-            // Every node the instance adds is created at its generation.
             let outer = egraph.analysis.building.replace(generation);
-            // `eclass` as the token guard: a `g%pre` token this body propagates is
-            // released only under the quantifier's own truth, the same gate the
-            // instance itself sits behind below. A quantifier that is merely
-            // *present* materializes its body but activates no callee's axioms.
             let instance_vals =
                 build_instance_vals_guarded(egraph, &insts, &vals, &mut changed, Some(eclass));
             let res = resolve_val(egraph, &instance_vals, &recipe.res);
@@ -845,6 +815,25 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
         }
         note_phase("forall-instantiate:build", build_start.elapsed());
         changed
+    }
+
+    fn apply_one(
+        &self,
+        egraph: &mut EGraph<Symbolic, ConstFold>,
+        eclass: Id,
+        _subst: &Subst,
+        _searcher_ast: Option<&PatternAst<Symbolic>>,
+        rule_name: Symbol,
+    ) -> Vec<Id> {
+        self.apply_matches(
+            egraph,
+            &[SearchMatches {
+                eclass,
+                substs: vec![],
+                ast: None,
+            }],
+            rule_name,
+        )
     }
 
     fn vars(&self) -> Vec<Var> {
@@ -881,17 +870,6 @@ pub(super) struct Sigma {
     /// The deepest [generation](crate::verify::analysis::ClassData::generation) of
     /// the classes matched so far.
     pub(super) generation: u32,
-}
-
-impl Sigma {
-    /// This substitution, having also matched `class`.
-    fn through(&self, egraph: &EGraph<Symbolic, ConstFold>, class: Id) -> Sigma {
-        Sigma {
-            vals: self.vals.clone(),
-            tys: self.tys.clone(),
-            generation: self.generation.max(egraph[class].data.generation),
-        }
-    }
 }
 
 /// The deepest instance generation built. A termination bound: a matching loop
