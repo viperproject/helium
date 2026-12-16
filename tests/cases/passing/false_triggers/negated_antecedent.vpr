@@ -1,0 +1,45 @@
+// suite: no-z3
+// A negated antecedent that is its own trigger, `{R(a, b)} !R(a, b) ==> ..`, is
+// a false-trigger: the instance is built where `R(a, b)` is known false, also
+// when that is learned later in the method or on one branch only.
+
+domain D {
+    function R(a: Int, b: Int): Bool
+    function C(a: Int, b: Int): Bool
+
+    axiom step {
+        forall a: Int, b: Int :: {R(a, b)} !R(a, b) ==> C(a, b)
+    }
+    axiom mixed {
+        forall a: Int, b: Int, c: Int :: {R(a, b), R(b, c)}
+            R(a, b) && !R(b, c) ==> C(a, c)
+    }
+}
+
+method later(x: Int, y: Int, r: Bool)
+    requires r == R(x, y)
+{
+    assume !r
+    assert C(x, y)
+}
+
+method on_a_branch(x: Int, y: Int)
+{
+    if (!R(x, y)) {
+        assert C(x, y)
+    }
+}
+
+method one_true_one_false(x: Int, y: Int, z: Int)
+{
+    assume R(x, y)
+    assume !R(y, z)
+    assert C(x, z)
+}
+
+method contract(n: Int)
+    requires forall i: Int :: {R(i, i)} !R(i, i) ==> C(i, 0)
+    requires !R(n, n)
+{
+    assert C(n, 0)
+}

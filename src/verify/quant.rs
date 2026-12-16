@@ -64,7 +64,7 @@ pub(crate) struct QuantRecipe {
     /// The condition an instance waits for (see [`Guard`]). Only the built-in
     /// collection axioms (`verify::coll_axioms`) have one, for conjuncts that
     /// are not trigger terms; a program's quantifier waits only through its
-    /// true-triggers ([`PreparedTrigger::must_be_true`]), which the matcher
+    /// true- and false-triggers ([`PreparedTrigger::must_be`]), which the matcher
     /// checks instead.
     pub(crate) guard: Option<Guard>,
 }
@@ -149,11 +149,11 @@ impl RecipeTable {
         &mut self,
         kind: crate::vmir::CollKind,
         skolems: &crate::verify::builtin_axioms::Skolems,
-        true_triggers: bool,
+        antecedent_triggers: bool,
     ) -> Vec<RecipeId> {
         let slot = &mut self.coll_axioms[kind as usize];
         if slot.is_none() {
-            let ids = crate::verify::builtin_axioms::recipes(kind, skolems, true_triggers)
+            let ids = crate::verify::builtin_axioms::recipes(kind, skolems, antecedent_triggers)
                 .into_iter()
                 .map(|r| self.recipes.push_and_get_key(r))
                 .collect();
@@ -809,7 +809,7 @@ impl Canonical {
                 .map(|t| {
                     Ok(PreparedTrigger {
                         term: prepare_trig_term(alloc, &t.term, binder_base, &c.slot, &read_trig)?,
-                        must_be_true: t.must_be_true,
+                        must_be: t.must_be,
                     })
                 })
                 .collect::<Result<_, VerifyError>>()?;

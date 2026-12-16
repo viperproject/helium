@@ -17,9 +17,11 @@ rlimit = 1500000
 # How quantifier triggers are lowered.
 [triggers]
 # Whether a trigger term that is also a guard of the quantifier (`a` in
-# `forall x :: { a } a ==> c`) matches only where it is known to be true. When
-# false it is an ordinary trigger and matches wherever the term occurs.
-true_triggers = true
+# `forall x :: { a } a ==> c`) matches only where it is known to be true, and one
+# whose negation is a guard (`{ a } !a ==> c`) only where it is known to be false.
+# When this option is off both are ordinary triggers and match wherever the term
+# occurs.
+antecedent_triggers = true
 
 # The e-graph tiers of the prover.
 [prover]

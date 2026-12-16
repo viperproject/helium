@@ -1,0 +1,17 @@
+// A false-trigger withholds instances; it never makes up the antecedent. With
+// `R(x, y)` unknown, the axiom says nothing about `C(x, y)`.
+
+domain D {
+    function R(a: Int, b: Int): Bool
+    function C(a: Int, b: Int): Bool
+
+    axiom step {
+        forall a: Int, b: Int :: {R(a, b)} !R(a, b) ==> C(a, b)
+    }
+}
+
+method unknown(x: Int, y: Int, r: Bool)
+    requires r == R(x, y)
+{
+    assert C(x, y)
+}

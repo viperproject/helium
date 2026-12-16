@@ -88,12 +88,13 @@ pub(crate) enum PreparedTerm {
 }
 
 /// One top-level term of a prepared trigger group: its pattern, and whether
-/// it is a **true-trigger** ([`vmir::TriggerTerm`](crate::vmir::TriggerTerm)),
-/// which matches only an application the e-graph knows to be `true`.
+/// it is a **true-trigger** or **false-trigger**
+/// ([`vmir::TriggerTerm`](crate::vmir::TriggerTerm)), which matches only an
+/// application the e-graph knows to have that value.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PreparedTrigger {
     pub(crate) term: PreparedTerm,
-    pub(crate) must_be_true: bool,
+    pub(crate) must_be: Option<bool>,
 }
 
 impl PreparedTrigger {
@@ -101,7 +102,7 @@ impl PreparedTrigger {
     pub(crate) fn any(term: PreparedTerm) -> Self {
         PreparedTrigger {
             term,
-            must_be_true: false,
+            must_be: None,
         }
     }
 }
@@ -117,9 +118,10 @@ type ClassHeads = crate::dhash::HashMap<Discriminant, Vec<u32>>;
 /// that matching an application against the class visits only the nodes of the
 /// application's head instead of the whole class.
 ///
-/// What this is for is the `true` class: every class that folds to `true`
-/// merges into it, so it holds thousands of nodes, and a true-trigger is matched
-/// against it once per partial match of its group. Indexing it once per
+/// What this is for is the `true` and `false` classes: every class that folds to
+/// `true` merges into the one, so it holds thousands of nodes, and a true-trigger
+/// is matched against it once per partial match of its group (a false-trigger
+/// likewise against the `false` class). Indexing it once per
 /// application of the rule turns each of those scans into a lookup.
 ///
 /// Like [`Buckets`], valid only while the e-graph is unchanged: the applier
@@ -310,7 +312,8 @@ fn match_term_anywhere(
 /// A true-trigger's application lies in the `true` literal's class, if
 /// anywhere (`ConstFold::modify` merges every class that folds to `true` into
 /// it): that one class is its only candidate, the intersection of the op
-/// bucket and the `true` class.
+/// bucket and the `true` class. A false-trigger's lies in the `false` literal's
+/// class in the same way.
 fn match_term_indexed(
     egraph: &EGraph<Symbolic, ConstFold>,
     trigger: &PreparedTrigger,
@@ -339,11 +342,11 @@ fn match_term_indexed(
             });
         }
     };
-    if trigger.must_be_true {
-        if let Some(t) = egraph.lookup(Symbolic::Lit(Literal::Bool(true)))
-            && bucket.contains(&egraph.find(t))
+    if let Some(value) = trigger.must_be {
+        if let Some(lit) = egraph.lookup(Symbolic::Lit(Literal::Bool(value)))
+            && bucket.contains(&egraph.find(lit))
         {
-            visit(egraph.find(t), &mut sigma);
+            visit(egraph.find(lit), &mut sigma);
         }
         return out;
     }
@@ -722,9 +725,9 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
                 |s, &c| s.through(egraph, c),
             );
             for group in &recipe.groups {
-                // A true-trigger has one candidate class, so it anchors the
-                // join when the group has one.
-                let anchor_at = group.iter().position(|t| t.must_be_true).unwrap_or(0);
+                // A true- or false-trigger has one candidate class, so it
+                // anchors the join when the group has one.
+                let anchor_at = group.iter().position(|t| t.must_be.is_some()).unwrap_or(0);
                 let Some(anchor) = group.get(anchor_at) else {
                     continue;
                 };
@@ -1080,11 +1083,11 @@ mod tests {
     }
 
     /// A recipe over `n` `Int` binders whose groups are `groups` (terms as
-    /// `(func, binder args, must_be_true)`) and whose body builds `mark(x0)`,
+    /// `(func, binder args, must_be)`) and whose body builds `mark(x0)`,
     /// in a graph where the quantifier holds.
-    fn true_trigger_rule(
+    fn trigger_rule(
         n: usize,
-        groups: &[&[(FuncId, &[usize], bool)]],
+        groups: &[&[(FuncId, &[usize], Option<bool>)]],
         mark: FuncId,
     ) -> (Rewrite<Symbolic, ConstFold>, RecipeId) {
         use crate::verify::quant::{QuantRecipe, RecipeTable};
@@ -1093,7 +1096,7 @@ mod tests {
             .iter()
             .map(|g| {
                 g.iter()
-                    .map(|&(func, args, must_be_true)| PreparedTrigger {
+                    .map(|&(func, args, must_be)| PreparedTrigger {
                         term: PreparedTerm::App {
                             head: TermHead::Func {
                                 func,
@@ -1101,7 +1104,7 @@ mod tests {
                             },
                             args: args.iter().map(|&i| PreparedTerm::Bound(i)).collect(),
                         },
-                        must_be_true,
+                        must_be,
                     })
                     .collect()
             })
@@ -1148,7 +1151,7 @@ mod tests {
     #[test]
     fn true_trigger_matches_only_true_applications() {
         let (p, mark) = (FuncId(0), FuncId(1));
-        let (rule, rid) = true_trigger_rule(1, &[&[(p, &[0], true)]], mark);
+        let (rule, rid) = trigger_rule(1, &[&[(p, &[0], Some(true))]], mark);
         let mut g = EGraph::<Symbolic, ConstFold>::default();
         let [a, b, c] = [0, 1, 2].map(|i| g.add(Symbolic::Fresh(i)));
         let [pa, pb, pc] =
@@ -1174,11 +1177,42 @@ mod tests {
         assert!(!marked(&g, b));
     }
 
+    /// `forall x :: {false: p(x)} mark(x)`, the mirror image: only an
+    /// application known `false` matches, and an unknown one does once it is.
+    #[test]
+    fn false_trigger_matches_only_false_applications() {
+        let (p, mark) = (FuncId(0), FuncId(1));
+        let (rule, rid) = trigger_rule(1, &[&[(p, &[0], Some(false))]], mark);
+        let mut g = EGraph::<Symbolic, ConstFold>::default();
+        let [a, b, c] = [0, 1, 2].map(|i| g.add(Symbolic::Fresh(i)));
+        let [pa, pb, pc] =
+            [a, b, c].map(|x| g.add(Symbolic::FuncApp(p, Box::new([]), Box::new([x]))));
+        let f = g.add(Symbolic::Lit(Literal::Bool(false)));
+        let t = g.add(Symbolic::Lit(Literal::Bool(true)));
+        g.union(pb, f);
+        g.union(pc, t);
+        holds(&mut g, rid);
+        let marked = |g: &EGraph<Symbolic, ConstFold>, x| {
+            g.lookup(Symbolic::FuncApp(mark, Box::new([]), Box::new([x])))
+                .is_some()
+        };
+        let mut g = saturate(g, &rule);
+        assert!(marked(&g, b), "a false application matches");
+        assert!(!marked(&g, a), "an unknown application does not match");
+        assert!(!marked(&g, c), "a true application does not match");
+
+        g.union(pa, f);
+        g.rebuild();
+        let g = saturate(g, &rule);
+        assert!(marked(&g, a), "matched once it is known false");
+        assert!(!marked(&g, c));
+    }
+
     /// The same quantifier with an ordinary trigger matches every application.
     #[test]
     fn ordinary_trigger_matches_every_application() {
         let (p, mark) = (FuncId(0), FuncId(1));
-        let (rule, rid) = true_trigger_rule(1, &[&[(p, &[0], false)]], mark);
+        let (rule, rid) = trigger_rule(1, &[&[(p, &[0], None)]], mark);
         let mut g = EGraph::<Symbolic, ConstFold>::default();
         let [a, b] = [0, 1].map(|i| g.add(Symbolic::Fresh(i)));
         let pb = g.add(Symbolic::FuncApp(p, Box::new([]), Box::new([b])));
@@ -1201,7 +1235,7 @@ mod tests {
     #[test]
     fn true_trigger_in_a_multi_pattern() {
         let (r, p, mark) = (FuncId(0), FuncId(1), FuncId(2));
-        let (rule, rid) = true_trigger_rule(2, &[&[(r, &[0, 1], false), (p, &[1], true)]], mark);
+        let (rule, rid) = trigger_rule(2, &[&[(r, &[0, 1], None), (p, &[1], Some(true))]], mark);
         let mut g = EGraph::<Symbolic, ConstFold>::default();
         let [x1, x2, y1, y2] = [0, 1, 2, 3].map(|i| g.add(Symbolic::Fresh(i)));
         g.add(Symbolic::FuncApp(r, Box::new([]), Box::new([x1, y1])));
