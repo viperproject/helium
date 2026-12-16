@@ -511,6 +511,9 @@ impl ForallApplier {
                     .map(|&(t, d)| matcher.scan_size(t, d, &mut sigma, usize::MAX))
                     .min()
                     .unwrap();
+                if limit == 0 {
+                    continue;
+                }
                 plan.sort_by_key(|&(t, d)| (matcher.scan_size(t, d, &mut sigma, limit), !d));
                 if plan.len() > 2 {
                     bound.clear();
@@ -1140,8 +1143,17 @@ mod tests {
             vals: vec![None],
             ..Default::default()
         };
+        // A missing input rules out the group even when the other
+        // terms would form a large product.
+        let missing = PreparedTrigger::any(fn_term(FuncId(2), vec![PreparedTerm::Bound(0)]));
+        assert_eq!(m.scan_size(&missing, false, &mut empty, usize::MAX), 0);
+        let absent = fn_term(FuncId(1), vec![PreparedTerm::Capture(1)]);
+        assert_eq!(
+            m.scan_size(&reads(absent), false, &mut empty, usize::MAX),
+            0
+        );
         let nested = fn_term(FuncId(1), vec![PreparedTerm::Capture(2)]);
-        assert_eq!(m.scan_size(&reads(nested), false, &mut empty, 8), 2);
+        assert_eq!(m.scan_size(&reads(nested), false, &mut empty, 8), 1);
         assert_eq!(
             m.scan_size(
                 &reads(PreparedTerm::Capture(0)),

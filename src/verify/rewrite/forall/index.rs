@@ -531,6 +531,9 @@ impl<'a> Matcher<'a, '_> {
         };
         let delta = changed.then(|| &self.batch.deltas[&head.discriminant()]);
         let scan = self.source(head, class, delta, tys);
+        if limit == usize::MAX && scan.cost(self.graph, tys, 0) == 0 {
+            return 0;
+        }
         // The first pass sets a budget using only constant-time bounds.
         // On the second, walk nested arguments only within that budget.
         let mut work = 0;
@@ -649,8 +652,11 @@ impl TermHead {
     /// Even with open types we can exclude all other operators.
     fn in_class<'a>(&self, g: &'a Graph, c: Id, tys: &[Type]) -> &'a [Symbolic] {
         let nodes = g[c].nodes.as_slice();
-        if nodes.len() <= 1 || !g.clean {
+        if !g.clean {
             return nodes;
+        }
+        if let [n] = nodes {
+            return &nodes[..usize::from(n.discriminant() == self.discriminant())];
         }
         let op = self.discriminant();
         let types = if let Self::Coll(types, _) = self {
@@ -674,7 +680,42 @@ impl TermHead {
     }
 }
 
+enum Unresolved {
+    Open,
+    Missing,
+}
+
 impl Matcher<'_, '_> {
+    /// A ground argument has exactly one class on a rebuilt graph. Looking
+    /// up domain(m) directly avoids walking every other use of m per update.
+    fn resolve(&self, term: &PreparedTerm, s: &Sigma) -> Result<Id, Unresolved> {
+        use PreparedTerm::*;
+        use Unresolved::*;
+        let (head, args) = match term {
+            Bound(i) => return s.vals[*i].ok_or(Open),
+            Capture(_) | Lit(_) => return self.fixed_class(term).ok_or(Missing),
+            Wild => return Err(Open),
+            App { head, args } => (head, args),
+        };
+        let children = args
+            .iter()
+            .map(|arg| self.resolve(arg, s))
+            .collect::<Result<Box<[_]>, _>>()?;
+        let ground = |ty: &Type| {
+            let ty = ty.subst_generics(&s.tys);
+            super::is_ground(&ty).then_some(ty).ok_or(Open)
+        };
+        let types = |ts: &[Type]| ts.iter().map(ground).collect::<Result<_, _>>();
+        let node = match head {
+            TermHead::Func { func, type_args } => {
+                Symbolic::FuncApp(*func, types(type_args)?, children)
+            }
+            TermHead::Coll(ts, op) => Symbolic::Coll(types(ts)?, *op, children),
+            TermHead::CollLit(k, ty) => Symbolic::CollLit(*k, Box::new(ground(ty)?), children[0]),
+        };
+        self.graph.lookup(node).ok_or(Missing)
+    }
+
     /// Pick the shortest parent list before walking it. Planning can
     /// stop here, including for a fixed leaf beneath several applications.
     fn parent_input(
@@ -690,8 +731,15 @@ impl Matcher<'_, '_> {
             if limit == 0 {
                 break;
             }
-            let Some(mut ids) = self.parents(arg, s, limit, cheaper) else {
-                continue;
+            let mut ids = match self.resolve(arg, s) {
+                Ok(id) => vec![id],
+                Err(Unresolved::Missing) => return Some((pos, Vec::new(), 0)),
+                Err(Unresolved::Open) => {
+                    let Some(ids) = self.parents(arg, s, limit, cheaper) else {
+                        continue;
+                    };
+                    ids
+                }
             };
             for id in &mut ids {
                 *id = g.find(*id);
@@ -718,13 +766,9 @@ impl Matcher<'_, '_> {
         limit: usize,
         cheaper: &mut impl FnMut(usize) -> bool,
     ) -> Option<Vec<Id>> {
-        use PreparedTerm::*;
         let g = self.graph;
-        let (head, args) = match term {
-            Bound(i) => return Some(vec![s.vals[*i]?]),
-            Capture(_) | Lit(_) => return Some(self.fixed_class(term).into_iter().collect()),
-            Wild => return None,
-            App { head, args } => (head, args),
+        let PreparedTerm::App { head, args } = term else {
+            return None;
         };
         let (pos, ids, cost) = self.parent_input(args, s, limit, cheaper)?;
         if !cheaper(cost) {
