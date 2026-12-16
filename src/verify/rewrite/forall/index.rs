@@ -1,13 +1,12 @@
 //! The scheduler records changed applications and invalidated trigger groups.
 //! Matching always queries a rebuilt graph. Only the current batch owns deltas.
-use super::{Graph, Matcher, PreparedTerm, Sigma, TermHead};
+use super::{Graph, Matcher, PreparedTerm, PreparedTrigger, Sigma, TermHead};
 use crate::dhash::{HashMap, HashSet};
 use crate::verify::analysis::Data;
 use crate::verify::lang::{Discriminant, Symbolic};
 use crate::verify::quant::RecipeTable;
-use crate::vmir::Literal;
+use crate::vmir::{Literal, Type};
 use egg::{Id, Language};
-use itertools::Either;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Group {
@@ -350,6 +349,25 @@ impl TriggerChanges {
 }
 
 impl Matcher<'_> {
+    /// Only a delta or a true term bounds the initial search without
+    /// walking the graph. Either can be the more selective starting point.
+    pub(super) fn scan_size(&self, t: &PreparedTrigger, changed: bool, tys: &[Type]) -> usize {
+        let PreparedTerm::App { head, .. } = &t.term else {
+            unreachable!()
+        };
+        let mut size = usize::MAX;
+        if changed {
+            size = self.batch.deltas[&head.discriminant()].len();
+        }
+        if t.must_be_true {
+            size = size.min(
+                self.truth
+                    .map_or(0, |c| head.in_class(self.graph, c, tys).len()),
+            );
+        }
+        size
+    }
+
     /// Visit each canonical application once, whether the source is a
     /// changed term, a result class, or all applications of the operator.
     pub(super) fn query(
@@ -366,13 +384,15 @@ impl Matcher<'_> {
         let g = self.graph;
         let op = head.discriminant();
         let delta = changed.then(|| &self.batch.deltas[&op]);
-        // One result class can contain thousands of applications. Count
-        // classes first and inspect their widths only until a parent walk
-        // wins. A sparse lookup must never sum the whole operator bucket.
+        // A result class can contain thousands of applications, possibly
+        // of other operators. Price the same slices the scan would visit,
+        // stopping as soon as we know the parent walk is cheaper.
+        let slice = class.map(|c| (c, head.in_class(g, c, &s.tys)));
         let mut classes = None;
-        let mut width = match (delta, class) {
-            (Some(d), _) => d.len(),
-            (_, Some(c)) => g[c].nodes.len(),
+        let mut width = match (delta, slice) {
+            (Some(d), Some((_, ns))) => d.len().min(ns.len()),
+            (Some(d), None) => d.len(),
+            (None, Some((_, ns))) => ns.len(),
             _ => {
                 classes = g.classes_for_op(&op);
                 classes.as_ref().map_or(0, ExactSizeIterator::len)
@@ -383,7 +403,7 @@ impl Matcher<'_> {
                 let Some(c) = classes.as_mut().and_then(Iterator::next) else {
                     return false;
                 };
-                width += g[c].nodes.len() - 1;
+                width += head.in_class(g, c, &s.tys).len().saturating_sub(1);
             }
             true
         };
@@ -403,23 +423,23 @@ impl Matcher<'_> {
                     seen.insert(node);
                 }
             }
+        } else if let Some((c, nodes)) = slice
+            && delta.is_none_or(|d| nodes.len() < d.len())
+        {
+            for n in nodes {
+                if delta.is_none_or(|d| d.contains_key(n)) {
+                    visit(c, n, s)
+                }
+            }
         } else if let Some(delta) = delta {
             for (node, &c) in delta {
                 if class.is_none_or(|x| x == c) {
                     visit(c, node, s);
                 }
             }
-        } else {
-            let classes = match class {
-                Some(c) => Either::Left(std::iter::once(c)),
-                None => Either::Right(g.classes_for_op(&op).into_iter().flatten()),
-            };
+        } else if let Some(classes) = g.classes_for_op(&op) {
             for c in classes {
-                let mut nodes = g[c].nodes.as_slice();
-                if nodes.len() > 1 && g.clean {
-                    nodes = head.in_class(nodes, &s.tys);
-                }
-                for n in nodes {
+                for n in head.in_class(g, c, &s.tys) {
                     visit(c, n, s)
                 }
             }
@@ -430,7 +450,11 @@ impl Matcher<'_> {
 impl TermHead {
     /// A rebuilt class is sorted by variant and payload. A function or
     /// a collection operator with fixed types occupies a contiguous run.
-    fn in_class<'a>(&self, nodes: &'a [Symbolic], tys: &[crate::vmir::Type]) -> &'a [Symbolic] {
+    fn in_class<'a>(&self, g: &'a Graph, c: Id, tys: &[Type]) -> &'a [Symbolic] {
+        let nodes = g[c].nodes.as_slice();
+        if nodes.len() <= 1 || !g.clean {
+            return nodes;
+        }
         let first = match self {
             Self::Func { func, .. } => Symbolic::FuncApp(*func, Box::new([]), Box::new([])),
             Self::Coll(types, op) => {

@@ -391,8 +391,7 @@ fn guard_holds(reads: &mut index::GuardReads, guard: &Guard, vals: &[Id], tys: &
 /// Once the first term is fixed, prefer terms that extend the current
 /// binding. Starting at h(y) in {f(x), edge(x,y), h(y)} must visit edge
 /// before f to avoid forming all pairs of x and y.
-fn order_terms(plan: &mut [(&PreparedTrigger, bool)], bound: &mut [bool]) {
-    plan.sort_by_key(|(t, changed)| (!changed, !t.must_be_true));
+fn connect_terms(plan: &mut [(&PreparedTrigger, bool)], bound: &mut [bool]) {
     for i in 1..plan.len().saturating_sub(1) {
         plan[i - 1].0.term.binders(&mut |b| bound[b] = true);
         if let Some(pos) = plan[i..].iter().position(|(t, _)| {
@@ -428,7 +427,6 @@ impl ForallApplier {
                 unreachable!()
             };
             let recipe = table.get(*rid);
-            // Start with the changed position or a true term on a full search.
             plan.clear();
             plan.extend(
                 recipe.groups[job.group]
@@ -436,11 +434,6 @@ impl ForallApplier {
                     .enumerate()
                     .map(|(i, t)| (t, Some(i) == delta)),
             );
-            if plan.len() > 1 {
-                bound.clear();
-                bound.resize(recipe.bound.len(), false);
-                order_terms(&mut plan, &mut bound);
-            }
             caps.clear();
             caps.extend(raw_caps.iter().map(|&c| egraph.find(c)));
             let matcher = Matcher {
@@ -449,6 +442,14 @@ impl ForallApplier {
                 caps: &caps,
                 truth,
             };
+            if plan.len() > 1 {
+                plan.sort_by_key(|&(term, changed)| matcher.scan_size(term, changed, tys));
+                if plan.len() > 2 {
+                    bound.clear();
+                    bound.resize(recipe.bound.len(), false);
+                    connect_terms(&mut plan, &mut bound);
+                }
+            }
             sigma.vals.resize(recipe.bound.len(), None);
             sigma.tys.clear();
             sigma.tys.extend_from_slice(tys);
@@ -939,6 +940,19 @@ mod tests {
         let t = g.add(Symbolic::Lit(Literal::Bool(true)));
         g.union(py1, t);
         holds(&mut g, rid);
+        // Only p(y1) contributes to the cost, even though true also holds
+        // the quantifier and the literal itself.
+        let matcher = Matcher {
+            graph: &g,
+            batch: &index::Batch::default(),
+            caps: &[],
+            truth: Some(g.find(t)),
+        };
+        let trigger = PreparedTrigger {
+            term: fn_term(p, vec![PreparedTerm::Bound(1)]),
+            must_be_true: true,
+        };
+        assert_eq!(matcher.scan_size(&trigger, false, &[]), 1);
         let g = saturate(g, &rule);
         let marked = |x| {
             g.lookup(Symbolic::FuncApp(mark, Box::new([]), Box::new([x])))
@@ -996,18 +1010,18 @@ mod tests {
         }
     }
 
-    /// Counting successful matches alone would miss a scan of every f(h(_)).
     #[test]
     fn changed_term_joins_through_shared_binders_first() {
         use PreparedTerm::Bound;
         let f = PreparedTrigger::any(fn_term(FuncId(0), vec![Bound(0)]));
         let edge = PreparedTrigger::any(fn_term(FuncId(1), vec![Bound(0), Bound(1)]));
         let h = PreparedTrigger::any(fn_term(FuncId(2), vec![Bound(1)]));
-        let mut plan = [(&f, false), (&edge, false), (&h, true)];
-        order_terms(&mut plan, &mut [false; 2]);
+        let mut plan = [(&h, true), (&f, false), (&edge, false)];
+        connect_terms(&mut plan, &mut [false; 2]);
         assert!(plan == [(&h, true), (&edge, false), (&f, false)]);
     }
 
+    /// Counting successful matches alone would miss a scan of every f(h(_)).
     #[test]
     fn nested_search_visits_only_the_parent_of_the_fixed_argument() {
         let (f, h) = (FuncId(0), FuncId(1));
