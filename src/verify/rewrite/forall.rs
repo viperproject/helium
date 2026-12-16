@@ -92,6 +92,16 @@ pub(crate) enum PreparedTerm {
     },
 }
 
+impl PreparedTerm {
+    pub(in crate::verify) fn binders(&self, visit: &mut impl FnMut(usize)) {
+        match self {
+            Self::Bound(i) => visit(*i),
+            Self::App { args, .. } => args.iter().for_each(|a| a.binders(visit)),
+            _ => {}
+        }
+    }
+}
+
 /// One top-level term of a prepared trigger group: its pattern, and whether
 /// it is a **true-trigger** ([`vmir::TriggerTerm`](crate::vmir::TriggerTerm)),
 /// which matches only an application the e-graph knows to be `true`.
@@ -378,6 +388,23 @@ fn guard_holds(reads: &mut index::GuardReads, guard: &Guard, vals: &[Id], tys: &
     })
 }
 
+/// Once the first term is fixed, prefer terms that extend the current
+/// binding. Starting at h(y) in {f(x), edge(x,y), h(y)} must visit edge
+/// before f to avoid forming all pairs of x and y.
+fn order_terms(plan: &mut [(&PreparedTrigger, bool)], bound: &mut [bool]) {
+    plan.sort_by_key(|(t, changed)| (!changed, !t.must_be_true));
+    for i in 1..plan.len().saturating_sub(1) {
+        plan[i - 1].0.term.binders(&mut |b| bound[b] = true);
+        if let Some(pos) = plan[i..].iter().position(|(t, _)| {
+            let mut linked = false;
+            t.term.binders(&mut |b| linked |= bound[b]);
+            linked
+        }) {
+            plan[i..=i + pos].rotate_right(1);
+        }
+    }
+}
+
 impl ForallApplier {
     fn instances(
         &self,
@@ -390,6 +417,7 @@ impl ForallApplier {
         let truth = egraph.lookup(Symbolic::Lit(Literal::Bool(true)));
         let mut pending = Vec::new();
         let mut plan = Vec::new();
+        let mut bound = Vec::new();
         let mut guard_time = std::time::Duration::ZERO;
         let (mut total_matches, mut skipped, mut memo_hits, mut peak) = (0, 0, 0, 0);
         let mut sigma = Sigma::default();
@@ -400,8 +428,7 @@ impl ForallApplier {
                 unreachable!()
             };
             let recipe = table.get(*rid);
-            // Restrict the changed position first, then check true terms
-            // before forming products of unrelated ordinary bindings.
+            // Start with the changed position or a true term on a full search.
             plan.clear();
             plan.extend(
                 recipe.groups[job.group]
@@ -409,7 +436,11 @@ impl ForallApplier {
                     .enumerate()
                     .map(|(i, t)| (t, Some(i) == delta)),
             );
-            plan.sort_by_key(|(t, changed)| (!changed, !t.must_be_true));
+            if plan.len() > 1 {
+                bound.clear();
+                bound.resize(recipe.bound.len(), false);
+                order_terms(&mut plan, &mut bound);
+            }
             caps.clear();
             caps.extend(raw_caps.iter().map(|&c| egraph.find(c)));
             let matcher = Matcher {
@@ -967,6 +998,17 @@ mod tests {
 
     /// Counting successful matches alone would miss a scan of every f(h(_)).
     #[test]
+    fn changed_term_joins_through_shared_binders_first() {
+        use PreparedTerm::Bound;
+        let f = PreparedTrigger::any(fn_term(FuncId(0), vec![Bound(0)]));
+        let edge = PreparedTrigger::any(fn_term(FuncId(1), vec![Bound(0), Bound(1)]));
+        let h = PreparedTrigger::any(fn_term(FuncId(2), vec![Bound(1)]));
+        let mut plan = [(&f, false), (&edge, false), (&h, true)];
+        order_terms(&mut plan, &mut [false; 2]);
+        assert!(plan == [(&h, true), (&edge, false), (&f, false)]);
+    }
+
+    #[test]
     fn nested_search_visits_only_the_parent_of_the_fixed_argument() {
         let (f, h) = (FuncId(0), FuncId(1));
         let mut g = Graph::default();
@@ -976,8 +1018,11 @@ mod tests {
             (x, app_node(&mut g, f, &[hx]))
         };
         let (target, expected) = add(0);
-        for i in 1..=5_000 {
-            add(i);
+        let others: Vec<_> = (1..=5_000).map(|i| add(i).1).collect();
+        g.rebuild();
+        // Each of the distinct f(h(x)) applications now has the same result.
+        for id in others {
+            g.union(expected, id);
         }
         g.rebuild();
         let batch = index::Batch::default();

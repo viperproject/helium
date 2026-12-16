@@ -366,13 +366,29 @@ impl Matcher<'_> {
         let g = self.graph;
         let op = head.discriminant();
         let delta = changed.then(|| &self.batch.deltas[&op]);
-        let limit = match (delta, class) {
+        // One result class can contain thousands of applications. Count
+        // classes first and inspect their widths only until a parent walk
+        // wins. A sparse lookup must never sum the whole operator bucket.
+        let mut classes = None;
+        let mut width = match (delta, class) {
             (Some(d), _) => d.len(),
             (_, Some(c)) => g[c].nodes.len(),
-            _ => g.classes_for_op(&op).map_or(0, |cs| cs.len()),
+            _ => {
+                classes = g.classes_for_op(&op);
+                classes.as_ref().map_or(0, ExactSizeIterator::len)
+            }
         };
-        if limit > 1
-            && let Some(ids) = parents(g, term, self.caps, &s.vals, limit)
+        let mut cheaper = |cost| {
+            while cost >= width {
+                let Some(c) = classes.as_mut().and_then(Iterator::next) else {
+                    return false;
+                };
+                width += g[c].nodes.len() - 1;
+            }
+            true
+        };
+        if cheaper(1)
+            && let Some(ids) = parents(g, term, self.caps, &s.vals, usize::MAX, &mut cheaper)
         {
             // Parent lists still contain original IDs after rebuild.
             let mut seen = HashSet::default();
@@ -443,6 +459,7 @@ fn parents(
     caps: &[Id],
     bound: &[Option<Id>],
     mut limit: usize,
+    cheaper: &mut impl FnMut(usize) -> bool,
 ) -> Option<Vec<Id>> {
     use PreparedTerm::*;
     let (head, args) = match term {
@@ -457,7 +474,7 @@ fn parents(
         if limit == 0 {
             return Some(Vec::new());
         }
-        let Some(mut ids) = parents(g, arg, caps, bound, limit) else {
+        let Some(mut ids) = parents(g, arg, caps, bound, limit, cheaper) else {
             continue;
         };
         for id in &mut ids {
@@ -470,6 +487,9 @@ fn parents(
         }
     }
     let (pos, ids) = best?;
+    if !cheaper(limit) {
+        return None;
+    }
     let mut result = Vec::new();
     for id in ids {
         for p in g[id].parents() {
