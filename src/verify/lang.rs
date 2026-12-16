@@ -21,7 +21,7 @@ pub struct FuncId(pub usize);
 )]
 pub struct RecipeId(pub usize);
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub enum Symbolic {
     Fresh(u32),
     Lit(Literal),
@@ -75,7 +75,7 @@ pub enum Symbolic {
     CollLit(CollKind, Box<Type>, Id),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Discriminant {
     Fresh(u32),
     Lit(Literal),
@@ -96,6 +96,32 @@ pub enum Discriminant {
     Forall,
     Coll(CollOp),
     CollLit(CollKind),
+}
+
+// Egg sorts each rebuilt class. Keep every operator contiguous even
+// when only some of a collection's type arguments are known.
+impl Ord for Symbolic {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use Symbolic::*;
+        match (self, other) {
+            (Fresh(a), Fresh(b)) => a.cmp(b),
+            (Lit(a), Lit(b)) => a.cmp(b),
+            (Binary(a, x), Binary(b, y)) => (a, x).cmp(&(b, y)),
+            (Ite(a), Ite(b)) => a.cmp(b),
+            (RealCast(a), RealCast(b)) => a.cmp(b),
+            (FuncApp(a, t, x), FuncApp(b, u, y)) => (a, t, x).cmp(&(b, u, y)),
+            (Forall(a, t, x), Forall(b, u, y)) => (a, t, x).cmp(&(b, u, y)),
+            (Coll(t, a, x), Coll(u, b, y)) => (a, t, x).cmp(&(b, u, y)),
+            (CollLit(a, t, x), CollLit(b, u, y)) => (a, t, x).cmp(&(b, u, y)),
+            _ => self.discriminant().cmp(&other.discriminant()),
+        }
+    }
+}
+
+impl PartialOrd for Symbolic {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Language for Symbolic {

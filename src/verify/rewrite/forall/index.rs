@@ -516,18 +516,13 @@ impl<'a> Matcher<'a, '_> {
         &self,
         t: &PreparedTrigger,
         changed: bool,
-        tys: &[Type],
+        s: &Sigma,
         limit: usize,
     ) -> usize {
         let PreparedTerm::App { head, args } = &t.term else {
             unreachable!()
         };
-        let parents = args
-            .iter()
-            .filter_map(|a| self.fixed_class(a))
-            .map(|id| self.graph[id].parents().len())
-            .min()
-            .unwrap_or(usize::MAX);
+        let tys = &s.tys;
         let class = if t.must_be_true {
             let Some(c) = self.truth else { return 0 };
             Some(c)
@@ -535,10 +530,22 @@ impl<'a> Matcher<'a, '_> {
             None
         };
         let delta = changed.then(|| &self.batch.deltas[&head.discriminant()]);
-        match self.source(head, class, delta, tys) {
-            // The first pass only needs the cheap bounds from restricted inputs.
+        let scan = self.source(head, class, delta, tys);
+        // The first pass sets a budget using only constant-time bounds.
+        // On the second, walk nested arguments only within that budget.
+        let mut work = 0;
+        let parents = self
+            .parent_input(args, s, usize::MAX, &mut |cost| {
+                if limit == usize::MAX || cost >= limit - work {
+                    return false;
+                }
+                work += cost;
+                true
+            })
+            .map_or(usize::MAX, |(_, _, cost)| cost.saturating_add(work));
+        match scan {
             Scan::Operator(_) if limit == usize::MAX => parents,
-            scan => parents.min(scan.cost(self.graph, tys, limit.min(parents))),
+            _ => parents.min(scan.cost(self.graph, tys, limit.min(parents))),
         }
     }
 
@@ -618,29 +625,29 @@ impl TermHead {
         cost
     }
 
-    /// The variant and the fixed prefix of its payload identify a contiguous
-    /// run in a rebuilt class. Singleton literals are ordered by kind first.
+    /// Symbolic orders applications by operator before type arguments.
+    /// Even with open types we can exclude all other operators.
     fn in_class<'a>(&self, g: &'a Graph, c: Id, tys: &[Type]) -> &'a [Symbolic] {
         let nodes = g[c].nodes.as_slice();
         if nodes.len() <= 1 || !g.clean {
             return nodes;
         }
-        let first = match self {
-            Self::Func { func, .. } => Symbolic::FuncApp(*func, Box::new([]), Box::new([])),
-            Self::Coll(types, op) => {
-                let types: Box<[_]> = types.iter().map(|t| t.subst_generics(tys)).collect();
-                if !types.iter().all(super::is_ground) {
-                    return nodes;
-                }
-                Symbolic::Coll(types, *op, Box::new([]))
-            }
-            Self::CollLit(k, ty) => Symbolic::CollLit(*k, Box::new(ty.clone()), Id::from(0)),
+        let op = self.discriminant();
+        let types = if let Self::Coll(types, _) = self {
+            let types: Vec<_> = types.iter().map(|t| t.subst_generics(tys)).collect();
+            types.iter().all(super::is_ground).then_some(types)
+        } else {
+            None
         };
-        let compare = |n: &Symbolic| match (n, &first) {
-            (Symbolic::FuncApp(f, ..), Symbolic::FuncApp(g, ..)) => f.cmp(g),
-            (Symbolic::Coll(a, op, _), Symbolic::Coll(b, other, _)) => (a, op).cmp(&(b, other)),
-            (Symbolic::CollLit(k, ..), Symbolic::CollLit(l, ..)) => k.cmp(l),
-            _ => n.cmp(&first),
+        let compare = |n: &Symbolic| match (n, self) {
+            (Symbolic::FuncApp(id, ..), Self::Func { func, .. }) => id.cmp(func),
+            (Symbolic::CollLit(k, ..), Self::CollLit(kind, _)) => k.cmp(kind),
+            (Symbolic::Coll(actual, a, _), Self::Coll(_, b)) => a.cmp(b).then_with(|| {
+                types
+                    .as_ref()
+                    .map_or(std::cmp::Ordering::Equal, |ts| actual.as_ref().cmp(ts))
+            }),
+            _ => n.discriminant().cmp(&op),
         };
         let rest = &nodes[nodes.partition_point(|n| compare(n).is_lt())..];
         &rest[..rest.partition_point(|n| compare(n).is_eq())]
@@ -648,28 +655,20 @@ impl TermHead {
 }
 
 impl Matcher<'_, '_> {
-    /// Walk from fixed leaves towards the trigger root, e.g. x → h(x) → f(h(x)).
-    /// The result is a superset of matching enode IDs. Use the operator bucket
-    /// instead if following the cheapest argument would read as many entries.
-    fn parents(
+    /// Pick the shortest parent list before walking it. Planning can
+    /// stop here, including for a fixed leaf beneath several applications.
+    fn parent_input(
         &self,
-        term: &PreparedTerm,
+        args: &[PreparedTerm],
         s: &Sigma,
         mut limit: usize,
         cheaper: &mut impl FnMut(usize) -> bool,
-    ) -> Option<Vec<Id>> {
-        use PreparedTerm::*;
+    ) -> Option<(usize, Vec<Id>, usize)> {
         let g = self.graph;
-        let (head, args) = match term {
-            Bound(i) => return Some(vec![s.vals[*i]?]),
-            Capture(_) | Lit(_) => return Some(self.fixed_class(term).into_iter().collect()),
-            Wild => return None,
-            App { head, args } => (head, args),
-        };
         let mut best = None;
         for (pos, arg) in args.iter().enumerate() {
             if limit == 0 {
-                return Some(Vec::new());
+                break;
             }
             let Some(mut ids) = self.parents(arg, s, limit, cheaper) else {
                 continue;
@@ -682,12 +681,33 @@ impl Matcher<'_, '_> {
             ids.dedup();
             let cost: usize = ids.iter().map(|&id| g[id].parents().len()).sum();
             if cost < limit {
-                best = Some((pos, ids));
+                best = Some((pos, ids, cost));
                 limit = cost;
             }
         }
-        let (pos, ids) = best?;
-        if !cheaper(limit) {
+        best
+    }
+
+    /// Walk from fixed leaves towards the trigger root, e.g. x → h(x) → f(h(x)).
+    /// The result is a superset of matching enode IDs. Use the operator bucket
+    /// instead if following the cheapest argument would read as many entries.
+    fn parents(
+        &self,
+        term: &PreparedTerm,
+        s: &Sigma,
+        limit: usize,
+        cheaper: &mut impl FnMut(usize) -> bool,
+    ) -> Option<Vec<Id>> {
+        use PreparedTerm::*;
+        let g = self.graph;
+        let (head, args) = match term {
+            Bound(i) => return Some(vec![s.vals[*i]?]),
+            Capture(_) | Lit(_) => return Some(self.fixed_class(term).into_iter().collect()),
+            Wild => return None,
+            App { head, args } => (head, args),
+        };
+        let (pos, ids, cost) = self.parent_input(args, s, limit, cheaper)?;
+        if !cheaper(cost) {
             return None;
         }
         let mut result = Vec::new();
@@ -784,6 +804,35 @@ mod tests {
             });
             assert_eq!(cost, 1);
         }
+    }
+
+    #[test]
+    fn open_map_domain_skips_other_operators_but_keeps_both_value_types() {
+        use crate::vmir::MapOp;
+        let mut g = Graph::default();
+        let set = g.add(Symbolic::Fresh(0));
+        for (i, op, v) in [
+            (1, MapOp::Domain, Type::Int),
+            (1, MapOp::Range, Type::Int),
+            (2, MapOp::Domain, Type::Bool),
+        ] {
+            let map = g.add(Symbolic::Fresh(i));
+            let n = g.add(Symbolic::Coll(
+                Box::new([Type::Int, v]),
+                op.into(),
+                Box::new([map]),
+            ));
+            g.union(set, n);
+        }
+        g.rebuild();
+        let head = TermHead::Coll(
+            Box::new([Type::Int, Type::Generic(0)]),
+            MapOp::Domain.into(),
+        );
+        let domains = head.in_class(&g, set, &[Type::Generic(0)]);
+        assert_eq!(domains.len(), 2);
+        assert!(domains.iter().all(|node| head.children_of(node).is_some()));
+        assert_eq!(head.in_class(&g, set, &[Type::Bool]).len(), 1);
     }
 
     #[test]

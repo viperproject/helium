@@ -479,23 +479,23 @@ impl ForallApplier {
                 caps: &caps,
                 truth,
             };
+            sigma.vals.resize(recipe.bound.len(), None);
+            sigma.tys.clear();
+            sigma.tys.extend_from_slice(tys);
+            sigma.path.clear();
             if plan.len() > 1 {
                 let limit = plan
                     .iter()
-                    .map(|&(t, d)| matcher.scan_size(t, d, tys, usize::MAX))
+                    .map(|&(t, d)| matcher.scan_size(t, d, &sigma, usize::MAX))
                     .min()
                     .unwrap();
-                plan.sort_by_key(|&(t, d)| (matcher.scan_size(t, d, tys, limit), !d));
+                plan.sort_by_key(|&(t, d)| (matcher.scan_size(t, d, &sigma, limit), !d));
                 if plan.len() > 2 {
                     bound.clear();
                     bound.resize(recipe.bound.len(), false);
                     order_joins(&mut plan, &mut bound);
                 }
             }
-            sigma.vals.resize(recipe.bound.len(), None);
-            sigma.tys.clear();
-            sigma.tys.extend_from_slice(tys);
-            sigma.path.clear();
             indexes.clear();
             indexes.resize_with(plan.len().saturating_sub(1), || index::JoinIndex::new(tys));
             matcher.join(&plan, &mut indexes, &mut sigma, &mut |s| {
@@ -996,7 +996,18 @@ mod tests {
             term: fn_term(p, vec![PreparedTerm::Bound(1)]),
             must_be_true: true,
         };
-        assert_eq!(matcher.scan_size(&trigger, false, &[], usize::MAX), 1);
+        assert_eq!(
+            matcher.scan_size(
+                &trigger,
+                false,
+                &Sigma {
+                    vals: vec![None; 2],
+                    ..Default::default()
+                },
+                usize::MAX
+            ),
+            1
+        );
         let g = saturate(g, &rule);
         let marked = |x| {
             g.lookup(Symbolic::FuncApp(mark, Box::new([]), Box::new([x])))
@@ -1086,21 +1097,31 @@ mod tests {
                 app_node(&mut g, lookup, &[a, x]);
             }
         }
+        let c = g.add(Symbolic::Fresh(10));
+        let alias = app_node(&mut g, FuncId(1), &[c]);
+        g.union(a, alias);
         g.rebuild();
         let m = Matcher {
             graph: &g,
             batch: &index::Batch::default(),
-            caps: &[a, b],
+            caps: &[g.find(a), b, c],
             truth: None,
         };
-        let reads = |i| {
-            PreparedTrigger::any(fn_term(
-                lookup,
-                vec![PreparedTerm::Capture(i), PreparedTerm::Bound(0)],
-            ))
+        let reads = |map| PreparedTrigger::any(fn_term(lookup, vec![map, PreparedTerm::Bound(0)]));
+        let empty = Sigma {
+            vals: vec![None],
+            ..Default::default()
         };
-        assert_eq!(m.scan_size(&reads(0), false, &[], usize::MAX), 1);
-        assert_eq!(m.scan_size(&reads(1), false, &[], 1), 8);
+        let nested = fn_term(FuncId(1), vec![PreparedTerm::Capture(2)]);
+        assert_eq!(m.scan_size(&reads(nested), false, &empty, 8), 2);
+        assert_eq!(
+            m.scan_size(&reads(PreparedTerm::Capture(0)), false, &empty, usize::MAX),
+            1
+        );
+        assert_eq!(
+            m.scan_size(&reads(PreparedTerm::Capture(1)), false, &empty, 1),
+            8
+        );
     }
 
     /// Counting successful matches alone would miss a scan of every f(h(_)).
