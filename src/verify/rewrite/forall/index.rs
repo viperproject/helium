@@ -460,8 +460,8 @@ impl TermHead {
         cost
     }
 
-    /// A rebuilt class is sorted by variant and payload. A function or
-    /// a collection operator with fixed types occupies a contiguous run.
+    /// The variant and the fixed prefix of its payload identify a contiguous
+    /// run in a rebuilt class. Singleton literals are ordered by kind first.
     fn in_class<'a>(&self, g: &'a Graph, c: Id, tys: &[Type]) -> &'a [Symbolic] {
         let nodes = g[c].nodes.as_slice();
         if nodes.len() <= 1 || !g.clean {
@@ -476,13 +476,16 @@ impl TermHead {
                 }
                 Symbolic::Coll(types, *op, Box::new([]))
             }
-            _ => return nodes,
+            Self::CollLit(k, ty) => Symbolic::CollLit(*k, Box::new(ty.clone()), Id::from(0)),
         };
-        let rest = &nodes[nodes.partition_point(|n| n < &first)..];
-        &rest[..rest.partition_point(|n| match (&first, n) {
-            (Symbolic::Coll(a, op, _), Symbolic::Coll(b, other, _)) => a == b && op == other,
-            _ => self.children_of(n).is_some(),
-        })]
+        let compare = |n: &Symbolic| match (n, &first) {
+            (Symbolic::FuncApp(f, ..), Symbolic::FuncApp(g, ..)) => f.cmp(g),
+            (Symbolic::Coll(a, op, _), Symbolic::Coll(b, other, _)) => (a, op).cmp(&(b, other)),
+            (Symbolic::CollLit(k, ..), Symbolic::CollLit(l, ..)) => k.cmp(l),
+            _ => n.cmp(&first),
+        };
+        let rest = &nodes[nodes.partition_point(|n| compare(n).is_lt())..];
+        &rest[..rest.partition_point(|n| compare(n).is_eq())]
     }
 }
 
@@ -555,6 +558,23 @@ impl Matcher<'_> {
 mod tests {
     use super::*;
     use crate::vmir::{BinOp, Literal};
+
+    #[test]
+    fn singleton_search_skips_other_heads_in_a_mixed_class() {
+        use crate::vmir::CollKind;
+        let mut g = Graph::default();
+        let s = g.add(Symbolic::Fresh(0));
+        let x = g.add(Symbolic::Fresh(1));
+        let seq = g.add(Symbolic::CollLit(CollKind::Seq, Box::new(Type::Int), x));
+        g.union(s, seq);
+        g.rebuild();
+        let set = TermHead::CollLit(CollKind::Set, Type::Generic(0));
+        assert!(set.in_class(&g, s, &[Type::Generic(0)]).is_empty());
+        let unit = g.add(Symbolic::CollLit(CollKind::Set, Box::new(Type::Int), x));
+        g.union(s, unit);
+        g.rebuild();
+        assert_eq!(set.in_class(&g, s, &[Type::Int]).len(), 1);
+    }
 
     /// A failed lookup must wake whichever operand acquired an alias and
     /// whichever class survived. No new comparison is added after the miss.
