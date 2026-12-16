@@ -2853,8 +2853,7 @@ pub(crate) fn verify_resource(
 
 /// Verify a non-recursive function and capture its body as a **pure term
 /// recipe** ([`FunctionDefinition`]) for other units to unfold lazily at call
-/// sites (`rewrite::function`). Abstract functions (no body) have nothing
-/// to verify.
+/// sites (`rewrite::function`).
 ///
 /// The walk runs the ordinary live eval (obligations, a bound `inhale`/`Unfold` heap
 /// reconstruction, `Deref` values), logging each heap-reconstruction event into
@@ -2876,6 +2875,7 @@ pub(crate) fn verify_function(
     function_name: &str,
     self_id: MemberId,
     function: &Function,
+    body: &vmir::FunctionBody,
     certs: &HashMap<MemberId, ResourceDefinition>,
     fn_certs: &HashMap<MemberId, PublishedDef>,
     // `self_id`'s SCC iff it is a genuine recursion cycle. In-SCC callees are
@@ -2884,20 +2884,7 @@ pub(crate) fn verify_function(
     recursive_scc: Option<&RecursiveScc>,
     base: &mut Option<ProgramBase>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-) -> Result<Option<PublishedDef>, VerifyError> {
-    let Some(body) = function.body.as_ref() else {
-        // Abstract/uninterpreted function: no body to verify. Its contract
-        // decls are verified as ordinary Functions (spec WF); synthesize the
-        // guarded post axiom from the contract links, if any.
-        return Ok(contract_post_definition(
-            alloc,
-            program,
-            self_id,
-            function,
-            recursive_scc.is_some(),
-        ));
-    };
-
+) -> Result<PublishedDef, VerifyError> {
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Function, function_name);
     let mut ctx = unit_context(
@@ -3002,7 +2989,7 @@ pub(crate) fn verify_function(
         token_steps,
         post,
     };
-    Ok(Some(PublishedDef::publish(&ctx.alloc.symbols(), def)))
+    Ok(PublishedDef::publish(&ctx.alloc.symbols(), def))
 }
 
 /// A recursion cycle of functions, which are verified as one batch.
@@ -3134,14 +3121,14 @@ fn post_fact(
     })
 }
 
-/// Synthesize an **abstract** function's definition: no body, nothing to
-/// verify — just [`post_fact`], the guarded post axiom `pre-token ⟹
+/// The definition of a function without a verified body (abstract, or its body
+/// failed): just [`post_fact`], the guarded post axiom `pre-token ⟹
 /// f#ensures(params, f(params))` built from the contract links. (Silicon's
 /// phase 1 emits `post`/`postProp` for abstract functions once the spec is
 /// well-defined; our contract decls get that WF check as ordinary `Function`
 /// verification, scheduled first by the link edges in `analyze`.) `None` when
 /// there is nothing to export: no ensures.
-fn contract_post_definition(
+pub(crate) fn contract_post_definition(
     alloc: &mut crate::verify::func_registry::FuncRegistry,
     program: &vmir::Program,
     self_id: MemberId,
@@ -3154,7 +3141,7 @@ fn contract_post_definition(
         steps: Vec::new(),
         res: None,
         limited: recursive.then(|| alloc.limited(self_id, program.name(self_id))),
-        // An abstract function has no body, hence no propagated callee tokens.
+        // No body, hence no propagated callee tokens.
         token_steps: Vec::new(),
         post: Some(post),
     };

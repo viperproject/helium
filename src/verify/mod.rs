@@ -94,8 +94,8 @@ pub fn verify_with_stats(
     // call sites rather than re-walking the body.
     let mut certs: crate::dhash::HashMap<vmir::MemberId, cert::ResourceDefinition> =
         crate::dhash::HashMap::default();
-    // Verified function bodies, cached in dependency order (callees before
-    // callers). `declaration::grow_base` installs one lazy unfold rule per entry
+    // What each function exports (its contract, and its definition if the body
+    // verified), cached in dependency order (callees before callers). `declaration::grow_base` installs one lazy unfold rule per entry
     // here, in the graph that every later unit starts from (see
     // `rewrite::function_rule`). The rule installs the definitional equality
     // `f(args) == body` (behind the call's `f%pre(args)` token) once a called
@@ -108,12 +108,9 @@ pub fn verify_with_stats(
     // What every unit starts from (`declaration::unit_context`): made by the first unit,
     // extended before each later one, and lent to it.
     let mut base: Option<context::ProgramBase> = None;
-    // Members with no proof — failed, or skipped for depending on one that
-    // did — each mapped to the member whose failure is to blame. A failed
-    // member installs no facts (`failed_function_exports_no_facts`), so a
-    // dependent verified anyway would chase obligations about it that nothing
-    // can discharge, and report the dependency's failure as its own. It is
-    // skipped instead, like a dependent of a rejected unit (`pipeline`).
+    // Members without a usable contract, each mapped to the member to blame: a
+    // resource or contract that failed (see `failure_blocks_dependents`), and
+    // everything skipped for depending on one.
     let mut unproven: crate::dhash::HashMap<vmir::MemberId, String> =
         crate::dhash::HashMap::default();
     let is_cycle = |group: &[vmir::MemberId]| {
@@ -146,98 +143,84 @@ pub fn verify_with_stats(
         // certificates inserted into `fn_certs` only after the whole batch is
         // verified — so no member sees another's (or its own) unfold rule while
         // being verified, which is what makes recursion terminate.
-        if is_cycle(&group) {
-            let scc = declaration::RecursiveScc::publish(program, &group, &mut alloc);
-            let mut batch_defs = Vec::new();
-            for &id in &group {
-                let name = program.name(id).to_string();
-                let vmir::Declaration::Function(f) = &program.decls[id] else {
-                    unreachable!("analyze guarantees a recursive SCC contains only functions");
-                };
-                let start = std::time::Instant::now();
-                let outcome = match declaration::verify_function(
-                    program,
-                    config,
-                    &name,
-                    id,
-                    f,
-                    &certs,
-                    &fn_certs,
-                    Some(&scc),
-                    &mut base,
-                    &mut alloc,
-                ) {
-                    Ok(None) => None,
-                    Ok(Some(cert)) => {
-                        batch_defs.push((id, cert));
-                        Some(Ok(()))
-                    }
-                    Err(e) => Some(Err(e)),
-                };
-                let elapsed = start.elapsed();
-                if let Some(outcome) = outcome {
-                    if outcome.is_err() {
-                        unproven.insert(id, name.clone());
-                    }
-                    member_times.push((name.clone(), elapsed));
-                    results.push((name, outcome));
-                }
-            }
-            for (id, cert) in batch_defs {
-                fn_certs.insert(id, cert);
-            }
-            continue;
-        }
-        let id = group[0];
-        let name = program.name(id).to_string();
-        let start = std::time::Instant::now();
-        let outcome = match &program.decls[id] {
-            vmir::Declaration::Resource(r) => {
-                match declaration::verify_resource(
-                    program, config, id, r, &certs, &fn_certs, &mut base, &mut alloc,
-                ) {
-                    Ok(cert) => {
+        let recursive = is_cycle(&group);
+        let scc =
+            recursive.then(|| declaration::RecursiveScc::publish(program, &group, &mut alloc));
+        let mut group_certs = Vec::new();
+        for &id in &group {
+            let name = program.name(id).to_string();
+            let start = std::time::Instant::now();
+            let outcome = match &program.decls[id] {
+                vmir::Declaration::Resource(r) => Some(
+                    declaration::verify_resource(
+                        program, config, id, r, &certs, &fn_certs, &mut base, &mut alloc,
+                    )
+                    .map(|cert| {
                         certs.insert(id, cert);
-                        Some(Ok(()))
-                    }
-                    Err(e) => Some(Err(e)),
+                    }),
+                ),
+                vmir::Declaration::Function(f) => {
+                    let verified = f.body.as_ref().map(|body| {
+                        declaration::verify_function(
+                            program,
+                            config,
+                            &name,
+                            id,
+                            f,
+                            body,
+                            &certs,
+                            &fn_certs,
+                            scc.as_ref(),
+                            &mut base,
+                            &mut alloc,
+                        )
+                    });
+                    // Verification is modular: without a verified body, callers
+                    // still get the contract, but never the definition.
+                    let cert = match &verified {
+                        Some(Ok(cert)) => Some(cert.clone()),
+                        None | Some(Err(_)) => declaration::contract_post_definition(
+                            &mut alloc, program, id, f, recursive,
+                        ),
+                    };
+                    group_certs.extend(cert.map(|cert| (id, cert)));
+                    verified.map(|r| r.map(drop))
                 }
-            }
-            vmir::Declaration::Function(f) => {
-                match declaration::verify_function(
-                    program, config, &name, id, f, &certs, &fn_certs, None, &mut base, &mut alloc,
-                ) {
-                    Ok(None) => None,
-                    Ok(Some(cert)) => {
-                        fn_certs.insert(id, cert);
-                        // An abstract function's synthesized post axiom is not
-                        // a verification — no result row for it.
-                        f.body.is_some().then_some(Ok(()))
-                    }
-                    Err(e) => Some(Err(e)),
+                vmir::Declaration::Method(m) => Some(declaration::verify_method(
+                    program, config, &name, m, &certs, &fn_certs, &mut base, &mut alloc,
+                )),
+                _ => None,
+            };
+            let elapsed = start.elapsed();
+            if let Some(outcome) = outcome {
+                if outcome.is_err() && failure_blocks_dependents(program, id) {
+                    unproven.extend(group.iter().map(|&m| (m, name.clone())));
                 }
+                member_times.push((name.clone(), elapsed));
+                results.push((name, outcome));
             }
-            vmir::Declaration::Method(m) => Some(declaration::verify_method(
-                program, config, &name, m, &certs, &fn_certs, &mut base, &mut alloc,
-            )),
-            _ => None,
-        };
-        let elapsed = start.elapsed();
-        if let Some(outcome) = outcome {
-            if outcome.is_err() {
-                unproven.insert(id, name.clone());
-            }
-            member_times.push((name.clone(), elapsed));
-            results.push((name, outcome));
         }
+        fn_certs.extend(group_certs);
     }
     let stats = stats::take_stats();
     (results, member_times, stats)
 }
 
+/// Whether dependents of `id` must be skipped when it fails. Not for a source
+/// function: its callers are verified against its contract, which does not rest on
+/// its body. A failed resource or contract function leaves them nothing to use.
+fn failure_blocks_dependents(program: &vmir::Program, id: vmir::MemberId) -> bool {
+    !matches!(program.decls[id], vmir::Declaration::Function(_))
+        || program.decls.iter().any(|d| {
+            matches!(d, vmir::Declaration::Function(f)
+                if f.requires == Some(id)
+                    || f.ensures.as_ref().is_some_and(|e| e.member == id))
+        })
+}
+
 /// The member to blame if `group` depends, from outside the group, on a member
-/// without a proof (see `unproven` in [`verify_with_stats`]). In-group edges are
-/// recursion, verified as one batch against limited twins, so they do not count.
+/// in `unproven` (see [`verify_with_stats`]). In-group edges are recursion,
+/// verified as one batch against limited twins, so they do not count.
 fn failed_dependency(
     analyzed: &vmir::AnalyzedProgram,
     group: &[vmir::MemberId],

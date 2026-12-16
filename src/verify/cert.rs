@@ -31,9 +31,9 @@ use std::rc::Rc;
 pub(crate) struct FunctionDefinition {
     pub(crate) n_params: usize,
     pub(crate) steps: Vec<AxiomInst>,
-    /// The body's result value — `None` for an **abstract** function, whose
-    /// synthesized definition carries only `facts` (its guarded post axiom)
-    /// and installs no definitional union.
+    /// The body's result value — `None` for a function that is **abstract** or
+    /// whose body failed: its definition carries only `post` and installs no
+    /// definitional union.
     pub(crate) res: Option<Val>,
     /// The function's limited-twin id `f'`, `Some` iff the function is
     /// (mutually) recursive. When set, its unfold rule additionally frames
