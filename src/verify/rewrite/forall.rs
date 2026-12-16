@@ -1002,12 +1002,12 @@ mod tests {
     }
 
     /// Nested trigger `f(h(x))`: merging `y` with `h(a)` after initial saturation
-    /// must fire whichever side is absorbed (`keep` vs `gone`).
+    /// must fire whether we inspect the surviving or the absorbed class.
     #[test]
     fn incremental_nested_trigger_merges_from_either_side() {
         use crate::verify::quant::{QuantRecipe, RecipeTable};
         let (f, h, mark) = (FuncId(0), FuncId(1), FuncId(2));
-        for flip in [false, true] {
+        for (flip, pad) in [(false, false), (true, false), (false, true), (true, true)] {
             let (table, rid) = RecipeTable::of(QuantRecipe {
                 n_caps: 0,
                 bound: Box::new([Type::Int]),
@@ -1035,6 +1035,14 @@ mod tests {
             let extra = if flip { ha } else { y };
             for i in 10..15 {
                 app_node(&mut g, FuncId(i), &[extra]);
+            }
+            // More nodes on the side with fewer parents make the surviving
+            // class cheaper to inspect without changing which class egg keeps.
+            if pad {
+                for i in 20..30 {
+                    let alias = g.add(Symbolic::Fresh(i));
+                    g.union(if flip { y } else { ha }, alias);
+                }
             }
             holds(&mut g, rid);
             let mut g = saturate(g, &rule);

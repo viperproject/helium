@@ -545,9 +545,7 @@ impl ConstFold {
         let mut pending = g.analysis.pending.borrow_mut();
         pending.nodes.on_class_changed(g, class);
         pending.nodes.on_child_changed(g, class);
-        g.analysis
-            .forall_index
-            .changed(class, &mut pending.triggers);
+        pending.triggers.changed(g, class);
     }
 }
 
@@ -615,16 +613,17 @@ impl Analysis<Symbolic> for ConstFold {
     /// differently after this union: the root that survives (it gains nodes),
     /// the parents of the class absorbed (a child's identity changes), and the
     /// parents of the survivor if its data changes. egg keeps the class with more
-    /// parents as the root and the first on a tie. Trigger invalidation relies
-    /// on the same choice to identify the absorbed class's parents.
+    /// parents as the root and the first on a tie. Only the local queues use
+    /// that convention. Trigger matching takes the two classes symmetrically.
     fn pre_union(egraph: &EGraph<Symbolic, Self>, id1: Id, id2: Id, _: &Option<Justification>) {
         let (a, b) = (egraph.find(id1), egraph.find(id2));
         if a == b {
             return;
         }
+        let mut pending = egraph.analysis.pending.borrow_mut();
+        pending.triggers.merging(egraph, a, b);
         let (pa, pb) = (egraph[a].parents().len(), egraph[b].parents().len());
         let (keep, gone) = if pa < pb { (b, a) } else { (a, b) };
-        let mut pending = egraph.analysis.pending.borrow_mut();
         let DidMerge(keep_changed, gone_changed) =
             Self::read_change(&egraph[keep].data, &egraph[gone].data);
         pending.nodes.on_child_changed(egraph, gone);
@@ -635,10 +634,6 @@ impl Analysis<Symbolic> for ConstFold {
             pending.nodes.on_class_changed(egraph, keep);
             pending.nodes.on_child_changed(egraph, keep);
         }
-        egraph
-            .analysis
-            .forall_index
-            .merging(egraph, keep, gone, &mut pending.triggers);
         let Some(log) = pending.classes.as_mut() else {
             return;
         };

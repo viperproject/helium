@@ -276,12 +276,6 @@ impl ForallIndex {
         false
     }
 
-    pub(in crate::verify) fn changed(&self, root: Id, changes: &mut TriggerChanges) {
-        if self.waiting.contains_key(&root) || self.missing.contains_key(&Some(root)) {
-            changes.roots.push(root);
-        }
-    }
-
     fn created(&mut self, g: &Graph, n: &Symbolic, retries: &mut Vec<Group>) {
         if self.missing.is_empty() {
             return;
@@ -297,56 +291,59 @@ impl ForallIndex {
             }
         }
     }
+}
 
-    pub(in crate::verify) fn merging(
-        &self,
-        g: &Graph,
-        keep: Id,
-        gone: Id,
-        changes: &mut TriggerChanges,
-    ) {
-        self.changed(keep, changes);
-        self.changed(gone, changes);
-        if self.buckets.is_empty() {
+impl TriggerChanges {
+    pub(in crate::verify) fn changed(&mut self, g: &Graph, root: Id) {
+        let index = &g.analysis.forall_index;
+        if index.waiting.contains_key(&root) || index.missing.contains_key(&Some(root)) {
+            self.roots.push(root);
+        }
+    }
+
+    pub(in crate::verify) fn merging(&mut self, g: &Graph, a: Id, b: Id) {
+        self.changed(g, a);
+        self.changed(g, b);
+        let buckets = &g.analysis.forall_index.buckets;
+        if buckets.is_empty() {
             return;
         }
         // Equality with the true literal is the event, even if its class
         // loses the union. Record applications before the classes coalesce.
         if let Some(t) = g.lookup(Symbolic::Lit(Literal::Bool(true)))
-            && (keep == t || gone == t)
+            && (a == t || b == t)
         {
-            let other = if keep == t { gone } else { keep };
+            let other = if a == t { b } else { a };
             for node in &g[other].nodes {
-                if self
-                    .buckets
-                    .get(&node.discriminant())
-                    .is_some_and(|b| b.truth)
-                {
-                    changes.became_true.push(node.clone());
+                if buckets.get(&node.discriminant()).is_some_and(|b| b.truth) {
+                    self.became_true.push(node.clone());
                 }
             }
         }
-        // Captures are already children of Forall. Its parent edge is the
-        // subscription, just as for ordinary applications.
-        for p in g[gone].parents() {
+        // Every new match crosses this equality. On either side we can
+        // follow its parents (including captures) and climb from its nested
+        // terms after rebuild. Choose less work independently of egg's root.
+        let cost = |id: Id| g[id].nodes.len() + g[id].parents().len();
+        let side = if cost(a) < cost(b) { a } else { b };
+        for p in g[side].parents() {
             let node = g.id_to_node(p);
             if let Symbolic::Forall(..) = node {
-                changes.dirty.push(p)
+                self.dirty.push(p)
             } else if application(node)
-                && let Some(b) = self.buckets.get(&node.discriminant())
+                && let Some(b) = buckets.get(&node.discriminant())
             {
-                changes.dirty.push(p);
+                self.dirty.push(p);
                 if b.depth > 0 {
-                    changes.ancestors.push((p, b.depth))
+                    self.ancestors.push((p, b.depth))
                 }
             }
         }
-        for n in &g[gone].nodes {
+        for n in &g[side].nodes {
             if (application(n) || matches!(n, Symbolic::Lit(_)))
-                && let Some(b) = self.buckets.get(&n.discriminant())
+                && let Some(b) = buckets.get(&n.discriminant())
                 && b.depth > 0
             {
-                changes.ancestors.push((keep, b.depth))
+                self.ancestors.push((side, b.depth))
             }
         }
     }
