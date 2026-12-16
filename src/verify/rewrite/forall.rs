@@ -420,23 +420,45 @@ fn guard_holds(reads: &mut index::GuardReads, guard: &Guard, vals: &[Id], tys: &
     })
 }
 
-/// A successful term binds every variable it mentions. Plan once for the
-/// group. Check filters before introducing more bindings, and only form an
-/// independent product when no remaining term shares a bound variable.
-fn order_joins(plan: &mut [(&PreparedTrigger, bool)], bound: &mut [bool]) {
-    for i in 1..plan.len().saturating_sub(1) {
-        plan[i - 1].0.term.binders(&mut |b| bound[b] = true);
+#[derive(Clone, Copy)]
+enum Binding {
+    Unseen,
+    Local(usize),
+    Shared,
+    Bound,
+}
+
+/// A successful term binds every variable it mentions. Apply filters first,
+/// then extend the current join. When starting a component, prefer a term
+/// that can filter another term before multiplying by independent inputs.
+fn order_joins(plan: &mut [(&PreparedTrigger, bool)], bindings: &mut [Binding]) {
+    use Binding::*;
+    for (i, (t, _)) in plan.iter().enumerate() {
+        t.term.binders(&mut |b| {
+            bindings[b] = match bindings[b] {
+                Unseen => Local(i),
+                Local(j) if i == j => Local(i),
+                _ => Shared,
+            }
+        });
+    }
+    for i in 0..plan.len().saturating_sub(1) {
         let next = (i..plan.len())
             .min_by_key(|&j| {
-                let (mut shared, mut new) = (false, false);
-                plan[j].0.term.binders(&mut |b| {
-                    shared |= bound[b];
-                    new |= !bound[b];
+                let (mut new, mut connected, mut shared) = (false, false, false);
+                plan[j].0.term.binders(&mut |b| match bindings[b] {
+                    Bound => connected = true,
+                    Shared => {
+                        new = true;
+                        shared = true;
+                    }
+                    _ => new = true,
                 });
-                (new, !shared)
+                (new, !connected, !shared)
             })
             .unwrap();
         plan[i..=next].rotate_right(1);
+        plan[i].0.term.binders(&mut |b| bindings[b] = Bound);
     }
 }
 
@@ -486,13 +508,13 @@ impl ForallApplier {
             if plan.len() > 1 {
                 let limit = plan
                     .iter()
-                    .map(|&(t, d)| matcher.scan_size(t, d, &sigma, usize::MAX))
+                    .map(|&(t, d)| matcher.scan_size(t, d, &mut sigma, usize::MAX))
                     .min()
                     .unwrap();
-                plan.sort_by_key(|&(t, d)| (matcher.scan_size(t, d, &sigma, limit), !d));
+                plan.sort_by_key(|&(t, d)| (matcher.scan_size(t, d, &mut sigma, limit), !d));
                 if plan.len() > 2 {
                     bound.clear();
-                    bound.resize(recipe.bound.len(), false);
+                    bound.resize(recipe.bound.len(), Binding::Unseen);
                     order_joins(&mut plan, &mut bound);
                 }
             }
@@ -1000,7 +1022,7 @@ mod tests {
             matcher.scan_size(
                 &trigger,
                 false,
-                &Sigma {
+                &mut Sigma {
                     vals: vec![None; 2],
                     ..Default::default()
                 },
@@ -1072,14 +1094,20 @@ mod tests {
         let edge = PreparedTrigger::any(fn_term(FuncId(1), vec![Bound(0), Bound(1)]));
         let h = PreparedTrigger::any(fn_term(FuncId(2), vec![Bound(1)]));
         let mut plan = [(&h, true), (&f, false), (&edge, false)];
-        order_joins(&mut plan, &mut [false; 2]);
+        order_joins(&mut plan, &mut [Binding::Unseen; 2]);
         assert!(plan == [(&h, true), (&edge, false), (&f, false)]);
+
+        // An independent delta h(y) must wait until f(x) and g(x) agree.
+        let g = PreparedTrigger::any(fn_term(FuncId(4), vec![Bound(0)]));
+        let mut plan = [(&h, true), (&f, false), (&g, false)];
+        order_joins(&mut plan, &mut [Binding::Unseen; 2]);
+        assert!(plan == [(&f, false), (&g, false), (&h, true)]);
 
         // Once edge(x,y) binds both x and y, check f(x) before
         // expanding a shared y into all the pairs (y,z).
         let yz = PreparedTrigger::any(fn_term(FuncId(3), vec![Bound(1), Bound(2)]));
         let mut plan = [(&edge, false), (&yz, false), (&f, false)];
-        order_joins(&mut plan, &mut [false; 3]);
+        order_joins(&mut plan, &mut [Binding::Unseen; 3]);
         assert!(plan == [(&edge, false), (&f, false), (&yz, false)]);
     }
 
@@ -1108,18 +1136,23 @@ mod tests {
             truth: None,
         };
         let reads = |map| PreparedTrigger::any(fn_term(lookup, vec![map, PreparedTerm::Bound(0)]));
-        let empty = Sigma {
+        let mut empty = Sigma {
             vals: vec![None],
             ..Default::default()
         };
         let nested = fn_term(FuncId(1), vec![PreparedTerm::Capture(2)]);
-        assert_eq!(m.scan_size(&reads(nested), false, &empty, 8), 2);
+        assert_eq!(m.scan_size(&reads(nested), false, &mut empty, 8), 2);
         assert_eq!(
-            m.scan_size(&reads(PreparedTerm::Capture(0)), false, &empty, usize::MAX),
+            m.scan_size(
+                &reads(PreparedTerm::Capture(0)),
+                false,
+                &mut empty,
+                usize::MAX
+            ),
             1
         );
         assert_eq!(
-            m.scan_size(&reads(PreparedTerm::Capture(1)), false, &empty, 1),
+            m.scan_size(&reads(PreparedTerm::Capture(1)), false, &mut empty, 1),
             8
         );
     }
@@ -1148,17 +1181,26 @@ mod tests {
             g.union(expected, id);
         }
         g.rebuild();
-        let batch = index::Batch::default();
-        let nested = |k| fn_term(f, vec![fn_term(h, vec![PreparedTerm::Bound(0), k])]);
-        for k in [PreparedTerm::Bound(1), PreparedTerm::Capture(0)] {
-            let term = nested(k);
-            let caps = &[key];
-            let m = Matcher {
-                graph: &g,
-                batch: &batch,
-                caps,
-                truth: None,
-            };
+        let m = Matcher {
+            graph: &g,
+            batch: &index::Batch::default(),
+            caps: &[key],
+            truth: None,
+        };
+        // With no fixed arguments, every outer row would expand the
+        // same class of h applications before the next term can filter.
+        use PreparedTerm::{Bound, Capture, Wild};
+        let broad = PreparedTrigger::any(fn_term(
+            FuncId(2),
+            vec![fn_term(h, vec![Bound(0), Wild]), Bound(1)],
+        ));
+        let mut empty = Sigma {
+            vals: vec![None; 2],
+            ..Default::default()
+        };
+        assert_eq!(m.scan_size(&broad, false, &mut empty, 5001), 5001 * 5001);
+        for k in [Bound(1), Capture(0)] {
+            let term = fn_term(f, vec![fn_term(h, vec![Bound(0), k])]);
             let mut s = Sigma {
                 vals: vec![Some(target), Some(key)],
                 ..Default::default()

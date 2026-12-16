@@ -516,7 +516,7 @@ impl<'a> Matcher<'a, '_> {
         &self,
         t: &PreparedTrigger,
         changed: bool,
-        s: &Sigma,
+        s: &mut Sigma,
         limit: usize,
     ) -> usize {
         let PreparedTerm::App { head, args } = &t.term else {
@@ -543,10 +543,30 @@ impl<'a> Matcher<'a, '_> {
                 true
             })
             .map_or(usize::MAX, |(_, _, cost)| cost.saturating_add(work));
-        match scan {
-            Scan::Operator(_) if limit == usize::MAX => parents,
-            _ => parents.min(scan.cost(self.graph, tys, limit.min(parents))),
+        if limit == usize::MAX && matches!(scan, Scan::Operator(_)) {
+            return parents;
         }
+        let size = parents.min(scan.cost(self.graph, tys, limit.saturating_add(1).min(parents)));
+        // A small root can expand a large class for each row. For a
+        // competitive nested input, count those slices without enumerating
+        // their product. A larger input is never scanned just to price it.
+        if limit == usize::MAX
+            || size > limit
+            || !args.iter().any(|a| matches!(a, PreparedTerm::App { .. }))
+        {
+            return size;
+        }
+        let mut expanded = 0usize;
+        self.query(&t.term, s, class, changed, None, |_, node, s| {
+            let mut rows = 1usize;
+            for (arg, &c) in args.iter().zip(node.children()) {
+                if let PreparedTerm::App { head, .. } = arg {
+                    rows = rows.saturating_mul(head.in_class(self.graph, c, &s.tys).len().max(1));
+                }
+            }
+            expanded = expanded.saturating_add(rows);
+        });
+        size.max(expanded)
     }
 
     /// Visit each canonical application once, whether the source is a
