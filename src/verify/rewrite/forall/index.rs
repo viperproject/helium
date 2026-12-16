@@ -349,21 +349,30 @@ impl TriggerChanges {
 }
 
 impl Matcher<'_> {
-    /// Only a delta or a true term bounds the initial search without
-    /// walking the graph. Either can be the more selective starting point.
-    pub(super) fn scan_size(&self, t: &PreparedTrigger, changed: bool, tys: &[Type]) -> usize {
+    /// A delta or truth restriction gives a cheap upper bound. An unchanged
+    /// operator can be smaller still, e.g. a few reads beside many updates.
+    pub(super) fn scan_size(
+        &self,
+        t: &PreparedTrigger,
+        changed: bool,
+        tys: &[Type],
+        limit: usize,
+    ) -> usize {
         let PreparedTerm::App { head, .. } = &t.term else {
             unreachable!()
         };
-        let mut size = usize::MAX;
-        if changed {
-            size = self.batch.deltas[&head.discriminant()].len();
-        }
+        let mut size = if changed {
+            self.batch.deltas[&head.discriminant()].len()
+        } else {
+            usize::MAX
+        };
         if t.must_be_true {
             size = size.min(
                 self.truth
                     .map_or(0, |c| head.in_class(self.graph, c, tys).len()),
             );
+        } else if !changed && limit < usize::MAX {
+            size = head.scan_cost(self.graph, tys, limit);
         }
         size
     }
@@ -388,24 +397,11 @@ impl Matcher<'_> {
         // of other operators. Price the same slices the scan would visit,
         // stopping as soon as we know the parent walk is cheaper.
         let slice = class.map(|c| (c, head.in_class(g, c, &s.tys)));
-        let mut classes = None;
-        let mut width = match (delta, slice) {
-            (Some(d), Some((_, ns))) => d.len().min(ns.len()),
-            (Some(d), None) => d.len(),
-            (None, Some((_, ns))) => ns.len(),
-            _ => {
-                classes = g.classes_for_op(&op);
-                classes.as_ref().map_or(0, ExactSizeIterator::len)
-            }
-        };
-        let mut cheaper = |cost| {
-            while cost >= width {
-                let Some(c) = classes.as_mut().and_then(Iterator::next) else {
-                    return false;
-                };
-                width += head.in_class(g, c, &s.tys).len().saturating_sub(1);
-            }
-            true
+        let mut cheaper = |cost: usize| match (delta, slice) {
+            (Some(d), Some((_, ns))) => cost < d.len().min(ns.len()),
+            (Some(d), None) => cost < d.len(),
+            (None, Some((_, ns))) => cost < ns.len(),
+            _ => cost < head.scan_cost(g, &s.tys, cost + 1),
         };
         if cheaper(1)
             && let Some(ids) = parents(g, term, self.caps, &s.vals, usize::MAX, &mut cheaper)
@@ -448,6 +444,22 @@ impl Matcher<'_> {
 }
 
 impl TermHead {
+    /// Visiting each result class costs at least one probe. Only count
+    /// additional matching applications until the alternative is cheaper.
+    fn scan_cost(&self, g: &Graph, tys: &[Type], limit: usize) -> usize {
+        let Some(classes) = g.classes_for_op(&self.discriminant()) else {
+            return 0;
+        };
+        let mut cost = classes.len();
+        for c in classes {
+            if cost >= limit {
+                break;
+            }
+            cost += self.in_class(g, c, tys).len().saturating_sub(1);
+        }
+        cost
+    }
+
     /// A rebuilt class is sorted by variant and payload. A function or
     /// a collection operator with fixed types occupies a contiguous run.
     fn in_class<'a>(&self, g: &'a Graph, c: Id, tys: &[Type]) -> &'a [Symbolic] {

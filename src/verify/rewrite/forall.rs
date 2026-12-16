@@ -443,7 +443,12 @@ impl ForallApplier {
                 truth,
             };
             if plan.len() > 1 {
-                plan.sort_by_key(|&(term, changed)| matcher.scan_size(term, changed, tys));
+                let limit = plan
+                    .iter()
+                    .map(|&(t, d)| matcher.scan_size(t, d, tys, usize::MAX))
+                    .min()
+                    .unwrap();
+                plan.sort_by_key(|&(t, d)| (matcher.scan_size(t, d, tys, limit), !d));
                 if plan.len() > 2 {
                     bound.clear();
                     bound.resize(recipe.bound.len(), false);
@@ -952,7 +957,7 @@ mod tests {
             term: fn_term(p, vec![PreparedTerm::Bound(1)]),
             must_be_true: true,
         };
-        assert_eq!(matcher.scan_size(&trigger, false, &[]), 1);
+        assert_eq!(matcher.scan_size(&trigger, false, &[], usize::MAX), 1);
         let g = saturate(g, &rule);
         let marked = |x| {
             g.lookup(Symbolic::FuncApp(mark, Box::new([]), Box::new([x])))
