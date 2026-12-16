@@ -715,7 +715,7 @@ impl<'a> VerifyContext<'a> {
         stats::bump(|s| s.z3_timing.0.build += t_build.elapsed().as_secs_f64());
 
         // First without the program's quantifiers, then, if that fails, once
-        // more with them in a solver scope of their own: without them a model
+        // more with them on a throwaway solver: without them a model
         // is no counterexample, and a quantifier that loops costs only this
         // query.
         let first = (!needs_foralls).then(|| self.check_z3(&query));
@@ -726,9 +726,9 @@ impl<'a> VerifyContext<'a> {
             _ if has_retry => {
                 stats::bump(|s| s.z3_timing.0.retries += u64::from(first.is_some()));
                 let t_retry = std::time::Instant::now();
-                self.z3translator.solver.push();
+                let live = crate::verify::z3::fork_solver(self);
                 crate::verify::z3::assert_program_foralls(self);
-                // The scope is this query's alone, so the path condition and the
+                // The solver is this query's alone, so the path condition and the
                 // negated goal are asserted rather than assumed: Z3 simplifies
                 // with an assertion before it instantiates, where an assumption
                 // leaves it instantiating a multi-pattern over every pair of
@@ -738,7 +738,7 @@ impl<'a> VerifyContext<'a> {
                 }
                 stats::bump(|s| s.z3_timing.0.build += t_retry.elapsed().as_secs_f64());
                 let res = self.check_z3(&[]);
-                self.z3translator.solver.pop(1);
+                self.z3translator.solver = live;
                 res
             }
             Some(res) => res,
@@ -782,8 +782,8 @@ impl<'a> VerifyContext<'a> {
         res == SatResult::Unsat
     }
 
-    /// Z3's running `rlimit count` on the context's solver. It keeps counting
-    /// over the solver's life, so a query's cost is the difference around it
+    /// Z3's running `rlimit count`. It keeps counting over all solvers of the
+    /// thread's Z3 context, so a query's cost is the difference around it
     /// ([`rlimit_delta`]).
     fn z3_rlimit_count(&self) -> Option<z3::StatisticsValue> {
         self.z3translator
@@ -953,7 +953,7 @@ impl<'a> VerifyContext<'a> {
 
 /// The `rlimit count` spent between two readings. Z3 reports the running count
 /// as a `u32` while it fits, so the difference is taken wrapping: one query is
-/// capped far below 2³² by `rlimit`, while the count over a solver's life is not.
+/// capped far below 2³² by `rlimit`, while the running count is not.
 fn rlimit_delta(
     before: Option<z3::StatisticsValue>,
     after: Option<z3::StatisticsValue>,
