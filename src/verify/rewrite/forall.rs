@@ -131,22 +131,29 @@ struct Matcher<'a> {
 }
 type Yield<'a> = dyn FnMut(&mut Sigma) + 'a;
 impl Matcher<'_> {
+    /// Both the upward candidate search and downward match must respect
+    /// every fixed argument, regardless of which argument led to a node.
+    fn accepts(&self, term: &PreparedTerm, class: Id, s: &Sigma) -> bool {
+        match term {
+            PreparedTerm::Bound(i) => s.vals[*i].is_none_or(|id| id == class),
+            PreparedTerm::Capture(i) => self.caps[*i] == class,
+            PreparedTerm::Lit(l) => self.graph.lookup(Symbolic::Lit(l.clone())) == Some(class),
+            _ => true,
+        }
+    }
+
     fn term(&self, term: &PreparedTerm, c: Id, s: &mut Sigma, out: &mut Yield<'_>) {
-        let g = self.graph;
-        let class = g.find(c);
+        let class = self.graph.find(c);
+        if !self.accepts(term, class, s) {
+            return;
+        }
         s.path.push(class);
         match term {
-            PreparedTerm::Bound(i) => match s.vals[*i] {
-                Some(prev) if prev != class => {}
-                Some(_) => out(s),
-                None => {
-                    s.vals[*i] = Some(class);
-                    out(s);
-                    s.vals[*i] = None;
-                }
-            },
-            PreparedTerm::Capture(i) if self.caps[*i] != class => {}
-            PreparedTerm::Lit(l) if g.lookup(Symbolic::Lit(l.clone())) != Some(class) => {}
+            PreparedTerm::Bound(i) if s.vals[*i].is_none() => {
+                s.vals[*i] = Some(class);
+                out(s);
+                s.vals[*i] = None;
+            }
             PreparedTerm::App { .. } => self.query(term, s, Some(class), false, |_, node, s| {
                 self.app(term, node, s, out)
             }),
@@ -388,19 +395,23 @@ fn guard_holds(reads: &mut index::GuardReads, guard: &Guard, vals: &[Id], tys: &
     })
 }
 
-/// Once the first term is fixed, prefer terms that extend the current
-/// binding. Starting at h(y) in {f(x), edge(x,y), h(y)} must visit edge
-/// before f to avoid forming all pairs of x and y.
-fn connect_terms(plan: &mut [(&PreparedTrigger, bool)], bound: &mut [bool]) {
+/// A successful term binds every variable it mentions. Plan once for the
+/// group. Check filters before introducing more bindings, and only form an
+/// independent product when no remaining term shares a bound variable.
+fn order_joins(plan: &mut [(&PreparedTrigger, bool)], bound: &mut [bool]) {
     for i in 1..plan.len().saturating_sub(1) {
         plan[i - 1].0.term.binders(&mut |b| bound[b] = true);
-        if let Some(pos) = plan[i..].iter().position(|(t, _)| {
-            let mut linked = false;
-            t.term.binders(&mut |b| linked |= bound[b]);
-            linked
-        }) {
-            plan[i..=i + pos].rotate_right(1);
-        }
+        let next = (i..plan.len())
+            .min_by_key(|&j| {
+                let (mut shared, mut new) = (false, false);
+                plan[j].0.term.binders(&mut |b| {
+                    shared |= bound[b];
+                    new |= !bound[b];
+                });
+                (new, !shared)
+            })
+            .unwrap();
+        plan[i..=next].rotate_right(1);
     }
 }
 
@@ -452,7 +463,7 @@ impl ForallApplier {
                 if plan.len() > 2 {
                     bound.clear();
                     bound.resize(recipe.bound.len(), false);
-                    connect_terms(&mut plan, &mut bound);
+                    order_joins(&mut plan, &mut bound);
                 }
             }
             sigma.vals.resize(recipe.bound.len(), None);
@@ -1022,8 +1033,15 @@ mod tests {
         let edge = PreparedTrigger::any(fn_term(FuncId(1), vec![Bound(0), Bound(1)]));
         let h = PreparedTrigger::any(fn_term(FuncId(2), vec![Bound(1)]));
         let mut plan = [(&h, true), (&f, false), (&edge, false)];
-        connect_terms(&mut plan, &mut [false; 2]);
+        order_joins(&mut plan, &mut [false; 2]);
         assert!(plan == [(&h, true), (&edge, false), (&f, false)]);
+
+        // Once edge(x,y) binds both x and y, check f(x) before
+        // expanding a shared y into all the pairs (y,z).
+        let yz = PreparedTrigger::any(fn_term(FuncId(3), vec![Bound(1), Bound(2)]));
+        let mut plan = [(&edge, false), (&yz, false), (&f, false)];
+        order_joins(&mut plan, &mut [false; 3]);
+        assert!(plan == [(&edge, false), (&f, false), (&yz, false)]);
     }
 
     /// Counting successful matches alone would miss a scan of every f(h(_)).
@@ -1031,9 +1049,15 @@ mod tests {
     fn nested_search_visits_only_the_parent_of_the_fixed_argument() {
         let (f, h) = (FuncId(0), FuncId(1));
         let mut g = Graph::default();
+        let [key, other, default] = [5001, 5002, 5003].map(|i| g.add(Symbolic::Fresh(i)));
         let mut add = |i| {
             let x = g.add(Symbolic::Fresh(i));
-            let hx = app_node(&mut g, h, &[x]);
+            let hx = app_node(&mut g, h, &[x, key]);
+            // The wrong key leads to a popular default. Following it would
+            // make the matcher abandon the short path through h(x, key).
+            let wrong = app_node(&mut g, h, &[x, other]);
+            g.union(default, wrong);
+            app_node(&mut g, FuncId(2), &[default, x]);
             (x, app_node(&mut g, f, &[hx]))
         };
         let (target, expected) = add(0);
@@ -1045,10 +1069,10 @@ mod tests {
         }
         g.rebuild();
         let batch = index::Batch::default();
-        let nested = |leaf| fn_term(f, vec![fn_term(h, vec![leaf])]);
-        let bound = nested(PreparedTerm::Bound(0));
-        let captured = nested(PreparedTerm::Capture(0));
-        for (term, caps) in [(bound, &[][..]), (captured, &[target][..])] {
+        let nested = |k| fn_term(f, vec![fn_term(h, vec![PreparedTerm::Bound(0), k])]);
+        for k in [PreparedTerm::Bound(1), PreparedTerm::Capture(0)] {
+            let term = nested(k);
+            let caps = &[key];
             let m = Matcher {
                 graph: &g,
                 batch: &batch,
@@ -1056,7 +1080,7 @@ mod tests {
                 truth: None,
             };
             let mut s = Sigma {
-                vals: vec![Some(target)],
+                vals: vec![Some(target), Some(key)],
                 ..Default::default()
             };
             let mut ids = Vec::new();

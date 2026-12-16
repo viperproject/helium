@@ -404,7 +404,7 @@ impl Matcher<'_> {
             _ => cost < head.scan_cost(g, &s.tys, cost + 1),
         };
         if cheaper(1)
-            && let Some(ids) = parents(g, term, self.caps, &s.vals, usize::MAX, &mut cheaper)
+            && let Some(ids) = self.parents(term, s, usize::MAX, &mut cheaper)
         {
             // Parent lists still contain original IDs after rebuild.
             let mut seen = HashSet::default();
@@ -486,60 +486,69 @@ impl TermHead {
     }
 }
 
-/// Walk from fixed leaves towards the trigger root, e.g. x → h(x) → f(h(x)).
-/// The result is a superset of matching enode IDs. Use the operator bucket
-/// instead if following the cheapest argument would read as many entries.
-fn parents(
-    g: &Graph,
-    term: &PreparedTerm,
-    caps: &[Id],
-    bound: &[Option<Id>],
-    mut limit: usize,
-    cheaper: &mut impl FnMut(usize) -> bool,
-) -> Option<Vec<Id>> {
-    use PreparedTerm::*;
-    let (head, args) = match term {
-        Bound(i) => return Some(vec![bound.get(*i).copied().flatten()?]),
-        Capture(i) => return Some(vec![g.find(caps[*i])]),
-        Lit(l) => return Some(g.lookup(Symbolic::Lit(l.clone())).into_iter().collect()),
-        Wild => return None,
-        App { head, args } => (head, args),
-    };
-    let mut best = None;
-    for (pos, arg) in args.iter().enumerate() {
-        if limit == 0 {
-            return Some(Vec::new());
-        }
-        let Some(mut ids) = parents(g, arg, caps, bound, limit, cheaper) else {
-            continue;
+impl Matcher<'_> {
+    /// Walk from fixed leaves towards the trigger root, e.g. x → h(x) → f(h(x)).
+    /// The result is a superset of matching enode IDs. Use the operator bucket
+    /// instead if following the cheapest argument would read as many entries.
+    fn parents(
+        &self,
+        term: &PreparedTerm,
+        s: &Sigma,
+        mut limit: usize,
+        cheaper: &mut impl FnMut(usize) -> bool,
+    ) -> Option<Vec<Id>> {
+        use PreparedTerm::*;
+        let g = self.graph;
+        let (head, args) = match term {
+            Bound(i) => return Some(vec![s.vals[*i]?]),
+            Capture(i) => return Some(vec![self.caps[*i]]),
+            Lit(l) => return Some(g.lookup(Symbolic::Lit(l.clone())).into_iter().collect()),
+            Wild => return None,
+            App { head, args } => (head, args),
         };
-        for id in &mut ids {
-            *id = g.find(*id);
-        }
-        let cost: usize = ids.iter().map(|&id| g[id].parents().len()).sum();
-        if cost < limit {
-            best = Some((pos, ids));
-            limit = cost;
-        }
-    }
-    let (pos, ids) = best?;
-    if !cheaper(limit) {
-        return None;
-    }
-    let mut result = Vec::new();
-    for id in ids {
-        for p in g[id].parents() {
-            if let Some((_, _, children)) = head.children_of(g.id_to_node(p))
-                && children.len() == args.len()
-                && g.find(children[pos]) == id
-            {
-                result.push(p);
+        let mut best = None;
+        for (pos, arg) in args.iter().enumerate() {
+            if limit == 0 {
+                return Some(Vec::new());
+            }
+            let Some(mut ids) = self.parents(arg, s, limit, cheaper) else {
+                continue;
+            };
+            for id in &mut ids {
+                *id = g.find(*id);
+            }
+            // Distinct nested applications can now denote the same class.
+            ids.sort_unstable();
+            ids.dedup();
+            let cost: usize = ids.iter().map(|&id| g[id].parents().len()).sum();
+            if cost < limit {
+                best = Some((pos, ids));
+                limit = cost;
             }
         }
+        let (pos, ids) = best?;
+        if !cheaper(limit) {
+            return None;
+        }
+        let mut result = Vec::new();
+        for id in ids {
+            for p in g[id].parents() {
+                if let Some((_, _, children)) = head.children_of(g.id_to_node(p))
+                    && children.len() == args.len()
+                    && g.find(children[pos]) == id
+                    && args
+                        .iter()
+                        .zip(children)
+                        .all(|(a, &c)| self.accepts(a, g.find(c), s))
+                {
+                    result.push(p);
+                }
+            }
+        }
+        result.sort_unstable();
+        result.dedup();
+        Some(result)
     }
-    result.sort_unstable();
-    result.dedup();
-    Some(result)
 }
 
 #[cfg(test)]
