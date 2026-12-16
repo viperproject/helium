@@ -1,12 +1,13 @@
 //! Incremental matching joins trigger positions to application IDs by operator.
 //! New applications visit existing triggers. A new or changed quantifier
 //! visits candidates for one anchor per group and subscribes to truth changes.
-use super::{Graph, PreparedTerm};
+use super::{Graph, PreparedTerm, TermHead};
 use crate::dhash::{HashMap, HashSet};
 use crate::verify::analysis::Data;
 use crate::verify::lang::{Discriminant, Symbolic};
 use crate::verify::quant::RecipeTable;
 use egg::{Id, Language};
+use itertools::Either;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Trigger {
@@ -60,10 +61,7 @@ fn application(n: &Symbolic) -> bool {
 /// remain in the operator and parent lists. Join each canonical node once.
 /// Distinct applications can share a result class, so the class alone is
 /// not a key.
-pub(super) fn distinct<'a>(
-    g: &'a Graph,
-    ids: impl Iterator<Item = Id> + 'a,
-) -> impl Iterator<Item = Id> + 'a {
+fn distinct<'a>(g: &'a Graph, ids: impl Iterator<Item = Id> + 'a) -> impl Iterator<Item = Id> + 'a {
     let mut seen = HashSet::default();
     let single = ids.size_hint().1 == Some(1);
     ids.filter(move |&id| {
@@ -105,8 +103,42 @@ impl GuardReads<'_> {
 }
 
 impl ForallIndex {
-    pub(super) fn nodes(&self, op: &Discriminant) -> &[Id] {
+    fn nodes(&self, op: &Discriminant) -> &[Id] {
         self.buckets.get(op).map_or(&[], |b| &b.nodes)
+    }
+
+    /// Both a nested term and a true-trigger have a fixed result class.
+    /// Search the smallest of its nodes, the operator bucket and the parents
+    /// of a fixed argument. Only the rebuilt class is already canonical.
+    pub(super) fn in_class<'a>(
+        &'a self,
+        g: &'a Graph,
+        class: Id,
+        term: &PreparedTerm,
+        caps: &[Id],
+        bound: &[Option<Id>],
+    ) -> impl Iterator<Item = &'a Symbolic> + use<'a> {
+        let PreparedTerm::App { head, .. } = term else {
+            unreachable!()
+        };
+        let nodes = &g[class].nodes;
+        let bucket = self.nodes(&head.discriminant());
+        let fixed = parents(g, term, caps, bound, nodes.len().min(bucket.len()));
+        let ids = match (fixed, head) {
+            (Some(ids), _) => Either::Left(ids.into_iter()),
+            (None, _) if nodes.len() <= bucket.len() => return Either::Left(nodes.iter()),
+            (None, TermHead::Func { func, .. }) if g.clean => {
+                // All instantiations of a function are contiguous after rebuild.
+                let first = Symbolic::FuncApp(*func, Box::new([]), Box::new([]));
+                let start = nodes.partition_point(|n| n < &first);
+                let rest = &nodes[start..];
+                let end = rest.partition_point(|n| head.children_of(n).is_some());
+                return Either::Left(rest[..end].iter());
+            }
+            _ => Either::Right(bucket.iter().copied()),
+        };
+        let ids = ids.filter(move |&id| g.find(id) == class);
+        Either::Right(distinct(g, ids).map(|id| g.id_to_node(id)))
     }
 
     /// Use the same search for new quantifiers and the remaining terms of a
@@ -128,9 +160,9 @@ impl ForallIndex {
                 if delta.is_some() {
                     ids.retain(|id| bucket.binary_search(id).is_ok());
                 }
-                itertools::Either::Left(ids.into_iter())
+                Either::Left(ids.into_iter())
             }
-            None => itertools::Either::Right(bucket.iter().copied()),
+            None => Either::Right(bucket.iter().copied()),
         }
     }
 
@@ -268,7 +300,9 @@ impl ForallIndex {
             }
         }
         // Only captured triggers need a reverse join from fixed leaves.
-        let applications: Vec<_> = distinct(g, applications.into_iter()).collect();
+        let canonical = |id| g.id_to_node(id).clone().map_children(|c| g.find(c));
+        let mut dirty = HashSet::default();
+        applications.retain(|&id| dirty.insert(canonical(id)));
         let mut deltas: HashMap<_, Vec<_>> = HashMap::default();
         for &id in &applications {
             let op = g.id_to_node(id).discriminant();
@@ -276,9 +310,15 @@ impl ForallIndex {
                 deltas.entry(op).or_default().push(id);
             }
         }
-        // Multiple blocked classes may wake the same pair.
+        // A changed application already visits all its triggers. Other
+        // retries can now be congruent on either side of the join.
         retries.sort_unstable();
         retries.dedup();
+        let mut seen = HashSet::default();
+        retries.retain(|&(t, id)| {
+            let app = canonical(id);
+            !dirty.contains(&app) && seen.insert((canonical(t.quant), t.group, t.term, app))
+        });
         Batch {
             applications,
             deltas,
@@ -324,9 +364,9 @@ impl ForallIndex {
                 let term = &table.get(*rid).groups[t.group][t.term].term;
                 let candidates = self.candidates(g, term, caps, &[], delta);
                 let unique = if delta.is_some() {
-                    itertools::Either::Left(candidates)
+                    Either::Left(candidates)
                 } else {
-                    itertools::Either::Right(distinct(g, candidates))
+                    Either::Right(distinct(g, candidates))
                 };
                 unique.map(move |id| (t, id))
             });

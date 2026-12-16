@@ -137,31 +137,9 @@ impl Matcher<'_> {
             },
             PreparedTerm::Capture(i) if self.caps[*i] != class => {}
             PreparedTerm::Lit(l) if g.lookup(Symbolic::Lit(l.clone())) != Some(class) => {}
-            PreparedTerm::App { head, .. } => {
-                let nodes = &g[class].nodes;
-                let bucket = self.index.nodes(&head.discriminant());
-                if nodes.len() <= bucket.len() {
-                    for n in nodes {
-                        self.app(term, n, s, out)
-                    }
-                } else if g.clean
-                    && let TermHead::Func { func, .. } = head
-                {
-                    // Rebuilt classes are sorted and deduplicated. All type
-                    // instantiations of this function form one contiguous run.
-                    let first = Symbolic::FuncApp(*func, Box::new([]), Box::new([]));
-                    let start = nodes.partition_point(|n| n < &first);
-                    for n in nodes[start..]
-                        .iter()
-                        .take_while(|n| head.children_of(n).is_some())
-                    {
-                        self.app(term, n, s, out);
-                    }
-                } else {
-                    let ids = bucket.iter().copied().filter(|&id| g.find(id) == class);
-                    for id in index::distinct(g, ids) {
-                        self.app(term, g.id_to_node(id), s, out)
-                    }
+            PreparedTerm::App { .. } => {
+                for node in self.index.in_class(g, class, term, self.caps, &s.vals) {
+                    self.app(term, node, s, out);
                 }
             }
             _ => out(s),
@@ -213,13 +191,16 @@ impl Matcher<'_> {
         if skip == Some(0) {
             return next(s);
         }
+        if t.must_be_true {
+            if let Some(truth) = self.truth {
+                self.term(&t.term, truth, s, next);
+            }
+            return;
+        }
         let g = self.graph;
         let mut seen = crate::dhash::HashSet::default();
         for id in self.index.candidates(g, &t.term, self.caps, &s.vals, None) {
             let class = g.find(id);
-            if t.must_be_true && Some(class) != self.truth {
-                continue;
-            }
             // Only successful candidates need a canonical key. Nested
             // patterns may yield several substitutions for the same node.
             let node = g.id_to_node(id);
@@ -977,21 +958,35 @@ mod tests {
     #[test]
     fn congruent_applications_join_once() {
         let (f, h, mark) = (FuncId(0), FuncId(1), FuncId(2));
-        let (rule, rid) = true_trigger_rule(1, &[&[(f, &[0], false), (h, &[0], false)]], mark);
-        let mut g = Graph::default();
-        let keys = [0, 1, 2].map(|i| g.add(Symbolic::Fresh(i)));
-        for x in keys {
-            app_node(&mut g, f, &[x]);
-            app_node(&mut g, h, &[x]);
+        for wait_for_truth in [false, true] {
+            let (rule, rid) =
+                true_trigger_rule(1, &[&[(f, &[0], wait_for_truth), (h, &[0], false)]], mark);
+            let mut g = Graph::default();
+            let keys = [0, 1, 2].map(|i| g.add(Symbolic::Fresh(i)));
+            for x in keys {
+                app_node(&mut g, f, &[x]);
+                // To isolate retries, keep h unchanged when f wakes.
+                if !wait_for_truth || x == keys[0] {
+                    app_node(&mut g, h, &[x]);
+                }
+            }
+            holds(&mut g, rid);
+            if wait_for_truth {
+                // Register separate waits before the applications coalesce.
+                g = saturate(g, &rule);
+                let fx = app_node(&mut g, f, &[keys[0]]);
+                let truth = g.add(Symbolic::Lit(Literal::Bool(true)));
+                g.union(fx, truth);
+            }
+            for x in &keys[1..] {
+                g.union(keys[0], *x);
+            }
+            g.rebuild();
+            let before = stats::with_stats(|s| s.inst_matches);
+            let matches = rule.search(&g);
+            rule.apply(&mut g, &matches);
+            assert_eq!(stats::with_stats(|s| s.inst_matches) - before, 1);
         }
-        for x in &keys[1..] {
-            g.union(keys[0], *x);
-        }
-        holds(&mut g, rid);
-        let before = stats::with_stats(|s| s.inst_matches);
-        let matches = rule.search(&g);
-        rule.apply(&mut g, &matches);
-        assert_eq!(stats::with_stats(|s| s.inst_matches) - before, 1);
     }
 
     /// Counting successful matches alone would miss a scan of every f(h(_)).
