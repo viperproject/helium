@@ -348,7 +348,26 @@ impl TriggerChanges {
     }
 }
 
-impl Matcher<'_> {
+/// One join input for one group on a rebuilt graph. Each application belongs
+/// to exactly one key (the arguments bound by earlier terms). The initial
+/// types cover every substitution, including later choices of generic types.
+pub(super) struct JoinIndex<'a> {
+    types: &'a [Type],
+    work: usize,
+    rows: Option<HashMap<Vec<Id>, Vec<(Id, &'a Symbolic)>>>,
+}
+
+impl<'a> JoinIndex<'a> {
+    pub(super) fn new(types: &'a [Type]) -> Self {
+        Self {
+            types,
+            work: 0,
+            rows: None,
+        }
+    }
+}
+
+impl<'a> Matcher<'a, '_> {
     /// A delta or truth restriction gives a cheap upper bound. An unchanged
     /// operator can be smaller still, e.g. a few reads beside many updates.
     pub(super) fn scan_size(
@@ -385,9 +404,10 @@ impl Matcher<'_> {
         s: &mut Sigma,
         class: Option<Id>,
         changed: bool,
+        mut index: Option<&mut JoinIndex<'a>>,
         mut visit: impl FnMut(Id, &Symbolic, &mut Sigma),
     ) {
-        let PreparedTerm::App { head, .. } = term else {
+        let PreparedTerm::App { head, args } = term else {
             unreachable!()
         };
         let g = self.graph;
@@ -397,14 +417,66 @@ impl Matcher<'_> {
         // of other operators. Price the same slices the scan would visit,
         // stopping as soon as we know the parent walk is cheaper.
         let slice = class.map(|c| (c, head.in_class(g, c, &s.tys)));
-        let mut cheaper = |cost: usize| match (delta, slice) {
-            (Some(d), Some((_, ns))) => cost < d.len().min(ns.len()),
-            (Some(d), None) => cost < d.len(),
-            (None, Some((_, ns))) => cost < ns.len(),
-            _ => cost < head.scan_cost(g, &s.tys, cost + 1),
-        };
-        if cheaper(1)
-            && let Some(ids) = self.parents(term, s, usize::MAX, &mut cheaper)
+        let cheaper =
+            |cost: usize, tys: &[Type], slice: Option<(Id, &[Symbolic])>| match (delta, slice) {
+                (Some(d), Some((_, ns))) => cost < d.len().min(ns.len()),
+                (Some(d), None) => cost < d.len(),
+                (None, Some((_, ns))) => cost < ns.len(),
+                _ => cost < head.scan_cost(g, tys, cost + 1),
+            };
+        // Repeated probes can walk the same parents for every binding of
+        // another variable. Once they cost a scan, share that scan by key.
+        if let Some(idx) = index.as_deref_mut()
+            && idx.work > 0
+        {
+            let fixed = || {
+                args.iter().enumerate().filter_map(|(pos, arg)| match arg {
+                    PreparedTerm::Bound(i) => s.vals[*i].map(|id| (pos, id)),
+                    _ => None,
+                })
+            };
+            if idx.rows.is_none() && fixed().next().is_some() {
+                let all = if idx.types == s.tys {
+                    slice
+                } else {
+                    class.map(|c| (c, head.in_class(g, c, idx.types)))
+                };
+                if !cheaper(idx.work, idx.types, all) {
+                    let mut rows = HashMap::default();
+                    let mut initial = Sigma {
+                        tys: idx.types.to_vec(),
+                        ..Default::default()
+                    };
+                    self.scan(head, all, delta, &mut initial, |c, n, _| {
+                        if let Some((_, _, children)) = head.children_of(n)
+                            && children.len() == args.len()
+                        {
+                            let key = fixed().map(|(pos, _)| children[pos]).collect::<Vec<_>>();
+                            rows.entry(key).or_insert_with(Vec::new).push((c, n));
+                        }
+                    });
+                    idx.rows = Some(rows);
+                }
+            }
+            if let Some(rows) = &idx.rows {
+                let key: Vec<_> = fixed().map(|(_, id)| id).collect();
+                if let Some(matches) = rows.get(&key) {
+                    for &(c, n) in matches {
+                        visit(c, n, s);
+                    }
+                }
+                return;
+            }
+        }
+        let mut work = 0;
+        if cheaper(1, &s.tys, slice)
+            && let Some(ids) = self.parents(term, s, usize::MAX, &mut |cost| {
+                let take = cheaper(cost, &s.tys, slice);
+                if take {
+                    work += cost;
+                }
+                take
+            })
         {
             // Parent lists still contain original IDs after rebuild.
             let mut seen = HashSet::default();
@@ -419,7 +491,27 @@ impl Matcher<'_> {
                     seen.insert(node);
                 }
             }
-        } else if let Some((c, nodes)) = slice
+        } else {
+            self.scan(head, slice, delta, s, |c, n, s| {
+                work += 1;
+                visit(c, n, s)
+            });
+        }
+        if let Some(idx) = index {
+            idx.work += work;
+        }
+    }
+
+    fn scan(
+        &self,
+        head: &TermHead,
+        slice: Option<(Id, &'a [Symbolic])>,
+        delta: Option<&'a Delta>,
+        s: &mut Sigma,
+        mut visit: impl FnMut(Id, &'a Symbolic, &mut Sigma),
+    ) {
+        let g = self.graph;
+        if let Some((c, nodes)) = slice
             && delta.is_none_or(|d| nodes.len() < d.len())
         {
             for n in nodes {
@@ -429,11 +521,11 @@ impl Matcher<'_> {
             }
         } else if let Some(delta) = delta {
             for (node, &c) in delta {
-                if class.is_none_or(|x| x == c) {
+                if slice.is_none_or(|(x, _)| x == c) {
                     visit(c, node, s);
                 }
             }
-        } else if let Some(classes) = g.classes_for_op(&op) {
+        } else if let Some(classes) = g.classes_for_op(&head.discriminant()) {
             for c in classes {
                 for n in head.in_class(g, c, &s.tys) {
                     visit(c, n, s)
@@ -489,7 +581,7 @@ impl TermHead {
     }
 }
 
-impl Matcher<'_> {
+impl Matcher<'_, '_> {
     /// Walk from fixed leaves towards the trigger root, e.g. x → h(x) → f(h(x)).
     /// The result is a superset of matching enode IDs. Use the operator bucket
     /// instead if following the cheapest argument would read as many entries.
@@ -548,8 +640,6 @@ impl Matcher<'_> {
                 }
             }
         }
-        result.sort_unstable();
-        result.dedup();
         Some(result)
     }
 }
@@ -558,6 +648,59 @@ impl Matcher<'_> {
 mod tests {
     use super::*;
     use crate::vmir::{BinOp, Literal};
+
+    #[test]
+    fn repeated_probes_share_a_scan_across_different_type_bindings() {
+        use crate::vmir::SetOp;
+        let mut g = Graph::default();
+        let [absent, ints, bools, x, y] = [0, 1, 2, 3, 4].map(|i| g.add(Symbolic::Fresh(i)));
+        let truth = g.add(Symbolic::Lit(Literal::Bool(true)));
+        for (ty, set, elem) in [(Type::Int, ints, x), (Type::Bool, bools, y)] {
+            let n = g.add(Symbolic::Coll(
+                Box::new([ty]),
+                SetOp::Contains.into(),
+                Box::new([set, elem]),
+            ));
+            g.union(truth, n);
+        }
+        g.rebuild();
+        let m = Matcher {
+            graph: &g,
+            batch: &Batch::default(),
+            caps: &[],
+            truth: Some(g.find(truth)),
+        };
+        let types = [Type::Generic(0)];
+        let term = PreparedTerm::App {
+            head: TermHead::Coll(Box::new(types.clone()), SetOp::Contains.into()),
+            args: vec![PreparedTerm::Bound(0), PreparedTerm::Bound(1)],
+        };
+        let mut index = JoinIndex::new(&types);
+        // Repeated misses at Int must not narrow the index to Int.
+        for (set, ty, expected) in std::iter::repeat_n(
+            (absent, Type::Int, None),
+            g[truth].nodes.len() + 1,
+        )
+        .chain([(bools, Type::Bool, Some(y))])
+        {
+            let mut s = Sigma {
+                vals: vec![Some(set), None],
+                tys: vec![ty],
+                ..Default::default()
+            };
+            let mut hits = Vec::new();
+            m.query(
+                &term,
+                &mut s,
+                m.truth,
+                false,
+                Some(&mut index),
+                |_, n, s| m.app(&term, n, s, &mut |s| hits.push(s.vals[1].unwrap())),
+            );
+            assert_eq!(hits, expected.as_slice());
+        }
+        assert!(index.rows.is_some());
+    }
 
     #[test]
     fn singleton_search_skips_other_heads_in_a_mixed_class() {

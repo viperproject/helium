@@ -123,14 +123,14 @@ impl PreparedTrigger {
 
 /// All searches in a batch see the same graph. Only the path and bindings
 /// in `Sigma` change while we descend the pattern and backtrack.
-struct Matcher<'a> {
+struct Matcher<'a, 'c> {
     graph: &'a Graph,
     batch: &'a index::Batch,
-    caps: &'a [Id],
+    caps: &'c [Id],
     truth: Option<Id>,
 }
 type Yield<'a> = dyn FnMut(&mut Sigma) + 'a;
-impl Matcher<'_> {
+impl<'a> Matcher<'a, '_> {
     /// Both the upward candidate search and downward match must respect
     /// every fixed argument, regardless of which argument led to a node.
     fn accepts(&self, term: &PreparedTerm, class: Id, s: &Sigma) -> bool {
@@ -154,9 +154,11 @@ impl Matcher<'_> {
                 out(s);
                 s.vals[*i] = None;
             }
-            PreparedTerm::App { .. } => self.query(term, s, Some(class), false, |_, node, s| {
-                self.app(term, node, s, out)
-            }),
+            PreparedTerm::App { .. } => {
+                self.query(term, s, Some(class), false, None, |_, node, s| {
+                    self.app(term, node, s, out)
+                })
+            }
             _ => out(s),
         }
         s.path.pop();
@@ -189,7 +191,13 @@ impl Matcher<'_> {
         });
     }
 
-    fn join(&self, terms: &[(&PreparedTrigger, bool)], s: &mut Sigma, out: &mut Yield<'_>) {
+    fn join(
+        &self,
+        terms: &[(&PreparedTrigger, bool)],
+        indexes: &mut [index::JoinIndex<'a>],
+        s: &mut Sigma,
+        out: &mut Yield<'_>,
+    ) {
         let Some((&(t, changed), rest)) = terms.split_first() else {
             return out(s);
         };
@@ -199,9 +207,15 @@ impl Matcher<'_> {
         } else {
             None
         };
-        self.query(&t.term, s, class, changed, |class, node, s| {
+        let (index, tail) = if terms.len() > indexes.len() {
+            (None, indexes)
+        } else {
+            let (index, tail) = indexes.split_first_mut().unwrap();
+            (Some(index), tail)
+        };
+        self.query(&t.term, s, class, changed, index, |class, node, s| {
             s.path.push(class);
-            self.app(&t.term, node, s, &mut |s| self.join(rest, s, out));
+            self.app(&t.term, node, s, &mut |s| self.join(rest, tail, s, out));
             s.path.pop();
         });
     }
@@ -218,6 +232,7 @@ fn match_term_anywhere(g: &Graph, term: &PreparedTerm, caps: &[Id], sigma: &Sigm
     let mut out = Vec::new();
     m.join(
         &[(&PreparedTrigger::any(term.clone()), false)],
+        &mut [],
         &mut sigma.clone(),
         &mut |s| out.push(s.clone()),
     );
@@ -427,6 +442,7 @@ impl ForallApplier {
         let truth = egraph.lookup(Symbolic::Lit(Literal::Bool(true)));
         let mut pending = Vec::new();
         let mut plan = Vec::new();
+        let mut indexes = Vec::new();
         let mut bound = Vec::new();
         let mut guard_time = std::time::Duration::ZERO;
         let (mut total_matches, mut skipped, mut memo_hits, mut peak) = (0, 0, 0, 0);
@@ -470,7 +486,9 @@ impl ForallApplier {
             sigma.tys.clear();
             sigma.tys.extend_from_slice(tys);
             sigma.path.clear();
-            matcher.join(&plan, &mut sigma, &mut |s| {
+            indexes.clear();
+            indexes.resize_with(plan.len().saturating_sub(1), || index::JoinIndex::new(tys));
+            matcher.join(&plan, &mut indexes, &mut sigma, &mut |s| {
                 let &deepest = s
                     .path
                     .iter()
@@ -1084,7 +1102,7 @@ mod tests {
                 ..Default::default()
             };
             let mut ids = Vec::new();
-            m.query(&term, &mut s, None, false, |id, _, _| ids.push(id));
+            m.query(&term, &mut s, None, false, None, |id, _, _| ids.push(id));
             assert_eq!(ids, [expected]);
         }
     }
