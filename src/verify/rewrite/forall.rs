@@ -115,7 +115,7 @@ impl PreparedTrigger {
 /// in `Sigma` change while we descend the pattern and backtrack.
 struct Matcher<'a> {
     graph: &'a Graph,
-    index: &'a ForallIndex,
+    batch: &'a index::Batch,
     caps: &'a [Id],
     truth: Option<Id>,
 }
@@ -137,11 +137,9 @@ impl Matcher<'_> {
             },
             PreparedTerm::Capture(i) if self.caps[*i] != class => {}
             PreparedTerm::Lit(l) if g.lookup(Symbolic::Lit(l.clone())) != Some(class) => {}
-            PreparedTerm::App { .. } => {
-                for node in self.index.in_class(g, class, term, self.caps, &s.vals) {
-                    self.app(term, node, s, out);
-                }
-            }
+            PreparedTerm::App { .. } => self.query(term, s, Some(class), false, |_, node, s| {
+                self.app(term, node, s, out)
+            }),
             _ => out(s),
         }
         s.path.pop();
@@ -174,63 +172,35 @@ impl Matcher<'_> {
         });
     }
 
-    // Start with the changed application. For each remaining trigger, visit
-    // the shorter of its operator bucket and a fixed argument's parent list.
-    fn group(
-        &self,
-        ts: &[PreparedTrigger],
-        skip: Option<usize>,
-        s: &mut Sigma,
-        out: &mut Yield<'_>,
-    ) {
-        let Some((t, rest)) = ts.split_first() else {
+    fn join(&self, terms: &[(&PreparedTrigger, bool)], s: &mut Sigma, out: &mut Yield<'_>) {
+        let Some((&(t, changed), rest)) = terms.split_first() else {
             return out(s);
         };
-        let next =
-            &mut |s: &mut Sigma| self.group(rest, skip.and_then(|i| i.checked_sub(1)), s, out);
-        if skip == Some(0) {
-            return next(s);
-        }
-        if t.must_be_true {
-            if let Some(truth) = self.truth {
-                self.term(&t.term, truth, s, next);
-            }
-            return;
-        }
-        let g = self.graph;
-        let mut seen = crate::dhash::HashSet::default();
-        for id in self.index.candidates(g, &t.term, self.caps, &s.vals, None) {
-            let class = g.find(id);
-            // Only successful candidates need a canonical key. Nested
-            // patterns may yield several substitutions for the same node.
-            let node = g.id_to_node(id);
-            let mut fresh = None;
+        let class = if t.must_be_true {
+            let Some(c) = self.truth else { return };
+            Some(c)
+        } else {
+            None
+        };
+        self.query(&t.term, s, class, changed, |class, node, s| {
             s.path.push(class);
-            self.app(&t.term, node, s, &mut |s| {
-                if *fresh
-                    .get_or_insert_with(|| seen.insert(node.clone().map_children(|c| g.find(c))))
-                {
-                    next(s)
-                }
-            });
+            self.app(&t.term, node, s, &mut |s| self.join(rest, s, out));
             s.path.pop();
-        }
+        });
     }
 }
 
 #[cfg(test)]
 fn match_term_anywhere(g: &Graph, term: &PreparedTerm, caps: &[Id], sigma: &Sigma) -> Vec<Sigma> {
-    let index = ForallIndex::for_terms(g);
     let m = Matcher {
         graph: g,
-        index: &index,
+        batch: &index::Batch::default(),
         caps,
         truth: None,
     };
     let mut out = Vec::new();
-    m.group(
-        &[PreparedTrigger::any(term.clone())],
-        None,
+    m.join(
+        &[(&PreparedTrigger::any(term.clone()), false)],
         &mut sigma.clone(),
         &mut |s| out.push(s.clone()),
     );
@@ -416,26 +386,35 @@ impl ForallApplier {
         index: &mut ForallIndex,
         batch: &index::Batch,
         match_start: std::time::Instant,
-    ) -> Vec<(index::Job, InstanceKey, u32)> {
+    ) -> Vec<(index::Group, InstanceKey, u32)> {
         let truth = egraph.lookup(Symbolic::Lit(Literal::Bool(true)));
         let mut pending = Vec::new();
-        let mut blocked = Vec::new();
+        let mut plan = Vec::new();
+        let mut guard_time = std::time::Duration::ZERO;
+        let (mut total_matches, mut skipped, mut memo_hits, mut peak) = (0, 0, 0, 0);
         let mut sigma = Sigma::default();
         let mut caps = Vec::new();
         let mut deferred_cnt = 0;
-        for job @ (trigger, id) in index.pairs(egraph, table, batch) {
-            let Symbolic::Forall(rid, tys, raw_caps) = egraph.id_to_node(trigger.quant) else {
+        for &(job, delta) in &batch.groups {
+            let Symbolic::Forall(rid, tys, raw_caps) = egraph.id_to_node(job.quant) else {
                 unreachable!()
             };
             let recipe = table.get(*rid);
-            let group = &recipe.groups[trigger.group];
-            let anchor = &group[trigger.term];
-            let class = egraph.find(id);
+            // Restrict the changed position first, then check true terms
+            // before forming products of unrelated ordinary bindings.
+            plan.clear();
+            plan.extend(
+                recipe.groups[job.group]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (t, Some(i) == delta)),
+            );
+            plan.sort_by_key(|(t, changed)| (!changed, !t.must_be_true));
             caps.clear();
             caps.extend(raw_caps.iter().map(|&c| egraph.find(c)));
             let matcher = Matcher {
                 graph: egraph,
-                index,
+                batch,
                 caps: &caps,
                 truth,
             };
@@ -443,22 +422,7 @@ impl ForallApplier {
             sigma.tys.clear();
             sigma.tys.extend_from_slice(tys);
             sigma.path.clear();
-            sigma.path.push(class);
-            if anchor.must_be_true && Some(class) != truth {
-                // A shared head alone is not a match. A later capture or
-                // nested-term merge will schedule a structural retry.
-                if egraph[class].data.known().is_none() {
-                    let mut matched = false;
-                    matcher.app(&anchor.term, egraph.id_to_node(id), &mut sigma, &mut |_| {
-                        matched = true
-                    });
-                    if matched {
-                        blocked.push((class, job));
-                    }
-                }
-                continue;
-            }
-            let mut record = |s: &mut Sigma| {
+            matcher.join(&plan, &mut sigma, &mut |s| {
                 let &deepest = s
                     .path
                     .iter()
@@ -468,7 +432,7 @@ impl ForallApplier {
                 let generation = egraph[deepest].data.generation + 1;
                 if generation > MAX_GENERATION {
                     deferred_cnt += 1;
-                    blocked.push((deepest, job));
+                    index.wait(deepest, job);
                     return;
                 }
                 assert!(recipe.own_tys.iter().all(|&i| is_ground(&s.tys[i])));
@@ -478,45 +442,43 @@ impl ForallApplier {
                     let Some(v) = val else { return };
                     vals.push(v)
                 }
-                pending.push((job, (*rid, s.tys.clone(), vals), generation));
-            };
-            matcher.app(&anchor.term, egraph.id_to_node(id), &mut sigma, &mut |s| {
-                matcher.group(group, Some(trigger.term), s, &mut record)
+                total_matches += 1;
+                let key = (*rid, s.tys.clone(), vals);
+                if self.memo.contains(&key) {
+                    memo_hits += 1;
+                    return;
+                }
+                // Probe before buffering. Even an entirely blocked join
+                // can produce a Cartesian product of substitutions.
+                if let Some(guard) = &recipe.guard {
+                    let start = std::time::Instant::now();
+                    let holds = index.check_guard(egraph, job, |reads| {
+                        guard_holds(reads, guard, &key.2, &key.1)
+                    });
+                    guard_time += start.elapsed();
+                    if !holds {
+                        skipped += 1;
+                        return;
+                    }
+                }
+                self.memo.insert(key.clone());
+                if crate::verify::qp_trace::wants_instances(*rid) {
+                    crate::verify::qp_trace::record_instance(
+                        egraph,
+                        *rid,
+                        &key.2[recipe.n_caps..],
+                        generation,
+                    );
+                }
+                peak = peak.max(generation);
+                pending.push((job, key, generation));
             });
         }
-        for (c, job) in blocked {
-            index.wait(c, job)
-        }
-        note_phase("forall-instantiate:match", match_start.elapsed());
-        let guard_start = std::time::Instant::now();
-        let total_matches = pending.len() as u64;
-        let (mut skipped, mut memo_hits, mut peak) = (0, 0, 0);
-        pending.retain(|(job, key, generation)| {
-            if self.memo.contains(key) {
-                memo_hits += 1;
-                return false;
-            }
-            let (rid, tys, vals) = key;
-            let recipe = table.get(*rid);
-            if let Some(guard) = &recipe.guard
-                && !index.check_guard(egraph, *job, |reads| guard_holds(reads, guard, vals, tys))
-            {
-                skipped += 1;
-                return false;
-            }
-            self.memo.insert(key.clone());
-            if crate::verify::qp_trace::wants_instances(*rid) {
-                crate::verify::qp_trace::record_instance(
-                    egraph,
-                    *rid,
-                    &vals[recipe.n_caps..],
-                    *generation,
-                );
-            }
-            peak = peak.max(*generation);
-            true
-        });
-        note_phase("forall-instantiate:guard", guard_start.elapsed());
+        note_phase(
+            "forall-instantiate:match",
+            match_start.elapsed() - guard_time,
+        );
+        note_phase("forall-instantiate:guard", guard_time);
         stats::bump(|s| {
             s.inst_deferred += deferred_cnt;
             s.inst_guard_skips += skipped;
@@ -543,7 +505,7 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
         // The next pass picks up any nodes created while building instances.
         let build_start = std::time::Instant::now();
         let mut changed = Vec::new();
-        for ((trigger, _), (rid, tys, vals), generation) in pending {
+        for (trigger, (rid, tys, vals), generation) in pending {
             let eclass = egraph.find(trigger.quant);
             let recipe = table.get(rid);
             debug_assert_eq!(
@@ -853,6 +815,20 @@ mod tests {
             .with_iter_limit(20)
             .run(std::slice::from_ref(rule));
         assert!(matches!(r.stop_reason, Some(egg::StopReason::Saturated)));
+
+        // At a fixpoint a fresh search must add neither nodes nor equalities.
+        // Give the full search its own memo and keep its cost out of delta tests.
+        let mut full = r.egraph.clone();
+        full.analysis.forall_index = ForallIndex::default();
+        full.analysis.pending.get_mut().triggers = TriggerChanges::default();
+        let _scope = ScratchScope::resume(new_scope_id());
+        let saved = stats::with_stats(std::mem::take);
+        let matches = rule.search(&full);
+        rule.apply(&mut full, &matches);
+        full.rebuild();
+        stats::with_stats(|stats| *stats = saved);
+        assert_eq!(full.nodes().len(), r.egraph.nodes().len());
+        assert_eq!(full.number_of_classes(), r.egraph.number_of_classes());
         r.egraph
     }
 
@@ -1004,20 +980,25 @@ mod tests {
             add(i);
         }
         g.rebuild();
-        let index = ForallIndex::for_terms(&g);
+        let batch = index::Batch::default();
         let nested = |leaf| fn_term(f, vec![fn_term(h, vec![leaf])]);
         let bound = nested(PreparedTerm::Bound(0));
         let captured = nested(PreparedTerm::Capture(0));
-        assert!(
-            index
-                .candidates(&g, &bound, &[], &[Some(target)], None)
-                .eq([expected])
-        );
-        assert!(
-            index
-                .candidates(&g, &captured, &[target], &[], None)
-                .eq([expected])
-        );
+        for (term, caps) in [(bound, &[][..]), (captured, &[target][..])] {
+            let m = Matcher {
+                graph: &g,
+                batch: &batch,
+                caps,
+                truth: None,
+            };
+            let mut s = Sigma {
+                vals: vec![Some(target)],
+                ..Default::default()
+            };
+            let mut ids = Vec::new();
+            m.query(&term, &mut s, None, false, |id, _, _| ids.push(id));
+            assert_eq!(ids, [expected]);
+        }
     }
 
     /// Nested trigger `f(h(x))`: merging `y` with `h(a)` after initial saturation
