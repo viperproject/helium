@@ -519,9 +519,15 @@ impl<'a> Matcher<'a, '_> {
         tys: &[Type],
         limit: usize,
     ) -> usize {
-        let PreparedTerm::App { head, .. } = &t.term else {
+        let PreparedTerm::App { head, args } = &t.term else {
             unreachable!()
         };
+        let parents = args
+            .iter()
+            .filter_map(|a| self.fixed_class(a))
+            .map(|id| self.graph[id].parents().len())
+            .min()
+            .unwrap_or(usize::MAX);
         let class = if t.must_be_true {
             let Some(c) = self.truth else { return 0 };
             Some(c)
@@ -531,8 +537,8 @@ impl<'a> Matcher<'a, '_> {
         let delta = changed.then(|| &self.batch.deltas[&head.discriminant()]);
         match self.source(head, class, delta, tys) {
             // The first pass only needs the cheap bounds from restricted inputs.
-            Scan::Operator(_) if limit == usize::MAX => usize::MAX,
-            scan => scan.cost(self.graph, tys, limit),
+            Scan::Operator(_) if limit == usize::MAX => parents,
+            scan => parents.min(scan.cost(self.graph, tys, limit.min(parents))),
         }
     }
 
@@ -656,8 +662,7 @@ impl Matcher<'_, '_> {
         let g = self.graph;
         let (head, args) = match term {
             Bound(i) => return Some(vec![s.vals[*i]?]),
-            Capture(i) => return Some(vec![self.caps[*i]]),
-            Lit(l) => return Some(g.lookup(Symbolic::Lit(l.clone())).into_iter().collect()),
+            Capture(_) | Lit(_) => return Some(self.fixed_class(term).into_iter().collect()),
             Wild => return None,
             App { head, args } => (head, args),
         };

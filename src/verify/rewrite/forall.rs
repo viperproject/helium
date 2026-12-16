@@ -131,13 +131,23 @@ struct Matcher<'a, 'c> {
 }
 type Yield<'a> = dyn FnMut(&mut Sigma) + 'a;
 impl<'a> Matcher<'a, '_> {
+    /// Fixed before the first term of a group binds any variables.
+    fn fixed_class(&self, term: &PreparedTerm) -> Option<Id> {
+        match term {
+            PreparedTerm::Capture(i) => Some(self.caps[*i]),
+            PreparedTerm::Lit(l) => self.graph.lookup(Symbolic::Lit(l.clone())),
+            _ => None,
+        }
+    }
+
     /// Both the upward candidate search and downward match must respect
     /// every fixed argument, regardless of which argument led to a node.
     fn accepts(&self, term: &PreparedTerm, class: Id, s: &Sigma) -> bool {
         match term {
             PreparedTerm::Bound(i) => s.vals[*i].is_none_or(|id| id == class),
-            PreparedTerm::Capture(i) => self.caps[*i] == class,
-            PreparedTerm::Lit(l) => self.graph.lookup(Symbolic::Lit(l.clone())) == Some(class),
+            PreparedTerm::Capture(_) | PreparedTerm::Lit(_) => {
+                self.fixed_class(term) == Some(class)
+            }
             _ => true,
         }
     }
@@ -1060,6 +1070,37 @@ mod tests {
         let mut plan = [(&edge, false), (&yz, false), (&f, false)];
         order_joins(&mut plan, &mut [false; 3]);
         assert!(plan == [(&edge, false), (&f, false), (&yz, false)]);
+    }
+
+    /// When many map agreements share a batch of new reads, starting
+    /// each join at the changed map would repeat that batch per agreement.
+    #[test]
+    fn plan_counts_only_the_reads_of_the_captured_map() {
+        let mut g = Graph::default();
+        let [a, b] = [0, 1].map(|i| g.add(Symbolic::Fresh(i)));
+        let lookup = FuncId(0);
+        for i in 2..10 {
+            let x = g.add(Symbolic::Fresh(i));
+            app_node(&mut g, lookup, &[b, x]);
+            if i == 2 {
+                app_node(&mut g, lookup, &[a, x]);
+            }
+        }
+        g.rebuild();
+        let m = Matcher {
+            graph: &g,
+            batch: &index::Batch::default(),
+            caps: &[a, b],
+            truth: None,
+        };
+        let reads = |i| {
+            PreparedTrigger::any(fn_term(
+                lookup,
+                vec![PreparedTerm::Capture(i), PreparedTerm::Bound(0)],
+            ))
+        };
+        assert_eq!(m.scan_size(&reads(0), false, &[], usize::MAX), 1);
+        assert_eq!(m.scan_size(&reads(1), false, &[], 1), 8);
     }
 
     /// Counting successful matches alone would miss a scan of every f(h(_)).
