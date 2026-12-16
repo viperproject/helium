@@ -1,0 +1,10 @@
+// `*` promotes an `Int` operand to `Perm` but never demotes a `Perm`: a
+// `Perm * Int` product in an `Int` position is a type error, as in Silver.
+
+field f: Int
+
+method m(x: Ref, n: Int)
+  requires acc(x.f)
+{
+  x.f := write / 2 * n
+}
