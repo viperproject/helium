@@ -1107,7 +1107,7 @@ fn translate_axiom_pure(
 /// Recipe `rid` at type arguments `tys` (ground) with its captures bound to
 /// `caps`, as `∀ b. {triggers} assumes ==> res`.
 ///
-/// The body is walked like `build_instance_vals_impl` walks it into the
+/// The body is walked like `build_instance_vals_guarded` walks it into the
 /// e-graph, over the same canonical space: `caps ++ binders ++ one slot per
 /// value step`, so the environment grows exactly as its temps do. The recipe's
 /// guard is left out: it only decides when the e-graph builds an instance and

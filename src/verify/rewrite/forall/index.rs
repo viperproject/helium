@@ -20,6 +20,7 @@ type Delta = Ordered<Symbolic, Id>;
 
 #[derive(Default)]
 pub(super) struct Batch {
+    // None searches the whole group. Some(i) restricts term i to its delta.
     pub(super) groups: Vec<(Group, Option<usize>)>,
     deltas: Ordered<Discriminant, Delta>,
 }
@@ -39,8 +40,8 @@ pub(in crate::verify) struct ForallIndex {
     missing: HashMap<Option<Id>, HashMap<Discriminant, HashSet<Group>>>,
 }
 
-/// Parent lists and class membership disappear during a union. Record just
-/// the affected IDs while both classes are still available.
+/// Before a union, record the affected IDs and the applications entering
+/// the true class while the two classes are still distinguishable.
 #[derive(Debug, Clone, Default)]
 pub(in crate::verify) struct TriggerChanges {
     dirty: Vec<Id>,

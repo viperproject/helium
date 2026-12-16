@@ -258,8 +258,8 @@ pub(crate) fn build_instance_vals_guarded(
 ) -> Vec<Id> {
     let mut vals: Vec<Id> = vals_seed.to_vec();
     for inst in insts {
-        let release = match inst {
-            AxiomInst::Assume(v) => resolve_val(egraph, &vals, v),
+        let (release, gate) = match inst {
+            AxiomInst::Assume(v) => (resolve_val(egraph, &vals, v), None),
             _ => {
                 let node = inst.node(types, |v| resolve_val(egraph, &vals, v)).unwrap();
                 // A collection equality shares its class with the untyped one.
@@ -280,16 +280,11 @@ pub(crate) fn build_instance_vals_guarded(
                 };
                 // A presence token occupies no temp. Its own guards sit inside
                 // the enclosing function or quantifier's release condition.
-                let guarded = fold_guards(egraph, &vals, guards, id);
-                if let Some(g) = token_guard {
-                    let t = egraph.add(Symbolic::Lit(Literal::Bool(true)));
-                    egraph.add(Symbolic::Ite([g, guarded, t]))
-                } else {
-                    guarded
-                }
+                (fold_guards(egraph, &vals, guards, id), token_guard)
             }
         };
         let t = egraph.add(Symbolic::Lit(Literal::Bool(true)));
+        let release = gate.map_or(release, |g| egraph.add(Symbolic::Ite([g, release, t])));
         if egraph.union(release, t) {
             changed.push(egraph.find(release))
         }

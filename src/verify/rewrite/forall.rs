@@ -948,7 +948,7 @@ mod tests {
             }
             holds(&mut g, rid);
             if wait_for_truth {
-                // Register separate waits before the applications coalesce.
+                // Subscribe to truth changes before the applications coalesce.
                 g = saturate(g, &rule);
                 let fx = app_node(&mut g, f, &[keys[0]]);
                 let truth = g.add(Symbolic::Lit(Literal::Bool(true)));
@@ -1054,8 +1054,7 @@ mod tests {
         }
     }
 
-    /// Multi-trigger `{f(x), g(x)}`: merging `a == b` after initial saturation
-    /// fires the join regardless of which side is absorbed.
+    /// Merging the arguments of f(a) and h(b) enables the join on x.
     #[test]
     fn incremental_multi_trigger_merges_shared_binder() {
         let (f, h, mark) = (FuncId(0), FuncId(1), FuncId(2));
@@ -1204,10 +1203,9 @@ mod tests {
         );
     }
 
-    /// O(delta) scaling on a large e-graph: after saturating 5,000 untouched
-    /// `f(junk_i)` nodes, adding 1 new `f(target)` node does exactly 1 match.
+    /// After saturation, adding f(target) yields just the new binding.
     #[test]
-    fn incremental_delta_scales_independently_of_untouched_junk() {
+    fn incremental_delta_matches_only_the_new_application() {
         let (f, mark) = (FuncId(0), FuncId(1));
         let (rule, rid) = true_trigger_rule(1, &[&[(f, &[0], false)]], mark);
         let mut g = EGraph::<Symbolic, ConstFold>::default();
