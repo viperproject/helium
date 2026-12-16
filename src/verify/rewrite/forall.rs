@@ -518,7 +518,17 @@ impl ForallApplier {
                 if plan.len() > 2 {
                     bound.clear();
                     bound.resize(recipe.bound.len(), Binding::Unseen);
+                    let cheapest = plan[0];
                     order_joins(&mut plan, &mut bound);
+                    // A disconnected input can be empty even when its
+                    // operator exists. Check it once before deferring it.
+                    if plan[0] != cheapest {
+                        let mut any = false;
+                        matcher.join(&[cheapest], &mut [], &mut sigma, &mut |_| any = true);
+                        if !any {
+                            continue;
+                        }
+                    }
                 }
             }
             indexes.clear();

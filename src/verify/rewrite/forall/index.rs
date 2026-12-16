@@ -589,6 +589,23 @@ impl<'a> Matcher<'a, '_> {
         let g = self.graph;
         let delta = changed.then(|| &self.batch.deltas[&head.discriminant()]);
         let mut scan = self.source(head, class, delta, &s.tys);
+        // A class with a single candidate already gives an exact probe.
+        // For a wider class a ground argument can use the congruence table.
+        if class.is_some() && scan.cost(g, &s.tys, 0) > 1 {
+            match self.ground(head, args, s) {
+                Ok(mut node) => {
+                    if let Some(c) = g.lookup(&mut node)
+                        && class.is_none_or(|id| c == id)
+                        && delta.is_none_or(|d| d.contains_key(&node))
+                    {
+                        visit(c, &node, s);
+                    }
+                    return;
+                }
+                Err(Unresolved::Missing) => return,
+                Err(Unresolved::Open) => {}
+            }
+        }
         if let Some(idx) = index.as_deref_mut()
             && idx.work > 0
             && let Some(rows) = idx.lookup(self, head, args, s, class, delta)
@@ -691,29 +708,39 @@ impl Matcher<'_, '_> {
     fn resolve(&self, term: &PreparedTerm, s: &Sigma) -> Result<Id, Unresolved> {
         use PreparedTerm::*;
         use Unresolved::*;
-        let (head, args) = match term {
-            Bound(i) => return s.vals[*i].ok_or(Open),
-            Capture(_) | Lit(_) => return self.fixed_class(term).ok_or(Missing),
-            Wild => return Err(Open),
-            App { head, args } => (head, args),
-        };
+        match term {
+            Bound(i) => s.vals[*i].ok_or(Open),
+            Capture(_) | Lit(_) => self.fixed_class(term).ok_or(Missing),
+            Wild => Err(Open),
+            App { head, args } => self
+                .graph
+                .lookup(self.ground(head, args, s)?)
+                .ok_or(Missing),
+        }
+    }
+
+    fn ground(
+        &self,
+        head: &TermHead,
+        args: &[PreparedTerm],
+        s: &Sigma,
+    ) -> Result<Symbolic, Unresolved> {
         let children = args
             .iter()
             .map(|arg| self.resolve(arg, s))
             .collect::<Result<Box<[_]>, _>>()?;
         let ground = |ty: &Type| {
             let ty = ty.subst_generics(&s.tys);
-            super::is_ground(&ty).then_some(ty).ok_or(Open)
+            super::is_ground(&ty).then_some(ty).ok_or(Unresolved::Open)
         };
         let types = |ts: &[Type]| ts.iter().map(ground).collect::<Result<_, _>>();
-        let node = match head {
+        Ok(match head {
             TermHead::Func { func, type_args } => {
                 Symbolic::FuncApp(*func, types(type_args)?, children)
             }
             TermHead::Coll(ts, op) => Symbolic::Coll(types(ts)?, *op, children),
             TermHead::CollLit(k, ty) => Symbolic::CollLit(*k, Box::new(ground(ty)?), children[0]),
-        };
-        self.graph.lookup(node).ok_or(Missing)
+        })
     }
 
     /// Pick the shortest parent list before walking it. Planning can
