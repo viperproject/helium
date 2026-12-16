@@ -12,7 +12,8 @@ indexmap = "2.13.0"
 typed-index-collections = "3.5.0"
 derive_more = "0.99"
 derive-where = "1.2"
-egg = "0.11.0"
+# Use the standard clock to avoid Quanta's per-process calibration.
+egg = { version = "0.11.0", default-features = false, features = ["std"] }
 nonmax = "0.5.5"
 lasso = "0.7.3"
 petgraph = "0.6"
@@ -32,7 +33,6 @@ too_many_arguments = "allow"
 type_complexity = "allow"
 unnecessary_unwrap = "allow"
 
-# egg is a fork (JonasAlaif/egg, branch `helium`) checked out as a submodule, so
-# general e-graph capabilities the verifier needs can land there first.
+# The fork adds incremental rebuilds and the union log used by the Z3 encoder.
 [patch.crates-io]
 egg = { path = "vendor/egg" }
