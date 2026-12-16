@@ -144,11 +144,23 @@ impl Matcher<'_> {
                     for n in nodes {
                         self.app(term, n, s, out)
                     }
+                } else if g.clean
+                    && let TermHead::Func { func, .. } = head
+                {
+                    // Rebuilt classes are sorted and deduplicated. All type
+                    // instantiations of this function form one contiguous run.
+                    let first = Symbolic::FuncApp(*func, Box::new([]), Box::new([]));
+                    let start = nodes.partition_point(|n| n < &first);
+                    for n in nodes[start..]
+                        .iter()
+                        .take_while(|n| head.children_of(n).is_some())
+                    {
+                        self.app(term, n, s, out);
+                    }
                 } else {
-                    for &id in bucket {
-                        if g.find(id) == class {
-                            self.app(term, g.id_to_node(id), s, out)
-                        }
+                    let ids = bucket.iter().copied().filter(|&id| g.find(id) == class);
+                    for id in index::distinct(g, ids) {
+                        self.app(term, g.id_to_node(id), s, out)
                     }
                 }
             }
@@ -203,7 +215,7 @@ impl Matcher<'_> {
         }
         let g = self.graph;
         let mut seen = crate::dhash::HashSet::default();
-        for id in self.index.candidates(g, &t.term, self.caps, &s.vals) {
+        for id in self.index.candidates(g, &t.term, self.caps, &s.vals, None) {
             let class = g.find(id);
             if t.must_be_true && Some(class) != self.truth {
                 continue;
@@ -227,8 +239,7 @@ impl Matcher<'_> {
 
 #[cfg(test)]
 fn match_term_anywhere(g: &Graph, term: &PreparedTerm, caps: &[Id], sigma: &Sigma) -> Vec<Sigma> {
-    let mut index = ForallIndex::default();
-    index.drain(g, &RecipeTable::default(), Default::default());
+    let index = ForallIndex::for_terms(g);
     let m = Matcher {
         graph: g,
         index: &index,
@@ -334,8 +345,10 @@ impl Searcher<Symbolic, ConstFold> for ForallSearcher {
 /// a rule.
 struct ForallApplier {
     table: Arc<RwLock<RecipeTable>>,
-    memo: Memo<(RecipeId, Vec<Type>, Vec<Id>)>,
+    memo: Memo<InstanceKey>,
 }
+
+type InstanceKey = (RecipeId, Vec<Type>, Vec<Id>);
 
 /// One body step evaluated against the e-graph **without adding to it**: the
 /// e-class that already holds it, if any, and the value it folds to.
@@ -345,58 +358,22 @@ struct Probe {
 }
 
 impl Probe {
-    fn of_class(egraph: &Graph, class: Id) -> Self {
+    fn literal(reads: &mut index::GuardReads, lit: &Literal) -> Self {
         Probe {
-            class: Some(egraph.find(class)),
-            value: egraph[class].data.value.clone(),
-        }
-    }
-
-    fn of_lit(egraph: &Graph, lit: &Literal) -> Self {
-        Probe {
-            class: egraph.lookup(Symbolic::Lit(lit.clone())),
+            class: reads.lookup(Symbolic::Lit(lit.clone())),
             value: Data::Known(lit.clone()),
         }
     }
-
-    /// A missing child already has its own dependency. Once all children
-    /// exist, watch for this operator on a nonconstant child if possible.
-    fn lookup(
-        g: &Graph,
-        probes: &[Self],
-        mut node: Symbolic,
-        missing: &mut Vec<(Discriminant, Option<Id>)>,
-    ) -> Option<Id> {
-        for id in node.children_mut() {
-            *id = probes[usize::from(*id)].class?;
-        }
-        let found = g.lookup(&mut node);
-        if found.is_none() {
-            let child = node
-                .children()
-                .iter()
-                .copied()
-                .find(|&c| g[c].data.known().is_none())
-                .or_else(|| node.children().first().copied());
-            missing.push((node.discriminant(), child));
-        }
-        found
-    }
 }
 
-/// Probe the guard without adding terms. A blocked job subscribes to the
-/// classes it read and to lookups that could start succeeding on creation.
-fn guard_holds(
-    g: &Graph,
-    guard: &Guard,
-    vals: &[Id],
-    tys: &[Type],
-    index: &mut ForallIndex,
-    job: index::Job,
-) -> bool {
+/// Evaluate without adding terms. The seed and all successful lookups are
+/// canonical in the same rebuilt graph.
+fn guard_holds(reads: &mut index::GuardReads, guard: &Guard, vals: &[Id], tys: &[Type]) -> bool {
     let mut probes = Vec::with_capacity(vals.len() + guard.insts.len());
-    probes.extend(vals.iter().map(|&c| Probe::of_class(g, c)));
-    let mut missing = Vec::new();
+    probes.extend(vals.iter().map(|&c| Probe {
+        class: Some(c),
+        value: reads.value(c).clone(),
+    }));
     for inst in &guard.insts {
         if matches!(inst, AxiomInst::Token { .. }) {
             continue;
@@ -407,11 +384,7 @@ fn guard_holds(
         let Some(mut node) = inst.node(tys, |v| match v {
             Val::Temp(n) => Id::from(*n),
             Val::Literal(l) => {
-                let p = Probe::of_lit(g, l);
-                if p.class.is_none() {
-                    missing.push((Discriminant::Lit(l.clone()), None));
-                }
-                probes.push(p);
+                probes.push(Probe::literal(reads, l));
                 Id::from(probes.len() - 1)
             }
         }) else {
@@ -429,64 +402,47 @@ fn guard_holds(
             && let Some(c) = operand(a).class
             && operand(b).class == Some(c)
         {
-            Probe::of_lit(g, &Literal::Bool(op == BinOp::Eq))
+            Probe::literal(reads, &Literal::Bool(op == BinOp::Eq))
         } else {
-            let class = Probe::lookup(g, &probes, node.clone(), &mut missing);
-            let value = match class {
-                Some(c) if !matches!(g[c].data.value, Data::Unknown) => g[c].data.value.clone(),
-                _ => g.analysis.fold_value(&node, |&i| &operand(i).value),
+            // A missing operand is itself a tracked lookup.
+            let class = (|| {
+                let mut key = node.clone();
+                for id in key.children_mut() {
+                    *id = operand(*id).class?;
+                }
+                reads.lookup(key)
+            })();
+            let value = match class.map(|c| reads.value(c).clone()) {
+                None | Some(Data::Unknown) => reads.fold(&node, |&i| &operand(i).value),
+                Some(value) => value,
             };
             Probe { class, value }
         };
         probes.truncate(result);
         probes.push(probe);
     }
-    if guard.conds.iter().all(|c| match c {
+    guard.conds.iter().all(|c| match c {
         Val::Temp(n) => matches!(probes[*n].value, Data::Known(Literal::Bool(true))),
         Val::Literal(l) => matches!(l, Literal::Bool(true)),
-    }) {
-        return true;
-    }
-    // Known classes cannot gain a different value. The index deduplicates
-    // repeated reads of the same class by this job.
-    for c in probes.into_iter().filter_map(|p| p.class) {
-        if g[c].data.known().is_none() {
-            index.wait(c, job);
-        }
-    }
-    for (op, child) in missing {
-        index.missing(child, op, job);
-    }
-    false
+    })
 }
 
-impl Applier<Symbolic, ConstFold> for ForallApplier {
-    fn apply_matches(
+impl ForallApplier {
+    fn instances(
         &self,
-        egraph: &mut EGraph<Symbolic, ConstFold>,
-        _matches: &[SearchMatches<Symbolic>],
-        _rule_name: Symbol,
-    ) -> Vec<Id> {
-        // Earlier rules may have merged guard arguments since search. A
-        // lookup before rebuild can miss a term that will only be rekeyed,
-        // so no creation event would ever wake the blocked match.
-        if !egraph.clean && egraph.analysis.forall_index.has_work(egraph) {
-            egraph.rebuild();
-        }
-        let table = self.table.read().expect("recipe table lock");
-        let match_start = std::time::Instant::now();
-        // Match against an immutable graph. Return the index before building
-        // instances so their unions can schedule the next batch.
-        let changes = std::mem::take(&mut egraph.analysis.pending.get_mut().triggers);
-        let mut index = std::mem::take(&mut egraph.analysis.forall_index);
-        let batch = index.drain(egraph, &table, changes);
+        egraph: &Graph,
+        table: &RecipeTable,
+        index: &mut ForallIndex,
+        batch: &index::Batch,
+        match_start: std::time::Instant,
+    ) -> Vec<(index::Job, InstanceKey, u32)> {
         let truth = egraph.lookup(Symbolic::Lit(Literal::Bool(true)));
         let mut pending = Vec::new();
         let mut blocked = Vec::new();
         let mut sigma = Sigma::default();
         let mut caps = Vec::new();
         let mut deferred_cnt = 0;
-        for job @ (trigger, id) in index.pairs(egraph, batch) {
+        for job @ (trigger, id) in index.pairs(egraph, table, batch) {
             let Symbolic::Forall(rid, tys, raw_caps) = egraph.id_to_node(trigger.quant) else {
                 unreachable!()
             };
@@ -498,7 +454,7 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
             caps.extend(raw_caps.iter().map(|&c| egraph.find(c)));
             let matcher = Matcher {
                 graph: egraph,
-                index: &index,
+                index,
                 caps: &caps,
                 truth,
             };
@@ -562,7 +518,7 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
             let (rid, tys, vals) = key;
             let recipe = table.get(*rid);
             if let Some(guard) = &recipe.guard
-                && !guard_holds(egraph, guard, vals, tys, &mut index, *job)
+                && !index.check_guard(egraph, *job, |reads| guard_holds(reads, guard, vals, tys))
             {
                 skipped += 1;
                 return false;
@@ -579,7 +535,6 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
             peak = peak.max(*generation);
             true
         });
-        egraph.analysis.forall_index = index;
         note_phase("forall-instantiate:guard", guard_start.elapsed());
         stats::bump(|s| {
             s.inst_deferred += deferred_cnt;
@@ -588,7 +543,22 @@ impl Applier<Symbolic, ConstFold> for ForallApplier {
             s.inst_memo_hits += memo_hits;
             s.inst_generation_peak = s.inst_generation_peak.max(peak.into());
         });
+        pending
+    }
+}
 
+impl Applier<Symbolic, ConstFold> for ForallApplier {
+    fn apply_matches(
+        &self,
+        egraph: &mut EGraph<Symbolic, ConstFold>,
+        _matches: &[SearchMatches<Symbolic>],
+        _rule_name: Symbol,
+    ) -> Vec<Id> {
+        let table = self.table.read().expect("recipe table lock");
+        let match_start = std::time::Instant::now();
+        let pending = ForallIndex::with_batch(egraph, &table, |graph, index, batch| {
+            self.instances(graph, &table, index, batch, match_start)
+        });
         // The next pass picks up any nodes created while building instances.
         let build_start = std::time::Instant::now();
         let mut changed = Vec::new();
@@ -1039,19 +1009,18 @@ mod tests {
             add(i);
         }
         g.rebuild();
-        let mut index = ForallIndex::default();
-        index.drain(&g, &RecipeTable::default(), Default::default());
+        let index = ForallIndex::for_terms(&g);
         let nested = |leaf| fn_term(f, vec![fn_term(h, vec![leaf])]);
         let bound = nested(PreparedTerm::Bound(0));
         let captured = nested(PreparedTerm::Capture(0));
         assert!(
             index
-                .candidates(&g, &bound, &[], &[Some(target)])
+                .candidates(&g, &bound, &[], &[Some(target)], None)
                 .eq([expected])
         );
         assert!(
             index
-                .candidates(&g, &captured, &[target], &[])
+                .candidates(&g, &captured, &[target], &[], None)
                 .eq([expected])
         );
     }

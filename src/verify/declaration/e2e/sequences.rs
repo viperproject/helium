@@ -409,3 +409,21 @@ method m(a: Int, b: Int, c: Int) {
     let result = verify_named_method_with(&program, "m", &crate::Config::without_z3());
     assert!(result.is_ok(), "expected Ok, got {result:?}");
 }
+
+/// The guard of the drop axiom becomes available when k merges with 0
+/// after the first assertion. No new comparison is created.
+#[test]
+fn drop_guard_wakes_when_zero_gains_an_alias() {
+    let program = lower(
+        r#"
+method m(s: Seq[Int], n: Int, k: Int) {
+    assume n <= k
+    assert |s[n..]| >= 0
+    assume k == 0
+    assert s[n..] == s
+}
+"#,
+    );
+    let result = verify_named_method_with(&program, "m", &crate::Config::without_z3());
+    assert!(result.is_ok(), "expected Ok, got {result:?}");
+}

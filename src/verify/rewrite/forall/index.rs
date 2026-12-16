@@ -3,6 +3,7 @@
 //! visits candidates for one anchor per group and subscribes to truth changes.
 use super::{Graph, PreparedTerm};
 use crate::dhash::{HashMap, HashSet};
+use crate::verify::analysis::Data;
 use crate::verify::lang::{Discriminant, Symbolic};
 use crate::verify::quant::RecipeTable;
 use egg::{Id, Language};
@@ -14,10 +15,11 @@ pub(super) struct Trigger {
     pub(super) term: usize,
 }
 pub(super) type Job = (Trigger, Id);
-pub(super) struct Batch<'a> {
+pub(super) struct Batch {
     applications: Vec<Id>,
+    deltas: HashMap<Discriminant, Vec<Id>>,
     retries: Vec<Job>,
-    triggers: Vec<(Trigger, &'a PreparedTerm, &'a [Id])>,
+    triggers: Vec<Trigger>,
     first: usize,
 }
 
@@ -25,6 +27,7 @@ pub(super) struct Batch<'a> {
 struct Bucket {
     nodes: Vec<Id>,
     triggers: Vec<Trigger>,
+    captured: Vec<Trigger>,
     // Number of enclosing applications when this head occurs inside a trigger.
     depth: usize,
 }
@@ -57,12 +60,48 @@ fn application(n: &Symbolic) -> bool {
 /// remain in the operator and parent lists. Join each canonical node once.
 /// Distinct applications can share a result class, so the class alone is
 /// not a key.
-fn distinct<'a>(g: &'a Graph, ids: impl Iterator<Item = Id> + 'a) -> impl Iterator<Item = Id> + 'a {
+pub(super) fn distinct<'a>(
+    g: &'a Graph,
+    ids: impl Iterator<Item = Id> + 'a,
+) -> impl Iterator<Item = Id> + 'a {
     let mut seen = HashSet::default();
     let single = ids.size_hint().1 == Some(1);
     ids.filter(move |&id| {
         single || seen.insert(g.id_to_node(id).clone().map_children(|c| g.find(c)))
     })
+}
+
+/// The only graph reads available to guard evaluation. Every observation
+/// that could change a failed guard must have a corresponding wakeup.
+pub(super) struct GuardReads<'a> {
+    graph: &'a Graph,
+    classes: Vec<Id>,
+    missing: Vec<Symbolic>,
+}
+
+impl GuardReads<'_> {
+    pub(super) fn value(&mut self, c: Id) -> &Data {
+        let data = &self.graph[c].data;
+        if data.known().is_none() {
+            self.classes.push(c);
+        }
+        &data.value
+    }
+
+    pub(super) fn lookup(&mut self, mut node: Symbolic) -> Option<Id> {
+        let found = self.graph.lookup(&mut node);
+        if found.is_none() {
+            // Any operand can gain an alias, even a literal whose value is
+            // fixed. A merge can then satisfy this lookup without a new node.
+            self.classes.extend_from_slice(node.children());
+            self.missing.push(node);
+        }
+        found
+    }
+
+    pub(super) fn fold<'a>(&self, node: &Symbolic, operand: impl Fn(&Id) -> &'a Data) -> Data {
+        self.graph.analysis.fold_value(node, operand)
+    }
 }
 
 impl ForallIndex {
@@ -78,13 +117,19 @@ impl ForallIndex {
         term: &PreparedTerm,
         caps: &[Id],
         bound: &[Option<Id>],
+        delta: Option<&'a [Id]>,
     ) -> impl Iterator<Item = Id> + use<'a> {
         let PreparedTerm::App { head, .. } = term else {
             unreachable!("trigger roots are applications")
         };
-        let bucket = self.nodes(&head.discriminant());
+        let bucket = delta.unwrap_or_else(|| self.nodes(&head.discriminant()));
         match parents(g, term, caps, bound, bucket.len()) {
-            Some(ids) => itertools::Either::Left(ids.into_iter()),
+            Some(mut ids) => {
+                if delta.is_some() {
+                    ids.retain(|id| bucket.binary_search(id).is_ok());
+                }
+                itertools::Either::Left(ids.into_iter())
+            }
             None => itertools::Either::Right(bucket.iter().copied()),
         }
     }
@@ -112,12 +157,36 @@ impl ForallIndex {
         b.depth = b.depth.max(depth);
     }
 
-    pub(super) fn drain<'a>(
-        &mut self,
-        g: &'a Graph,
-        table: &'a RecipeTable,
-        mut changes: TriggerChanges,
-    ) -> Batch<'a> {
+    /// One immutable, rebuilt graph for matching and probing. Earlier rules
+    /// may have merged operands since search, leaving lookup keys stale.
+    /// Restore the index before building instances so their unions notify it.
+    pub(super) fn with_batch<T>(
+        g: &mut Graph,
+        table: &RecipeTable,
+        run: impl FnOnce(&Graph, &mut Self, &Batch) -> Vec<T>,
+    ) -> Vec<T> {
+        if !g.analysis.forall_index.has_work(g) {
+            return Vec::new();
+        }
+        if !g.clean {
+            g.rebuild();
+        }
+        let changes = std::mem::take(&mut g.analysis.pending.get_mut().triggers);
+        let mut index = std::mem::take(&mut g.analysis.forall_index);
+        let batch = index.drain(g, table, changes);
+        let result = run(g, &mut index, &batch);
+        g.analysis.forall_index = index;
+        result
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_terms(g: &Graph) -> Self {
+        let mut index = Self::default();
+        index.drain(g, &RecipeTable::default(), TriggerChanges::default());
+        index
+    }
+
+    fn drain(&mut self, g: &Graph, table: &RecipeTable, mut changes: TriggerChanges) -> Batch {
         let mut retries = Vec::new();
         for root in changes.roots {
             if let Some(jobs) = self.waiting.remove(&root) {
@@ -175,15 +244,16 @@ impl ForallIndex {
                             for a in args {
                                 self.nested(a, 1)
                             }
-                            self.buckets
-                                .entry(head.discriminant())
-                                .or_default()
-                                .triggers
-                                .push(trigger)
+                            let bucket = self.buckets.entry(head.discriminant()).or_default();
+                            if caps.is_empty() {
+                                bucket.triggers.push(trigger);
+                            } else {
+                                bucket.captured.push(trigger);
+                            }
                         }
                         // Every true-trigger must observe future transitions to true.
                         if term == anchor || t.must_be_true {
-                            triggers.push((trigger, &t.term, caps.as_ref()));
+                            triggers.push(trigger);
                         }
                     }
                 }
@@ -192,7 +262,18 @@ impl ForallIndex {
                 if new {
                     bucket.nodes.push(id)
                 }
-                applications.push(id);
+                if !bucket.triggers.is_empty() || !bucket.captured.is_empty() {
+                    applications.push(id);
+                }
+            }
+        }
+        // Only captured triggers need a reverse join from fixed leaves.
+        let applications: Vec<_> = distinct(g, applications.into_iter()).collect();
+        let mut deltas: HashMap<_, Vec<_>> = HashMap::default();
+        for &id in &applications {
+            let op = g.id_to_node(id).discriminant();
+            if !self.buckets[&op].captured.is_empty() {
+                deltas.entry(op).or_default().push(id);
             }
         }
         // Multiple blocked classes may wake the same pair.
@@ -200,6 +281,7 @@ impl ForallIndex {
         retries.dedup();
         Batch {
             applications,
+            deltas,
             triggers,
             retries,
             first,
@@ -209,42 +291,86 @@ impl ForallIndex {
     pub(super) fn pairs<'a>(
         &'a self,
         g: &'a Graph,
-        batch: Batch<'a>,
+        table: &'a RecipeTable,
+        batch: &'a Batch,
     ) -> impl Iterator<Item = Job> + 'a {
-        let Batch {
-            applications,
-            retries,
-            triggers,
-            first,
-        } = batch;
-        let buckets = &self.buckets;
-        // Pair new terms with old triggers and new triggers with all terms.
-        // Stream the product so its size never determines the queue size.
-        distinct(g, applications.into_iter())
-            .flat_map(move |id| {
-                let b = &buckets[&g.id_to_node(id).discriminant()];
-                b.triggers
-                    .iter()
-                    .take_while(move |t| usize::from(t.quant) < first)
-                    .map(move |&t| (t, id))
+        let plain = batch.applications.iter().flat_map(move |&id| {
+            self.buckets[&g.id_to_node(id).discriminant()]
+                .triggers
+                .iter()
+                .take_while(|t| usize::from(t.quant) < batch.first)
+                .map(move |&t| (t, id))
+        });
+        let old = batch.deltas.iter().flat_map(move |(op, ids)| {
+            self.buckets[op]
+                .captured
+                .iter()
+                .take_while(|t| usize::from(t.quant) < batch.first)
+                .map(move |&t| (t, Some(ids.as_slice())))
+        });
+        let new = batch.triggers.iter().map(|&t| (t, None));
+        let mut seen = HashSet::default();
+        let anchored = new
+            .chain(old)
+            .filter(move |(t, _)| {
+                let q = g.id_to_node(t.quant);
+                q.children().is_empty()
+                    || seen.insert((q.clone().map_children(|c| g.find(c)), t.group, t.term))
             })
-            .chain(retries)
-            .chain(triggers.into_iter().flat_map(move |(t, term, caps)| {
-                distinct(g, self.candidates(g, term, caps, &[])).map(move |n| (t, n))
-            }))
+            .flat_map(move |(t, delta)| {
+                let Symbolic::Forall(rid, _, caps) = g.id_to_node(t.quant) else {
+                    unreachable!()
+                };
+                let term = &table.get(*rid).groups[t.group][t.term].term;
+                let candidates = self.candidates(g, term, caps, &[], delta);
+                let unique = if delta.is_some() {
+                    itertools::Either::Left(candidates)
+                } else {
+                    itertools::Either::Right(distinct(g, candidates))
+                };
+                unique.map(move |id| (t, id))
+            });
+        plain.chain(batch.retries.iter().copied()).chain(anchored)
     }
 
     pub(super) fn wait(&mut self, c: Id, job: Job) {
         self.waiting.entry(c).or_default().insert(job);
     }
 
-    pub(super) fn missing(&mut self, child: Option<Id>, op: Discriminant, job: Job) {
-        self.missing
-            .entry(child)
-            .or_default()
-            .entry(op)
-            .or_default()
-            .insert(job);
+    pub(super) fn check_guard(
+        &mut self,
+        g: &Graph,
+        job: Job,
+        check: impl FnOnce(&mut GuardReads) -> bool,
+    ) -> bool {
+        debug_assert!(g.clean);
+        let mut reads = GuardReads {
+            graph: g,
+            classes: Vec::new(),
+            missing: Vec::new(),
+        };
+        if check(&mut reads) {
+            return true;
+        }
+        for c in reads.classes {
+            self.wait(c, job);
+        }
+        for node in reads.missing {
+            // Creation visits every child, so just one index key suffices.
+            let child = node
+                .children()
+                .iter()
+                .copied()
+                .find(|&c| g[c].data.known().is_none())
+                .or_else(|| node.children().first().copied());
+            self.missing
+                .entry(child)
+                .or_default()
+                .entry(node.discriminant())
+                .or_default()
+                .insert(job);
+        }
+        false
     }
 
     pub(in crate::verify) fn changed(&self, root: Id, changes: &mut TriggerChanges) {
@@ -357,4 +483,50 @@ fn parents(
     result.sort_unstable();
     result.dedup();
     Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vmir::{BinOp, Literal};
+
+    /// A failed lookup must wake whichever operand acquired an alias and
+    /// whichever class survived. No new comparison is added after the miss.
+    #[test]
+    fn guard_lookup_tracks_both_operands_in_either_merge_direction() {
+        let table = RecipeTable::default();
+        for literal_first in [false, true] {
+            for keep_literal in [false, true] {
+                let mut g = Graph::default();
+                let zero = g.add(Symbolic::Lit(Literal::Int(0.into())));
+                let x = g.add(Symbolic::Fresh(0));
+                let k = g.add(Symbolic::Fresh(1));
+                let cmp =
+                    |y| Symbolic::Binary(BinOp::LtI, if literal_first { [y, x] } else { [x, y] });
+                let existing = g.add(cmp(k));
+                // Give zero and k equal parent counts so the first union argument wins.
+                g.add(Symbolic::Binary(BinOp::Eq, [zero, x]));
+                let job = (
+                    Trigger {
+                        quant: x,
+                        group: 0,
+                        term: 0,
+                    },
+                    existing,
+                );
+                ForallIndex::with_batch(&mut g, &table, |g, index, _| {
+                    assert!(!index.check_guard(g, job, |reads| reads.lookup(cmp(zero)).is_some()));
+                    Vec::<()>::new()
+                });
+                let (keep, gone) = if keep_literal { (zero, k) } else { (k, zero) };
+                g.union(keep, gone);
+                assert_eq!(g.find(gone), keep);
+                let retries = ForallIndex::with_batch(&mut g, &table, |g, _, batch| {
+                    assert_eq!(g.lookup(cmp(zero)), Some(g.find(existing)));
+                    batch.retries.clone()
+                });
+                assert_eq!(retries, [job]);
+            }
+        }
+    }
 }
