@@ -44,10 +44,7 @@ fn unit_rule(name: &str, op: BinOp, side: Side, unit: Literal) -> Rule {
         name,
         vec![Discriminant::Binary(op)],
         false,
-        move |egraph: &mut EGraph<Symbolic, ConstFold>,
-              class,
-              node: &Symbolic,
-              changed: &mut Vec<Id>| {
+        move |egraph, class, node, changed| {
             if let Some((x, u)) = operands(node, op, side)
                 && is_lit(egraph, u, &unit)
             {
@@ -63,10 +60,7 @@ fn absorb_rule(name: &str, op: BinOp, side: Side, zero: Literal) -> Rule {
         name,
         vec![Discriminant::Binary(op)],
         false,
-        move |egraph: &mut EGraph<Symbolic, ConstFold>,
-              class,
-              node: &Symbolic,
-              changed: &mut Vec<Id>| {
+        move |egraph, class, node, changed| {
             if let Some((_, z)) = operands(node, op, side)
                 && is_lit(egraph, z, &zero)
             {
@@ -82,10 +76,7 @@ fn self_rule(name: &str, op: BinOp, result: Literal) -> Rule {
         name,
         vec![Discriminant::Binary(op)],
         false,
-        move |egraph: &mut EGraph<Symbolic, ConstFold>,
-              class,
-              node: &Symbolic,
-              changed: &mut Vec<Id>| {
+        move |egraph, class, node, changed| {
             if let Some((l, r)) = operands(node, op, Side::Right)
                 && l == r
             {
@@ -104,10 +95,7 @@ fn eq_rule(
         name,
         vec![Discriminant::Binary(BinOp::Eq)],
         false,
-        move |egraph: &mut EGraph<Symbolic, ConstFold>,
-              class,
-              node: &Symbolic,
-              changed: &mut Vec<Id>| {
+        move |egraph, class, node, changed| {
             if let Symbolic::Binary(BinOp::Eq, [l, r]) = node {
                 rule(egraph, class, *l, *r, changed);
             }
@@ -268,12 +256,7 @@ fn lt_asymmetry_rules() -> Vec<Rule> {
                 name,
                 vec![Discriminant::Binary(op)],
                 false,
-                move |egraph: &mut EGraph<Symbolic, ConstFold>,
-                      class,
-                      node: &Symbolic,
-                      changed: &mut Vec<Id>| {
-                    lt_asymmetry(egraph, op, class, node, changed)
-                },
+                move |egraph, class, node, changed| lt_asymmetry(egraph, op, class, node, changed),
             )
         })
         .collect()

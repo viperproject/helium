@@ -19,7 +19,6 @@
 //! congruence-match the caller.
 
 use crate::dhash::{HashMap, HashSet};
-use std::sync::Arc;
 
 use crate::verify::analysis::ConstFold;
 use crate::verify::heap::LocationKind;
@@ -312,8 +311,10 @@ impl FuncRegistry {
             accessor_rule(BUILTIN_OPTION_SOME, Box::new([BUILTIN_OPTION_VALUE])),
             variant_narrow_rule(
                 BUILTIN_OPTION_HEAD,
-                Arc::from([BUILTIN_OPTION_SOME, BUILTIN_OPTION_NONE]),
-                Arc::from([BUILTIN_OPTION_IS_SOME, BUILTIN_OPTION_IS_NONE]),
+                [
+                    (BUILTIN_OPTION_IS_SOME, BUILTIN_OPTION_SOME),
+                    (BUILTIN_OPTION_IS_NONE, BUILTIN_OPTION_NONE),
+                ],
             ),
             is_rule(BUILTIN_OPTION_IS_SOME, BUILTIN_OPTION_SOME, false),
             is_rule(BUILTIN_OPTION_IS_NONE, BUILTIN_OPTION_NONE, false),
@@ -692,6 +693,7 @@ impl FuncRegistry {
             .clone();
         let label = self.label(adt);
 
+        let mut variants = Vec::with_capacity(counts.len());
         let singleton = counts.len() == 1;
         for (variant, &fields) in counts.iter().enumerate() {
             // `Adt::Ctor` for a named constructor, `Adt::#i` for an anonymous one.
@@ -706,6 +708,7 @@ impl FuncRegistry {
             self.adt_is.insert((adt, variant), is_id);
 
             let cons_id = self.mint(cons_label.clone(), FuncKind::Cons { head: adt, variant });
+            variants.push((is_id, cons_id));
             self.rules.push(is_rule(is_id, cons_id, singleton));
             self.cons.insert((adt, variant), cons_id);
             self.ctor_head.insert(cons_id, adt);
@@ -729,11 +732,8 @@ impl FuncRegistry {
             }
         }
 
-        if !counts.is_empty() {
-            let testers: Arc<[FuncId]> =
-                (0..counts.len()).map(|v| self.adt_is[&(adt, v)]).collect();
-            let ctors: Arc<[FuncId]> = (0..counts.len()).map(|v| self.cons[&(adt, v)]).collect();
-            self.rules.push(variant_narrow_rule(adt, ctors, testers));
+        if !variants.is_empty() {
+            self.rules.push(variant_narrow_rule(adt, variants));
         }
     }
 

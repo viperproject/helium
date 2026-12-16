@@ -284,7 +284,7 @@ impl FunctionUnfoldApplier {
         let tok = tok_id.filter(|_| self.memo.insert((tys.clone(), args.to_vec())));
         if let Some(tok) = tok {
             let vals =
-                build_instance_vals_guarded(egraph, &self.def.steps, args, changed, Some(tok));
+                build_instance_vals_guarded(egraph, &self.def.steps, args, changed, Some(tok), &[]);
             // Definitional axiom `tok ==> f(args) == body`. Absent for an abstract
             // function.
             //

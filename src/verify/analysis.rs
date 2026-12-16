@@ -6,7 +6,8 @@ use egg::{Analysis, DidMerge, EGraph, Id, Justification, Language};
 use num::BigRational;
 
 use crate::verify::lang::{FuncId, Symbolic};
-use crate::verify::node_queue;
+use crate::verify::node_queue::NodeQueues;
+use crate::verify::rewrite::forall::{ForallIndex, TriggerChanges};
 use crate::vmir::{BinOp, Literal, MemberId, Type};
 
 /// What [`Data::Adt`] knows about an ADT value: the variants it may still be.
@@ -257,6 +258,15 @@ fn same_type(a: &Literal, b: &Literal) -> bool {
     )
 }
 
+/// Egg calls `pre_union` and searchers with a shared graph. These are the
+/// notifications they can enqueue. Only appliers update the trigger index.
+#[derive(Default, Debug, Clone)]
+pub(super) struct Pending {
+    pub(super) classes: Option<Vec<Id>>,
+    pub(super) nodes: NodeQueues,
+    pub(super) triggers: TriggerChanges,
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct ConstFold {
     /// Constructor id → the ADT head it belongs to (from
@@ -268,16 +278,12 @@ pub struct ConstFold {
     /// application of one is a [`UniqueConst`]. Empty by default, which
     /// disables unique-constant distinctness.
     uniques: Arc<HashSet<FuncId>>,
-    /// While a bucket rule is applied (`rewrite::PerClass`), the classes whose
-    /// nodes read differently after each union; see [`Analysis::pre_union`].
-    pub(crate) union_log: std::cell::RefCell<Option<Vec<Id>>>,
-    /// Per-rule queues of the nodes whose neighborhood changed; see
-    /// [`node_queue`](crate::verify::node_queue).
-    pub(crate) node_queues: std::cell::RefCell<node_queue::NodeQueues>,
+    pub(super) pending: std::cell::RefCell<Pending>,
+    pub(super) forall_index: ForallIndex,
     /// The generation of the quantifier instance whose body is being added, 0
     /// outside one: the least generation a node added now is created at (see
     /// [`ClassData::generation`]).
-    pub(crate) building: std::cell::Cell<u32>,
+    pub(super) building: u32,
 }
 
 impl ConstFold {
@@ -285,9 +291,7 @@ impl ConstFold {
         Self {
             ctors,
             uniques,
-            union_log: Default::default(),
-            node_queues: Default::default(),
-            building: Default::default(),
+            ..Self::default()
         }
     }
 
@@ -424,7 +428,7 @@ impl ConstFold {
         }
     }
 
-    fn merge_value(&self, a: &mut Data, b: Data) -> DidMerge {
+    fn merge_value(a: &mut Data, b: Data) -> DidMerge {
         use Data::{Adt, Inconsistent, Known, Unknown};
         match (&mut *a, &b) {
             (Inconsistent, Inconsistent) => DidMerge(false, false),
@@ -491,54 +495,59 @@ impl ConstFold {
     }
 }
 
-/// Queue the nodes a union of `id1` and `id2` affects (see
-/// [`node_queue`](crate::verify::node_queue)): the parents of the absorbed class
-/// (a child stops being a root), the nodes of a side whose data the merge
-/// changes, and the parents of a side whose data changes. On a tie in parent
-/// counts both sides count as absorbed, so the queues do not depend on which one
-/// egg keeps.
-fn queue_union(egraph: &EGraph<Symbolic, ConstFold>, id1: Id, id2: Id) {
-    let (a, b) = (egraph.find(id1), egraph.find(id2));
-    if a == b {
-        return;
-    }
-    let (pa, pb) = (egraph[a].parents().len(), egraph[b].parents().len());
-    let (a_changes, b_changes) = egraph
-        .analysis
-        .read_change(&egraph[a].data, &egraph[b].data);
-    for (side, changes, absorbed) in [(a, a_changes, pa <= pb), (b, b_changes, pb <= pa)] {
-        if absorbed || changes {
-            node_queue::on_child_changed(egraph, side);
-        }
-        if changes {
-            node_queue::on_class_changed(egraph, side);
-        }
-    }
-}
-
 impl ConstFold {
-    /// Whether merging `b` into `a` changes what a rule reads of the class data
-    /// (value and unique constant), as seen from each side: `(a changes, b
-    /// changes)`. Mirrors [`Analysis::merge`] on those two fields; the generation
-    /// and `has_forall` are not read by any queued rule.
-    fn read_change(&self, a: &ClassData, b: &ClassData) -> (bool, bool) {
-        if a.value == b.value && a.unique == b.unique {
-            return (false, false);
-        }
-        let mut value = a.value.clone();
-        self.merge_value(&mut value, b.value.clone());
-        let unique = match (&a.unique, &b.unique) {
-            (Some(x), Some(y)) if x != y => {
-                value = Data::Inconsistent;
-                a.unique.clone()
+    /// Merge exactly the facts read by queued rules. The union hook previews
+    /// this same operation before egg discards the absorbed class.
+    fn merge_facts(a: &mut ClassData, b: ClassData) -> DidMerge {
+        let value = Self::merge_value(&mut a.value, b.value);
+        let unique = match (&a.unique, b.unique) {
+            (_, None) => DidMerge(false, a.unique.is_some()),
+            (None, Some(u)) => {
+                a.unique = Some(u);
+                DidMerge(true, false)
             }
-            (None, u) => u.clone(),
-            (u, _) => u.clone(),
+            (Some(x), Some(y)) if *x == y => DidMerge(false, false),
+            // Two different unique constants in one class: they are distinct by
+            // declaration, so the class is contradictory. `a` keeps its own
+            // constant; `Inconsistent` is the top of the value lattice, so the
+            // result does not depend on which of the two it keeps.
+            (Some(_), Some(_)) => {
+                let changed = a.value != Data::Inconsistent;
+                a.value = Data::Inconsistent;
+                DidMerge(changed, true)
+            }
         };
-        (
-            value != a.value || unique != a.unique,
-            value != b.value || unique != b.unique,
-        )
+        value | unique
+    }
+
+    fn read_change(a: &ClassData, b: &ClassData) -> DidMerge {
+        if a.value == b.value && a.unique == b.unique {
+            return DidMerge(false, false);
+        }
+        Self::merge_facts(&mut a.clone(), b.clone())
+    }
+
+    /// Apply new evidence without a union (e.g. a decided ADT tester).
+    /// Preserve the rest of the class data and notify the same readers.
+    pub(super) fn refine_value(g: &mut EGraph<Symbolic, Self>, class: Id, value: Data) -> bool {
+        let mut data = g[class].data.clone();
+        if !Self::merge_value(&mut data.value, value).0 {
+            return false;
+        }
+        Self::on_data_changed(g, class);
+        g.set_analysis_data(class, data);
+        true
+    }
+
+    /// Rebuilds and direct data writes both bypass the union hook.
+    fn on_data_changed(g: &EGraph<Symbolic, Self>, id: Id) {
+        let class = g.find(id);
+        let mut pending = g.analysis.pending.borrow_mut();
+        pending.nodes.on_class_changed(g, class);
+        pending.nodes.on_child_changed(g, class);
+        g.analysis
+            .forall_index
+            .changed(class, &mut pending.triggers);
     }
 }
 
@@ -546,7 +555,12 @@ impl Analysis<Symbolic> for ConstFold {
     type Data = ClassData;
 
     fn make(egraph: &mut EGraph<Symbolic, Self>, enode: &Symbolic, id: Id) -> Self::Data {
-        node_queue::on_created(egraph, id, enode);
+        egraph
+            .analysis
+            .pending
+            .get_mut()
+            .nodes
+            .on_created(id, enode);
         // A term is at least as deep as its subterms, whichever rule built it:
         // otherwise a rule that builds new terms out of an instance's terms would
         // hand the next instance generation-0 bindings again.
@@ -554,7 +568,7 @@ impl Analysis<Symbolic> for ConstFold {
             .children()
             .iter()
             .map(|&c| egraph[c].data.generation)
-            .fold(egraph.analysis.building.get(), u32::max);
+            .fold(egraph.analysis.building, u32::max);
         ClassData {
             value: Self::make_value(egraph, enode),
             unique: egraph.analysis.unique_of(enode),
@@ -577,9 +591,8 @@ impl Analysis<Symbolic> for ConstFold {
             generation: egraph[id].data.generation,
             has_forall: Self::reaches_forall(egraph, enode),
         };
-        if egraph.analysis.read_change(&egraph[id].data, &data).0 {
-            node_queue::on_class_changed(egraph, id);
-            node_queue::on_child_changed(egraph, id);
+        if Self::read_change(&egraph[id].data, &data).0 {
+            Self::on_data_changed(egraph, id);
         }
         data
     }
@@ -595,63 +608,43 @@ impl Analysis<Symbolic> for ConstFold {
         // Reported, so the bit reaches the parents.
         let forall = DidMerge(!a.has_forall && b.has_forall, a.has_forall && !b.has_forall);
         a.has_forall |= b.has_forall;
-        let value = self.merge_value(&mut a.value, b.value);
-        let unique = match (&a.unique, b.unique) {
-            (_, None) => DidMerge(false, a.unique.is_some()),
-            (None, Some(u)) => {
-                a.unique = Some(u);
-                DidMerge(true, false)
-            }
-            (Some(x), Some(y)) if *x == y => DidMerge(false, false),
-            // Two different unique constants in one class: they are distinct by
-            // declaration, so the class is contradictory. `a` keeps its own
-            // constant; `Inconsistent` is the top of the value lattice, so the
-            // result does not depend on which of the two it keeps.
-            (Some(_), Some(_)) => {
-                let changed = a.value != Data::Inconsistent;
-                a.value = Data::Inconsistent;
-                DidMerge(changed, true)
-            }
-        };
-        value | unique | forall
+        Self::merge_facts(a, b) | forall
     }
 
-    /// When `union_log` is on, record the classes whose nodes will read
+    /// When a bucket rule is active, record the classes whose nodes will read
     /// differently after this union: the root that survives (it gains nodes),
     /// the parents of the class absorbed (a child's identity changes), and the
     /// parents of the survivor if its data changes. egg keeps the class with more
-    /// parents as the root, the first on a tie; were that to change, only which
-    /// classes get walked again would, never what a walk may derive.
-    ///
-    /// It also feeds the [`node_queue`](crate::verify::node_queue)s
-    /// ([`queue_union`]).
+    /// parents as the root and the first on a tie. Trigger invalidation relies
+    /// on the same choice to identify the absorbed class's parents.
     fn pre_union(egraph: &EGraph<Symbolic, Self>, id1: Id, id2: Id, _: &Option<Justification>) {
-        queue_union(egraph, id1, id2);
-        let mut log = egraph.analysis.union_log.borrow_mut();
-        let Some(log) = log.as_mut() else {
-            return;
-        };
         let (a, b) = (egraph.find(id1), egraph.find(id2));
         if a == b {
             return;
         }
-        let (keep, gone) = if egraph[a].parents().len() < egraph[b].parents().len() {
-            (b, a)
-        } else {
-            (a, b)
+        let (pa, pb) = (egraph[a].parents().len(), egraph[b].parents().len());
+        let (keep, gone) = if pa < pb { (b, a) } else { (a, b) };
+        let mut pending = egraph.analysis.pending.borrow_mut();
+        let DidMerge(keep_changed, gone_changed) =
+            Self::read_change(&egraph[keep].data, &egraph[gone].data);
+        pending.nodes.on_child_changed(egraph, gone);
+        if gone_changed {
+            pending.nodes.on_class_changed(egraph, gone);
+        }
+        if keep_changed {
+            pending.nodes.on_class_changed(egraph, keep);
+            pending.nodes.on_child_changed(egraph, keep);
+        }
+        egraph
+            .analysis
+            .forall_index
+            .merging(egraph, keep, gone, &mut pending.triggers);
+        let Some(log) = pending.classes.as_mut() else {
+            return;
         };
         log.push(keep);
         log.extend(egraph[gone].parents());
-        let (kept, absorbed) = (&egraph[keep].data, &egraph[gone].data);
-        let value_changes = kept.value != absorbed.value
-            && absorbed.value != Data::Unknown
-            && kept.value != Data::Inconsistent;
-        // The survivor gains a unique constant, or meets a second one (which
-        // makes its value `Inconsistent`).
-        let unique_changes = absorbed.unique.is_some()
-            && kept.unique != absorbed.unique
-            && kept.value != Data::Inconsistent;
-        if value_changes || unique_changes {
+        if keep_changed {
             log.extend(egraph[keep].parents());
         }
     }
@@ -662,9 +655,9 @@ impl Analysis<Symbolic> for ConstFold {
                 // The literal a class folds to is derived from the class's terms,
                 // so a new one is as deep as they are.
                 let at = egraph[id].data.generation;
-                let outer = egraph.analysis.building.replace(at);
+                let outer = std::mem::replace(&mut egraph.analysis.building, at);
                 let lit_id = egraph.add(Symbolic::Lit(lit));
-                egraph.analysis.building.set(outer);
+                egraph.analysis.building = outer;
                 egraph.union(id, lit_id);
             }
             // One contradictory class makes the whole graph contradictory, so
@@ -787,9 +780,9 @@ mod tests {
 
     /// Adds `node` as if a generation-`at` instance built it.
     fn add_at(g: &mut Graph, at: u32, node: Symbolic) -> Id {
-        let outer = g.analysis.building.replace(at);
+        let outer = std::mem::replace(&mut g.analysis.building, at);
         let id = g.add(node);
-        g.analysis.building.set(outer);
+        g.analysis.building = outer;
         id
     }
 

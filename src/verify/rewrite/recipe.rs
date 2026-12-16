@@ -17,7 +17,7 @@ use super::*;
 /// axiom, with every callee resolved to its verifier `FuncId` up front (the
 /// applier has no registry access). Its type arguments are ground, except in a
 /// generic axiom's quantifier, where they may mention its `Generic(i)` until an
-/// instantiation substitutes them ([`subst_types`]).
+/// instantiation substitutes them ([`AxiomInst::node`]).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum AxiomPure {
     Binary(BinOp, Val, Val),
@@ -79,61 +79,51 @@ pub(crate) enum AxiomInst {
     },
 }
 
-/// `insts` with every `Generic(i)` in a type argument replaced by `tys[i]`: how
-/// a generic quantifier's body is instantiated at the types its match fixed.
-pub(crate) fn subst_types(insts: &[AxiomInst], tys: &[Type]) -> Vec<AxiomInst> {
-    let subst = |ts: &[Type]| ts.iter().map(|t| t.subst_generics(tys)).collect();
-    insts
-        .iter()
-        .map(|inst| match inst {
-            AxiomInst::Val(AxiomPure::App {
-                func,
-                type_args,
-                args,
-            }) => AxiomInst::Val(AxiomPure::App {
-                func: *func,
-                type_args: subst(type_args),
-                args: args.clone(),
-            }),
-            AxiomInst::Val(AxiomPure::Coll { tys: ts, op, args }) => {
-                AxiomInst::Val(AxiomPure::Coll {
-                    tys: ts.iter().map(|t| t.subst_generics(tys)).collect(),
-                    op: *op,
-                    args: args.clone(),
-                })
+impl AxiomInst {
+    /// Construct a step once, substituting types as we go. The builder supplies
+    /// e-class IDs, while a guard probe supplies operand positions for folding.
+    pub(super) fn node(&self, types: &[Type], mut get: impl FnMut(&Val) -> Id) -> Option<Symbolic> {
+        let ty = |t: &Type| {
+            if types.is_empty() {
+                t.clone()
+            } else {
+                t.subst_generics(types)
             }
-            AxiomInst::Val(AxiomPure::CollLit {
-                kind,
-                elem_ty,
-                elem,
-            }) => AxiomInst::Val(AxiomPure::CollLit {
-                kind: *kind,
-                elem_ty: elem_ty.subst_generics(tys),
-                elem: elem.clone(),
-            }),
-            AxiomInst::Forall {
+        };
+        let subst = |ts: &[Type]| ts.iter().map(ty).collect();
+        Some(match self {
+            Self::Val(v) => match v {
+                AxiomPure::Binary(op, l, r) => Symbolic::Binary(*op, [get(l), get(r)]),
+                AxiomPure::Ternary(c, t, e) => Symbolic::Ite([get(c), get(t), get(e)]),
+                AxiomPure::RealCast(v) => Symbolic::RealCast(get(v)),
+                AxiomPure::App {
+                    func,
+                    type_args,
+                    args,
+                } => Symbolic::FuncApp(*func, subst(type_args), args.iter().map(get).collect()),
+                AxiomPure::Coll { tys, op, args } => {
+                    Symbolic::Coll(subst(tys), *op, args.iter().map(get).collect())
+                }
+                AxiomPure::CollLit {
+                    kind,
+                    elem_ty,
+                    elem,
+                } => Symbolic::CollLit(*kind, Box::new(ty(elem_ty)), get(elem)),
+            },
+            Self::Forall {
                 recipe,
                 type_args,
                 caps,
-            } => AxiomInst::Forall {
-                recipe: *recipe,
-                type_args: subst(type_args),
-                caps: caps.clone(),
-            },
-            AxiomInst::Token {
+            } => Symbolic::Forall(*recipe, subst(type_args), caps.iter().map(get).collect()),
+            Self::Token {
                 func,
                 type_args,
                 args,
-                guards,
-            } => AxiomInst::Token {
-                func: *func,
-                type_args: subst(type_args),
-                args: args.clone(),
-                guards: guards.clone(),
-            },
-            other => other.clone(),
+                ..
+            } => Symbolic::FuncApp(*func, subst(type_args), args.iter().map(get).collect()),
+            Self::Assume(_) => return None,
         })
-        .collect()
+    }
 }
 
 /// Add a prepared body (of an axiom, a quantifier, or a function definition) to
@@ -250,7 +240,7 @@ pub(crate) fn build_instance_vals(
     vals_seed: &[Id],
     changed: &mut Vec<Id>,
 ) -> Vec<Id> {
-    build_instance_vals_impl(egraph, insts, vals_seed, changed, None)
+    build_instance_vals_guarded(egraph, insts, vals_seed, changed, None, &[])
 }
 
 /// [`build_instance_vals`] with the enclosing release gate, so a `g%pre` token
@@ -264,124 +254,44 @@ pub(crate) fn build_instance_vals_guarded(
     vals_seed: &[Id],
     changed: &mut Vec<Id>,
     token_guard: Option<Id>,
-) -> Vec<Id> {
-    build_instance_vals_impl(egraph, insts, vals_seed, changed, token_guard)
-}
-
-/// [`build_instance_vals`] with an optional `token_guard` (see
-/// [`build_instance_vals_guarded`]). `token_guard = None` releases any propagated
-/// token unguarded.
-pub(super) fn build_instance_vals_impl(
-    egraph: &mut EGraph<Symbolic, ConstFold>,
-    insts: &[AxiomInst],
-    vals_seed: &[Id],
-    changed: &mut Vec<Id>,
-    token_guard: Option<Id>,
+    types: &[Type],
 ) -> Vec<Id> {
     let mut vals: Vec<Id> = vals_seed.to_vec();
-    fn get(egraph: &mut EGraph<Symbolic, ConstFold>, vals: &[Id], v: &Val) -> Id {
-        resolve_val(egraph, vals, v)
-    }
-    let true_of =
-        |egraph: &mut EGraph<Symbolic, ConstFold>| egraph.add(Symbolic::Lit(Literal::Bool(true)));
     for inst in insts {
-        match inst {
-            AxiomInst::Val(p) => {
-                let id = match p {
-                    AxiomPure::Binary(op, l, r) => {
-                        let l = get(egraph, &vals, l);
-                        let r = get(egraph, &vals, r);
-                        egraph.add(Symbolic::Binary(*op, [l, r]))
-                    }
-                    AxiomPure::Ternary(c, t, e) => {
-                        let c = get(egraph, &vals, c);
-                        let t = get(egraph, &vals, t);
-                        let e = get(egraph, &vals, e);
-                        egraph.add(Symbolic::Ite([c, t, e]))
-                    }
-                    AxiomPure::RealCast(v) => {
-                        let v = get(egraph, &vals, v);
-                        egraph.add(Symbolic::RealCast(v))
-                    }
-                    AxiomPure::App {
-                        func,
-                        type_args,
-                        args,
-                    } => {
-                        let tys: Box<[Type]> = type_args.iter().cloned().collect();
-                        let args: Box<[Id]> = args.iter().map(|v| get(egraph, &vals, v)).collect();
-                        egraph.add(Symbolic::FuncApp(*func, tys, args))
-                    }
-                    AxiomPure::Coll { tys, op, args } => {
-                        let args: Box<[Id]> = args.iter().map(|v| get(egraph, &vals, v)).collect();
-                        let id = egraph.add(Symbolic::Coll(tys.clone(), *op, args.clone()));
-                        // A collection equality shares its class with the untyped one.
-                        if op.is_eq() {
-                            let eq = egraph.add(Symbolic::Binary(BinOp::Eq, [args[0], args[1]]));
-                            if egraph.union(id, eq) {
-                                changed.push(egraph.find(id));
-                            }
-                        }
-                        id
-                    }
-                    AxiomPure::CollLit {
-                        kind,
-                        elem_ty,
-                        elem,
-                    } => {
-                        let elem = get(egraph, &vals, elem);
-                        egraph.add(Symbolic::CollLit(*kind, Box::new(elem_ty.clone()), elem))
-                    }
+        let release = match inst {
+            AxiomInst::Assume(v) => resolve_val(egraph, &vals, v),
+            _ => {
+                let node = inst.node(types, |v| resolve_val(egraph, &vals, v)).unwrap();
+                // A collection equality shares its class with the untyped one.
+                let eq = match &node {
+                    Symbolic::Coll(_, op, args) if op.is_eq() => Some([args[0], args[1]]),
+                    _ => None,
                 };
-                vals.push(id);
-            }
-            AxiomInst::Assume(v) => {
-                let id = get(egraph, &vals, v);
-                let t = true_of(egraph);
-                if egraph.union(id, t) {
-                    changed.push(egraph.find(id));
+                let id = egraph.add(node);
+                if let Some(args) = eq {
+                    let other = egraph.add(Symbolic::Binary(BinOp::Eq, args));
+                    if egraph.union(id, other) {
+                        changed.push(egraph.find(id))
+                    }
+                }
+                let AxiomInst::Token { guards, .. } = inst else {
+                    vals.push(id);
+                    continue;
+                };
+                // A presence token occupies no temp. Its own guards sit inside
+                // the enclosing function or quantifier's release condition.
+                let guarded = fold_guards(egraph, &vals, guards, id);
+                if let Some(g) = token_guard {
+                    let t = egraph.add(Symbolic::Lit(Literal::Bool(true)));
+                    egraph.add(Symbolic::Ite([g, guarded, t]))
+                } else {
+                    guarded
                 }
             }
-            AxiomInst::Forall {
-                recipe,
-                type_args,
-                caps,
-            } => {
-                let caps: Box<[Id]> = caps.iter().map(|v| get(egraph, &vals, v)).collect();
-                let tys: Box<[Type]> = type_args.iter().cloned().collect();
-                let id = egraph.add(Symbolic::Forall(*recipe, tys, caps));
-                vals.push(id);
-            }
-            AxiomInst::Token {
-                func,
-                type_args,
-                args,
-                guards,
-            } => {
-                // A nested callee's `g%pre(gargs)` (Silicon's
-                // `bodyPreconditionPropagation`). Adding the node is what lets `g`
-                // materialize when *this* body is unfolded; releasing its truth is
-                // what lets `g`'s own axioms fire. Under `token_guard` the release
-                // is `outer ==> g%pre(gargs)`, so a propagated token is never
-                // truer than the release it rode in on — when the outer token is
-                // absent or already true the guard is `None` and the nested token
-                // becomes true outright, which is the old presence⇒release
-                // behavior.
-                let args: Box<[Id]> = args.iter().map(|v| get(egraph, &vals, v)).collect();
-                let tys: Box<[Type]> = type_args.iter().cloned().collect();
-                let tok = egraph.add(Symbolic::FuncApp(*func, tys, args));
-                // Body-internal guards inside the enclosing gate, matching the
-                // function case's `outer ==> (b ==> g%pre(..))`.
-                let guarded = fold_guards(egraph, &vals, guards, tok);
-                let t = true_of(egraph);
-                let rel = match token_guard {
-                    Some(g) => egraph.add(Symbolic::Ite([g, guarded, t])),
-                    None => guarded,
-                };
-                if egraph.union(rel, t) {
-                    changed.push(egraph.find(rel));
-                }
-            }
+        };
+        let t = egraph.add(Symbolic::Lit(Literal::Bool(true)));
+        if egraph.union(release, t) {
+            changed.push(egraph.find(release))
         }
     }
     vals

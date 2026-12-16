@@ -49,9 +49,8 @@ type Rule = Rewrite<Symbolic, ConstFold>;
 /// one (thousands of clauses all proven `true`), every later match resolves to
 /// that class, and walking the whole class per match is quadratic. Instead each
 /// matched root is walked once, and then exactly the classes whose nodes read
-/// differently since — as the unions of the walks report them through
-/// `ConstFold::union_log` — are walked again, pass by pass, until a pass makes
-/// no union. So derivations still chain within the iteration (an `ite(c, x, y)`
+/// differently since are recorded by `pre_union` and walked again until a pass
+/// makes no union. Derivations still chain within the iteration (an `ite(c, x, y)`
 /// reduces once a walk pins `c`), at a cost proportional to what changed.
 ///
 /// **Invariant: the applier only ever sees a class its searcher matches.** The
@@ -124,7 +123,7 @@ impl<S: egg::Searcher<Symbolic, ConstFold>, A: egg::Applier<Symbolic, ConstFold>
                 (root == m.eclass || merged_before.insert(root)).then_some(root)
             })
             .collect();
-        *egraph.analysis.union_log.borrow_mut() = Some(Vec::new());
+        egraph.analysis.pending.get_mut().classes = Some(Vec::new());
         for root in first_pass {
             // One merged away during this pass is covered by the log, which
             // recorded the root it merged into.
@@ -133,7 +132,8 @@ impl<S: egg::Searcher<Symbolic, ConstFold>, A: egg::Applier<Symbolic, ConstFold>
             }
         }
         loop {
-            let logged = std::mem::take(egraph.analysis.union_log.borrow_mut().as_mut().unwrap());
+            let logged =
+                std::mem::take(egraph.analysis.pending.get_mut().classes.as_mut().unwrap());
             if logged.is_empty() {
                 break;
             }
@@ -145,7 +145,7 @@ impl<S: egg::Searcher<Symbolic, ConstFold>, A: egg::Applier<Symbolic, ConstFold>
                 }
             }
         }
-        *egraph.analysis.union_log.borrow_mut() = None;
+        egraph.analysis.pending.get_mut().classes = None;
         changed
     }
 

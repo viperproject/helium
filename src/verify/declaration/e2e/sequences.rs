@@ -1,6 +1,4 @@
-//! Quantifiers triggered on sequence operations. Each assertion follows only from
-//! instantiating the hypothesis, so these cover trigger matching and not the
-//! sequence rewrite rules.
+//! Quantifiers triggered on sequence operations.
 
 use super::*;
 
@@ -393,5 +391,21 @@ method insert_sorted(s: Seq[Int], x: Int) returns (r: Seq[Int])
 }
 "#;
     let result = verify_named_method(&lower(input), "insert_sorted");
+    assert!(result.is_ok(), "expected Ok, got {result:?}");
+}
+
+/// Equality propagation merges the guard argument before the range axiom runs.
+#[test]
+fn range_length_uses_aliased_lower_bound() {
+    let program = lower(
+        r#"
+method m(a: Int, b: Int, c: Int) {
+    assume a == c
+    assume c < b
+    assert |[a..b)| == b - a
+}
+"#,
+    );
+    let result = verify_named_method_with(&program, "m", &crate::Config::without_z3());
     assert!(result.is_ok(), "expected Ok, got {result:?}");
 }

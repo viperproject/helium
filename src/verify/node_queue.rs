@@ -15,7 +15,7 @@
 //!   union (`Analysis::pre_union`);
 //! * a child's data changes: during a union (`pre_union`), during a rebuild (the
 //!   class whose data `Analysis::remake` changes), or by a direct
-//!   `set_analysis_data` ([`on_data_changed`]);
+//!   `set_analysis_data` ([`ConstFold::refine_value`]);
 //! * its own class's data changes, or it moves into a class whose data differs
 //!   from its old one (the same hooks).
 //!
@@ -71,7 +71,7 @@ impl NodeQueues {
         ops: &[Discriminant],
         created_only: bool,
     ) -> usize {
-        let mut queues = egraph.analysis.node_queues.borrow_mut();
+        let queues = &mut egraph.analysis.pending.borrow_mut().nodes;
         if let Some(&queue) = queues.by_rule.get(&rule) {
             return queue;
         }
@@ -98,13 +98,13 @@ impl NodeQueues {
     }
 
     /// Takes everything queued for `queue`.
-    pub(crate) fn take(egraph: &EGraph<Symbolic, ConstFold>, queue: usize) -> Vec<Item> {
-        std::mem::take(&mut egraph.analysis.node_queues.borrow_mut().queues[queue])
+    pub(crate) fn take(egraph: &mut EGraph<Symbolic, ConstFold>, queue: usize) -> Vec<Item> {
+        std::mem::take(&mut egraph.analysis.pending.get_mut().nodes.queues[queue])
     }
 
     /// Whether `queue` holds work.
     pub(crate) fn is_empty(egraph: &EGraph<Symbolic, ConstFold>, queue: usize) -> bool {
-        egraph.analysis.node_queues.borrow().queues[queue].is_empty()
+        egraph.analysis.pending.borrow().nodes.queues[queue].is_empty()
     }
 
     /// Queue `item`, a node of operator `op`, for every subscriber (only the
@@ -119,48 +119,36 @@ impl NodeQueues {
             }
         }
     }
-}
 
-/// `enode` was just created as `id`.
-pub(crate) fn on_created(egraph: &EGraph<Symbolic, ConstFold>, id: Id, enode: &Symbolic) {
-    let mut queues = egraph.analysis.node_queues.borrow_mut();
-    if queues.subs.is_empty() {
-        return;
+    /// `enode` was just created as `id`.
+    pub(super) fn on_created(&mut self, id: Id, enode: &Symbolic) {
+        if self.subs.is_empty() {
+            return;
+        }
+        self.push(&enode.discriminant(), true, || Item::Enode(id));
     }
-    queues.push(&enode.discriminant(), true, || Item::Enode(id));
-}
 
-/// A child of every parent of `class` changes: its root (`class` is absorbed)
-/// or its data.
-pub(crate) fn on_child_changed(egraph: &EGraph<Symbolic, ConstFold>, class: Id) {
-    let mut queues = egraph.analysis.node_queues.borrow_mut();
-    if queues.subs.is_empty() {
-        return;
+    /// A child of every parent of `class` changes: its root (`class` is absorbed)
+    /// or its data.
+    pub(super) fn on_child_changed(&mut self, egraph: &EGraph<Symbolic, ConstFold>, class: Id) {
+        if self.subs.is_empty() {
+            return;
+        }
+        for p in egraph[class].parents() {
+            self.push(&egraph.id_to_node(p).discriminant(), false, || {
+                Item::Enode(p)
+            });
+        }
     }
-    for p in egraph[class].parents() {
-        queues.push(&egraph.id_to_node(p).discriminant(), false, || {
-            Item::Enode(p)
-        });
-    }
-}
 
-/// The data the nodes of `class` see changes: the class's own, or theirs by
-/// moving into a class with different data.
-pub(crate) fn on_class_changed(egraph: &EGraph<Symbolic, ConstFold>, class: Id) {
-    let mut queues = egraph.analysis.node_queues.borrow_mut();
-    if queues.subs.is_empty() {
-        return;
+    /// The data the nodes of `class` see changes: the class's own, or theirs by
+    /// moving into a class with different data.
+    pub(super) fn on_class_changed(&mut self, egraph: &EGraph<Symbolic, ConstFold>, class: Id) {
+        if self.subs.is_empty() {
+            return;
+        }
+        for n in &egraph[class].nodes {
+            self.push(&n.discriminant(), false, || Item::Node(class, n.clone()));
+        }
     }
-    for n in &egraph[class].nodes {
-        queues.push(&n.discriminant(), false, || Item::Node(class, n.clone()));
-    }
-}
-
-/// `class`'s data is about to change outside a union or a rebuild (a direct
-/// `set_analysis_data`): its own nodes see it, and egg re-makes its parents,
-/// which does not reach the queues, so queue those too.
-pub(crate) fn on_data_changed(egraph: &EGraph<Symbolic, ConstFold>, class: Id) {
-    let class = egraph.find(class);
-    on_class_changed(egraph, class);
-    on_child_changed(egraph, class);
 }

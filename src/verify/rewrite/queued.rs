@@ -16,42 +16,17 @@ use crate::verify::node_queue::{Item, NodeQueues};
 
 use super::*;
 
-/// What a queue-driven rule does with one node: derive from the node, its
-/// children's roots and data and its class's data, and make the unions.
-/// `class` and the node's children are canonical when called.
-pub(super) trait NodeRule: Send + Sync + 'static {
-    fn apply_node(
-        &self,
-        egraph: &mut EGraph<Symbolic, ConstFold>,
-        class: Id,
-        node: &Symbolic,
-        changed: &mut Vec<Id>,
-    );
-}
-
-impl<F> NodeRule for F
-where
-    F: Fn(&mut EGraph<Symbolic, ConstFold>, Id, &Symbolic, &mut Vec<Id>) + Send + Sync + 'static,
-{
-    fn apply_node(
-        &self,
-        egraph: &mut EGraph<Symbolic, ConstFold>,
-        class: Id,
-        node: &Symbolic,
-        changed: &mut Vec<Id>,
-    ) {
-        self(egraph, class, node, changed)
-    }
-}
+type NodeRule = dyn Fn(&mut EGraph<Symbolic, ConstFold>, Id, &Symbolic, &mut Vec<Id>) + Send + Sync;
 
 /// A rule run from its own [`NodeQueues`] queue over the nodes of `ops`.
+/// The rule sees a canonical class and children, and reports its changes.
 /// `created_only`: the rule's conclusions survive every later union by
 /// congruence, so it needs each node once, when it is created.
 pub(super) fn queue_rule(
     name: &str,
     ops: Vec<Discriminant>,
     created_only: bool,
-    rule: impl NodeRule,
+    rule: impl Fn(&mut EGraph<Symbolic, ConstFold>, Id, &Symbolic, &mut Vec<Id>) + Send + Sync + 'static,
 ) -> Rule {
     let searcher = QueueSearcher {
         name: Symbol::from(name),
@@ -60,7 +35,7 @@ pub(super) fn queue_rule(
     };
     let applier = QueueApplier {
         searcher: searcher.clone(),
-        rule: Arc::new(rule),
+        rule: Box::new(rule),
     };
     Rewrite::new(name, searcher, applier).expect("queue rule")
 }
@@ -69,7 +44,7 @@ pub(super) fn queue_rule(
 /// applier drains the queue and ignores the match. Subscribes the rule to the
 /// graph on first use.
 #[derive(Clone)]
-pub(super) struct QueueSearcher {
+struct QueueSearcher {
     name: Symbol,
     ops: Arc<[Discriminant]>,
     created_only: bool,
@@ -136,9 +111,9 @@ impl Searcher<Symbolic, ConstFold> for QueueSearcher {
 /// they affect, so derivations chain within the iteration at a cost
 /// proportional to what changed. Only for derivations that terminate on their
 /// own: unions plus a bounded set of new terms.
-pub(super) struct QueueApplier {
+struct QueueApplier {
     searcher: QueueSearcher,
-    rule: Arc<dyn NodeRule>,
+    rule: Box<NodeRule>,
 }
 
 impl Applier<Symbolic, ConstFold> for QueueApplier {
@@ -167,7 +142,7 @@ impl Applier<Symbolic, ConstFold> for QueueApplier {
                 let class = egraph.find(class);
                 let node = node.map_children(|c| egraph.find(c));
                 if seen.insert((class, node.clone())) {
-                    self.rule.apply_node(egraph, class, &node, &mut changed);
+                    (self.rule)(egraph, class, &node, &mut changed);
                 }
             }
         }
@@ -194,12 +169,8 @@ impl Applier<Symbolic, ConstFold> for QueueApplier {
         for node in nodes {
             let class = egraph.find(eclass);
             let node = node.map_children(|c| egraph.find(c));
-            self.rule.apply_node(egraph, class, &node, &mut changed);
+            (self.rule)(egraph, class, &node, &mut changed);
         }
         changed
-    }
-
-    fn vars(&self) -> Vec<Var> {
-        vec![]
     }
 }
