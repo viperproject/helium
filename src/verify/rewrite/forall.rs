@@ -296,7 +296,7 @@ impl ForallApplier {
                         index.wait(deepest, job);
                         return;
                     }
-                    assert!(recipe.own_tys.iter().all(|&i| is_ground(&types[i])));
+                    assert!(recipe.own_tys.iter().all(|&i| types[i].is_ground()));
                     let mut vals = Vec::with_capacity(caps.len() + n);
                     vals.extend_from_slice(&caps);
                     for &val in &slots[..n] {
@@ -438,13 +438,6 @@ pub(crate) fn forall_rule(table: Arc<RwLock<RecipeTable>>) -> Rule {
 /// instantiate eagerly up to cost 10 and at a final check up to 20. Below the
 /// iteration limit, so a matching loop ends its run at a fixpoint.
 pub(crate) const MAX_GENERATION: u32 = 16;
-
-/// Whether `t` mentions no type parameter.
-fn is_ground(t: &Type) -> bool {
-    let mut g = crate::dhash::HashSet::default();
-    t.collect_generics(&mut g);
-    g.is_empty()
-}
 
 #[cfg(test)]
 mod tests {
@@ -1226,6 +1219,7 @@ mod tests {
 
     /// Merging h(x) into a completes f(g(h(x)), y) at one root. Other
     /// f applications use k(a), put g(a) in the wrong slot, or avoid a.
+    /// Each path registers a different root operator. Only f occurs in the graph.
     fn merge_case(n: u32, paths: usize, noise: &str) -> (Graph, RecipeTable, Id) {
         use PreparedTerm::Bound;
         let [f, g, k] = [0, 1, 2].map(FuncId);
@@ -1247,7 +1241,8 @@ mod tests {
             let args = match noise {
                 "operator" => [ka, v],
                 "position" => [v, ga],
-                _ => [b, v],
+                "control" => [b, v],
+                _ => panic!("unknown noise case {noise}"),
             };
             app_node(&mut graph, f, &args);
         }

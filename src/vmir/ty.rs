@@ -133,27 +133,32 @@ impl Type {
         }
     }
 
+    pub(crate) fn for_each_generic(&self, visit: &mut impl FnMut(usize)) {
+        match self {
+            Type::Generic(i) => visit(*i),
+            Type::Domain(_, args) | Type::Coll(_, args) => {
+                for t in args {
+                    t.for_each_generic(visit);
+                }
+            }
+            Type::Option(t) | Type::Addr { value: t, .. } | Type::ValueMap(t) => {
+                t.for_each_generic(visit)
+            }
+            Type::Int | Type::Bool | Type::Real | Type::Ref | Type::Snap(_) => {}
+        }
+    }
+
+    pub(crate) fn is_ground(&self) -> bool {
+        let mut ground = true;
+        self.for_each_generic(&mut |_| ground = false);
+        ground
+    }
+
     /// Record every `Generic(i)` index occurring in this type into `out`.
     pub fn collect_generics(&self, out: &mut crate::dhash::HashSet<usize>) {
-        match self {
-            Type::Generic(i) => {
-                out.insert(*i);
-            }
-            Type::Domain(_, args) => {
-                for a in args {
-                    a.collect_generics(out);
-                }
-            }
-            Type::Option(t) => t.collect_generics(out),
-            Type::Addr { value, .. } => value.collect_generics(out),
-            Type::Int | Type::Bool | Type::Real | Type::Ref | Type::Snap(_) => {}
-            Type::Coll(_, tys) => {
-                for t in tys {
-                    t.collect_generics(out);
-                }
-            }
-            Type::ValueMap(t) => t.collect_generics(out),
-        }
+        self.for_each_generic(&mut |i| {
+            out.insert(i);
+        });
     }
 
     /// Substitute each `Generic(i)` with `args[i]`, recursing structurally.

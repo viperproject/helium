@@ -626,12 +626,7 @@ fn forall_type_args(ctxt: &VerifyContext, i: usize) -> Vec<Box<[Type]>> {
     let Symbolic::Forall(rid, payload, _) = ctxt.egraph.id_to_node(Id::from(i)) else {
         panic!("node {i} is listed as a quantifier but is not one");
     };
-    let open = |t: &Type| {
-        let mut g = crate::dhash::HashSet::default();
-        t.collect_generics(&mut g);
-        !g.is_empty()
-    };
-    if !payload.iter().any(open) {
+    if payload.iter().all(Type::is_ground) {
         return vec![payload.clone()];
     }
     let table = ctxt.alloc.quant_table().read().expect("recipe table lock");
@@ -639,7 +634,7 @@ fn forall_type_args(ctxt: &VerifyContext, i: usize) -> Vec<Box<[Type]>> {
     // What a match must agree with: the entries an enclosing instance fixed.
     let fixed: Vec<Option<Type>> = payload
         .iter()
-        .map(|t| (!open(t)).then(|| t.clone()))
+        .map(|t| t.is_ground().then(|| t.clone()))
         .collect();
     let mut sort_pats: Vec<Type> = recipe.bound.to_vec();
     let mut func_pats: Vec<(FuncId, Box<[Type]>)> = Vec::new();
@@ -654,7 +649,7 @@ fn forall_type_args(ctxt: &VerifyContext, i: usize) -> Vec<Box<[Type]>> {
         }
     };
     for pat in sort_pats.iter().map(|p| p.subst_generics(payload)) {
-        if matches!(pat, Type::Generic(_)) || !open(&pat) {
+        if matches!(pat, Type::Generic(_)) || pat.is_ground() {
             continue;
         }
         for ty in ctxt.z3translator.sorts.keys() {

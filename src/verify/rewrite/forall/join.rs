@@ -1,7 +1,7 @@
 //! Each application contributes a relation (arguments, result). Lowering
 //! f(h(x), y) gives h(x, d) and f(d, y, r). Either can supply d.
 use super::index::{Batch, Delta, Ordered};
-use super::{Graph, PreparedTerm, PreparedTrigger, TermHead, is_ground, match_types};
+use super::{Graph, PreparedTerm, PreparedTrigger, TermHead, match_types};
 use crate::dhash::HashSet;
 use crate::verify::lang::{Discriminant, Symbolic};
 use crate::vmir::{self, Type, Val};
@@ -204,7 +204,7 @@ impl<'a> Relation<'a> {
                 }
             }
         }
-        'operators: for (i, r) in plan.iter().enumerate() {
+        for (i, r) in plan.iter().enumerate() {
             if slots[r.result].is_some() || r.delta.is_some() {
                 continue;
             }
@@ -216,7 +216,7 @@ impl<'a> Relation<'a> {
             let mut filter = r.head.class_filter(g, types);
             for c in classes {
                 if cost >= best.1 {
-                    continue 'operators;
+                    break;
                 }
                 cost += filter(c).len().saturating_sub(1);
             }
@@ -344,17 +344,15 @@ fn join(
 
 impl TermHead {
     fn ground_types(&self, tys: &[Type]) -> Option<Box<[Type]>> {
-        self.types()
-            .iter()
-            .map(|t| {
-                let ty = t.subst_generics(tys);
-                is_ground(&ty).then_some(ty)
-            })
-            .collect()
+        let mut ground = true;
+        for t in self.types() {
+            t.for_each_generic(&mut |i| ground &= tys[i].is_ground());
+        }
+        ground.then(|| self.types().iter().map(|t| t.subst_generics(tys)).collect())
     }
 
-    /// Reuse the same operator and type bounds across the sorted classes
-    /// in a scan. Open parameters constrain only the operator.
+    /// Nodes in each rebuilt class are sorted by operator, then type arguments.
+    /// Reuse the bounds across the scan. Open heads filter by operator alone.
     pub(super) fn class_filter<'g>(
         &self,
         g: &'g Graph,
