@@ -1,0 +1,17 @@
+// The negated antecedent is known not to hold (`R(x, y)` is true): the instance is
+// never built, and the goal does not follow from anything else.
+
+domain D {
+    function R(a: Int, b: Int): Bool
+    function C(a: Int, b: Int): Bool
+
+    axiom step {
+        forall a: Int, b: Int :: {R(a, b)} !R(a, b) ==> C(a, b)
+    }
+}
+
+method known_true(x: Int, y: Int)
+    requires R(x, y)
+{
+    assert C(x, y)
+}

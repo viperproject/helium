@@ -2030,7 +2030,7 @@ fn assume_program_axioms(
         }
         let ids = ctx
             .alloc
-            .coll_axioms(kind, ctx.config.triggers.true_triggers);
+            .coll_axioms(kind, ctx.config.triggers.antecedent_triggers);
         for rid in ids {
             let tys: Box<[Type]> = ctx
                 .alloc

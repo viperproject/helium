@@ -990,18 +990,22 @@ impl PureExt for typed::AxiomExt {
 
 /// The antecedent conjuncts of a body `a1 && .. && an ==> c`, including the
 /// curried `a1 ==> a2 ==> .. ==> c` and any `&&` nesting on the left; empty
-/// for a body of another shape.
-fn antecedent_conjuncts<Ext>(body: &typed::TypedPureExp<Ext>) -> Vec<&typed::TypedPureExp<Ext>> {
+/// for a body of another shape. Each comes with the value it must have for the
+/// antecedent to hold: `(a, false)` for a conjunct `!a`, `(a, true)` otherwise.
+fn antecedent_conjuncts<Ext>(
+    body: &typed::TypedPureExp<Ext>,
+) -> Vec<(&typed::TypedPureExp<Ext>, bool)> {
     fn conjuncts<'a, Ext>(
         e: &'a typed::TypedPureExp<Ext>,
-        out: &mut Vec<&'a typed::TypedPureExp<Ext>>,
+        out: &mut Vec<(&'a typed::TypedPureExp<Ext>, bool)>,
     ) {
         match e.exp.as_ref() {
             typed::PureExpKind::Binary(typed::BinOp::And, l, r) => {
                 conjuncts(l, out);
                 conjuncts(r, out);
             }
-            _ => out.push(e),
+            typed::PureExpKind::Unary(typed::UnOp::Not, a) => out.push((a, false)),
+            _ => out.push((e, true)),
         }
     }
     let mut out = Vec::new();
@@ -1014,17 +1018,22 @@ fn antecedent_conjuncts<Ext>(body: &typed::TypedPureExp<Ext>) -> Vec<&typed::Typ
 }
 
 /// Mark as a **true-trigger** every term of a group that is also an
-/// antecedent conjunct of the body (`a1 && .. && an ==> c`): an instance at a
-/// σ where that conjunct is not known `true` is `ite(.., c, true)`, which says
+/// antecedent conjunct of the body (`a1 && .. && an ==> c`), and as a
+/// **false-trigger** every term whose negation is one: an instance at a σ
+/// where that conjunct is not known to hold is `ite(.., c, true)`, which says
 /// nothing yet but adds `c`'s terms for other triggers to match. Matched only
-/// where it is `true`, the instance is built once the conjunct holds.
+/// where it has the value the antecedent needs, the instance is built once the
+/// conjunct holds.
 ///
 /// `triggers` are `q`'s groups as lowered, term for term. A conjunct is
 /// compared with the *typed* trigger terms, which typecheck has validated, so
 /// only a valid trigger term is ever marked and no conjunct needs lowering. A
 /// conjunct that is a term of only some groups leaves the others as they are.
-/// Only called when `triggers.true_triggers` is on ([`crate::config`]).
-fn mark_true_triggers<Ext: PureExt>(triggers: &mut [vmir::QuantTrigger], q: &typed::Forall<Ext>) {
+/// Only called when `triggers.antecedent_triggers` is on ([`crate::config`]).
+fn mark_antecedent_triggers<Ext: PureExt>(
+    triggers: &mut [vmir::QuantTrigger],
+    q: &typed::Forall<Ext>,
+) {
     let conjuncts = antecedent_conjuncts(&q.body);
     if conjuncts.is_empty() {
         return;
@@ -1036,10 +1045,11 @@ fn mark_true_triggers<Ext: PureExt>(triggers: &mut [vmir::QuantTrigger], q: &typ
             "a group is lowered term for term"
         );
         for (term, typed_term) in lowered.terms.iter_mut().zip(group) {
-            if let typed::TriggerTerm::Exp(e) = typed_term
-                && conjuncts.contains(&e)
-            {
-                term.must_be_true = true;
+            if let typed::TriggerTerm::Exp(e) = typed_term {
+                term.must_be = conjuncts
+                    .iter()
+                    .find(|(conjunct, _)| *conjunct == e)
+                    .map(|&(_, value)| value);
             }
         }
     }
@@ -1097,8 +1107,8 @@ fn lower_forall<Ext: PureExt>(
             .collect::<Result<Vec<_>, _>>()?;
         triggers.push(vmir::QuantTrigger::new(terms));
     }
-    if b.triggers.true_triggers {
-        mark_true_triggers(&mut triggers, q);
+    if b.triggers.antecedent_triggers {
+        mark_antecedent_triggers(&mut triggers, q);
     }
 
     // Lower the body in an inner sink whose params (everything up to and including

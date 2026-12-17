@@ -60,15 +60,16 @@ impl Default for Z3Config {
 pub struct TriggerConfig {
     /// Whether a trigger term that is also an antecedent conjunct
     /// (`translate::pure_exp`) or a collection-axiom guard conjunct
-    /// (`verify::builtin_axioms`) matches only where it is `true`. When off it
-    /// is an ordinary trigger, and the collection guards stay whole.
-    pub true_triggers: bool,
+    /// (`verify::builtin_axioms`) matches only where it is `true`, and one whose
+    /// negation is an antecedent conjunct only where it is `false`. When off
+    /// both are ordinary triggers, and the collection guards stay whole.
+    pub antecedent_triggers: bool,
 }
 
 impl Default for TriggerConfig {
     fn default() -> Self {
         TriggerConfig {
-            true_triggers: true,
+            antecedent_triggers: true,
         }
     }
 }
@@ -214,7 +215,7 @@ mod tests {
     fn every_key_is_read() {
         let config = parse(
             "[z3]\nenabled = false\nrlimit = 7\n\
-             [triggers]\ntrue_triggers = false\n\
+             [triggers]\nantecedent_triggers = false\n\
              [prover]\nite_decompose = false\noob_memo = true\n\
              [rewrite]\ndrop_rules = [\"contra-congruence\"]\n",
         )
@@ -225,7 +226,7 @@ mod tests {
                 rlimit: 7,
             },
             triggers: TriggerConfig {
-                true_triggers: false,
+                antecedent_triggers: false,
             },
             prover: ProverConfig {
                 ite_decompose: false,

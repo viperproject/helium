@@ -321,15 +321,14 @@ fn render_recipe(ctx: &VerifyContext<'_>, r: &crate::verify::quant::QuantRecipe)
         .collect();
     let _ = writeln!(out, "forall {} ::", binders.join(", "));
     for group in &r.groups {
-        // A true-trigger as in the VMIR display, `true: t`.
+        // A true- or false-trigger as in the VMIR display, `true: t`.
         let terms: Vec<String> = group
             .iter()
             .map(|t| {
                 let s = term(ctx, &t.term);
-                if t.must_be_true {
-                    format!("true: {s}")
-                } else {
-                    s
+                match t.must_be {
+                    Some(value) => format!("{value}: {s}"),
+                    None => s,
                 }
             })
             .collect();

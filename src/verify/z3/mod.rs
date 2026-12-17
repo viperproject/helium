@@ -1237,7 +1237,7 @@ fn translate_for_all(
         let prefix = format!("q{}@g{g}", rid.0);
         let terms: Vec<Dynamic> = group
             .iter()
-            // A true-trigger is an ordinary pattern here: the body keeps its
+            // A true- or false-trigger is an ordinary pattern here: the body keeps its
             // implication, so Z3 needs no restriction to stay exact.
             .map(|t| trigger_to_z3(ctxt, &t.term, tys, caps, &bounds, &prefix, &mut wilds))
             .collect::<Option<_>>()?;

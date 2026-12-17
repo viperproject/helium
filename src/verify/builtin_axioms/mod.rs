@@ -32,8 +32,10 @@
 //! A guard conjunct that is also a term of a trigger group becomes a
 //! true-trigger there instead (`CollAxiom::recipe`), and leaves the guard when
 //! it is one in every group; the rest (arithmetic, equalities, counts) stay in
-//! the guard, which the probe can fold without the term existing.
-//! `triggers.true_triggers = false` ([`crate::config`]) keeps the whole guard and marks nothing.
+//! the guard, which the probe can fold without the term existing. A negated
+//! conjunct (`!(x in a)`) stays there too: no axiom has one whose negated term
+//! is also a trigger term, so none needs a false-trigger.
+//! `triggers.antecedent_triggers = false` ([`crate::config`]) keeps the whole guard and marks nothing.
 //!
 //! Every axiom of one table is about one collection kind: its [`VarSort::Coll`]
 //! binders, [`STerm::Empty`] and [`STerm::Unit`] are of that kind, and so is
@@ -528,15 +530,19 @@ impl Ax {
 
 /// One recipe per axiom of `kind`, in [`axioms`] order, its witnesses
 /// applications of `skolems`. See the module docs.
-pub(crate) fn recipes(kind: CollKind, skolems: &Skolems, true_triggers: bool) -> Vec<QuantRecipe> {
+pub(crate) fn recipes(
+    kind: CollKind,
+    skolems: &Skolems,
+    antecedent_triggers: bool,
+) -> Vec<QuantRecipe> {
     axioms(kind)
         .iter()
-        .map(|ax| ax.recipe(skolems, true_triggers))
+        .map(|ax| ax.recipe(skolems, antecedent_triggers))
         .collect()
 }
 
 impl CollAxiom {
-    fn recipe(&self, skolems: &Skolems, true_triggers: bool) -> QuantRecipe {
+    fn recipe(&self, skolems: &Skolems, antecedent_triggers: bool) -> QuantRecipe {
         // A range is a `Seq[Int]` whatever `E` is, so its axioms are ground.
         // Otherwise the collection's type arguments are the recipe's own,
         // `Generic(0..arity)`.
@@ -563,13 +569,13 @@ impl CollAxiom {
         // A guard conjunct that is itself a term of a group is a true-trigger
         // there: the matcher finds it in the `true` class only. It stays in
         // the off-graph guard unless it is one in every group. With
-        // `true_triggers` off no conjunct counts as a trigger
+        // `antecedent_triggers` off no conjunct counts as a trigger
         // term: nothing is marked and the whole guard stays.
         let as_trigger: Vec<Option<PreparedTerm>> = self
             .guard
             .iter()
             .map(|g| {
-                true_triggers
+                antecedent_triggers
                     .then(|| try_trigger(g, self.kind, &tys))
                     .flatten()
             })
@@ -599,7 +605,7 @@ impl CollAxiom {
             .map(|g| {
                 g.into_iter()
                     .map(|term| PreparedTrigger {
-                        must_be_true: is_guard_term(&term),
+                        must_be: is_guard_term(&term).then_some(true),
                         term,
                     })
                     .collect()
@@ -824,7 +830,7 @@ mod tests {
                 }
             });
             for (ax, r) in axioms(kind).iter().zip(recipes(kind, &skolems, true)) {
-                let true_trig = r.groups.iter().flatten().any(|t| t.must_be_true);
+                let true_trig = r.groups.iter().flatten().any(|t| t.must_be == Some(true));
                 let guarded = r.guard.is_some();
                 match expected.get(ax.name) {
                     Some(&want) => {

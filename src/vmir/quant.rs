@@ -479,7 +479,7 @@ pub struct QuantTrigger {
 }
 
 impl QuantTrigger {
-    /// A group of ordinary terms, none of them a true-trigger.
+    /// A group of ordinary terms, none of them a true- or false-trigger.
     pub fn new(terms: impl IntoIterator<Item = TrigTerm>) -> Self {
         QuantTrigger {
             terms: terms.into_iter().map(TriggerTerm::new).collect(),
@@ -498,12 +498,13 @@ impl QuantTrigger {
 
 /// One top-level term of a trigger group.
 ///
-/// A **true-trigger** (`must_be_true`) matches only an application the e-graph
-/// knows to be `true`.
+/// A **true-trigger** (`must_be` is `Some(true)`) matches only an application
+/// the e-graph knows to be `true`, a **false-trigger** (`Some(false)`) only one
+/// it knows to be `false`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TriggerTerm {
     pub term: TrigTerm,
-    pub must_be_true: bool,
+    pub must_be: Option<bool>,
 }
 
 impl TriggerTerm {
@@ -511,7 +512,7 @@ impl TriggerTerm {
     pub fn new(term: TrigTerm) -> Self {
         TriggerTerm {
             term,
-            must_be_true: false,
+            must_be: None,
         }
     }
 }
@@ -584,11 +585,12 @@ pub enum TrigHead {
     CollLit(crate::vmir::CollKind),
 }
 
-/// A group's term: its pattern, after `true: ` when it is a true-trigger.
+/// A group's term: its pattern, after `true: ` when it is a true-trigger and
+/// `false: ` when it is a false-trigger.
 impl<'a> Display for VmirDisplay<'a, &'a TriggerTerm> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        if self.item.must_be_true {
-            write!(f, "true: ")?;
+        if let Some(value) = self.item.must_be {
+            write!(f, "{value}: ")?;
         }
         write!(f, "{}", self.with(&self.item.term))
     }

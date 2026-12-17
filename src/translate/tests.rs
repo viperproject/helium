@@ -2411,20 +2411,20 @@ domain D {
     assert_eq!(args, &[unit, TrigTerm::Var(1)]);
 }
 
-/// Per trigger group, per term: whether it is a true-trigger.
-fn true_flags(q: &vmir::Forall) -> Vec<Vec<bool>> {
+/// Per trigger group, per term: the value its application must have, if any.
+fn trigger_values(q: &vmir::Forall) -> Vec<Vec<Option<bool>>> {
     q.triggers
         .iter()
-        .map(|g| g.terms.iter().map(|t| t.must_be_true).collect())
+        .map(|g| g.terms.iter().map(|t| t.must_be).collect())
         .collect()
 }
 
-/// The true-trigger flags of each named axiom's `forall` in `input`.
-fn axiom_true_flags(input: &str, names: &[&str]) -> Vec<Vec<Vec<bool>>> {
+/// The [`trigger_values`] of each named axiom's `forall` in `input`.
+fn axiom_trigger_values(input: &str, names: &[&str]) -> Vec<Vec<Vec<Option<bool>>>> {
     let p = run(input);
     names
         .iter()
-        .map(|n| true_flags(axiom_forall(&p, n)))
+        .map(|n| trigger_values(axiom_forall(&p, n)))
         .collect()
 }
 
@@ -2446,14 +2446,39 @@ domain D {
 }
 "#;
     assert_eq!(
-        axiom_true_flags(input, &["trans", "curried", "nested", "some_groups"]),
+        axiom_trigger_values(input, &["trans", "curried", "nested", "some_groups"]),
         vec![
-            vec![vec![true, true]],
-            vec![vec![true, true]],
-            vec![vec![true, true]],
+            vec![vec![Some(true), Some(true)]],
+            vec![vec![Some(true), Some(true)]],
+            vec![vec![Some(true), Some(true)]],
             // The conjunct is the first group's term only: the second group
             // stays ordinary.
-            vec![vec![true], vec![false]],
+            vec![vec![Some(true)], vec![None]],
+        ]
+    );
+}
+
+#[test]
+fn negated_antecedent_trigger_terms_become_false_triggers() {
+    let input = r#"
+domain D {
+    function R(a: Int, b: Int): Bool
+    axiom negated { forall a: Int, b: Int :: {R(a, b)} !R(a, b) ==> R(b, a) }
+    axiom mixed { forall a: Int, b: Int, c: Int :: {R(a, b), R(b, c)}
+        R(a, b) && !R(b, c) ==> !R(a, c) }
+    axiom curried { forall a: Int, b: Int, c: Int :: {R(a, b), R(b, c)}
+        !R(a, b) ==> a != c ==> !R(b, c) ==> R(a, c) }
+    axiom some_groups { forall a: Int, b: Int :: {R(a, b)} {R(b, a)}
+        !R(a, b) && a != b ==> R(b, a) }
+}
+"#;
+    assert_eq!(
+        axiom_trigger_values(input, &["negated", "mixed", "curried", "some_groups"]),
+        vec![
+            vec![vec![Some(false)]],
+            vec![vec![Some(true), Some(false)]],
+            vec![vec![Some(false), Some(false)]],
+            vec![vec![Some(false)], vec![None]],
         ]
     );
 }
@@ -2469,20 +2494,22 @@ domain D {
     axiom no_impl { forall a: Int, b: Int :: {R(a, b)} R(a, b) || a == b }
     axiom non_bool_trigger { forall a: Int :: {f(a)} 0 <= f(a) ==> g(a) }
     axiom other_term { forall a: Int :: {f(a)} g(a) ==> f(a) == 0 }
-    axiom negated { forall a: Int, b: Int :: {R(a, b)} !R(a, b) ==> R(b, a) }
+    axiom negated_concl { forall a: Int, b: Int :: {R(a, b)} a == b ==> !R(a, b) }
+    axiom negated_and { forall a: Int, b: Int :: {R(a, b)} !(R(a, b) && a == b) ==> R(b, a) }
 }
 "#;
     assert_eq!(
-        axiom_true_flags(
+        axiom_trigger_values(
             input,
             &[
                 "concl_only",
                 "no_impl",
                 "non_bool_trigger",
                 "other_term",
-                "negated"
+                "negated_concl",
+                "negated_and"
             ]
         ),
-        vec![vec![vec![false]]; 5]
+        vec![vec![vec![None]]; 6]
     );
 }
