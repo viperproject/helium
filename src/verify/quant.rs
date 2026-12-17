@@ -485,10 +485,15 @@ impl Resolved {
 /// Whether a prepared trigger group mentions every one of the `n_bound`
 /// binders, so that a match of it determines an instance.
 fn covers(group: &[PreparedTrigger], n_bound: usize) -> bool {
-    let mut seen = vec![false; n_bound];
-    for t in group {
-        t.term.binders(&mut |b| seen[b] = true);
+    fn mark(t: &PreparedTerm, seen: &mut [bool]) {
+        match t {
+            PreparedTerm::Bound(i) => seen[*i] = true,
+            PreparedTerm::App { args, .. } => args.iter().for_each(|a| mark(a, seen)),
+            PreparedTerm::Capture(_) | PreparedTerm::Lit(_) | PreparedTerm::Wild => {}
+        }
     }
+    let mut seen = vec![false; n_bound];
+    group.iter().for_each(|t| mark(&t.term, &mut seen));
     seen.iter().all(|&b| b)
 }
 

@@ -53,14 +53,7 @@ impl Searcher<Symbolic, ConstFold> for EqBucketSearcher {
         let Some(classes) = egraph.classes_for_op(&Discriminant::Binary(BinOp::Eq)) else {
             return vec![];
         };
-        classes
-            .take(limit)
-            .map(|eclass| SearchMatches {
-                eclass,
-                substs: vec![Subst::default()],
-                ast: None,
-            })
-            .collect()
+        classes.take(limit).map(class_match).collect()
     }
 
     fn search_eclass_with_limit(
@@ -73,11 +66,7 @@ impl Searcher<Symbolic, ConstFold> for EqBucketSearcher {
             .nodes
             .iter()
             .any(|n| matches!(n, Symbolic::Binary(BinOp::Eq, _)))
-            .then(|| SearchMatches {
-                eclass,
-                substs: vec![Subst::default()],
-                ast: None,
-            })
+            .then(|| class_match(eclass))
     }
 
     fn vars(&self) -> Vec<Var> {

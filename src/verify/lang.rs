@@ -98,23 +98,35 @@ pub enum Discriminant {
     CollLit(CollKind),
 }
 
-// Egg sorts each rebuilt class. Keep every operator contiguous even
-// when only some of a collection's type arguments are known.
-impl Ord for Symbolic {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        use Symbolic::*;
+impl Symbolic {
+    // Egg indexes every quantifier together, but an application still
+    // belongs to a particular recipe when sorting and matching.
+    fn cmp_operator(&self, other: &Self) -> std::cmp::Ordering {
         match (self, other) {
-            (Fresh(a), Fresh(b)) => a.cmp(b),
-            (Lit(a), Lit(b)) => a.cmp(b),
-            (Binary(a, x), Binary(b, y)) => (a, x).cmp(&(b, y)),
-            (Ite(a), Ite(b)) => a.cmp(b),
-            (RealCast(a), RealCast(b)) => a.cmp(b),
-            (FuncApp(a, t, x), FuncApp(b, u, y)) => (a, t, x).cmp(&(b, u, y)),
-            (Forall(a, t, x), Forall(b, u, y)) => (a, t, x).cmp(&(b, u, y)),
-            (Coll(t, a, x), Coll(u, b, y)) => (a, t, x).cmp(&(b, u, y)),
-            (CollLit(a, t, x), CollLit(b, u, y)) => (a, t, x).cmp(&(b, u, y)),
+            (Self::Lit(a), Self::Lit(b)) => a.cmp(b),
+            (Self::FuncApp(a, ..), Self::FuncApp(b, ..)) => a.cmp(b),
+            (Self::Forall(a, ..), Self::Forall(b, ..)) => a.cmp(b),
+            (Self::Coll(_, a, _), Self::Coll(_, b, _)) => a.cmp(b),
             _ => self.discriminant().cmp(&other.discriminant()),
         }
+    }
+
+    pub(super) fn type_args(&self) -> &[Type] {
+        match self {
+            Self::FuncApp(_, ts, _) | Self::Forall(_, ts, _) | Self::Coll(ts, _, _) => ts,
+            Self::CollLit(_, t, _) => std::slice::from_ref(t),
+            _ => &[],
+        }
+    }
+}
+
+// Egg sorts rebuilt classes. Group by operator first so even polymorphic
+// triggers can find all instantiations with a single binary search.
+impl Ord for Symbolic {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.cmp_operator(other)
+            .then_with(|| self.type_args().cmp(other.type_args()))
+            .then_with(|| self.children().cmp(other.children()))
     }
 }
 
@@ -144,24 +156,10 @@ impl Language for Symbolic {
     }
 
     fn matches(&self, other: &Self) -> bool {
-        use Symbolic::*;
-        match (self, other) {
-            (Fresh(s1), Fresh(s2)) => s1 == s2,
-            (Lit(l1), Lit(l2)) => l1 == l2,
-            (Binary(op1, _), Binary(op2, _)) => op1 == op2,
-            (Ite(_), Ite(_)) => true,
-            (RealCast(_), RealCast(_)) => true,
-            // Operator identity is the concept id + value arity, consistent with
-            // the type-blind discriminant. (Distinctness across instantiations is
-            // the memo's job via full-enode `Eq`, not `matches`.)
-            (FuncApp(id1, _, args1), FuncApp(id2, _, args2)) => {
-                id1 == id2 && args1.len() == args2.len()
-            }
-            (Forall(r1, _, caps1), Forall(r2, _, caps2)) => r1 == r2 && caps1.len() == caps2.len(),
-            (Coll(_, op1, _), Coll(_, op2, _)) => op1 == op2,
-            (CollLit(k1, ..), CollLit(k2, ..)) => k1 == k2,
-            _ => false,
-        }
+        // Ground types distinguish memo entries but do not split operator buckets.
+        self.cmp_operator(other).is_eq()
+            && (!matches!(self, Self::FuncApp(..) | Self::Forall(..))
+                || self.children().len() == other.children().len())
     }
 
     fn children(&self) -> &[Id] {
@@ -327,6 +325,14 @@ mod tests {
             id,
             &mut HashMap::default(),
         )
+    }
+
+    #[test]
+    fn different_recipes_share_a_bucket_but_remain_distinct() {
+        let q = |i| Symbolic::Forall(RecipeId(i), Box::new([]), Box::new([]));
+        assert_eq!(q(0).discriminant(), q(1).discriminant());
+        assert!(!q(0).matches(&q(1)));
+        assert!(q(0) < q(1));
     }
 
     /// The same operands under a sequence and a set operation, or in a

@@ -41,6 +41,20 @@ pub(in crate::verify::rewrite) use timing::*;
 
 type Rule = Rewrite<Symbolic, ConstFold>;
 
+/// One empty substitution for rules that read their inputs during apply.
+fn class_match(eclass: egg::Id) -> egg::SearchMatches<'static, Symbolic> {
+    egg::SearchMatches {
+        eclass,
+        substs: vec![egg::Subst::default()],
+        ast: None,
+    }
+}
+
+/// Queue-driven appliers drain their work once, irrespective of the class.
+fn batch_match(g: &egg::EGraph<Symbolic, ConstFold>) -> Vec<egg::SearchMatches<'static, Symbolic>> {
+    g.classes().take(1).map(|c| class_match(c.id)).collect()
+}
+
 /// Runs a **bucket** rule — an op-bucket searcher yielding one empty subst per
 /// class, whose applier re-reads the class's nodes — over one iteration's
 /// matches without walking a class once per match.

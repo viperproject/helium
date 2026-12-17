@@ -70,17 +70,7 @@ impl Searcher<Symbolic, ConstFold> for QueueSearcher {
         if limit == 0 || NodeQueues::is_empty(egraph, queue) {
             return vec![];
         }
-        // Any class: the applier does not read it.
-        let eclass = egraph
-            .classes()
-            .next()
-            .expect("queued work in an empty graph")
-            .id;
-        vec![SearchMatches {
-            eclass,
-            substs: vec![Subst::default()],
-            ast: None,
-        }]
+        batch_match(egraph)
     }
 
     /// Every class holding a node of the rule's operators: what
@@ -95,11 +85,7 @@ impl Searcher<Symbolic, ConstFold> for QueueSearcher {
             .nodes
             .iter()
             .any(|n| self.reads(n))
-            .then(|| SearchMatches {
-                eclass,
-                substs: vec![Subst::default()],
-                ast: None,
-            })
+            .then(|| class_match(eclass))
     }
 
     fn vars(&self) -> Vec<Var> {
