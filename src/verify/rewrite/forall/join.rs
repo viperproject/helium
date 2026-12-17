@@ -156,7 +156,7 @@ impl<'a> Relation<'a> {
             .delta
             .map_or((usize::MAX, Operator), |d| (d.len(), Delta(d)));
         if let Some(c) = slots[self.result] {
-            let nodes = self.head.in_class(g, c, types);
+            let nodes = self.head.class_filter(g, types)(c);
             if nodes.len() < best.0 {
                 best = (nodes.len(), Class(c, nodes));
             }
@@ -192,39 +192,38 @@ impl<'a> Relation<'a> {
                 best = (i, cost, source)
             }
         }
-        let key = (repeated && best.1 > 1).then(|| Self::key(plan, slots, types));
-        if best.1 > 1 {
-            if let Some(k) = &key {
-                for (i, r) in plan.iter().enumerate() {
-                    if let Some((j, _, rows)) = r.cache.get_full(k) {
-                        return (!rows.is_empty()).then_some((
-                            i,
-                            rows.len(),
-                            Source::Cached(j),
-                            None,
-                        ));
-                    }
-                }
-            }
+        if best.1 <= 1 {
+            return Some((best.0, best.1, best.2, None));
+        }
+        let key = repeated.then(|| Self::key(plan, slots, types));
+        if let Some(k) = &key {
             for (i, r) in plan.iter().enumerate() {
-                if slots[r.result].is_some() || r.delta.is_some() {
-                    continue;
-                }
-                let classes = g.classes_for_op(&r.head.discriminant())?;
-                let mut cost = classes.len();
-                if cost == 0 {
-                    return None;
-                }
-                for c in classes {
-                    if cost >= best.1 {
-                        break;
-                    }
-                    cost += r.head.in_class(g, c, types).len().saturating_sub(1);
-                }
-                if cost < best.1 {
-                    best = (i, cost, Source::Operator)
+                if let Some((j, _, rows)) = r.cache.get_full(k) {
+                    let cached = Source::Cached(j);
+                    return (!rows.is_empty()).then_some((i, rows.len(), cached, None));
                 }
             }
+        }
+        'operators: for (i, r) in plan.iter().enumerate() {
+            if slots[r.result].is_some() || r.delta.is_some() {
+                continue;
+            }
+            let classes = g.classes_for_op(&r.head.discriminant())?;
+            let mut cost = classes.len();
+            if cost == 0 {
+                return None;
+            }
+            if cost >= best.1 {
+                continue;
+            }
+            let filter = r.head.class_filter(g, types);
+            for c in classes {
+                cost += filter(c).len().saturating_sub(1);
+                if cost >= best.1 {
+                    continue 'operators;
+                }
+            }
+            best = (i, cost, Source::Operator);
         }
         Some((best.0, best.1, best.2, key.filter(|_| best.1 > 1)))
     }
@@ -279,8 +278,9 @@ impl<'a> Relation<'a> {
             Source::Class(c, ns) => ns.iter().for_each(|n| visit(c, n)),
             Source::Operator => {
                 if let Some(classes) = g.classes_for_op(&self.head.discriminant()) {
+                    let filter = self.head.class_filter(g, types);
                     for c in classes {
-                        for n in self.head.in_class(g, c, types) {
+                        for n in filter(c) {
                             visit(c, n)
                         }
                     }
@@ -354,26 +354,27 @@ impl TermHead {
             .collect()
     }
 
-    /// Symbolic orders applications by operator before type arguments.
-    /// Even with open types we can exclude all other operators.
-    pub(super) fn in_class<'a>(&self, g: &'a Graph, c: Id, tys: &[Type]) -> &'a [Symbolic] {
-        let nodes = g[c].nodes.as_slice();
+    /// Reuse the same operator and type bounds across the sorted classes
+    /// in a scan. Open parameters constrain only the operator.
+    pub(super) fn class_filter<'g>(
+        &self,
+        g: &'g Graph,
+        tys: &[Type],
+    ) -> impl Fn(Id) -> &'g [Symbolic] {
         debug_assert!(g.clean);
         let op = self.discriminant();
-        let substituted;
-        let pat = if tys.is_empty() {
-            Some(self.types())
-        } else {
-            substituted = self.ground_types(tys);
-            substituted.as_deref()
+        let subst = (!tys.is_empty()).then(|| self.ground_types(tys));
+        let compare = move |n: &Symbolic| {
+            n.discriminant().cmp(&op).then_with(|| {
+                let pat = subst.as_ref().map_or(Some(self.types()), |p| p.as_deref());
+                pat.map_or(std::cmp::Ordering::Equal, |ts| n.type_args().cmp(ts))
+            })
         };
-        let compare = |n: &Symbolic| {
-            n.discriminant()
-                .cmp(&op)
-                .then_with(|| pat.map_or(std::cmp::Ordering::Equal, |ts| n.type_args().cmp(ts)))
-        };
-        let rest = &nodes[nodes.partition_point(|n| compare(n).is_lt())..];
-        &rest[..rest.partition_point(|n| compare(n).is_eq())]
+        move |id| {
+            let nodes = &g[id].nodes;
+            let rest = &nodes[nodes.partition_point(|n| compare(n).is_lt())..];
+            &rest[..rest.partition_point(|n| compare(n).is_eq())]
+        }
     }
 }
 
@@ -574,14 +575,14 @@ mod tests {
             Box::new([Type::Int, Type::Generic(0)]),
             MapOp::Domain.into(),
         );
-        let domains = head.in_class(&g, set, &[Type::Generic(0)]);
+        let domains = head.class_filter(&g, &[Type::Generic(0)])(set);
         assert_eq!(domains.len(), 2);
         assert!(
             domains
                 .iter()
                 .all(|node| node.discriminant() == head.discriminant())
         );
-        assert_eq!(head.in_class(&g, set, &[Type::Bool]).len(), 1);
+        assert_eq!(head.class_filter(&g, &[Type::Bool])(set).len(), 1);
     }
 
     #[test]
@@ -594,10 +595,10 @@ mod tests {
         g.union(s, seq);
         g.rebuild();
         let set = TermHead::CollLit(CollKind::Set, Type::Generic(0));
-        assert!(set.in_class(&g, s, &[Type::Generic(0)]).is_empty());
+        assert!(set.class_filter(&g, &[Type::Generic(0)])(s).is_empty());
         let unit = g.add(Symbolic::CollLit(CollKind::Set, Box::new(Type::Int), x));
         g.union(s, unit);
         g.rebuild();
-        assert_eq!(set.in_class(&g, s, &[Type::Int]).len(), 1);
+        assert_eq!(set.class_filter(&g, &[Type::Int])(s).len(), 1);
     }
 }

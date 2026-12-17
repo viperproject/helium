@@ -29,13 +29,14 @@ struct Bucket {
     triggers: Vec<(Group, usize)>,
     truth: bool,
     depth: usize,
-    // Union across triggers. The join checks the full path for each group.
-    nested_args: HashSet<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(in crate::verify) struct ForallIndex {
     next: usize,
+    // Operators with nested inputs. A position is necessary only if
+    // all registered occurrences agree on it.
+    parents: HashMap<Discriminant, Option<usize>>,
     buckets: HashMap<Discriminant, Bucket>,
     waiting: HashMap<Id, HashSet<Group>>,
     missing: HashMap<Option<Id>, HashMap<Discriminant, HashSet<Group>>>,
@@ -47,7 +48,7 @@ pub(in crate::verify) struct ForallIndex {
 pub(in crate::verify) struct TriggerChanges {
     dirty: Vec<Id>,
     became_true: Vec<Symbolic>,
-    ancestors: Vec<(Id, usize)>,
+    ancestors: std::collections::BinaryHeap<(usize, Id)>,
     roots: Vec<Id>,
 }
 
@@ -126,31 +127,24 @@ impl ForallIndex {
                 retries.extend(jobs.into_values().flatten());
             }
         }
-        // Process a layer at a time. A parent reached from many children
-        // only needs to check its nested arguments once in this layer.
-        let mut seen = HashMap::default();
-        let mut parents = Vec::new();
-        while !changes.ancestors.is_empty() {
-            for (c, h) in changes.ancestors.drain(..) {
-                let c = g.find(c);
-                let depth = seen.entry(c).or_insert(0);
-                if h > *depth {
-                    *depth = h;
-                    parents.extend(g[c].parents());
-                }
+        // Each edge decreases the remaining depth. Taking the deepest
+        // path first lets us expand each rebuilt class exactly once.
+        let mut seen = HashSet::default();
+        while let Some((h, c)) = changes.ancestors.pop() {
+            let c = g.find(c);
+            if !seen.insert(c) {
+                continue;
             }
-            parents.sort_unstable();
-            parents.dedup();
-            for p in parents.drain(..) {
+            for p in g[c].parents() {
                 let node = g.id_to_node(p);
-                let Some(b) = self.buckets.get(&node.discriminant()) else {
-                    continue;
-                };
-                let inputs = b.nested_args.iter().filter_map(|&i| node.children().get(i));
-                if let Some(&h) = inputs.filter_map(|&x| seen.get(&g.find(x))).max() {
+                let op = node.discriminant();
+                if let Some(arg) = self.parents.get(&op)
+                    && arg.is_none_or(|i| node.children().get(i).is_some_and(|&x| g.find(x) == c))
+                {
                     changes.dirty.push(p);
-                    if h > 1 && b.depth > 0 {
-                        changes.ancestors.push((p, (h - 1).min(b.depth)))
+                    let depth = (h - 1).min(self.buckets[&op].depth);
+                    if depth > 0 {
+                        changes.ancestors.push((depth, p));
                     }
                 }
             }
@@ -179,8 +173,10 @@ impl ForallIndex {
                     retries.push(key);
                     if new {
                         for (op, depth, parent, i) in &plan.nested {
-                            let parent = self.buckets.entry(parent.clone()).or_default();
-                            parent.nested_args.insert(*i);
+                            let arg = self.parents.entry(parent.clone()).or_insert(Some(*i));
+                            if *arg != Some(*i) {
+                                *arg = None;
+                            }
                             let b = self.buckets.entry(op.clone()).or_default();
                             b.depth = b.depth.max(*depth);
                         }
@@ -323,7 +319,7 @@ impl TriggerChanges {
             } else if let Some(b) = buckets.get(&node.discriminant()) {
                 self.dirty.push(p);
                 if b.depth > 0 {
-                    self.ancestors.push((p, b.depth))
+                    self.ancestors.push((b.depth, p))
                 }
             }
         }
@@ -331,7 +327,7 @@ impl TriggerChanges {
             if let Some(b) = buckets.get(&n.discriminant())
                 && b.depth > 0
             {
-                self.ancestors.push((side, b.depth))
+                self.ancestors.push((b.depth, side))
             }
         }
     }

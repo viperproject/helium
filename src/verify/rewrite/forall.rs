@@ -801,7 +801,7 @@ mod tests {
             func: p,
             type_args: Box::new([]),
         };
-        assert_eq!(head.in_class(&g, t, &[]).len(), 1);
+        assert_eq!(head.class_filter(&g, &[])(t).len(), 1);
         let g = saturate(g, &rule);
         let marked = |x| {
             g.lookup(Symbolic::FuncApp(mark, Box::new([]), Box::new([x])))
@@ -1257,6 +1257,32 @@ mod tests {
 
     const H: FuncId = FuncId(3);
     const MARK: FuncId = FuncId(4);
+
+    #[test]
+    fn nested_positions_can_differ_between_groups() {
+        use PreparedTerm::Bound;
+        let f = FuncId(0);
+        let inner = fn_term(H, vec![Bound(1)]);
+        let groups = [vec![inner.clone(), Bound(0)], vec![Bound(0), inner]]
+            .map(|args| vec![PreparedTrigger::any(fn_term(f, args))]);
+        let (table, rid) = marker_recipe(2, groups.into(), MARK);
+        let rule = forall_rule(Arc::new(RwLock::new(table)));
+        let mut g = Graph::default();
+        let [a, x, y, z] = [0, 1, 2, 3].map(|i| g.add(Symbolic::Fresh(i)));
+        let hz = app_node(&mut g, H, &[z]);
+        app_node(&mut g, f, &[a, x]);
+        app_node(&mut g, f, &[y, a]);
+        holds(&mut g, rid);
+        let mut g = saturate(g, &rule);
+        g.union(a, hz);
+        let g = saturate(g, &rule);
+        for v in [x, y] {
+            assert!(
+                g.lookup(Symbolic::FuncApp(MARK, Box::new([]), Box::new([v])))
+                    .is_some()
+            );
+        }
+    }
 
     #[test]
     fn nested_merge_only_schedules_reachable_roots() {
