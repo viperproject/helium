@@ -299,6 +299,7 @@ peg::parser! {
             / kw(<"quasihavoc">) _ exp() { Statement::Unsupported("quasihavoc") }
             / kw(<"fresh">) _ (ident() ++ comma()) { Statement::Unsupported("fresh") }
             / constraining_block() { Statement::Unsupported("constraining") }
+            / define() { Statement::Unsupported("local define") }
             // `a, b := e1, e2`: Viper binds several targets only from a method
             // call, so this is reported as unsupported rather than as a parse
             // error that names the comma.
@@ -496,7 +497,6 @@ peg::parser! {
 /// Words that are never an identifier. A word only counts as reserved when it
 /// is the whole word: `Integer` or `inhaled` are ordinary identifiers.
 const RESERVED: &[&str] = &[
-    "havoc",
     "true",
     "false",
     "Set",
@@ -518,7 +518,6 @@ const RESERVED: &[&str] = &[
     "do",
     "assert",
     "assume",
-    "return",
     "continue",
     "skip",
     "forall",
@@ -617,6 +616,29 @@ fn bare_decreases() {
     viper_parser::vpr_program("method m() { while (true) decreases invariant true {} }").unwrap();
     // `domain(m)` is still the domain of a map.
     assert!(viper_parser::exp("domain(m)").is_ok());
+}
+
+/// A macro local to a method body is one unsupported statement.
+#[test]
+fn local_define_is_unsupported() {
+    let prog =
+        viper_parser::vpr_program("method m(x: Int) { define A x > 0 && x < 9 assert A }").unwrap();
+    let Declaration::Method(m) = &prog.0[0] else {
+        panic!("expected a method");
+    };
+    let body = format!("{:?}", m.body);
+    assert!(body.contains("Unsupported(\"local define\")"), "{body}");
+}
+
+/// `return` and `havoc` are not Silver keywords (VerCors names a variable
+/// `return`).
+#[test]
+fn return_and_havoc_are_names() {
+    viper_parser::vpr_program(
+        "method havoc() returns (res: Bool)
+         method m() { var return: Bool return := havoc() return := true assert return }",
+    )
+    .unwrap();
 }
 
 #[test]
