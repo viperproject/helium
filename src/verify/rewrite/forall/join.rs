@@ -8,7 +8,8 @@ use crate::vmir::{Literal, Type};
 use egg::{Id, Language};
 
 type Slots = Vec<Option<Id>>;
-type Rows = Ordered<Vec<Type>, Vec<Vec<Id>>>;
+type Key = (Vec<(usize, Slots)>, Vec<Type>);
+type Rows = Vec<(Vec<Id>, Vec<Type>)>;
 type Emit<'a> = dyn FnMut(&mut Slots, &[Type]) + 'a;
 
 struct Relation<'a> {
@@ -16,7 +17,7 @@ struct Relation<'a> {
     args: Vec<usize>,
     result: usize,
     delta: Option<&'a Delta>,
-    cache: Ordered<(Slots, Vec<Type>), Rows>,
+    cache: Ordered<Key, Rows>,
 }
 
 pub(super) fn search(
@@ -76,7 +77,6 @@ pub(super) fn search(
 }
 
 enum Source<'a> {
-    Cached(usize),
     Exact(Symbolic),
     Class(Id, &'a [Symbolic]),
     Parents(Id),
@@ -89,8 +89,15 @@ impl<'a> Relation<'a> {
         self.args.iter().copied().chain([self.result])
     }
 
-    fn key(&self, slots: &Slots, types: &[Type]) -> (Slots, Vec<Type>) {
-        (self.columns().map(|i| slots[i]).collect(), types.to_vec())
+    // Each result slot identifies one application. The remaining join only
+    // observes its own columns, regardless of how earlier rows bound them.
+    fn key(plan: &[Self], slots: &Slots, types: &[Type]) -> Key {
+        let mut inputs: Vec<_> = plan
+            .iter()
+            .map(|r| (r.result, r.columns().map(|i| slots[i]).collect()))
+            .collect();
+        inputs.sort_unstable_by_key(|x| x.0);
+        (inputs, types.to_vec())
     }
 
     fn ground(&self, slots: &Slots, tys: &[Type]) -> Option<Symbolic> {
@@ -109,11 +116,6 @@ impl<'a> Relation<'a> {
     /// and each argument independently give an upper bound on the scan.
     fn cursor(&self, g: &'a Graph, slots: &Slots, types: &[Type]) -> Option<(usize, Source<'a>)> {
         use Source::*;
-        if !self.cache.is_empty()
-            && let Some((i, _, rows)) = self.cache.get_full(&self.key(slots, types))
-        {
-            return (!rows.is_empty()).then(|| (rows.values().map(Vec::len).sum(), Cached(i)));
-        }
         let mut best = self
             .delta
             .map_or((usize::MAX, Operator), |d| (d.len(), Delta(d)));
@@ -209,7 +211,6 @@ impl<'a> Relation<'a> {
             }
         };
         match source {
-            Source::Cached(_) => unreachable!(),
             Source::Exact(mut n) => {
                 if let Some(c) = g.lookup(&mut n) {
                     visit(c, &n)
@@ -256,50 +257,45 @@ fn join(
     if plan.is_empty() {
         return emit(slots, types);
     }
+    let key = repeated.then(|| Relation::key(plan, slots, types));
+    if let Some(k) = &key
+        && let Some(i) = plan.iter().position(|r| r.cache.contains_key(k))
+    {
+        plan.swap(0, i);
+        let (r, rest) = plan.split_first_mut().unwrap();
+        let mut row = slots.clone();
+        for (ids, ts) in &r.cache[k] {
+            for (i, &id) in r.columns().zip(ids) {
+                row[i] = Some(id)
+            }
+            join(g, rest, &mut row, ts, true, emit)
+        }
+        return;
+    }
     let Some((next, cost, source)) = Relation::select(plan, g, slots, types) else {
         return;
     };
     plan.swap(0, next);
     let (r, rest) = plan.split_first_mut().unwrap();
-    let independent = !rest.is_empty()
-        && !r
-            .columns()
-            .any(|i| slots[i].is_none() && rest.iter().any(|a| a.columns().any(|j| i == j)));
-    // Cache only scans reachable from several prefixes, or needed for
-    // a deferred product. Never retain another relation's bindings.
-    let index = if let Source::Cached(i) = source {
-        i
-    } else if cost == 1 || (!repeated && !independent) {
-        return r.scan(source, g, slots, types, &mut |s, ts| {
-            join(g, rest, s, ts, repeated || cost > 1, emit)
-        });
-    } else {
-        let mut groups = Rows::default();
+    if let Some(key) = key.filter(|_| cost > 1) {
+        // Retain only rows that extend to a match. A failed join then costs
+        // one lookup on replay, and successful products stay factored.
+        let mut rows = Rows::new();
         r.scan(source, g, slots, types, &mut |s, ts| {
-            let ids = r.columns().map(|i| s[i].unwrap()).collect();
-            groups.entry(ts.to_vec()).or_default().push(ids)
-        });
-        r.cache.insert_full(r.key(slots, types), groups).0
-    };
-    for (tys, rows) in &r.cache[index] {
-        let expand = |s: &mut Slots, t: &[Type], out: &mut Emit<'_>| {
-            for ids in rows {
-                for (i, &id) in r.columns().zip(ids) {
-                    s[i] = Some(id)
-                }
-                out(s, t)
+            let mut matched = false;
+            join(g, rest, s, ts, true, &mut |out, t| {
+                matched = true;
+                emit(out, t)
+            });
+            if matched {
+                rows.push((r.columns().map(|i| s[i].unwrap()).collect(), ts.to_vec()));
             }
-        };
-        // Independent inputs multiply only after both sides have matched.
-        if independent {
-            join(g, rest, slots, tys, repeated, &mut |s, t| {
-                expand(s, t, emit)
-            });
-        } else {
-            expand(&mut slots.clone(), tys, &mut |s, t| {
-                join(g, rest, s, t, true, emit)
-            });
-        }
+        });
+        r.cache.insert(key, rows);
+    } else {
+        r.scan(source, g, slots, types, &mut |s, ts| {
+            join(g, rest, s, ts, repeated || cost > 1, emit)
+        })
     }
 }
 
@@ -386,7 +382,55 @@ mod tests {
         slots[1] = Some(g.find(d));
         let lookup = plan.iter().find(|r| r.result == 3).unwrap();
         assert_eq!(lookup.cache.len(), 1);
-        assert!(lookup.cursor(&g, &slots, &[]).is_none());
+        assert!(lookup.cache[&Relation::key(std::slice::from_ref(lookup), &slots, &[])].is_empty());
+    }
+
+    #[test]
+    fn converging_siblings_replay_only_rows_that_complete_the_join() {
+        // f(g(x), h(y)) with all g(x) equal to d. Only the last h(y) matches.
+        let mut g = Graph::default();
+        let d = g.add(Symbolic::Fresh(0));
+        let app = |i, args: Vec<Id>| Symbolic::FuncApp(FuncId(i), Box::new([]), args.into());
+        let mut last = d;
+        for i in 1..=4 {
+            let x = g.add(Symbolic::Fresh(i));
+            let gx = g.add(app(0, vec![x]));
+            g.union(d, gx);
+            last = g.add(app(1, vec![x]));
+            g.add(app(2, vec![x, d]));
+        }
+        g.add(app(2, vec![d, last]));
+        g.rebuild();
+        let [left, right, outer] = [0, 1, 2].map(func);
+        let relation = |head, args, result| Relation {
+            head,
+            args,
+            result,
+            delta: None,
+            cache: Ordered::default(),
+        };
+        let mut plan = [
+            relation(&left, vec![0], 2),
+            relation(&right, vec![1], 3),
+            relation(&outer, vec![2, 3], 4),
+        ];
+        let mut found = Vec::new();
+        join(
+            &g,
+            &mut plan,
+            &mut vec![None; 5],
+            &[],
+            false,
+            &mut |s, _| {
+                assert_eq!(s[3], Some(last));
+                found.push(s[0].unwrap());
+            },
+        );
+        found.sort();
+        found.dedup();
+        assert_eq!(found.len(), 4);
+        let right = plan.iter().find(|r| r.result == 3).unwrap();
+        assert_eq!(right.cache.values().map(Vec::len).sum::<usize>(), 1);
     }
 
     #[test]
