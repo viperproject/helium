@@ -2355,7 +2355,7 @@ fn lower_bin_op(op: &viper::BinOp) -> BinOp {
 #[derive(Default)]
 struct MethodNames {
     labels: HashSet<Spur>,
-    // The first declaration keeps its spelling. Only repeats need storage.
+    // The first declaration keeps its spelling. The queue holds later names in declaration order.
     reused: HashMap<Spur, std::collections::VecDeque<Spur>>,
 }
 
