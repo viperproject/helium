@@ -111,7 +111,7 @@ fn check_type(
 /// lives in the ephemeral `ConstraintCtx` / `LoweringCtx`, never here.
 struct LocalEnv<'g> {
     globals: &'g Globals,
-    interner: &'g Interner,
+    interner: &'g mut Interner,
     locals: HashMap<Spur, Type>,
     labels: HashSet<Spur>,
     /// Every label of the method, wherever it sits (`labels` leaves out those
@@ -121,13 +121,17 @@ struct LocalEnv<'g> {
     params: HashSet<Spur>,
     /// Every local in declaration order, so a block can drop its own on exit.
     declared_order: Vec<Spur>,
-    /// Locals of blocks already left: no longer visible, but their names stay
-    /// taken for the rest of the method.
-    retired: HashSet<Spur>,
+    // The block that last declared each name. A later sibling may reuse
+    // it, but a declaration in an enclosing block would shadow that local.
+    retired: HashMap<Spur, usize>,
+    scope: usize,
+    next_scope: usize,
+    // The downstream CFG has one flat namespace for all locals.
+    aliases: HashMap<Spur, Spur>,
 }
 
 impl<'g> LocalEnv<'g> {
-    fn new(globals: &'g Globals, interner: &'g Interner) -> Self {
+    fn new(globals: &'g Globals, interner: &'g mut Interner) -> Self {
         Self {
             globals,
             interner,
@@ -136,7 +140,10 @@ impl<'g> LocalEnv<'g> {
             all_labels: HashSet::default(),
             params: HashSet::default(),
             declared_order: Vec::new(),
-            retired: HashSet::default(),
+            retired: HashMap::default(),
+            scope: 0,
+            next_scope: 0,
+            aliases: HashMap::default(),
         }
     }
 
@@ -146,7 +153,7 @@ impl<'g> LocalEnv<'g> {
     fn declared(&self, name: Spur) -> bool {
         self.globals.resolve(name).is_some()
             || self.locals.contains_key(&name)
-            || self.retired.contains(&name)
+            || self.retired.get(&name).is_some_and(|&id| id >= self.scope)
             || self.all_labels.contains(&name)
     }
 
@@ -156,9 +163,18 @@ impl<'g> LocalEnv<'g> {
                 self.interner.resolve(&name).to_string(),
             ));
         }
+        if self.retired.contains_key(&name) {
+            let alias = format!("{}#{}", self.interner.resolve(&name), self.scope);
+            self.aliases
+                .insert(name, self.interner.get_or_intern(alias));
+        }
         self.locals.insert(name, ty);
         self.declared_order.push(name);
         Ok(())
+    }
+
+    fn local_name(&self, name: Spur) -> Ident {
+        Ident(self.aliases.get(&name).copied().unwrap_or(name))
     }
 
     fn check_type(&self, ty: &viper::Type) -> Result<(), TypeError> {
@@ -665,10 +681,6 @@ impl PureExt for MethodBodyExt {
 // ==========================================
 // 5. Type translation helpers
 // ==========================================
-
-fn lower_ident(ident: &viper::Ident) -> Ident {
-    Ident(ident.id())
-}
 
 /// Collect the distinct `Generic` type-parameter names occurring in `ty`
 /// (recursing into `Domain` type arguments), preserving first-seen order.
@@ -1703,7 +1715,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         match &*exp.kind {
             ExpKind::Const(c) => Ok(PureExpKind::Const(lower_const_literal(c))),
 
-            ExpKind::Ident(ident) => Ok(PureExpKind::Ident(lower_ident(ident))),
+            ExpKind::Ident(ident) => Ok(PureExpKind::Ident(self.env.local_name(ident.id()))),
 
             // Typecheck admitted `result` only in a function postcondition,
             // where translation binds it like a parameter.
@@ -2414,7 +2426,7 @@ fn lower_statement(
                 let ty = Type::from(&d.ty);
                 ctx.add_local(d.idn.0.id(), ty.clone())?;
                 typed_decls.push(TypedIdent {
-                    name: Ident(d.idn.0.id()),
+                    name: ctx.local_name(d.idn.0.id()),
                     ty,
                 });
             }
@@ -2520,7 +2532,7 @@ fn lower_assign_lhs_typed(
             let ty = ctx.locals.get(&spur).cloned().ok_or_else(|| {
                 TypeError::UndefinedVariable(ctx.interner.resolve(&spur).to_string())
             })?;
-            Ok((typed::AssignLhs::Var(Ident(spur)), ty))
+            Ok((typed::AssignLhs::Var(ctx.local_name(spur)), ty))
         }
         viper::AssignLhs::Field(base, field) => {
             let field_id = field.id();
@@ -2634,20 +2646,22 @@ fn lower_rhs_against_lhs(
     }
 }
 
-/// A nested block (`{ .. }`, an `if` arm, a loop body). As in Silver, a
-/// `var` it declares is visible only up to its end. Unlike Silver, the name
-/// stays taken for the rest of the method (`retired`): locals are flat
-/// downstream, so sibling blocks cannot each declare their own `x`.
+/// Block numbers increase in preorder. A local that went out of scope
+/// before this block began belongs to a disjoint scope.
 fn lower_scoped_block(
     stmts: &mut [viper::Statement],
     ctx: &mut LocalEnv,
 ) -> Result<Vec<typed::Statement>, TypeError> {
+    ctx.next_scope += 1;
+    let outer = std::mem::replace(&mut ctx.scope, ctx.next_scope);
     let mark = ctx.declared_order.len();
     let lowered = lower_stmt_block(stmts, ctx)?;
     for name in ctx.declared_order.drain(mark..) {
         ctx.locals.remove(&name);
-        ctx.retired.insert(name);
+        ctx.aliases.remove(&name);
+        ctx.retired.insert(name, ctx.scope);
     }
+    ctx.scope = outer;
     Ok(lowered)
 }
 
@@ -2825,7 +2839,7 @@ fn add_arg_locals(ctx: &mut LocalEnv, args: &[viper::ArgOrType]) -> Result<(), T
 fn typecheck_predicate(
     pred: &mut viper::Predicate,
     globals: &Globals,
-    interner: &Interner,
+    interner: &mut Interner,
 ) -> Result<typed::Declaration, TypeError> {
     let name = Ident(pred.signature.name.0.id());
     let params = collect_params(&pred.signature.args);
@@ -2849,7 +2863,7 @@ fn typecheck_predicate(
 fn typecheck_function(
     func: &mut viper::Function,
     globals: &Globals,
-    interner: &Interner,
+    interner: &mut Interner,
 ) -> Result<typed::Declaration, TypeError> {
     let func_spur = func.signature.name.0.id();
     let name = Ident(func_spur);
@@ -2904,7 +2918,7 @@ fn typecheck_function(
 fn typecheck_method(
     method: &mut viper::Method,
     globals: &Globals,
-    interner: &Interner,
+    interner: &mut Interner,
 ) -> Result<typed::Declaration, TypeError> {
     let name = Ident(method.signature.name.0.id());
     let params = collect_params(&method.signature.args);
@@ -3229,7 +3243,7 @@ fn check_axiom_function_calls(
 /// file its other members. [`typecheck_program`] is the all-or-nothing wrapper.
 pub fn typecheck_program_reporting(
     program: &mut viper::Program,
-    interner: Interner,
+    mut interner: Interner,
     globals: &Globals,
 ) -> (typed::Program, Vec<(String, TypeError)>) {
     let mut decls = Vec::new();
@@ -3303,7 +3317,7 @@ pub fn typecheck_program_reporting(
                 .get(&de.domain.id())
                 .cloned()
                 .unwrap_or_default();
-            let env = LocalEnv::new(globals, &interner);
+            let env = LocalEnv::new(globals, &mut interner);
             let result = env.typecheck_axiom(&mut ax.exp.0, &params).and_then(|exp| {
                 check_axiom_function_calls(&exp, &fns_with_precond, &interner)?;
                 Ok(typed::Axiom {
@@ -3327,13 +3341,13 @@ pub fn typecheck_program_reporting(
                 typecheck_field(field, globals, &interner).map(Some)
             }
             viper::Declaration::Predicate(pred) => {
-                typecheck_predicate(pred, globals, &interner).map(Some)
+                typecheck_predicate(pred, globals, &mut interner).map(Some)
             }
             viper::Declaration::Function(func) => {
-                typecheck_function(func, globals, &interner).map(Some)
+                typecheck_function(func, globals, &mut interner).map(Some)
             }
             viper::Declaration::Method(method) => {
-                typecheck_method(method, globals, &interner).map(Some)
+                typecheck_method(method, globals, &mut interner).map(Some)
             }
             viper::Declaration::Adt(adt) => typecheck_adt(adt, globals, &interner).map(Some),
             viper::Declaration::Domain(domain) => {

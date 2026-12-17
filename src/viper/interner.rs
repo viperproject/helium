@@ -1,6 +1,6 @@
 use crate::viper::{Ident, walk::AstWalkerMut};
 
-pub type Interner = lasso::RodeoReader;
+pub type Interner = lasso::Rodeo;
 
 #[derive(Debug, Clone, Default)]
 pub struct IdentCollector {
@@ -12,7 +12,7 @@ impl IdentCollector {
     /// ordinary variable (see `typecheck::lower_pure_kind`).
     pub fn finalize(mut self) -> Interner {
         self.interner.get_or_intern_static("result");
-        self.interner.into_reader()
+        self.interner
     }
 }
 
