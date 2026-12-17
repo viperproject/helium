@@ -1981,8 +1981,7 @@ fn assume_program_axioms(
     // rules structurally could not do (egg forbids mid-run rule injection).
     // Registered unconditionally: the table is filled lazily, so "empty right now"
     // says nothing about whether this unit will state a quantifier. The rule costs
-    // nothing until a `Forall` node exists — its searcher scans one
-    // `classes_by_op` bucket.
+    // nothing until the graph records its first `Forall` node.
     let table = std::sync::Arc::clone(ctx.alloc.quant_table());
     ctx.axiom_rules
         .push(crate::verify::rewrite::forall_rule(table));

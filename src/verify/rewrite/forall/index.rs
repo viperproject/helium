@@ -14,7 +14,7 @@ pub(super) struct Group {
     pub(super) group: usize,
 }
 
-type Ordered<K, V> = indexmap::IndexMap<K, V, rustc_hash::FxBuildHasher>;
+pub(super) type Ordered<K, V> = indexmap::IndexMap<K, V, rustc_hash::FxBuildHasher>;
 pub(super) type Delta = Ordered<Symbolic, Id>;
 
 #[derive(Default)]
@@ -92,7 +92,7 @@ impl GuardReads<'_> {
 impl ForallIndex {
     pub(super) fn has_work(&self, g: &Graph) -> bool {
         let changes = &g.analysis.pending.borrow().triggers;
-        self.next < g.nodes().len()
+        (g.analysis.first_forall.is_some() && self.next < g.nodes().len())
             || !changes.dirty.is_empty()
             || !changes.became_true.is_empty()
             || !changes.ancestors.is_empty()
@@ -166,7 +166,17 @@ impl ForallIndex {
             }
         }
         let mut batch = Batch::default();
-        let first = self.next;
+        let mut record = |node: Symbolic, class| {
+            batch
+                .deltas
+                .entry(node.discriminant())
+                .or_default()
+                .insert(node, class);
+        };
+        // A new group searches the whole graph, including every older node.
+        let first = self
+            .next
+            .max(g.analysis.first_forall.map_or(0, usize::from));
         self.next = g.nodes().len();
         changes.dirty.extend((first..self.next).map(Id::from));
         changes.dirty.sort_unstable();
@@ -198,21 +208,12 @@ impl ForallIndex {
                     .get(&node.discriminant())
                     .is_some_and(|b| !b.triggers.is_empty())
             {
-                let node = node.clone().map_children(|c| g.find(c));
-                batch
-                    .deltas
-                    .entry(node.discriminant())
-                    .or_default()
-                    .insert(node, g.find(id));
+                record(node.clone().map_children(|c| g.find(c)), g.find(id));
             }
         }
         for mut node in changes.became_true {
             let class = g.lookup(&mut node).expect("merged application");
-            batch
-                .deltas
-                .entry(node.discriminant())
-                .or_default()
-                .insert(node, class);
+            record(node, class);
         }
 
         // A registration or a retry covers every delta for the group.
@@ -370,10 +371,10 @@ mod tests {
                 // Give zero and k equal parent counts so the first union argument wins.
                 g.add(Symbolic::Binary(BinOp::Eq, [zero, x]));
                 let job = Group { quant: x, group: 0 };
-                ForallIndex::with_batch(&mut g, &table, |g, index, _| {
-                    assert!(!index.check_guard(g, job, |reads| reads.lookup(cmp(zero)).is_some()));
-                    Vec::<()>::new()
-                });
+                g.rebuild();
+                let mut index = ForallIndex::default();
+                assert!(!index.check_guard(&g, job, |reads| reads.lookup(cmp(zero)).is_some()));
+                g.analysis.forall_index = index;
                 let (keep, gone) = if keep_literal { (zero, k) } else { (k, zero) };
                 g.union(keep, gone);
                 assert_eq!(g.find(gone), keep);

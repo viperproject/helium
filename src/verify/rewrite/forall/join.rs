@@ -56,26 +56,24 @@ pub(super) fn search(
         Some(slot)
     }
     let mut plan = Vec::with_capacity(group.len());
-    for (i, t) in group.iter().enumerate() {
-        let Some(root) = lower(g, &t.term, caps, &mut slots, &mut plan) else {
-            return;
-        };
+    let lowered = group.iter().enumerate().try_for_each(|(i, t)| {
+        let root = lower(g, &t.term, caps, &mut slots, &mut plan)?;
         if t.must_be_true {
-            let Some(c) = g.lookup(Symbolic::Lit(Literal::Bool(true))) else {
-                return;
-            };
-            slots[root] = Some(c);
+            slots[root] = Some(g.lookup(Symbolic::Lit(Literal::Bool(true)))?);
         }
         if changed == Some(i) {
             let r = plan.last_mut().unwrap();
             r.delta = Some(&batch.deltas[&r.head.discriminant()]);
         }
+        Some(())
+    });
+    if lowered.is_some() {
+        join(g, &mut plan, &mut slots, types, &mut emit)
     }
-    join(g, &mut plan, &mut slots, types, &mut emit)
 }
 
 enum Source<'a> {
-    Exact(Id),
+    Exact(Symbolic),
     Class(Id, &'a [Symbolic]),
     Parents(Id),
     Delta(&'a Delta),
@@ -88,7 +86,10 @@ impl<'a> Relation<'a> {
     }
 
     fn ground(&self, slots: &Slots, tys: &[Type]) -> Option<Symbolic> {
-        let children: Box<[Id]> = self.args.iter().map(|&i| slots[i]).collect::<Option<_>>()?;
+        if self.args.iter().any(|&i| slots[i].is_none()) {
+            return None;
+        }
+        let children: Box<[Id]> = self.args.iter().map(|&i| slots[i].unwrap()).collect();
         let types = self.head.ground_types(tys)?;
         Some(match self.head {
             TermHead::Func { func, .. } => Symbolic::FuncApp(*func, types, children),
@@ -116,13 +117,7 @@ impl<'a> Relation<'a> {
             return (best.0 > 0).then_some(best);
         }
         if let Some(n) = self.ground(slots, types) {
-            let c = match self.delta {
-                Some(d) => *d.get(&n)?,
-                None => g.lookup(n)?,
-            };
-            return slots[self.result]
-                .is_none_or(|v| v == c)
-                .then_some((1, Exact(c)));
+            return Some((1, Exact(n)));
         }
         for id in self.args.iter().filter_map(|&i| slots[i]) {
             let len = g[id].parents().len();
@@ -178,10 +173,10 @@ impl<'a> Relation<'a> {
         g: &Graph,
         slots: &Slots,
         types: &[Type],
-        mut emit: impl FnMut(&mut Slots, Vec<Type>),
+        emit: &mut Emit<'_>,
     ) {
         let delta = self.delta.filter(|_| !matches!(source, Source::Delta(_)));
-        let mut row = slots.clone();
+        let mut row = Vec::with_capacity(slots.len());
         let mut visit = |c: Id, n: &Symbolic| {
             if slots[self.result].is_some_and(|id| id != c)
                 || delta.is_some_and(|d| !d.contains_key(n))
@@ -192,7 +187,7 @@ impl<'a> Relation<'a> {
             if self.args.len() != ids.len() {
                 return;
             }
-            row.copy_from_slice(slots);
+            row.clone_from(slots);
             for (&i, &id) in self.args.iter().zip(ids) {
                 if *row[i].get_or_insert(id) != id {
                     return;
@@ -200,13 +195,14 @@ impl<'a> Relation<'a> {
             }
             row[self.result] = Some(c);
             if let Some(tys) = match_types(self.head.types(), n.type_args(), types) {
-                emit(&mut row, tys);
+                emit(&mut row, &tys);
             }
         };
         match source {
-            Source::Exact(c) => {
-                row[self.result] = Some(c);
-                emit(&mut row, types.to_vec());
+            Source::Exact(mut n) => {
+                if let Some(c) = g.lookup(&mut n) {
+                    visit(c, &n)
+                }
             }
             Source::Delta(d) => {
                 for (n, &c) in d {
@@ -255,30 +251,51 @@ fn join(g: &Graph, plan: &mut [Relation], slots: &mut Slots, types: &[Type], emi
     };
     plan.swap(0, next);
     let (r, rest) = plan.split_first_mut().unwrap();
-    let shared = |&i: &usize| rest.iter().any(|other| other.columns().any(|j| j == i));
-    if rest.is_empty() || cost <= 1 || r.args.iter().all(|&i| slots[i].is_some() || shared(&i)) {
-        r.rows(source, g, slots, types, |row, tys| {
-            join(g, rest, row, &tys, emit)
+    if rest.is_empty() {
+        return r.rows(source, g, slots, types, emit);
+    }
+
+    // Close the row under functional dependencies before projecting it.
+    // Distinct h(x) can all give the same g(h(x)), hence the same outer probe.
+    let mut bound: Vec<_> = slots.iter().map(Option::is_some).collect();
+    for i in r.columns() {
+        bound[i] = true
+    }
+    let mut n = 0;
+    while let Some(i) = rest[n..]
+        .iter()
+        .position(|a| a.args.iter().all(|&i| bound[i]) && a.head.ground_types(types).is_some())
+    {
+        bound[rest[n + i].result] = true;
+        rest.swap(n, n + i);
+        n += 1;
+    }
+    let shared = |i| rest[n..].iter().any(|a| a.columns().any(|j| j == i));
+    if cost == 1 || n == rest.len() || r.args.iter().all(|&i| slots[i].is_some() || shared(i)) {
+        return r.rows(source, g, slots, types, &mut |row, tys| {
+            join(g, rest, row, tys, emit)
         });
-        return;
     }
     // Only columns shared with the rest of the join can affect its answers.
     // Probe once per distinct key, then expand private columns at output.
-    let (shared, private): (Vec<_>, Vec<_>) = r
-        .columns()
-        .filter(|&i| slots[i].is_none())
-        .partition(shared);
-    let mut groups = indexmap::IndexMap::<_, Vec<Slots>, rustc_hash::FxBuildHasher>::default();
-    r.rows(source, g, slots, types, |row, tys| {
-        let key: Vec<_> = shared.iter().map(|&i| row[i]).collect();
-        groups.entry((key, tys)).or_default().push(row.clone());
+    let private: Vec<_> = (0..slots.len())
+        .filter(|&i| bound[i] && slots[i].is_none() && !shared(i))
+        .collect();
+    let (fixed, rest) = rest.split_at_mut(n);
+    let mut groups = super::index::Ordered::<_, Vec<Vec<Id>>>::default();
+    let mut group = |row: &mut Slots, tys: &[Type]| {
+        let mut key = row.clone();
+        let vals = private.iter().map(|&i| key[i].take().unwrap()).collect();
+        groups.entry((key, tys.to_vec())).or_default().push(vals);
+    };
+    r.rows(source, g, slots, types, &mut |row, tys| {
+        join(g, fixed, row, tys, &mut group)
     });
-    for ((_, tys), rows) in groups {
-        let mut seed = rows[0].clone();
+    for ((mut seed, tys), rows) in groups {
         join(g, rest, &mut seed, &tys, &mut |result, types| {
             for row in &rows {
-                for &i in &private {
-                    result[i] = row[i]
+                for (&i, &v) in private.iter().zip(row) {
+                    result[i] = Some(v)
                 }
                 emit(result, types)
             }
@@ -403,7 +420,7 @@ mod tests {
             };
             let (cost, source) = rel.cursor(&g, &slots, &[]).unwrap();
             assert_eq!(cost, 1);
-            rel.rows(source, &g, &slots, &[], |_, _| panic!("disjoint"));
+            rel.rows(source, &g, &slots, &[], &mut |_, _| panic!("disjoint"));
             delta.pop();
         }
     }
@@ -437,7 +454,7 @@ mod tests {
         ];
         let (next, cost, source) = Relation::select(&plan, &g, &slots, &[]).unwrap();
         assert_eq!((next, cost), (1, 1));
-        assert!(matches!(source,Source::Exact(id) if Some(id)==y));
+        assert!(matches!(source,Source::Exact(ref node) if g.lookup(node.clone())==y));
     }
     #[test]
     fn open_map_domain_skips_other_operators_but_keeps_both_value_types() {

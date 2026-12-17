@@ -280,6 +280,7 @@ pub struct ConstFold {
     uniques: Arc<HashSet<FuncId>>,
     pub(super) pending: std::cell::RefCell<Pending>,
     pub(super) forall_index: ForallIndex,
+    pub(super) first_forall: Option<Id>,
     /// The generation of the quantifier instance whose body is being added, 0
     /// outside one: the least generation a node added now is created at (see
     /// [`ClassData::generation`]).
@@ -553,12 +554,11 @@ impl Analysis<Symbolic> for ConstFold {
     type Data = ClassData;
 
     fn make(egraph: &mut EGraph<Symbolic, Self>, enode: &Symbolic, id: Id) -> Self::Data {
-        egraph
-            .analysis
-            .pending
-            .get_mut()
-            .nodes
-            .on_created(id, enode);
+        let analysis = &mut egraph.analysis;
+        analysis.pending.get_mut().nodes.on_created(id, enode);
+        if matches!(enode, Symbolic::Forall(..)) {
+            analysis.first_forall.get_or_insert(id);
+        }
         // A term is at least as deep as its subterms, whichever rule built it:
         // otherwise a rule that builds new terms out of an instance's terms would
         // hand the next instance generation-0 bindings again.

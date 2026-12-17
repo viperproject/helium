@@ -1166,6 +1166,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn work_starts_at_the_first_quantifier_and_includes_older_inputs() {
+        let (f, mark) = (FuncId(0), FuncId(1));
+        let (rule, rid) = true_trigger_rule(1, &[&[(f, &[0], false)]], mark);
+        let mut g = Graph::default();
+        let x = g.add(Symbolic::Fresh(0));
+        app_node(&mut g, f, &[x]);
+        assert!(rule.search(&g).is_empty());
+        g.rebuild();
+        assert!(rule.search(&g).is_empty());
+        holds(&mut g, rid);
+        let g = saturate(g, &rule);
+        assert!(
+            g.lookup(Symbolic::FuncApp(mark, Box::new([]), Box::new([x])))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn converging_nested_results_preserve_all_private_bindings() {
+        use PreparedTerm::Bound;
+        let [h, mid, f] = [0, 1, 2].map(FuncId);
+        let mut g = Graph::default();
+        let [d, x, y, a, b] = [0, 1, 2, 3, 4].map(|i| g.add(Symbolic::Fresh(i)));
+        for v in [x, y] {
+            let hv = app_node(&mut g, h, &[v]);
+            let m = app_node(&mut g, mid, &[hv]);
+            g.union(m, d);
+        }
+        for v in [a, b] {
+            app_node(&mut g, f, &[d, v]);
+        }
+        g.rebuild();
+        let inner = fn_term(mid, vec![fn_term(h, vec![Bound(0)])]);
+        let term = fn_term(f, vec![inner, Bound(1)]);
+        let mut pairs: Vec<_> = match_term_anywhere(
+            &g,
+            &term,
+            &[],
+            &Sigma {
+                vals: vec![None; 2],
+                ..Default::default()
+            },
+        )
+        .into_iter()
+        .map(|s| (s.vals[0].unwrap(), s.vals[1].unwrap()))
+        .collect();
+        pairs.sort();
+        assert_eq!(pairs, [(x, a), (x, b), (y, a), (y, b)]);
+    }
+
     // The runner searches all rules before applying them. An earlier applier
     // can add an application after search and before the next rebuild.
     #[test]
