@@ -617,6 +617,7 @@ impl CollAxiom {
                 insts: guard.insts,
                 conds,
             }),
+            deep_guard: None,
         }
     }
 }

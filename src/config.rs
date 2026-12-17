@@ -53,7 +53,7 @@ impl Default for Z3Config {
     }
 }
 
-/// `[triggers]`: how quantifier triggers are lowered.
+/// `[triggers]`: how quantifiers are triggered and instantiated.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
 #[serde(deny_unknown_fields, default)]
@@ -63,12 +63,19 @@ pub struct TriggerConfig {
     /// (`verify::builtin_axioms`) matches only where it is `true`. When off it
     /// is an ordinary trigger, and the collection guards stay whole.
     pub true_triggers: bool,
+    /// The first instance generation at which an instance of a program's
+    /// quantifier `a ==> c` is built only once `a` is known `true`
+    /// (`verify::quant::QuantRecipe::deep_guard`). Generation 1 matches the
+    /// program's own terms only; from 2 on, the match reads a term another
+    /// instance built, which is how a matching loop goes on. `0` is "never".
+    pub guard_from_generation: u32,
 }
 
 impl Default for TriggerConfig {
     fn default() -> Self {
         TriggerConfig {
             true_triggers: true,
+            guard_from_generation: 3,
         }
     }
 }
@@ -214,7 +221,7 @@ mod tests {
     fn every_key_is_read() {
         let config = parse(
             "[z3]\nenabled = false\nrlimit = 7\n\
-             [triggers]\ntrue_triggers = false\n\
+             [triggers]\ntrue_triggers = false\nguard_from_generation = 5\n\
              [prover]\nite_decompose = false\noob_memo = true\n\
              [rewrite]\ndrop_rules = [\"contra-congruence\"]\n",
         )
@@ -226,6 +233,7 @@ mod tests {
             },
             triggers: TriggerConfig {
                 true_triggers: false,
+                guard_from_generation: 5,
             },
             prover: ProverConfig {
                 ite_decompose: false,

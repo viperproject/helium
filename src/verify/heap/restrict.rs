@@ -228,6 +228,7 @@ fn mint(
             insts: c.insts,
             res,
             guard: None,
+            deep_guard: None,
         });
     crate::verify::qp_trace::note(|| format!("restriction: {}", ctx.func_name(func)));
     Ok(Restriction::Map { func, def })

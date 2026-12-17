@@ -780,6 +780,7 @@ pub(super) fn push_recipe(
             insts,
             res,
             guard: None,
+            deep_guard: None,
         })
 }
 

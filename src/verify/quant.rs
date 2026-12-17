@@ -63,10 +63,17 @@ pub(crate) struct QuantRecipe {
     pub(crate) res: Val,
     /// The condition an instance waits for (see [`Guard`]). Only the built-in
     /// collection axioms (`verify::coll_axioms`) have one, for conjuncts that
-    /// are not trigger terms; a program's quantifier waits only through its
+    /// are not trigger terms; a program's quantifier waits through its
     /// true-triggers ([`PreparedTrigger::must_be_true`]), which the matcher
-    /// checks instead.
+    /// checks instead, and through its `deep_guard`.
     pub(crate) guard: Option<Guard>,
+    /// The antecedent `a` of a program's quantifier `a ==> c`
+    /// ([`Guard::antecedent`]), which only its **deep** instances wait for:
+    /// those of generation `triggers.guard_from_generation` or more, whose match
+    /// reads a term another instance built. An instance on the program's own
+    /// terms is built whatever is known of `a`. `None` for a body of any other
+    /// shape, and for the quantifiers the verifier states itself.
+    pub(crate) deep_guard: Option<Guard>,
 }
 
 /// When a recipe's instances are worth building, independent of its body and
@@ -87,6 +94,37 @@ pub(crate) struct Guard {
     pub(crate) insts: Vec<AxiomInst>,
     /// The conjuncts, in that temp space.
     pub(crate) conds: Vec<Val>,
+}
+
+impl Guard {
+    /// The antecedent of a body `a ==> c` (lowered to `a ? c : true`), whose
+    /// seed (captures and binders) is `n_seed` temps long; `None` when the body
+    /// `insts`, `res` is not an implication. The steps are the body's own up to
+    /// the one that computes `a`, so they keep their temp numbers. Assumptions
+    /// and tokens occupy no temp and say nothing of `a`'s value: left out.
+    fn antecedent(n_seed: usize, insts: &[AxiomInst], res: &Val) -> Option<Guard> {
+        let steps: Vec<&AxiomInst> = insts
+            .iter()
+            .filter(|i| matches!(i, AxiomInst::Val(_) | AxiomInst::Forall { .. }))
+            .collect();
+        let Val::Temp(res) = res else {
+            return None;
+        };
+        let AxiomInst::Val(AxiomPure::Ternary(
+            ante @ Val::Temp(a),
+            _,
+            Val::Literal(vmir::Literal::Bool(true)),
+        )) = steps.get(res.checked_sub(n_seed)?)?
+        else {
+            return None;
+        };
+        // `a` itself may be a capture or a binder, which takes no step.
+        let len = (a + 1).saturating_sub(n_seed);
+        Some(Guard {
+            insts: steps[..len].iter().map(|&i| i.clone()).collect(),
+            conds: vec![ante.clone()],
+        })
+    }
 }
 
 impl QuantRecipe {
@@ -342,6 +380,7 @@ fn intern(
                 n_tys,
                 own_tys,
                 groups,
+                deep_guard: Guard::antecedent(n_caps + q.bound.len(), &insts, &res),
                 insts,
                 res,
                 guard: None,

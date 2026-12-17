@@ -84,5 +84,6 @@ fn axiom(kind: &LocationKind, bound: Box<[Type]>, read: &STerm, body: &STerm) ->
         insts: steps.insts,
         res,
         guard: None,
+        deep_guard: None,
     }
 }
