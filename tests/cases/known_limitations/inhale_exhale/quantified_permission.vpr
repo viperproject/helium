@@ -1,0 +1,30 @@
+// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
+//
+// Either side may be a quantified permission.
+field f: Int
+
+method gained(s: Set[Ref], x: Ref)
+  requires x in s
+  requires [forall r: Ref :: {r in s} r in s ==> acc(r.f), true]
+{
+  x.f := 1
+}
+
+method gained_client(x: Ref) {
+  gained(Set(x), x)
+}
+
+method dropped(s: Set[Ref], x: Ref)
+  requires x in s
+  requires [true, forall r: Ref :: {r in s} r in s ==> acc(r.f)]
+{
+  assert perm(x.f) == none
+}
+
+method dropped_client(s: Set[Ref], x: Ref)
+  requires x in s
+  requires forall r: Ref :: {r in s} r in s ==> acc(r.f)
+{
+  dropped(s, x)
+  assert perm(x.f) == none
+}

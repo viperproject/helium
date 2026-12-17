@@ -1,0 +1,16 @@
+// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
+//
+// `[forall .., true]`: an assumed (here: trusted) quantified fact the other
+// side does not prove. `marco_benchmark` files state induction hypotheses and
+// sequence axioms this way.
+function g(i: Int): Int
+
+method trusted()
+  ensures [forall i: Int :: {g(i)} g(i) > i, true]
+{
+}
+
+method client() {
+  trusted()
+  assert g(7) > 7
+}

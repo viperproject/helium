@@ -1,0 +1,21 @@
+// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
+//
+// In a function, the body assumes the precondition's `A` and the caller proves
+// its `B`; the body proves the postcondition's `B` and the caller assumes its
+// `A`.
+function pre(x: Int): Int
+  requires [x != 0, true]
+{
+  10 \ x
+}
+
+function post(x: Int): Int
+  ensures [result == x, true]
+
+method pre_client() {
+  var a: Int := pre(0)
+}
+
+method post_client() {
+  assert post(3) == 3
+}

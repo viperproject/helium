@@ -1,0 +1,28 @@
+// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
+//
+// `[acc(..), true]` hands out a permission nobody pays for: the body of `pre`
+// may write `x.f` although the caller holds nothing, and the caller of `post`
+// may write `x.f` although the body never had it.
+field f: Int
+
+method pre(x: Ref)
+  requires [acc(x.f), true]
+{
+  x.f := 1
+}
+
+method pre_client(x: Ref) {
+  pre(x)
+  assert perm(x.f) == none
+}
+
+method post(x: Ref)
+  ensures [acc(x.f) && x.f == 3, true]
+{
+}
+
+method post_client(x: Ref) {
+  post(x)
+  assert x.f == 3
+  x.f := 4
+}

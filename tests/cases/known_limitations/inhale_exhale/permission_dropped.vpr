@@ -1,0 +1,32 @@
+// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
+//
+// `[true, acc(..)]` charges a permission nobody receives. The `perm` checks pin
+// that `B` is not inhaled along with `A`: the body of `pre` and the caller of
+// `post` hold nothing, and the paying side really loses the permission.
+field f: Int
+
+method pre(x: Ref)
+  requires [true, acc(x.f)]
+{
+  assert perm(x.f) == none
+}
+
+method pre_client(x: Ref)
+  requires acc(x.f)
+{
+  pre(x)
+  assert perm(x.f) == none
+}
+
+method post(x: Ref)
+  requires acc(x.f)
+  ensures [true, acc(x.f)]
+{
+}
+
+method post_client(x: Ref)
+  requires acc(x.f)
+{
+  post(x)
+  assert perm(x.f) == none
+}

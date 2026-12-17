@@ -1,0 +1,37 @@
+// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
+//
+// `inhale` uses `A`; `exhale` and `assert` use `B`. `assert` must not consume
+// the permission it checks.
+field f: Int
+
+method inhale_uses_left(x: Ref, y: Ref) {
+  inhale [acc(x.f) && x.f == 1, acc(y.f)]
+  assert x.f == 1
+  assert perm(x.f) == write
+}
+
+method inhale_ignores_right(x: Ref) {
+  inhale [true, acc(x.f)]
+  assert perm(x.f) == none
+}
+
+method exhale_uses_right(x: Ref)
+  requires acc(x.f)
+{
+  exhale [false, acc(x.f, 1/2)]
+  assert perm(x.f) == 1/2
+}
+
+method exhale_ignores_left(x: Ref)
+  requires acc(x.f)
+  ensures acc(x.f)
+{
+  exhale [acc(x.f), true]
+}
+
+method assert_uses_right(x: Ref)
+  requires acc(x.f)
+  ensures acc(x.f)
+{
+  assert [false, acc(x.f)]
+}

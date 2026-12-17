@@ -1,0 +1,40 @@
+// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
+//
+// An invariant is exhaled (`B`) on entry and at the end of the body, and
+// inhaled (`A`) at the start of the body and after the loop.
+field f: Int
+
+method pure_facts(n: Int) {
+  var i: Int := 0
+  while (i < n)
+    invariant [i >= 0, true]
+  {
+    assert i >= 0
+    i := i - 1
+  }
+  assert i >= 0
+}
+
+method permission_per_iteration(x: Ref, n: Int) {
+  var i: Int := 0
+  while (i < n)
+    invariant [acc(x.f), true]
+  {
+    x.f := i
+    i := i + 1
+  }
+  x.f := 0
+}
+
+method permission_lost_at_loop(x: Ref)
+  requires acc(x.f)
+{
+  var first: Bool := true
+  while (first)
+    invariant [true, first ==> acc(x.f)]
+  {
+    assert perm(x.f) == none
+    first := false
+  }
+  assert perm(x.f) == none
+}
