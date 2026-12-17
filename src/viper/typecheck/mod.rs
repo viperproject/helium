@@ -111,12 +111,9 @@ fn check_type(
 /// lives in the ephemeral `ConstraintCtx` / `LoweringCtx`, never here.
 struct LocalEnv<'g> {
     globals: &'g Globals,
-    interner: &'g mut Interner,
-    locals: HashMap<Spur, Type>,
-    labels: HashSet<Spur>,
-    /// Every label of the method, wherever it sits (`labels` leaves out those
-    /// inside loops). For name clashes; a superset of `labels`.
-    all_labels: HashSet<Spur>,
+    interner: &'g Interner,
+    locals: HashMap<Spur, TypedIdent>,
+    names: MethodNames,
     /// The method's parameters: in scope like any local, but not assignable.
     params: HashSet<Spur>,
     /// Every local in declaration order, so a block can drop its own on exit.
@@ -127,24 +124,20 @@ struct LocalEnv<'g> {
     retired: HashMap<Spur, usize>,
     scope: usize,
     next_scope: usize,
-    // The downstream CFG has one flat namespace for all locals.
-    aliases: HashMap<Spur, Spur>,
 }
 
 impl<'g> LocalEnv<'g> {
-    fn new(globals: &'g Globals, interner: &'g mut Interner) -> Self {
+    fn new(globals: &'g Globals, interner: &'g Interner) -> Self {
         Self {
             globals,
             interner,
             locals: HashMap::default(),
-            labels: HashSet::default(),
-            all_labels: HashSet::default(),
+            names: MethodNames::default(),
             params: HashSet::default(),
             declared_order: Vec::new(),
             retired: HashMap::default(),
             scope: 0,
             next_scope: 0,
-            aliases: HashMap::default(),
         }
     }
 
@@ -155,27 +148,35 @@ impl<'g> LocalEnv<'g> {
         self.globals.resolve(name).is_some()
             || self.locals.contains_key(&name)
             || self.retired.get(&name).is_some_and(|&id| id >= self.scope)
-            || self.all_labels.contains(&name)
+            || self.names.labels.contains(&name)
     }
 
-    fn add_local(&mut self, name: Spur, ty: Type) -> Result<(), TypeError> {
+    fn add_local(&mut self, name: Spur, ty: Type) -> Result<&TypedIdent, TypeError> {
         if self.declared(name) {
             return Err(TypeError::ShadowedName(
                 self.interner.resolve(&name).to_string(),
             ));
         }
-        if self.retired.contains_key(&name) {
-            let alias = format!("{}#{}", self.interner.resolve(&name), self.scope);
-            self.aliases
-                .insert(name, self.interner.get_or_intern(alias));
-        }
-        self.locals.insert(name, ty);
+        let id = if self.retired.contains_key(&name) {
+            self.names
+                .reused
+                .get_mut(&name)
+                .and_then(|ids| ids.pop_front())
+                .expect("each repeated local has a fresh name")
+        } else {
+            name
+        };
         self.declared_order.push(name);
-        Ok(())
+        Ok(self.locals.entry(name).or_insert(TypedIdent {
+            name: Ident(id),
+            ty,
+        }))
     }
 
     fn local_name(&self, name: Spur) -> Ident {
-        Ident(self.aliases.get(&name).copied().unwrap_or(name))
+        self.locals
+            .get(&name)
+            .map_or(Ident(name), |local| local.name)
     }
 
     fn check_type(&self, ty: &viper::Type) -> Result<(), TypeError> {
@@ -834,10 +835,10 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 if let Some(&binder_key) = self.let_bindings.get(&spur) {
                     self.tc.impose(key.equate_with(binder_key))?;
                 } else {
-                    let ty = self.env.locals.get(&spur).cloned().ok_or_else(|| {
+                    let local = self.env.locals.get(&spur).ok_or_else(|| {
                         TypeError::UndefinedVariable(self.env.interner.resolve(&spur).to_string())
                     })?;
-                    self.impose_type(key, &ty, &HashMap::default())?;
+                    self.impose_type(key, &local.ty, &HashMap::default())?;
                 }
             }
 
@@ -1730,8 +1731,12 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
             ExpKind::Old(label, inner) => {
                 let inner_exp = self.lower_pure::<Ext>(inner)?;
                 let label_spur = label.as_ref().map(|l| l.id());
-                let ext =
-                    Ext::lower_old(label_spur, inner_exp, &self.env.labels, self.env.interner)?;
+                let ext = Ext::lower_old(
+                    label_spur,
+                    inner_exp,
+                    &self.env.names.labels,
+                    self.env.interner,
+                )?;
                 Ok(PureExpKind::Ext(ext))
             }
 
@@ -2345,60 +2350,58 @@ fn lower_bin_op(op: &viper::BinOp) -> BinOp {
 // 10. Statement lowering
 // ==========================================
 
-fn collect_labels(stmts: &[viper::Statement], labels: &mut HashSet<Spur>) {
-    for stmt in stmts {
-        match stmt {
-            viper::Statement::Label(decl, _) => {
-                labels.insert(decl.0.id());
-            }
-            viper::Statement::Block(block) => {
-                collect_labels(&block.0, labels);
-            }
-            viper::Statement::If(_, then_blk, else_blk) => {
-                collect_labels(&then_blk.0, labels);
-                if let Some(b) = else_blk {
-                    collect_labels(&b.0, labels);
-                }
-            }
-            viper::Statement::While(_, _, _, body) => {
-                collect_labels(&body.0, labels);
-            }
-            _ => {}
-        }
-    }
+/// Collect labels and allocate flat CFG names after macro expansion, which
+/// can introduce multiple copies of a local declaration.
+#[derive(Default)]
+struct MethodNames {
+    labels: HashSet<Spur>,
+    // The first declaration keeps its spelling. Only repeats need storage.
+    reused: HashMap<Spur, std::collections::VecDeque<Spur>>,
 }
 
-/// Every label of a method body, loops included. A label shares the method's
-/// namespace: it may not repeat or reuse a global name (Silver's duplicate
-/// identifier check; the clash with a local is `add_local`'s).
-fn check_label_names(
-    stmts: &[viper::Statement],
-    ctx: &LocalEnv,
-    seen: &mut HashSet<Spur>,
-) -> Result<(), TypeError> {
-    for stmt in stmts {
-        match stmt {
-            viper::Statement::Label(decl, _) => {
-                let id = decl.0.id();
-                if !seen.insert(id) || ctx.globals.resolve(id).is_some() {
-                    return Err(TypeError::ShadowedName(
-                        ctx.interner.resolve(&id).to_string(),
-                    ));
+impl MethodNames {
+    fn collect(
+        &mut self,
+        stmts: &[viper::Statement],
+        globals: &Globals,
+        interner: &mut Interner,
+    ) -> Result<(), TypeError> {
+        use viper::Statement as S;
+        for stmt in stmts {
+            match stmt {
+                S::Label(decl, _) => {
+                    let id = decl.0.id();
+                    if !self.labels.insert(id) || globals.resolve(id).is_some() {
+                        return Err(TypeError::ShadowedName(interner.resolve(&id).to_string()));
+                    }
                 }
-            }
-            viper::Statement::Block(block) | viper::Statement::While(_, _, _, block) => {
-                check_label_names(&block.0, ctx, seen)?;
-            }
-            viper::Statement::If(_, then_blk, else_blk) => {
-                check_label_names(&then_blk.0, ctx, seen)?;
-                if let Some(b) = else_blk {
-                    check_label_names(&b.0, ctx, seen)?;
+                S::Var(decls, _) => {
+                    for decl in decls {
+                        let name = decl.idn.0.id();
+                        self.reused
+                            .entry(name)
+                            .and_modify(|ids| {
+                                let alias =
+                                    format!("{}#{}", interner.resolve(&name), ids.len() + 2);
+                                ids.push_back(interner.get_or_intern(alias));
+                            })
+                            .or_default();
+                    }
                 }
+                S::Block(block) | S::While(_, _, _, block) => {
+                    self.collect(&block.0, globals, interner)?
+                }
+                S::If(_, then_blk, else_blk) => {
+                    self.collect(&then_blk.0, globals, interner)?;
+                    if let Some(b) = else_blk {
+                        self.collect(&b.0, globals, interner)?;
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
+        Ok(())
     }
-    Ok(())
 }
 
 fn lower_statement(
@@ -2424,12 +2427,7 @@ fn lower_statement(
             let mut typed_decls = Vec::with_capacity(decls.len());
             for d in decls.iter() {
                 ctx.check_type(&d.ty)?;
-                let ty = Type::from(&d.ty);
-                ctx.add_local(d.idn.0.id(), ty.clone())?;
-                typed_decls.push(TypedIdent {
-                    name: ctx.local_name(d.idn.0.id()),
-                    ty,
-                });
+                typed_decls.push(ctx.add_local(d.idn.0.id(), Type::from(&d.ty))?.clone());
             }
             let lhs_types: Vec<Type> = typed_decls.iter().map(|d| d.ty.clone()).collect();
             let lowered_rhs = init
@@ -2467,7 +2465,7 @@ fn lower_statement(
         }
 
         // A `label L` marks the current heap state; its name was already
-        // collected by `collect_labels` for `old[L]` validation. Invariants
+        // collected by `MethodNames` for `old[L]` validation. Invariants
         // attached to the label (`label L invariant A`) are loop invariants;
         // they are assertions in the scope at the label, so they typecheck
         // exactly like a method's `requires`/`ensures` clauses do — except that
@@ -2481,9 +2479,6 @@ fn lower_statement(
             Ok(typed::Statement::Label(decl.0.id(), invs))
         }
 
-        // `if (c) { .. } else { .. }`: the condition is a pure Bool; both arms
-        // are lowered in the same (flat, method-level) scope. Control flow is
-        // resolved later by the CFG (`viper::cfg`).
         S::If(cond, then_blk, else_blk) => {
             let cond = ctx.typecheck_pure::<MethodBodyExt>(cond, &Type::Bool, None)?;
             let then_s = lower_scoped_block(&mut then_blk.0, ctx)?;
@@ -2530,10 +2525,10 @@ fn lower_assign_lhs_typed(
                     ctx.interner.resolve(&spur).to_string(),
                 ));
             }
-            let ty = ctx.locals.get(&spur).cloned().ok_or_else(|| {
+            let local = ctx.locals.get(&spur).ok_or_else(|| {
                 TypeError::UndefinedVariable(ctx.interner.resolve(&spur).to_string())
             })?;
-            Ok((typed::AssignLhs::Var(ctx.local_name(spur)), ty))
+            Ok((typed::AssignLhs::Var(local.name), local.ty.clone()))
         }
         viper::AssignLhs::Field(base, field) => {
             let field_id = field.id();
@@ -2659,7 +2654,6 @@ fn lower_scoped_block(
     let lowered = lower_stmt_block(stmts, ctx)?;
     for name in ctx.declared_order.drain(mark..) {
         ctx.locals.remove(&name);
-        ctx.aliases.remove(&name);
         ctx.retired.insert(name, ctx.scope);
     }
     ctx.scope = outer;
@@ -2840,7 +2834,7 @@ fn add_arg_locals(ctx: &mut LocalEnv, args: &[viper::ArgOrType]) -> Result<(), T
 fn typecheck_predicate(
     pred: &mut viper::Predicate,
     globals: &Globals,
-    interner: &mut Interner,
+    interner: &Interner,
 ) -> Result<typed::Declaration, TypeError> {
     let name = Ident(pred.signature.name.0.id());
     let params = collect_params(&pred.signature.args);
@@ -2864,7 +2858,7 @@ fn typecheck_predicate(
 fn typecheck_function(
     func: &mut viper::Function,
     globals: &Globals,
-    interner: &mut Interner,
+    interner: &Interner,
 ) -> Result<typed::Declaration, TypeError> {
     let func_spur = func.signature.name.0.id();
     let name = Ident(func_spur);
@@ -2925,15 +2919,12 @@ fn typecheck_method(
     let params = collect_params(&method.signature.args);
     let rets = collect_params(&method.signature.ret);
 
-    let mut ctx = LocalEnv::new(globals, interner);
-
-    // Collect all label names from the body before processing anything.
+    let mut names = MethodNames::default();
     if let Some(body) = &method.body {
-        collect_labels(&body.0, &mut ctx.labels);
-        let mut all_labels = HashSet::default();
-        check_label_names(&body.0, &ctx, &mut all_labels)?;
-        ctx.all_labels = all_labels;
+        names.collect(&body.0, globals, interner)?;
     }
+    let mut ctx = LocalEnv::new(globals, interner);
+    ctx.names = names;
 
     add_arg_locals(&mut ctx, &method.signature.args)?;
     ctx.params = method
@@ -3318,7 +3309,7 @@ pub fn typecheck_program_reporting(
                 .get(&de.domain.id())
                 .cloned()
                 .unwrap_or_default();
-            let env = LocalEnv::new(globals, &mut interner);
+            let env = LocalEnv::new(globals, &interner);
             let result = env.typecheck_axiom(&mut ax.exp.0, &params).and_then(|exp| {
                 check_axiom_function_calls(&exp, &fns_with_precond, &interner)?;
                 Ok(typed::Axiom {
@@ -3342,10 +3333,10 @@ pub fn typecheck_program_reporting(
                 typecheck_field(field, globals, &interner).map(Some)
             }
             viper::Declaration::Predicate(pred) => {
-                typecheck_predicate(pred, globals, &mut interner).map(Some)
+                typecheck_predicate(pred, globals, &interner).map(Some)
             }
             viper::Declaration::Function(func) => {
-                typecheck_function(func, globals, &mut interner).map(Some)
+                typecheck_function(func, globals, &interner).map(Some)
             }
             viper::Declaration::Method(method) => {
                 typecheck_method(method, globals, &mut interner).map(Some)

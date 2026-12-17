@@ -443,12 +443,16 @@ method m(b: Bool) {
     if (b) { var x: Int := 1; x := x + 1; assert x == 2 }
     else { var x: Bool := false; x := !x; assert x }
 }
+define fresh() { var x: Int }
 method independent() {
-    { var x: Int := 1 }
-    { var x: Int; assert x == 1 }
+    { fresh(); x := 1 }
+    { fresh(); x := 2; assert x == 2 }
+    { fresh(); assert x == 2 }
 }
 "#,
     );
     assert!(verify_named_method(&program, "m").is_ok());
-    assert!(verify_named_method(&program, "independent").is_err());
+    assert!(
+        matches!(verify_named_method(&program, "independent"), Err(ref e) if matches!(e.root_cause(), VerifyError::AssertionFailed))
+    );
 }
