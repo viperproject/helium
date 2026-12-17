@@ -121,8 +121,9 @@ struct LocalEnv<'g> {
     params: HashSet<Spur>,
     /// Every local in declaration order, so a block can drop its own on exit.
     declared_order: Vec<Spur>,
-    // The block that last declared each name. A later sibling may reuse
-    // it, but a declaration in an enclosing block would shadow that local.
+    // The last block to declare each retired name. Reuse is allowed only
+    // if that block ended before the current one began. A higher preorder
+    // number means the retired block was nested in the current one.
     retired: HashMap<Spur, usize>,
     scope: usize,
     next_scope: usize,
@@ -5054,7 +5055,7 @@ method m() { assume P0().p.f == 0 }
         let result =
             run_pipeline("method m(b: Bool) { if (b) { var x: Int := 1; if (b) { x := 2 } } }");
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
-        // Silicon also rejects reusing the name after the block.
+        // Silicon also rejects reusing the name in the enclosing block.
         assert_rejected(
             "method m(b: Bool) { if (b) { var x: Int } var x: Int }",
             |e| matches!(e, TypeError::ShadowedName(n) if n == "x"),
