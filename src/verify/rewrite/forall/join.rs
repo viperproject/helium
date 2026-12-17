@@ -213,17 +213,16 @@ impl<'a> Relation<'a> {
             if cost == 0 {
                 return None;
             }
-            if cost >= best.1 {
-                continue;
-            }
-            let filter = r.head.class_filter(g, types);
+            let mut filter = r.head.class_filter(g, types);
             for c in classes {
-                cost += filter(c).len().saturating_sub(1);
                 if cost >= best.1 {
                     continue 'operators;
                 }
+                cost += filter(c).len().saturating_sub(1);
             }
-            best = (i, cost, Source::Operator);
+            if cost < best.1 {
+                best = (i, cost, Source::Operator);
+            }
         }
         Some((best.0, best.1, best.2, key.filter(|_| best.1 > 1)))
     }
@@ -278,7 +277,7 @@ impl<'a> Relation<'a> {
             Source::Class(c, ns) => ns.iter().for_each(|n| visit(c, n)),
             Source::Operator => {
                 if let Some(classes) = g.classes_for_op(&self.head.discriminant()) {
-                    let filter = self.head.class_filter(g, types);
+                    let mut filter = self.head.class_filter(g, types);
                     for c in classes {
                         for n in filter(c) {
                             visit(c, n)
@@ -360,13 +359,19 @@ impl TermHead {
         &self,
         g: &'g Graph,
         tys: &[Type],
-    ) -> impl Fn(Id) -> &'g [Symbolic] {
+    ) -> impl FnMut(Id) -> &'g [Symbolic] {
         debug_assert!(g.clean);
         let op = self.discriminant();
-        let subst = (!tys.is_empty()).then(|| self.ground_types(tys));
-        let compare = move |n: &Symbolic| {
+        let mut subst = None;
+        let mut compare = move |n: &Symbolic| {
             n.discriminant().cmp(&op).then_with(|| {
-                let pat = subst.as_ref().map_or(Some(self.types()), |p| p.as_deref());
+                let pat = if tys.is_empty() {
+                    Some(self.types())
+                } else {
+                    subst
+                        .get_or_insert_with(|| self.ground_types(tys))
+                        .as_deref()
+                };
                 pat.map_or(std::cmp::Ordering::Equal, |ts| n.type_args().cmp(ts))
             })
         };

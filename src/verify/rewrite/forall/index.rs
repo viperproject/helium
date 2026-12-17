@@ -48,7 +48,7 @@ pub(in crate::verify) struct ForallIndex {
 pub(in crate::verify) struct TriggerChanges {
     dirty: Vec<Id>,
     became_true: Vec<Symbolic>,
-    ancestors: std::collections::BinaryHeap<(usize, Id)>,
+    ancestors: std::collections::BTreeMap<usize, Vec<Id>>,
     roots: Vec<Id>,
 }
 
@@ -119,7 +119,7 @@ impl ForallIndex {
 
     fn drain(&mut self, g: &Graph, table: &RecipeTable, mut changes: TriggerChanges) -> Batch {
         let mut retries = Vec::new();
-        for root in changes.roots {
+        for root in changes.roots.drain(..) {
             if let Some(jobs) = self.waiting.remove(&root) {
                 retries.extend(jobs);
             }
@@ -130,21 +130,18 @@ impl ForallIndex {
         // Each edge decreases the remaining depth. Taking the deepest
         // path first lets us expand each rebuilt class exactly once.
         let mut seen = HashSet::default();
-        while let Some((h, c)) = changes.ancestors.pop() {
-            let c = g.find(c);
-            if !seen.insert(c) {
-                continue;
-            }
-            for p in g[c].parents() {
-                let node = g.id_to_node(p);
-                let op = node.discriminant();
-                if let Some(arg) = self.parents.get(&op)
-                    && arg.is_none_or(|i| node.children().get(i).is_some_and(|&x| g.find(x) == c))
-                {
-                    changes.dirty.push(p);
-                    let depth = (h - 1).min(self.buckets[&op].depth);
-                    if depth > 0 {
-                        changes.ancestors.push((depth, p));
+        while let Some((h, classes)) = changes.ancestors.pop_last() {
+            let roots = classes.into_iter().map(|c| g.find(c));
+            for c in roots.filter(|c| seen.insert(*c)) {
+                for p in g[c].parents() {
+                    let node = g.id_to_node(p);
+                    let op = node.discriminant();
+                    if let Some(arg) = self.parents.get(&op)
+                        && arg
+                            .is_none_or(|i| node.children().get(i).is_some_and(|&x| g.find(x) == c))
+                    {
+                        changes.dirty.push(p);
+                        changes.climb(p, (h - 1).min(self.buckets[&op].depth));
                     }
                 }
             }
@@ -281,6 +278,12 @@ impl ForallIndex {
 }
 
 impl TriggerChanges {
+    fn climb(&mut self, class: Id, depth: usize) {
+        if depth > 0 {
+            self.ancestors.entry(depth).or_default().push(class);
+        }
+    }
+
     pub(in crate::verify) fn changed(&mut self, g: &Graph, root: Id) {
         let index = &g.analysis.forall_index;
         if index.waiting.contains_key(&root) || index.missing.contains_key(&Some(root)) {
@@ -318,16 +321,12 @@ impl TriggerChanges {
                 self.dirty.push(p)
             } else if let Some(b) = buckets.get(&node.discriminant()) {
                 self.dirty.push(p);
-                if b.depth > 0 {
-                    self.ancestors.push((b.depth, p))
-                }
+                self.climb(p, b.depth);
             }
         }
         for n in &g[side].nodes {
-            if let Some(b) = buckets.get(&n.discriminant())
-                && b.depth > 0
-            {
-                self.ancestors.push((b.depth, side))
+            if let Some(b) = buckets.get(&n.discriminant()) {
+                self.climb(side, b.depth);
             }
         }
     }
