@@ -537,6 +537,16 @@ const RESERVED: &[&str] = &[
     "returns",
     "decreases",
     "result",
+    "function",
+    "method",
+    "predicate",
+    "field",
+    "domain",
+    "axiom",
+    "define",
+    "import",
+    "adt",
+    "invariant",
 ];
 
 /// Identifiers that start with a keyword are ordinary identifiers, and a
@@ -574,6 +584,39 @@ fn keyword_prefixed_identifiers() {
     // Reserved words stay reserved whatever follows them.
     assert!(matches!(parse("result"), ExpKind::Result));
     assert!(viper_parser::exp("assert").is_err());
+}
+
+/// A `decreases` without arguments ends before the next declaration or
+/// invariant instead of reading its keyword as the measure.
+#[test]
+fn bare_decreases() {
+    for next in [
+        "function g(): Int",
+        "method m()",
+        "predicate p()",
+        "field f: Int",
+        "domain D {}",
+        "define d 1",
+        "import \"a.vpr\"",
+        "adt A { C() }",
+    ] {
+        let prog = viper_parser::vpr_program(&format!("function h(): Int\n  decreases\n\n{next}"))
+            .unwrap_or_else(|e| panic!("{next}: {e}"));
+        let Declaration::Function(h) = &prog.0[0] else {
+            panic!("expected a function");
+        };
+        assert!(prog.0.len() >= 2, "{next}");
+        assert_eq!(h.contract.decreases.len(), 1, "{next}");
+        let no_measure = match &h.contract.decreases[0].kind {
+            None => true,
+            Some(DecreasesKind::Exp(es)) => es.is_empty(),
+            Some(_) => false,
+        };
+        assert!(no_measure, "{next}");
+    }
+    viper_parser::vpr_program("method m() { while (true) decreases invariant true {} }").unwrap();
+    // `domain(m)` is still the domain of a map.
+    assert!(viper_parser::exp("domain(m)").is_ok());
 }
 
 #[test]
