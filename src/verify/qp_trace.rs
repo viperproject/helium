@@ -24,7 +24,7 @@
 //!   steps `t*`. A recipe already printed in this unit is only named.
 //! - **qp**: a quantified permission produced or consumed, its well-formedness
 //!   check, its inverse axiom, and which held sets a consume took from.
-//! - **instances**: the instances `rewrite::forall_rule` built of those
+//! - **instances**: the instances `rewrite::quantifier` built of those
 //!   recipes (heap ones only: a pure `forall` with heap reads or calls, and
 //!   inverse axioms) while an instruction was evaluated, with their binders.
 //!   The rule records them as small term trees ([`record_instance`]); the walk
@@ -33,6 +33,7 @@
 //!   marked `scratch`: it dies with that graph, and the next scratch graph may
 //!   build it again.
 
+use crate::verify::egraph::{Host, Id};
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
@@ -159,12 +160,10 @@ fn kind_name(ctx: &VerifyContext<'_>, kind: &LocationKind) -> String {
 }
 
 /// An e-class as `@id = <one of its nodes>`, children as `@id`.
-pub(crate) fn eclass(ctx: &VerifyContext<'_>, id: egg::Id) -> String {
+pub(crate) fn eclass(ctx: &VerifyContext<'_>, id: Id) -> String {
     let c = ctx.egraph.find(id);
-    match ctx.egraph[c].nodes.first() {
-        Some(n) => format!("@{} = {}", usize::from(c), super::viz::render_node(ctx, n)),
-        None => format!("@{}", usize::from(c)),
-    }
+    let term = super::viz::render_node(ctx, &ctx.egraph.term(c));
+    format!("@{} = {term}", c.index())
 }
 
 fn stand(ctx: &VerifyContext<'_>, s: Stand) -> String {
@@ -267,7 +266,7 @@ pub(crate) fn qp_set(
 
 /// A recipe stated at this point as a `Symbolic::Forall` node with children
 /// `caps` (`what` says what it is for).
-pub(crate) fn recipe(ctx: &VerifyContext<'_>, what: &str, rid: RecipeId, caps: &[egg::Id]) {
+pub(crate) fn recipe(ctx: &VerifyContext<'_>, what: &str, rid: RecipeId, caps: &[Id]) {
     if filter().is_none() {
         return;
     }
@@ -444,10 +443,10 @@ fn indent_into(out: &mut String, text: &str) {
     }
 }
 
-/// One instance built by `rewrite::forall_rule`.
+/// One instance built by `rewrite::quantifier`.
 struct Instance {
     rid: RecipeId,
-    binders: Vec<(egg::Id, Term)>,
+    binders: Vec<(Id, Term)>,
     generation: u32,
     scratch: bool,
 }
@@ -469,44 +468,34 @@ pub(crate) fn wants_instances(rid: RecipeId) -> bool {
 }
 
 /// Record an instance of `rid` built at `binders`, at `generation`.
-pub(crate) fn record_instance(
-    egraph: &egg::EGraph<crate::verify::lang::Symbolic, crate::verify::analysis::ConstFold>,
-    rid: RecipeId,
-    binders: &[egg::Id],
-    generation: u32,
-) {
+pub(crate) fn record_instance(host: &Host, rid: RecipeId, binders: &[Id], generation: u32) {
     let binders = binders
         .iter()
-        .map(|&b| (egraph.find(b), capture(egraph, b, TERM_DEPTH)))
+        .map(|&b| (host.find(b), capture(host, b, TERM_DEPTH)))
         .collect();
     let inst = Instance {
         rid,
         binders,
         generation,
-        scratch: crate::verify::rewrite::memo::in_scratch_scope(),
+        scratch: host.scratch,
     };
     INSTANCES.with(|i| i.borrow_mut().push(inst));
 }
 
-fn capture(
-    egraph: &egg::EGraph<crate::verify::lang::Symbolic, crate::verify::analysis::ConstFold>,
-    id: egg::Id,
-    depth: usize,
-) -> Term {
-    use egg::Language;
-    let class = &egraph[egraph.find(id)];
-    // A class the analysis folded to a literal reads as that literal.
-    if let Some(lit) = class.data.known() {
+fn capture(host: &Host, id: Id, depth: usize) -> Term {
+    let id = host.find(id);
+    // A class folded to a literal reads as that literal.
+    if let Some(lit) = host.symbols().known(host.value(id)) {
         return Term {
-            node: crate::verify::lang::Symbolic::Lit(lit.clone()),
+            node: crate::verify::lang::Symbolic::Lit(lit),
             kids: Some(Vec::new()),
         };
     }
-    let node = class.nodes[0].clone();
+    let node = host.term(id);
     let kids = (depth > 0).then(|| {
         node.children()
             .iter()
-            .map(|&c| capture(egraph, c, depth - 1))
+            .map(|&c| capture(host, c, depth - 1))
             .collect()
     });
     Term { node, kids }
@@ -514,7 +503,6 @@ fn capture(
 
 fn render_term(ctx: &VerifyContext<'_>, t: &Term) -> String {
     use crate::verify::lang::Symbolic;
-    use egg::Language;
     let kids = match &t.kids {
         Some(k) => k.iter().map(|k| render_term(ctx, k)).collect::<Vec<_>>(),
         None if t.node.children().is_empty() => Vec::new(),
@@ -550,7 +538,7 @@ pub(crate) fn flush_instances(ctx: &VerifyContext<'_>) {
             .binders
             .iter()
             .enumerate()
-            .map(|(j, (id, t))| format!("x{j} := @{} {}", usize::from(*id), render_term(ctx, t)))
+            .map(|(j, (id, t))| format!("x{j} := @{} {}", id.index(), render_term(ctx, t)))
             .collect();
         let line = format!(
             "R{}: {}   (gen {}{})",

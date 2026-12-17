@@ -14,12 +14,12 @@
 //! graph) and merged with `pdfunite`; the combined `.dot` source is written too.
 //! Best-effort: a missing `dot`/`pdfunite` leaves the `.dot` on disk.
 
+use crate::verify::egraph::Id;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use crate::dhash::{HashMap, HashSet};
-
-use egg::Language;
 
 use crate::verify::context::VerifyContext;
 use crate::verify::heap::Heap;
@@ -67,68 +67,16 @@ impl Snapshotter {
         ctx: &VerifyContext<'_>,
         heaps: &[(String, Heap)],
         label: &str,
-        highlight: Option<egg::Id>,
+        highlight: Option<Id>,
     ) {
         if self.dir.is_none() {
             return;
         }
 
         let step = self.pages.len();
-        let mut dot = ctx
-            .egraph
-            .dot()
-            .with_config_line("ranksep=1.2")
-            // Global ranking so the heap cluster's `rank=source` reliably pins it
-            // to the topmost rank on every page (stable position).
-            .with_config_line("newrank=true")
-            .to_string();
+        let mut dot = render_graph(ctx);
 
-        // Rewrite each `FuncApp` node's label from the `fn<id>[tys]`
-        // that `Symbolic`'s `Display` emits to the actual source function name
-        // with type arguments (e.g. `name<tys>`). The rewrite is per *node*
-        // (egg labels each as `<eclass>.<idx>`).
-        let mut fresh: HashSet<u32> = HashSet::default();
-        for class in ctx.egraph.classes() {
-            for (idx, node) in class.nodes.iter().enumerate() {
-                match node {
-                    Symbolic::FuncApp(m, type_args, _) => {
-                        let name = ctx.func_name(*m);
-                        let label = if type_args.is_empty() {
-                            name.to_string()
-                        } else {
-                            let args: Vec<String> =
-                                type_args.iter().map(|t| ctx.type_name(t)).collect();
-                            format!("{}<{}>", name, args.join(", "))
-                        };
-                        // egg renders the node as `<eclass>.<idx>[label = "<raw>"]`
-                        // where `<raw>` is the node's `Display` (`fn<id>[tys]`).
-                        let raw = node.to_string();
-                        let needle = format!("{}.{idx}[label = \"{raw}\"]", usize::from(class.id));
-                        let repl = format!(
-                            "{}.{idx}[label = \"{}\"]",
-                            usize::from(class.id),
-                            escape(&label)
-                        );
-                        dot = dot.replace(&needle, &repl);
-                    }
-                    Symbolic::Fresh(u) => {
-                        fresh.insert(*u);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // `Symbolic` renders a fresh value as `fresh<id>`; append its type from
-        // the `fresh_types` oracle. Match the trailing `"` so `fresh1` doesn't
-        // also rewrite `fresh10`.
-        for u in fresh {
-            if let Some(ty) = ctx.fresh_types.get(&u) {
-                let label = format!("{}#{u}", ctx.type_name(ty));
-                dot = dot.replace(&format!("fresh{u}\""), &format!("{}\"", escape(&label)));
-            }
-        }
-
-        // Heap subgraphs (one per labeled heap), injected right after egg's
+        // Heap subgraphs (one per labeled heap), injected right after the
         // fixed opening line. Rename the graph so each page is a distinct
         // `digraph`.
         let header: String = heaps
@@ -153,35 +101,6 @@ impl Snapshotter {
             dot.insert_str(pos, &title);
         }
 
-        // Per-eclass styling: background colored by type — reconstructed by
-        // inference over the type-free e-graph plus the context's type oracle —
-        // plus the const-fold value as the cluster label when known. egg opens
-        // each cluster with `subgraph cluster_<id> {\n`; inject right after it
-        // (cluster-scope `label` is the cluster's own, so no leakage).
-        let mut type_memo: HashMap<egg::Id, Option<Type>> = HashMap::default();
-        for class in ctx.egraph.classes() {
-            let ty = ctx.infer_type(class.id, &mut type_memo);
-            let mut attrs = format!("    bgcolor=\"{}\"\n", cluster_color(ty.as_ref()));
-            // Cluster label: the inferred type, plus the const-fold value when
-            // known (two lines).
-            let mut parts: Vec<String> = Vec::new();
-            if let Some(t) = &ty {
-                parts.push(escape(&ctx.type_name(t)));
-            }
-            if let Some(lit) = class.data.known() {
-                parts.push(escape(&format!("= {lit}")));
-            } else if class.data.is_inconsistent() {
-                parts.push("⊥".to_string());
-            }
-            if !parts.is_empty() {
-                attrs.push_str(&format!("    label=\"{}\"\n", parts.join("\\n")));
-            }
-            let needle = format!("subgraph cluster_{} {{\n", usize::from(class.id));
-            if let Some(pos) = dot.find(&needle) {
-                dot.insert_str(pos + needle.len(), &attrs);
-            }
-        }
-
         // Highlight the e-class the produced value landed in: a bold red border
         // (no fill, so the type color stays visible). Injected last so it wins.
         //
@@ -189,11 +108,9 @@ impl Snapshotter {
         // resource call whose contract boolean is the vacuous `true`) lives in
         // the shared global literal e-class, so a border + arg arrows out of it
         // are noise — every such step would mark the same node.
-        if let Some(id) =
-            highlight.filter(|id| ctx.egraph[ctx.egraph.find(*id)].data.known().is_none())
-        {
+        if let Some(id) = highlight.filter(|id| ctx.egraph.known(*id).is_none()) {
             let canon = ctx.egraph.find(id);
-            let needle = format!("subgraph cluster_{} {{\n", usize::from(canon));
+            let needle = format!("subgraph cluster_{} {{\n", canon.index());
             if let Some(pos) = dot.find(&needle) {
                 dot.insert_str(
                     pos + needle.len(),
@@ -229,6 +146,71 @@ impl Drop for Snapshotter {
     }
 }
 
+/// The e-graph as a `digraph`: a cluster per class, colored by its inferred type
+/// and labeled with the type and the value it folds to, with a node `<class>.<i>`
+/// per term and an edge from each to its children's clusters.
+fn render_graph(ctx: &VerifyContext<'_>) -> String {
+    let eg = &ctx.egraph;
+    let mut clusters = String::new();
+    let mut edges = String::new();
+    let mut type_memo: HashMap<Id, Option<Type>> = HashMap::default();
+    for class in eg.roots() {
+        let c = class.index();
+        let ty = ctx.infer_type(class, &mut type_memo);
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(t) = &ty {
+            parts.push(escape(&ctx.type_name(t)));
+        }
+        if let Some(lit) = eg.known(class) {
+            parts.push(escape(&format!("= {lit}")));
+        } else if eg.value(class).is_inconsistent() {
+            parts.push("⊥".to_string());
+        }
+        let _ = write!(
+            clusters,
+            "  subgraph cluster_{c} {{\n    style=dotted\n    bgcolor=\"{}\"\n    label=\"{}\"\n",
+            cluster_color(ty.as_ref()),
+            parts.join("\\n")
+        );
+        for (i, term) in eg.class_terms(class).iter().enumerate() {
+            let label = match term {
+                Symbolic::FuncApp(f, tys, _) if tys.is_empty() => ctx.func_name(*f),
+                Symbolic::FuncApp(f, tys, _) => {
+                    let tys: Vec<String> = tys.iter().map(|t| ctx.type_name(t)).collect();
+                    format!("{}<{}>", ctx.func_name(*f), tys.join(", "))
+                }
+                Symbolic::Fresh(u) if ctx.fresh_types.contains_key(u) => {
+                    format!("{}#{u}", ctx.type_name(&ctx.fresh_types[u]))
+                }
+                _ => term.to_string(),
+            };
+            let _ = writeln!(clusters, "    {c}.{i}[label = \"{}\"]", escape(&label));
+            let children = term.children();
+            for (k, child) in children.iter().enumerate() {
+                let to = child.index();
+                // Which child it is, where there is more than one.
+                let label = match children.len() {
+                    1 => String::new(),
+                    _ => format!(", label=\"{k}\""),
+                };
+                // An edge to the cluster it starts in is drawn as a loop.
+                let target = if to == c {
+                    format!("{c}.{i}:n")
+                } else {
+                    format!("{to}.0")
+                };
+                let _ = writeln!(edges, "  {c}.{i} -> {target} [lhead=cluster_{to}{label}]");
+            }
+        }
+        clusters.push_str("  }\n");
+    }
+    // Global ranking so the heap cluster's `rank=source` reliably pins it to the
+    // topmost rank on every page (stable position).
+    format!(
+        "digraph egraph {{\n  compound=true\n  clusterrank=local\n  ranksep=1.2\n  newrank=true\n{clusters}{edges}}}\n"
+    )
+}
+
 /// Build one heap's `cluster_heap_<idx>` subgraph (titled `label`) plus edges
 /// into the e-class clusters. `idx` namespaces the cluster and its chunk nodes
 /// so several heaps (e.g. `add`'s two operands and result) can coexist on one
@@ -246,7 +228,7 @@ fn heap_subgraph(ctx: &VerifyContext<'_>, idx: usize, label: &str, heap: &Heap) 
         // `None` for a structural `Zero` amount, which has no e-class: the chunk
         // is still held (and drawn), with no permission edge.
         let c_perm = chunk.perm_repr_id().map(|p| ctx.egraph.find(p));
-        let node = format!("chunk_{idx}_{}", usize::from(chunk.addr));
+        let node = format!("chunk_{idx}_{}", chunk.addr.index());
         let label = if c_perm.is_some() {
             "chunk"
         } else {
@@ -256,16 +238,16 @@ fn heap_subgraph(ctx: &VerifyContext<'_>, idx: usize, label: &str, heap: &Heap) 
         // Edges target an arbitrary node `.0` in the destination cluster.
         edges.push_str(&format!(
             "  {node} -> {ca}.0 [lhead=cluster_{ca}, color=blue, label=\"@\"]\n",
-            ca = usize::from(c_addr),
+            ca = c_addr.index(),
         ));
         edges.push_str(&format!(
             "  {node} -> {cv}.0 [lhead=cluster_{cv}, color=black, label=\"v\"]\n",
-            cv = usize::from(c_val),
+            cv = c_val.index(),
         ));
         if let Some(c_perm) = c_perm {
             edges.push_str(&format!(
                 "  {node} -> {cp}.0 [lhead=cluster_{cp}, color=red, label=\"p\"]\n",
-                cp = usize::from(c_perm),
+                cp = c_perm.index(),
             ));
         }
     }
@@ -345,13 +327,13 @@ pub(crate) fn dump_perm_enabled() -> bool {
 /// bounds the frontier; a class first reached deeper than `depth` is listed
 /// (so the root's shape is complete) but its children are not expanded. Used to
 /// read the permission tower at a failing sufficiency check.
-pub(crate) fn dump_term(ctx: &VerifyContext<'_>, root: egg::Id, depth: usize) -> String {
+pub(crate) fn dump_term(ctx: &VerifyContext<'_>, root: Id, depth: usize) -> String {
     use std::collections::VecDeque;
     let eg = &ctx.egraph;
     let root = eg.find(root);
-    let mut seen: HashSet<egg::Id> = HashSet::default();
-    let mut order: Vec<egg::Id> = Vec::new();
-    let mut q: VecDeque<(egg::Id, usize)> = VecDeque::new();
+    let mut seen: HashSet<Id> = HashSet::default();
+    let mut order: Vec<Id> = Vec::new();
+    let mut q: VecDeque<(Id, usize)> = VecDeque::new();
     seen.insert(root);
     q.push_back((root, 0));
     while let Some((c, d)) = q.pop_front() {
@@ -359,7 +341,7 @@ pub(crate) fn dump_term(ctx: &VerifyContext<'_>, root: egg::Id, depth: usize) ->
         if d >= depth {
             continue;
         }
-        for node in &eg[c].nodes {
+        for node in &eg.class_terms(c) {
             for &ch in node.children() {
                 let ch = eg.find(ch);
                 if seen.insert(ch) {
@@ -370,12 +352,12 @@ pub(crate) fn dump_term(ctx: &VerifyContext<'_>, root: egg::Id, depth: usize) ->
     }
     let mut out = String::new();
     for c in order {
-        let nodes: Vec<String> = eg[c].nodes.iter().map(|n| render_node(ctx, n)).collect();
-        out.push_str(&format!(
-            "  @{:<5} = [{}]\n",
-            usize::from(c),
-            nodes.join(", ")
-        ));
+        let nodes: Vec<String> = eg
+            .class_terms(c)
+            .iter()
+            .map(|n| render_node(ctx, n))
+            .collect();
+        out.push_str(&format!("  @{:<5} = [{}]\n", c.index(), nodes.join(", ")));
     }
     out
 }
@@ -383,7 +365,7 @@ pub(crate) fn dump_term(ctx: &VerifyContext<'_>, root: egg::Id, depth: usize) ->
 /// One e-node rendered as `op(@child, ...)`, resolving `FuncApp` to its source
 /// name. Children are canonical class ids (`@n`).
 pub(crate) fn render_node(ctx: &VerifyContext<'_>, node: &Symbolic) -> String {
-    let kid = |c: &egg::Id| format!("@{}", usize::from(ctx.egraph.find(*c)));
+    let kid = |c: &Id| format!("@{}", ctx.egraph.find(*c).index());
     let kids: Vec<String> = node.children().iter().map(kid).collect();
     match node {
         Symbolic::Fresh(_) | Symbolic::Lit(_) => node.to_string(),

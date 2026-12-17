@@ -4,8 +4,8 @@
 // `not (p < 0/1)` is raised.
 //
 // The bridge from the strict fact to the non-strict obligation is the
-// `lt-asymmetry-real` rule (`verify/rewrite/arith.rs`): the assumed class
-// `0/1 <r p` pins its mirror `p <r 0/1` false, and `ite-reduce` collapses the
+// `lt-asymmetry` rule (`verify/rewrite/structural.rs`): the assumed class
+// `0/1 <r p` pins its mirror `p <r 0/1` false, and `ite-identity` collapses the
 // negation. Before that rule this was a known limitation — the side condition saw
 // the preceding conjunct but had no order theory to use it.
 //

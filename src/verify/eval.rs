@@ -4,6 +4,7 @@
 //! a quantified permission's body at given binder values.
 
 use crate::dhash::HashMap;
+use crate::verify::egraph::Id;
 use crate::verify::heap::Loc;
 
 use crate::verify::cert::PermRecipe;
@@ -25,7 +26,7 @@ use crate::{
 };
 
 pub(crate) struct EvalState {
-    pub(crate) vals: Vec<egg::Id>,
+    pub(crate) vals: Vec<Id>,
     /// The VMIR `Type` of each `vals` entry, kept in lockstep. The location kind
     /// of an address operand is read straight from here (`loc_kind`) — no e-graph
     /// inference. Params seed the initial slots; every `Pure` inst pushes its type.
@@ -104,7 +105,7 @@ impl EvalState {
         }
     }
 
-    pub(crate) fn with_args(args: Vec<egg::Id>, arg_types: Vec<Type>) -> Self {
+    pub(crate) fn with_args(args: Vec<Id>, arg_types: Vec<Type>) -> Self {
         debug_assert_eq!(args.len(), arg_types.len());
         // Params are the identity in recipe space.
         let recipes = (0..args.len()).map(|i| Some(Val::Temp(i))).collect();
@@ -125,7 +126,7 @@ impl EvalState {
         }
     }
 
-    pub(crate) fn get_val(&self, ctx: &mut VerifyContext<'_>, val: &Val) -> egg::Id {
+    pub(crate) fn get_val(&self, ctx: &mut VerifyContext<'_>, val: &Val) -> Id {
         match val {
             Val::Temp(n) => self.vals[*n],
             Val::Literal(lit) => ctx.add(Symbolic::Lit(lit.clone())),
@@ -229,9 +230,9 @@ impl EvalState {
     /// Types and recipes are placeholders: pure evaluation reads types only to
     /// classify `Deref`/`Perm` addresses and recipes only in a certificate walk,
     /// and a quantified permission's body has neither.
-    pub(crate) fn frame_from_caps(binder_base: usize, caps: &[(usize, egg::Id)]) -> Self {
-        const UNCAPTURED: usize = usize::MAX;
-        let mut vals = vec![egg::Id::from(UNCAPTURED); binder_base];
+    pub(crate) fn frame_from_caps(binder_base: usize, caps: &[(usize, Id)]) -> Self {
+        const UNCAPTURED: Id = Id(u32::MAX);
+        let mut vals = vec![UNCAPTURED; binder_base];
         for &(k, id) in caps {
             assert!(
                 k < binder_base,
@@ -256,7 +257,7 @@ impl EvalState {
         }
     }
 
-    pub(crate) fn push_val(&mut self, id: egg::Id, ty: Type, recipe: Option<Val>) {
+    pub(crate) fn push_val(&mut self, id: Id, ty: Type, recipe: Option<Val>) {
         self.vals.push(id);
         self.val_types.push(ty);
         self.recipes.push(recipe);
@@ -273,7 +274,7 @@ impl EvalState {
     /// values are defined. The lowering emits the `Merge` and everything after
     /// it behind them, so an undefined value here is a lowering bug, and
     /// `get_val` panics on it.
-    pub(crate) fn region(&self, ctx: &mut VerifyContext<'_>) -> Vec<(egg::Id, Polarity)> {
+    pub(crate) fn region(&self, ctx: &mut VerifyContext<'_>) -> Vec<(Id, Polarity)> {
         match &self.block_cube {
             Some(cube) => pc_lits_raw(ctx, self, cube),
             None => Vec::new(),
@@ -361,7 +362,7 @@ pub(crate) fn get_heap(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
     hv: &HeapVal,
-    pc: &[(egg::Id, Polarity)],
+    pc: &[(Id, Polarity)],
 ) -> Result<Heap, VerifyError> {
     match hv {
         HeapVal::Empty => Heap::empty().at(ctx, pc),
@@ -420,7 +421,7 @@ pub(crate) fn pc_lits_raw(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
     pc: &PathConds,
-) -> Vec<(egg::Id, Polarity)> {
+) -> Vec<(Id, Polarity)> {
     pc.conds
         .iter()
         .map(|(v, p)| (state.get_val(ctx, v), *p))
@@ -441,7 +442,7 @@ pub(crate) fn pure_obligations(
     state: &EvalState,
     ty: &Type,
     pi: &PureInst,
-) -> Vec<(egg::Id, VerifyError)> {
+) -> Vec<(Id, VerifyError)> {
     match pi {
         // `not(divisor == 0)`. The divisor is homogeneous with the result
         // (casts), so the VMIR result type gives the zero's type.
@@ -510,7 +511,7 @@ pub(crate) fn pure_obligations(
 /// The path condition of one instruction of a quantifier's body, given the
 /// body state it is evaluated in (see [`eval_body_checked`]).
 pub(crate) type BodyPc<'a> =
-    dyn FnMut(&mut VerifyContext<'_>, &EvalState, &Inst) -> Vec<(egg::Id, Polarity)> + 'a;
+    dyn FnMut(&mut VerifyContext<'_>, &EvalState, &Inst) -> Vec<(Id, Polarity)> + 'a;
 
 /// Evaluate a quantifier's body `insts` into `state` (whose binders are fresh
 /// values) while discharging what makes it well-defined, so the body is shown
@@ -538,16 +539,16 @@ pub(crate) trait BodyReads {
         state: &EvalState,
         heap: &HeapVal,
         addr: &Val,
-        pc: &[(egg::Id, Polarity)],
-    ) -> Result<egg::Id, VerifyError>;
+        pc: &[(Id, Polarity)],
+    ) -> Result<Id, VerifyError>;
     fn call(
         &mut self,
         ctx: &mut VerifyContext<'_>,
         state: &EvalState,
         heap: HeapVal,
         call: &vmir::ResourceCall,
-        pc: &[(egg::Id, Polarity)],
-    ) -> Result<egg::Id, VerifyError>;
+        pc: &[(Id, Polarity)],
+    ) -> Result<Id, VerifyError>;
 }
 
 /// A heap-dependent call's snapshot in a quantifier body walk: from `hook`
@@ -558,11 +559,11 @@ pub(crate) fn body_call_snapshot(
     hook: Option<&mut &mut dyn BodyReads>,
     heap: HeapVal,
     call: &vmir::ResourceCall,
-    pc: &[(egg::Id, Polarity)],
-) -> Result<egg::Id, VerifyError> {
+    pc: &[(Id, Polarity)],
+) -> Result<Id, VerifyError> {
     let Some(h) = hook else {
         let slots = state.read_maps.call_at(state.vals.len()).slots.clone();
-        let args: Vec<egg::Id> = call.args.iter().map(|v| state.get_val(ctx, v)).collect();
+        let args: Vec<Id> = call.args.iter().map(|v| state.get_val(ctx, v)).collect();
         let from = crate::verify::declaration::SnapshotFrom::Stands(slots);
         return Ok(crate::verify::declaration::frame_snapshot(
             ctx,
@@ -672,7 +673,7 @@ pub(crate) fn check_forall_wd(
     ctx: &mut VerifyContext<'_>,
     q: &vmir::Forall,
     host: &EvalState,
-    host_pc: &[(egg::Id, Polarity)],
+    host_pc: &[(Id, Polarity)],
 ) -> Result<Resolved, VerifyError> {
     // A quantifier body holds no permission instruction.
     if q.body
@@ -741,7 +742,7 @@ pub(crate) fn collect_pc_lits(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
     pc: &PathConds,
-) -> Vec<(egg::Id, Polarity)> {
+) -> Vec<(Id, Polarity)> {
     // Owned first: `state.get_val` needs `&mut ctx`.
     let mut lits = ctx.current_cube().to_vec();
     lits.extend(pc_lits_raw(ctx, state, pc));
@@ -775,9 +776,9 @@ pub(crate) fn eval_pure_inst(
     state: &EvalState,
     ty: &Type,
     pi: &PureInst,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
     recipe_pc: Option<&PathConds>,
-) -> Result<(egg::Id, Option<Val>), VerifyError> {
+) -> Result<(Id, Option<Val>), VerifyError> {
     use crate::verify::rewrite::AxiomPure;
     Ok(match pi {
         PureInst::Fresh => (ctx.fresh_symbolic_value(ty.clone()), None),
@@ -889,13 +890,13 @@ pub(crate) fn eval_pure_inst(
             // Just add the uninterpreted application, for abstract, heap-free and
             // heap-dependent callees alike. A verified callee's definitional
             // equality `f(args) == body` is installed lazily by its own
-            // `rewrite::function_rule`, not eagerly here.
-            let args: Vec<egg::Id> = fc.args.iter().map(|v| state.get_val(ctx, v)).collect();
+            // `rewrite::function`, not eagerly here.
+            let args: Vec<Id> = fc.args.iter().map(|v| state.get_val(ctx, v)).collect();
             let func_id = crate::verify::func_registry::func_id_for_member(fc.function);
             let id = ctx.add_func_app_id(func_id, fc.type_args.clone().into(), args.clone().into());
             // Silicon's `f%pre`, assumed only at call sites. Every genuine
             // value-position call mints the callee's `f%pre(args)` token node,
-            // whose *presence* lets `rewrite::function_rule` materialize the
+            // whose *presence* lets `rewrite::function` materialize the
             // callee's body here, and whose *truth* is what releases the resulting
             // axioms (`tok ==> f == body`, `tok ==> each exported fact`). The one
             // non-value position is a **contract-function body** (a lowered
@@ -910,7 +911,7 @@ pub(crate) fn eval_pure_inst(
             //
             // A callee in the recursion cycle being verified has no cert yet, but
             // still gets its token: the spec-derived post rule of the batch
-            // (`rewrite::post_rule`) replays the induction hypothesis only behind
+            // (`rewrite::function`) replays the induction hypothesis only behind
             // it, i.e. only on the path that makes the call.
             let in_scc = ctx
                 .recipe
@@ -960,7 +961,7 @@ pub(crate) fn eval_pure_inst(
                 // A recursive call propagates too, although it targets the limited
                 // twin `f'`, which has no unfold rule for the token to trigger: the
                 // token is what releases `f`'s post at `f'(gargs)`
-                // (`rewrite::function_post_rule`), and nothing else may. Except in a
+                // (`rewrite::function`), and nothing else may. Except in a
                 // postcondition, which is a verifier fact (SCC membership) rather
                 // than the translator's: see
                 // `RecipeBuilder::propagates_recursive_token`.
@@ -1002,7 +1003,7 @@ pub(crate) fn eval_pure_inst(
         }
         // A `forall` is a single e-node: the compiled body (its `RecipeId`, interned
         // program-wide) as payload, the captured terms as children. Nothing is
-        // instantiated here — the one generic rule (`rewrite::forall_rule`) does that
+        // instantiated here — the one generic rule (`rewrite::quantifier`) does that
         // at the next saturation, guarded on this node merging `true`. In a recipe
         // it is a `Forall` step: replayed at each call site, it rebuilds the
         // quantifier e-node with the caller's arguments as capture children.
@@ -1033,7 +1034,7 @@ pub(crate) fn eval_pure_inst(
             // Children: the captured temps, then the read stand-ins and call
             // snapshots (`Canonical`).
             let temps = free.iter().map(|v| state.get_val(ctx, v));
-            let caps: Box<[egg::Id]> = temps.chain(reads.cap_ids()).collect();
+            let caps: Box<[Id]> = temps.chain(reads.cap_ids()).collect();
             // Stated directly (not inside an instantiated quantifier), so every
             // type parameter of a generic axiom's quantifier is still open.
             let type_args = ctx
@@ -1117,7 +1118,7 @@ pub(crate) fn eval_pure_inst(
             args,
         } => {
             let cons = ctx.alloc.cons(*adt, *variant);
-            let arg_ids: Vec<egg::Id> = args.iter().map(|v| state.get_val(ctx, v)).collect();
+            let arg_ids: Vec<Id> = args.iter().map(|v| state.get_val(ctx, v)).collect();
             let id = ctx.add_func_app_id(cons, type_args.clone().into(), arg_ids.into());
             let recipe = if ctx.recipe.is_some() {
                 let args: Vec<Val> = args
@@ -1183,7 +1184,7 @@ pub(crate) fn eval_pure_inst(
             (id, recipe)
         }
         PureInst::Coll { tys, op, args } => {
-            let ids: Box<[egg::Id]> = args.iter().map(|v| state.get_val(ctx, v)).collect();
+            let ids: Box<[Id]> = args.iter().map(|v| state.get_val(ctx, v)).collect();
             let recipe = if ctx.recipe.is_some() {
                 let args: Vec<Val> = args
                     .iter()
@@ -1242,7 +1243,7 @@ pub(crate) fn eval_perm(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
     perm: &vmir::PermVal,
-) -> egg::Id {
+) -> Id {
     eval_perm_structural(ctx, state, perm).to_id(ctx)
 }
 
@@ -1354,7 +1355,7 @@ mod tests {
     /// `p0 := c ? <inner> : none`, evaluated as a select over a wild `then`.
     fn state_with(inner: vmir::PermVal) -> EvalState {
         let mut state = EvalState::new();
-        let id = egg::Id::from(0usize);
+        let id = Id::from(0usize);
         let perm = ChunkPerm::Select {
             cond: id,
             then: Box::new(ChunkPerm::wild_leaf(id)),
@@ -1379,9 +1380,9 @@ mod tests {
         let mut state = state_with(vmir::PermVal::Wildcard);
         // `p1 := c ? p0 : 1/2`
         let p1 = ChunkPerm::Select {
-            cond: egg::Id::from(0usize),
+            cond: Id::from(0usize),
             then: Box::new(state.perms[0].clone()),
-            els: Box::new(ChunkPerm::leaf(egg::Id::from(0usize))),
+            els: Box::new(ChunkPerm::leaf(Id::from(0usize))),
         };
         state.push_perm(
             p1,

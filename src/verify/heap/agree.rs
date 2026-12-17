@@ -22,6 +22,7 @@
 //! amount, which is strictly more precise and needs no fresh symbol.
 
 use crate::verify::context::VerifyContext;
+use crate::verify::egraph::Id;
 use crate::verify::heap::cond::Lit;
 use crate::vmir::Polarity;
 
@@ -31,9 +32,9 @@ use crate::vmir::Polarity;
 /// the two are one e-class already.
 pub(super) fn assume_agree(
     ctx: &mut VerifyContext<'_>,
-    a: egg::Id,
-    b: egg::Id,
-    unknown: &[egg::Id],
+    a: Id,
+    b: Id,
+    unknown: &[Id],
     guard: &[Lit],
 ) {
     if ctx.egraph.find(a) == ctx.egraph.find(b) {
@@ -60,11 +61,11 @@ pub(super) fn assume_agree(
 ///   empty the value is `vb`'s), agreeing wherever both are held.
 pub(super) fn joint_value(
     ctx: &mut VerifyContext<'_>,
-    (pa, va): (egg::Id, egg::Id),
-    (pb, vb): (egg::Id, egg::Id),
+    (pa, va): (Id, Id),
+    (pb, vb): (Id, Id),
     known: (bool, bool),
     pc: &[Lit],
-) -> egg::Id {
+) -> Id {
     match known {
         // Collapsed outright only when that is true on every path: the amounts
         // were shown positive under `pc`, and on a path outside it these two

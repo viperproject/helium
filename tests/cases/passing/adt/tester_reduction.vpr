@@ -1,5 +1,5 @@
 // suite: no-z3
-// Tester reduction `isC(D(..)) == (C == D)` (`is-*`): a discriminator applied to
+// Tester reduction `isC(D(..)) == (C == D)` (`is`): a discriminator applied to
 // a value whose class holds a constructor folds to a literal.
 adt Shape {
     Circle(radius: Int)

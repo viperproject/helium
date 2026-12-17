@@ -7,17 +7,16 @@ use scratch::BlockScratch;
 
 use crate::dhash::HashMap;
 
-use crate::verify::context::graph_utils::{graph_inconsistent, run_rules, saturate_flat};
+use crate::verify::egraph::{EGraph, Id, Level};
 use crate::verify::z3::Z3Translation;
 use crate::{
     verify::{
-        analysis::ConstFold,
         cert::FunctionDefinition,
         func_registry::FuncRegistry,
         lang::{FuncId, Symbolic},
-        rewrite, stats,
+        stats,
     },
-    vmir::{Declaration, Literal, MemberId, Polarity, Type},
+    vmir::{Declaration, MemberId, Polarity, Type},
 };
 use lasso::{Rodeo, Spur};
 use typed_index_collections::TiVec;
@@ -38,21 +37,10 @@ pub(crate) fn member_name_in(
 }
 
 pub(crate) struct VerifyContext<'a> {
-    pub(crate) egraph: egg::EGraph<Symbolic, ConstFold>,
-    /// Static structural rules. The ADT cons/proj/tester reductions are pulled from
-    /// the [`FuncRegistry`] at saturation time (it grows as ADT concepts are
-    /// minted).
-    static_rules: Vec<egg::Rewrite<Symbolic, ConstFold>>,
-    /// Terminating structural reductions, run after heap-producing ops to
-    /// normalize (collapse snapshot towers) without a full saturation.
-    static_reduce: Vec<egg::Rewrite<Symbolic, ConstFold>>,
-    /// Per-unit lazy rules, minted by `assume_axioms`: the single quantifier
-    /// instantiation rule (`rewrite::forall_rule` — quantifiers are e-nodes;
-    /// ground axioms are pre-added to the graph instead) and one unfold rule
-    /// per verified function body (one per `fn_certs` entry — see
-    /// `rewrite::function_rule`).
-    /// Chained into full saturation (incl. the `probe` tier) but not `reduce`.
-    pub(crate) axiom_rules: Vec<egg::Rewrite<Symbolic, ConstFold>>,
+    /// The terms and facts of the unit, with the rules over them: the structural
+    /// rules, those of every quantifier that reached it, and those of every
+    /// function that unfolds (`declaration::assume_axioms`).
+    pub(crate) egraph: EGraph,
     /// Monotonic source of symbolic ids — both `Symbolic::Fresh(n)` and
     /// `Symbolic::Wildcard(n)`. A plain counter now that nothing mints either at
     /// saturation time: both certificate kinds are add-only recipes, so `transplant`
@@ -89,8 +77,7 @@ pub(crate) struct VerifyContext<'a> {
     /// its function's signature, [`Self::func_ret_type`].)
     pub(crate) fresh_types: HashMap<u32, Type>,
     /// Verified non-recursive function bodies, keyed by `MemberId`. `assume_axioms`
-    /// reads this to install one lazy unfold rule per entry into `axiom_rules`
-    /// (see `rewrite::function_rule`). `None` in isolated contexts (unit tests)
+    /// reads this to let each of them unfold (see `rewrite::install_unfold`). `None` in isolated contexts (unit tests)
     /// that never evaluate a `FunctionCall`.
     pub(crate) fn_certs: Option<&'a HashMap<MemberId, std::sync::Arc<FunctionDefinition>>>,
     /// Verified resource certificates, keyed by `MemberId`: what a heap-dependent
@@ -102,12 +89,6 @@ pub(crate) struct VerifyContext<'a> {
     /// `cert::RecipeBuilder`). `None` for methods — they produce no
     /// certificate, so the recipe machinery costs them nothing.
     pub(crate) recipe: Option<crate::verify::cert::RecipeBuilder>,
-    /// Fixpoint cache: the rule tier the live e-graph is known saturated under,
-    /// with the rule-set sizes that saturation saw (ADT rules and axiom rules
-    /// grow mid-unit; a grown set invalidates the fixpoint). `None` when any
-    /// node/union landed since. Lets `saturate`/`reduce` skip whole runner
-    /// invocations — most are re-runs on an unchanged graph.
-    clean: Option<(CleanLevel, usize, usize)>,
     /// Whether the program uses `wildcard` permissions anywhere (any heap-op
     /// `Perm` with a wildcard leaf, in any body). Computed once from `decls`; a
     /// program without wildcards skips the per-subtract `contains_wildcard` scan
@@ -127,12 +108,12 @@ pub(crate) struct VerifyContext<'a> {
     /// and pcs are pairwise equal, i.e. the *same* obligation — so a hit is
     /// sound; a stale leader after an unrelated merge only causes a safe
     /// re-prove.
-    proven_imps: crate::dhash::HashSet<egg::Id>,
+    proven_imps: crate::dhash::HashSet<Id>,
     /// The current method block's control cube (the shared pc of all its insts),
     /// as live-graph literal ids. Set by [`Self::begin_block`]; the scratch
     /// assumes it. Empty outside a method block (functions/resources don't use
     /// the scratch).
-    current_cube: Vec<(egg::Id, Polarity)>,
+    current_cube: Vec<(Id, Polarity)>,
     /// Whether we are inside a method block walk — gates the scratch on
     /// (functions/resources keep the per-obligation clone path).
     in_block: bool,
@@ -152,16 +133,20 @@ pub(crate) struct VerifyContext<'a> {
 }
 
 /// The program-wide start of every unit's context: the axioms that hold in
-/// every unit, assumed and saturated once, with the rules that instantiate
-/// them and the fresh values and types their evaluation minted. Taken out of
-/// the context that built it ([`VerifyContext::into_axiom_base`]) and cloned
-/// into each unit's ([`VerifyContext::start_from`]); ids carry over, since a
-/// clone keeps them.
+/// every unit, assumed and saturated once, with the fresh values and types their
+/// evaluation minted. Taken out of the context that built it
+/// ([`VerifyContext::into_axiom_base`]) and cloned into each unit's
+/// ([`VerifyContext::start_from`]); ids carry over, since a clone keeps them.
 pub(crate) struct AxiomBase {
-    egraph: egg::EGraph<Symbolic, ConstFold>,
-    axiom_rules: Vec<egg::Rewrite<Symbolic, ConstFold>>,
+    egraph: EGraph,
     fresh_counter: u32,
     fresh_types: HashMap<u32, Type>,
+}
+
+/// `(terms, classes, terms in the true class)`, for tracing.
+fn graph_sizes(g: &EGraph) -> (usize, usize, usize) {
+    let in_true = g.class_len(crate::verify::egraph::TRUE);
+    (g.len(), g.number_of_classes(), in_true)
 }
 
 /// Whether any declaration uses a `wildcard` permission. Scanned once per unit at
@@ -190,15 +175,6 @@ fn decls_have_wildcard(decls: &TiVec<MemberId, Declaration>) -> bool {
     })
 }
 
-/// How much of the rule set the live e-graph is saturated under. `Reduce`'s
-/// set (terminating reductions + ADT) is a subset of `Full`'s, so `Full`
-/// satisfies a `reduce()` request but not vice versa.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum CleanLevel {
-    Reduce,
-    Full,
-}
-
 impl<'a> VerifyContext<'a> {
     pub(crate) fn new(
         interner: &'a Rodeo,
@@ -208,15 +184,7 @@ impl<'a> VerifyContext<'a> {
         alloc: &'a mut FuncRegistry,
     ) -> Self {
         Self {
-            egraph: {
-                // Fresh graph, fresh id space: remembered instantiations from
-                // the previous unit are meaningless.
-                rewrite::new_memo_unit();
-                egg::EGraph::new(ConstFold::new(alloc.ctor_table(), alloc.unique_table()))
-            },
-            static_rules: rewrite::rules(&config.rewrite),
-            static_reduce: rewrite::reduce_rules(&config.rewrite),
-            axiom_rules: Vec::new(),
+            egraph: EGraph::new(alloc.symbols(), &config.rewrite.drop_rules),
             fresh_counter: 0,
             heap_id_counter: 0,
             spread_fns: Default::default(),
@@ -229,7 +197,6 @@ impl<'a> VerifyContext<'a> {
             fn_certs: None,
             certs: None,
             recipe: None,
-            clean: None,
             has_wildcard: decls_have_wildcard(decls),
             proven_imps: crate::dhash::HashSet::default(),
             current_cube: Vec::new(),
@@ -245,53 +212,31 @@ impl<'a> VerifyContext<'a> {
     pub(crate) fn into_axiom_base(self) -> AxiomBase {
         AxiomBase {
             egraph: self.egraph,
-            axiom_rules: self.axiom_rules,
             fresh_counter: self.fresh_counter,
             fresh_types: self.fresh_types,
         }
     }
 
-    /// Start this (fresh) context from a copy of `base`. Not clean: the unit
-    /// adds rules of its own before it first saturates.
+    /// Start this (fresh) context from a copy of `base`.
     pub(crate) fn start_from(&mut self, base: &AxiomBase) {
-        debug_assert!(self.fresh_counter == 0 && self.axiom_rules.is_empty());
+        debug_assert_eq!(self.fresh_counter, 0);
         self.egraph = base.egraph.clone();
-        self.axiom_rules = base.axiom_rules.clone();
         self.fresh_counter = base.fresh_counter;
         self.fresh_types = base.fresh_types.clone();
-        self.clean = None;
     }
 
-    /// The fixpoint-cache tag for the current rule sets (their sizes — growth
-    /// invalidates a recorded fixpoint).
-    fn clean_tag(&self, level: CleanLevel) -> (CleanLevel, usize, usize) {
-        (level, self.alloc.rules().len(), self.axiom_rules.len())
-    }
-
-    /// Whether the live graph is already at a full-rule-set fixpoint, i.e. whether
-    /// a `saturate()` right now would be a no-op. Callers that re-ask a question
-    /// after saturating use this to tell "the graph changed, ask again" from
-    /// "nothing moved, the answer cannot differ".
+    /// Whether a `saturate()` right now would be a no-op. Callers that re-ask a
+    /// question after saturating use this to tell "the graph changed, ask again"
+    /// from "nothing moved, the answer cannot differ".
     pub(crate) fn is_saturated(&self) -> bool {
-        self.is_clean(CleanLevel::Full)
+        self.egraph.is_settled(Level::Full)
     }
 
-    /// Whether the live graph is known saturated at `level` (or stronger) under
-    /// the *current* rule sets.
-    fn is_clean(&self, level: CleanLevel) -> bool {
-        matches!(self.clean, Some((l, adt, ax))
-            if l >= level && adt == self.alloc.rules().len() && ax == self.axiom_rules.len())
-    }
-
-    /// Union two e-classes in the live graph — the sanctioned mutation path
-    /// (invalidates the fixpoint cache). Callers still `rebuild()` after a
+    /// Union two e-classes in the live graph. Callers still `rebuild()` after a
     /// batch of unions.
     /// If a scratch graph exists, then the fact is also added there.
-    pub(crate) fn union(&mut self, a: egg::Id, b: egg::Id) -> bool {
+    pub(crate) fn union(&mut self, a: Id, b: Id) -> bool {
         let merged = self.egraph.union(a, b);
-        if merged {
-            self.clean = None;
-        }
         if let Some(sc) = self.scratch.as_mut() {
             sc.mirror_union(&self.egraph, a, b);
         }
@@ -303,11 +248,11 @@ impl<'a> VerifyContext<'a> {
     /// implicit channel through which an over-permissioned field location proves
     /// `false`.
     ///
-    /// O(1): `ConstFold::modify` unions `true` with `false` the moment any class
-    /// becomes `Data::Inconsistent`, so the contradiction is a fact *in* the
-    /// graph rather than something to scan the classes for.
+    /// O(1): `true` and `false` are merged the moment any class becomes
+    /// `Data::Inconsistent`, so the contradiction is a fact *in* the graph rather
+    /// than something to scan the classes for.
     pub(crate) fn is_inconsistent(&self) -> bool {
-        graph_inconsistent(&self.egraph)
+        self.egraph.is_inconsistent()
     }
 
     /// Display name for a member id. Registry-minted ids (outside the interner)
@@ -383,11 +328,7 @@ impl<'a> VerifyContext<'a> {
 
     /// The type of e-class `id`, inferred (`types::infer_type`) from this
     /// context's fresh types and the static function signatures.
-    pub(crate) fn infer_type(
-        &self,
-        id: egg::Id,
-        memo: &mut HashMap<egg::Id, Option<Type>>,
-    ) -> Option<Type> {
+    pub(crate) fn infer_type(&self, id: Id, memo: &mut HashMap<Id, Option<Type>>) -> Option<Type> {
         crate::verify::types::infer_type(
             &self.egraph,
             &self.fresh_types,
@@ -493,12 +434,7 @@ impl<'a> VerifyContext<'a> {
     /// Build a snapshot member `present ? Some(value) : None` over `Option[elem]`.
     /// When `present` const-folds to `true` (statically-positive permission) the
     /// `ite`/projection reductions peel it back to `value`.
-    pub(crate) fn option_member(
-        &mut self,
-        elem: Type,
-        present: egg::Id,
-        value: egg::Id,
-    ) -> egg::Id {
+    pub(crate) fn option_member(&mut self, elem: Type, present: Id, value: Id) -> Id {
         // `Option` is a builtin parametric type; one polymorphic id each for
         // `Some`/`None` (variants 0/1). The element type is the application's ground
         // type instantiation (carried in the operator identity, not a child).
@@ -513,80 +449,46 @@ impl<'a> VerifyContext<'a> {
     /// Unwrap a snapshot member: `value(opt)`, the `Some` field accessor. With
     /// `opt = Some(v)` this reduces to `v`; on an opaque member it stays
     /// uninterpreted (correct — the value was never present).
-    pub(crate) fn option_unwrap(&mut self, elem: Type, opt: egg::Id) -> egg::Id {
+    pub(crate) fn option_unwrap(&mut self, elem: Type, opt: Id) -> Id {
         let value_id = self.alloc.option_value();
         let tys: Box<[Type]> = Box::new([elem]);
         self.add_func_app_id(value_id, tys, Box::new([opt]))
     }
 
-    /// Run rewrite saturation over the e-graph in place. The rule set is the
-    /// static rules plus the ADT reductions minted so far by the allocator
-    /// plus the per-unit axiom/function rules.
+    /// Run every rule over the live graph, to a fixpoint.
     pub(crate) fn saturate(&mut self) {
-        if self.is_clean(CleanLevel::Full) {
+        if self.is_saturated() {
             return;
         }
         let t = std::time::Instant::now();
-        let egraph = std::mem::take(&mut self.egraph);
-        let (n0, c0) = (egraph.total_number_of_nodes(), egraph.number_of_classes());
+        let trace = std::env::var_os("HELIUM_TRACE_SCRATCH").is_some();
+        let (n0, c0) = (self.egraph.len(), self.egraph.number_of_classes());
         let it0 = stats::with_stats(|s| s.sat_iterations);
-        self.egraph = saturate_flat(egraph, self.full_rules());
-        if std::env::var_os("HELIUM_TRACE_SCRATCH").is_some() {
+        graph_utils::run(&mut self.egraph, Level::Full, None);
+        if trace {
+            let (n, c, true_) = graph_sizes(&self.egraph);
             eprintln!(
-                "[ground-sat] {n0}n/{c0}c -> {}n/{}c true={} ({} iters)",
-                self.egraph.total_number_of_nodes(),
-                self.egraph.number_of_classes(),
-                {
-                    let t = self.egraph.find(self.true_id_cached());
-                    self.egraph[t].nodes.len()
-                },
+                "[ground-sat] {n0}n/{c0}c -> {n}n/{c}c true={true_} ({} iters)",
                 stats::with_stats(|s| s.sat_iterations) - it0,
             );
         }
         let secs = t.elapsed().as_secs_f64();
         stats::bump(|s| s.graph_timing.0.ground += secs);
         stats::bump(|s| s.saturations += 1);
-        self.clean = Some(self.clean_tag(CleanLevel::Full));
     }
 
-    /// The full rule set: the static rules, the ADT reductions minted so far by
-    /// the allocator, and the unit's axiom/function rules. What [`Self::saturate`],
-    /// the block scratch and every probe run.
-    pub(super) fn full_rules(&self) -> impl Iterator<Item = &egg::Rewrite<Symbolic, ConstFold>> {
-        self.static_rules
-            .iter()
-            .chain(self.alloc.rules())
-            .chain(self.axiom_rules.iter())
-    }
-
-    /// The terminating reductions plus the ADT reductions: what [`Self::reduce`]
-    /// and every reduce-only run use.
-    pub(super) fn reduce_rules(&self) -> impl Iterator<Item = &egg::Rewrite<Symbolic, ConstFold>> {
-        self.static_reduce.iter().chain(self.alloc.rules())
-    }
-
-    /// Run only the terminating structural reductions in place. Used after
-    /// `fold`/`unfold` to collapse snapshot towers (so repeated round-trips
+    /// Run only the terminating structural reductions over the live graph. Used
+    /// after `fold`/`unfold` to collapse snapshot towers (so repeated round-trips
     /// don't grow the e-graph) without the cost/divergence risk of full
     /// saturation.
     pub(crate) fn reduce(&mut self) {
-        if self.is_clean(CleanLevel::Reduce) {
+        if self.egraph.is_settled(Level::Reduced) {
             return;
         }
         let t = std::time::Instant::now();
-        let egraph = std::mem::take(&mut self.egraph);
-        let (egraph, iterations) = run_rules(egraph, self.reduce_rules(), None);
-        self.egraph = egraph;
+        graph_utils::run(&mut self.egraph, Level::Reduced, None);
         stats::bump(|s| s.graph_timing.0.ground += t.elapsed().as_secs_f64());
         stats::bump(|s| s.reduces += 1);
-        stats::bump(|s| s.record_run(&iterations));
-        self.clean = Some(self.clean_tag(CleanLevel::Reduce));
-    }
-
-    fn true_id_cached(&self) -> egg::Id {
-        self.egraph
-            .lookup(Symbolic::Lit(Literal::Bool(true)))
-            .expect("true present")
     }
 
     /// One `[probe]` line per `probe`-tier obligation: ground size when the tier was
@@ -605,39 +507,30 @@ impl<'a> VerifyContext<'a> {
         );
     }
 
-    pub(crate) fn add(&mut self, node: Symbolic) -> egg::Id {
-        let before = self.egraph.total_size();
+    pub(crate) fn add(&mut self, node: Symbolic) -> Id {
         // Keep `node` for the scratch mirror only when a scratch is live (the
-        // clone is not free — most adds happen with no scratch and pay nothing).
-        if self.scratch.is_some() {
-            let id = self.egraph.add(node.clone());
-            if self.egraph.total_size() != before {
-                self.clean = None;
-            }
-            if let Some(sc) = self.scratch.as_mut() {
+        // clone is not free: most adds happen with no scratch and pay nothing).
+        match self.scratch.as_mut() {
+            Some(sc) => {
+                let id = self.egraph.add(node.clone());
                 sc.mirror_add(&self.egraph, id, node);
+                id
             }
-            id
-        } else {
-            let id = self.egraph.add(node);
-            if self.egraph.total_size() != before {
-                self.clean = None;
-            }
-            id
+            None => self.egraph.add(node),
         }
     }
 
     /// Add a `FuncApp` over an already-allocated [`FuncId`] (a plain function,
     /// or an ADT constructor/projection/tester id from the allocator). Also used by
     /// grafting, which carries the id verbatim. `type_args` is the ground type
-    /// instantiation — part of the node's operator identity (discriminant), not a
+    /// instantiation — part of the node's operator identity, not a
     /// child. Its type is the function's signature ([`Self::func_ret_type`]).
     pub(crate) fn add_func_app_id(
         &mut self,
         id: FuncId,
         type_args: Box<[Type]>,
-        args: Box<[egg::Id]>,
-    ) -> egg::Id {
+        args: Box<[Id]>,
+    ) -> Id {
         self.add(Symbolic::FuncApp(id, type_args, args))
     }
 
@@ -651,7 +544,7 @@ impl<'a> VerifyContext<'a> {
         id
     }
 
-    pub(crate) fn fresh_symbolic_value(&mut self, ty: Type) -> egg::Id {
+    pub(crate) fn fresh_symbolic_value(&mut self, ty: Type) -> Id {
         let id = self.fresh_counter;
         self.fresh_counter += 1;
         self.fresh_types.insert(id, ty);
@@ -668,7 +561,7 @@ impl<'a> VerifyContext<'a> {
     /// positivity by the `0 < w` fact this mints (`perm_sign`), and *origin* by
     /// `ChunkPerm::Leaf`'s `wild` flag, which an e-class could never have supplied
     /// since congruence puts wildcard-bearing terms into a literal's class.
-    pub(crate) fn fresh_wildcard(&mut self) -> egg::Id {
+    pub(crate) fn fresh_wildcard(&mut self) -> Id {
         let id = self.fresh_counter;
         self.fresh_counter += 1;
         self.fresh_types.insert(id, crate::vmir::Type::Real);
@@ -689,9 +582,9 @@ impl<'a> VerifyContext<'a> {
     /// negative literal swaps the branches.
     pub(crate) fn implication(
         &mut self,
-        consequent: egg::Id,
-        antecedents: impl Iterator<Item = (egg::Id, Polarity)>,
-    ) -> egg::Id {
+        consequent: Id,
+        antecedents: impl Iterator<Item = (Id, Polarity)>,
+    ) -> Id {
         let true_ = expr!(self, true);
         let mut imp = consequent;
         for (id, pol) in antecedents {
@@ -713,8 +606,8 @@ impl<'a> VerifyContext<'a> {
     /// `guards` are in innermost-first fold order, matching [`Self::implication`].
     pub(crate) fn assume_guarded(
         &mut self,
-        fact: egg::Id,
-        guards: impl Iterator<Item = (egg::Id, Polarity)>,
+        fact: Id,
+        guards: impl Iterator<Item = (Id, Polarity)>,
     ) {
         let imp = self.implication(fact, guards);
         let true_ = expr!(self, true);
@@ -734,7 +627,7 @@ impl<'a> VerifyContext<'a> {
     ///
     /// The block scratch gets the same guarded implication, through the mirror in
     /// [`Self::union`]. There the cube prefix of the guard chain collapses via
-    /// `ite-reduce` (the scratch has assumed the cube), and any residual
+    /// `ite-identity` (the scratch has assumed the cube), and any residual
     /// intra-block guard collapses in the probe clone, which assumes the
     /// obligation's extra pc literals (see [`Self::prove_via_scratch`]). The token
     /// therefore ends up true in the scratch on exactly the paths an obligation is
@@ -743,8 +636,8 @@ impl<'a> VerifyContext<'a> {
     /// `guards` are in innermost-first fold order, matching [`Self::implication`].
     pub(crate) fn assume_token_guarded(
         &mut self,
-        token: egg::Id,
-        guards: impl Iterator<Item = (egg::Id, Polarity)>,
+        token: Id,
+        guards: impl Iterator<Item = (Id, Polarity)>,
     ) {
         let imp = self.implication(token, guards);
         let true_ = expr!(self, true);
@@ -758,8 +651,8 @@ impl<'a> VerifyContext<'a> {
     /// `needed < held` and `0 < held − needed`).
     pub(crate) fn assume_all_guarded(
         &mut self,
-        facts: impl IntoIterator<Item = egg::Id>,
-        guards: &[(egg::Id, Polarity)],
+        facts: impl IntoIterator<Item = Id>,
+        guards: &[(Id, Polarity)],
     ) {
         let true_ = expr!(self, true);
         for fact in facts {

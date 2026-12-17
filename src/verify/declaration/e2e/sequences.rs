@@ -216,7 +216,7 @@ method m(t: Seq[Int])
 #[test]
 fn wrong_element_type_instance_does_not_reach_the_ite() {
     // Instantiating at `t` would make `3` the condition of an `ite`, which
-    // `ConstFold` treats as a broken invariant.
+    // the e-graph treats as a broken invariant.
     let input = r#"
 method m(t: Seq[Int])
     requires |t| > 0

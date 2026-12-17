@@ -46,6 +46,7 @@
 //! snapshots are assumed equal under the call's path condition. A bare slot
 //! must agree everywhere (proven at a fresh location) for that.
 
+use crate::verify::egraph::Id;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -73,7 +74,7 @@ pub(crate) fn restriction(
     slot: usize,
     q: &vmir::QuantChunks,
     caps_r: &[(usize, BodyRecipe)],
-    cap_ids: &[egg::Id],
+    cap_ids: &[Id],
 ) -> Result<Restriction, VerifyError> {
     let r = match ctx.alloc.restriction(resource, slot) {
         Some(r) => r,
@@ -94,13 +95,13 @@ pub(crate) fn restriction(
 pub(crate) fn member_map(
     ctx: &mut VerifyContext<'_>,
     r: Restriction,
-    cap_ids: &[egg::Id],
-    map: egg::Id,
-) -> egg::Id {
+    cap_ids: &[Id],
+    map: Id,
+) -> Id {
     match r {
         Restriction::Bare => map,
         Restriction::Map { func, .. } => {
-            let args: Box<[egg::Id]> = cap_ids.iter().copied().chain([map]).collect();
+            let args: Box<[Id]> = cap_ids.iter().copied().chain([map]).collect();
             ctx.add(Symbolic::FuncApp(func, Box::new([]), args))
         }
     }
@@ -121,7 +122,7 @@ fn mint(
     ctx: &mut VerifyContext<'_>,
     q: &vmir::QuantChunks,
     caps_r: &[(usize, BodyRecipe)],
-    cap_ids: &[egg::Id],
+    cap_ids: &[Id],
 ) -> Result<Restriction, VerifyError> {
     let restrictable = q.heap_reads().is_empty()
         && q.heap_calls().is_empty()
@@ -258,7 +259,7 @@ pub(crate) enum SnapSlot {
     Set {
         q: Rc<vmir::QuantChunks>,
         caps: Captures,
-        map: egg::Id,
+        map: Id,
         restriction: Restriction,
         cap_recipes: Option<Rc<[Val]>>,
     },
@@ -270,9 +271,9 @@ pub(crate) enum SnapSlot {
 #[derive(Clone)]
 pub(crate) struct CallSnap {
     pub(crate) resource: MemberId,
-    pub(crate) args: Vec<egg::Id>,
-    pub(crate) snap: egg::Id,
-    pub(crate) members: Vec<egg::Id>,
+    pub(crate) args: Vec<Id>,
+    pub(crate) snap: Id,
+    pub(crate) members: Vec<Id>,
     pub(crate) slots: Vec<SnapSlot>,
 }
 
@@ -287,9 +288,9 @@ const EARLIER_CALLS: usize = 4;
 pub(crate) fn relate_call_snapshot(
     ctx: &mut VerifyContext<'_>,
     new: CallSnap,
-    pc: &[(egg::Id, Polarity)],
+    pc: &[(Id, Polarity)],
 ) {
-    let same_args = |ctx: &VerifyContext<'_>, a: &[egg::Id], b: &[egg::Id]| {
+    let same_args = |ctx: &VerifyContext<'_>, a: &[Id], b: &[Id]| {
         a.len() == b.len()
             && a.iter()
                 .zip(b)
@@ -337,7 +338,7 @@ fn agree_on_footprints(
     ctx: &mut VerifyContext<'_>,
     old: &CallSnap,
     new: &CallSnap,
-    pc: &[(egg::Id, Polarity)],
+    pc: &[(Id, Polarity)],
 ) -> bool {
     for (k, (&a, &b)) in old.members.iter().zip(&new.members).enumerate() {
         if ctx.egraph.find(a) == ctx.egraph.find(b) {
@@ -387,9 +388,9 @@ fn agree_on_footprint(
     ctx: &mut VerifyContext<'_>,
     q: &vmir::QuantChunks,
     caps: &Captures,
-    m1: egg::Id,
-    m2: egg::Id,
-    pc: &[(egg::Id, Polarity)],
+    m1: Id,
+    m2: Id,
+    pc: &[(Id, Polarity)],
 ) -> bool {
     let kind = LocationKind::from_addr_type(&q.loc_ty).expect("QP loc_ty must be Addr");
     ctx.with_scratch_graph(|ctx| {
@@ -421,9 +422,9 @@ fn agree_on_footprint(
 fn agree_everywhere(
     ctx: &mut VerifyContext<'_>,
     q: &vmir::QuantChunks,
-    m1: egg::Id,
-    m2: egg::Id,
-    pc: &[(egg::Id, Polarity)],
+    m1: Id,
+    m2: Id,
+    pc: &[(Id, Polarity)],
 ) -> bool {
     let kind = LocationKind::from_addr_type(&q.loc_ty).expect("QP loc_ty must be Addr");
     ctx.with_scratch_graph(|ctx| {

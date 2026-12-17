@@ -28,6 +28,7 @@
 //! paths where it holds.
 
 use crate::verify::context::{Effort, VerifyContext};
+use crate::verify::egraph::Id;
 use crate::verify::error::VerifyError;
 use crate::verify::heap::agree::assume_agree;
 use crate::verify::heap::algebra::{
@@ -61,7 +62,7 @@ impl Heap {
 /// (its identity in the group), a chunk set by its index in `qp_chunks_of(kind)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HolderAt {
-    Chunk(egg::Id),
+    Chunk(Id),
     Set(usize),
 }
 
@@ -79,7 +80,7 @@ pub(super) struct Share {
     /// does outright, else an address equality, its presence, or the pc it
     /// aliases under. A debit from it and an agreement with it hold only there.
     when: Cube,
-    pub(super) value: egg::Id,
+    pub(super) value: Id,
     /// What is already settled about `perm` being positive here, so that
     /// [`Share::positive`] does not ask again (see [`Positivity`]).
     positivity: Positivity,
@@ -156,7 +157,7 @@ impl<'a> View<'a> {
         &self,
         ctx: &mut VerifyContext<'_>,
         kind: &LocationKind,
-        addr: egg::Id,
+        addr: Id,
     ) -> Result<Shares, VerifyError> {
         let heap = self.heap;
         let chunks = heap.chunks_of(kind);
@@ -260,7 +261,7 @@ impl<'a> View<'a> {
         &self,
         ctx: &mut VerifyContext<'_>,
         kind: &LocationKind,
-        addr: egg::Id,
+        addr: Id,
     ) -> Shares {
         let mut shares = Vec::new();
         for c in self.heap.chunks_of(kind) {
@@ -283,7 +284,7 @@ impl<'a> View<'a> {
         ctx: &mut VerifyContext<'_>,
         kind: &LocationKind,
         i: usize,
-        addr: egg::Id,
+        addr: Id,
     ) -> Result<Shares, VerifyError> {
         let set = &self.heap.qp_chunks_of(kind)[i];
         Ok(Shares {
@@ -300,7 +301,7 @@ impl<'a> View<'a> {
         &self,
         ctx: &mut VerifyContext<'_>,
         kind: &LocationKind,
-        addr: egg::Id,
+        addr: Id,
     ) -> Result<Shares, VerifyError> {
         let mut shares = self.point_shares(ctx, kind, addr);
         for (i, set) in self.heap.qp_chunks_of(kind).iter().enumerate() {
@@ -331,7 +332,7 @@ fn set_amount(
     kind: &LocationKind,
     set: &QuantChunk,
     i: usize,
-    addr: egg::Id,
+    addr: Id,
 ) -> Result<Share, VerifyError> {
     let value = Map(kind).read_at(ctx, set.value_map.id, addr);
     let perm = qp_perm_at(ctx, set, addr)?;
@@ -443,7 +444,7 @@ impl Shares {
         &self,
         ctx: &mut VerifyContext<'_>,
         out: Heap,
-        addr: egg::Id,
+        addr: Id,
         needed: &ChunkPerm,
     ) -> Result<(Heap, Value), VerifyError> {
         self.take_with(ctx, out, addr, needed, Effort::Obligation)
@@ -455,7 +456,7 @@ impl Shares {
         &self,
         ctx: &mut VerifyContext<'_>,
         out: Heap,
-        addr: egg::Id,
+        addr: Id,
         needed: &ChunkPerm,
         effort: Effort,
     ) -> Result<(Heap, Value), VerifyError> {
@@ -560,7 +561,7 @@ impl Shares {
         &self,
         ctx: &mut VerifyContext<'_>,
         out: Heap,
-        addr: egg::Id,
+        addr: Id,
         needed: &ChunkPerm,
     ) -> Result<(Heap, Value), VerifyError> {
         let [s] = &self.shares[..] else {
@@ -647,11 +648,7 @@ impl Shares {
     /// Split `demand` greedily over the shares, in order: each gives
     /// `min(what it holds, what is still needed)`, so the takes sum to the
     /// demand wherever the holders hold enough. One take per share.
-    pub(super) fn greedy_takes(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        demand: egg::Id,
-    ) -> Vec<egg::Id> {
+    pub(super) fn greedy_takes(&self, ctx: &mut VerifyContext<'_>, demand: Id) -> Vec<Id> {
         let mut remaining = demand;
         self.shares
             .iter()
@@ -789,7 +786,7 @@ fn wildcard_debit(
 fn demand_positive(ctx: &VerifyContext<'_>, needed: &ChunkPerm) -> bool {
     needed.as_leaf().is_some_and(|id| {
         matches!(
-            ctx.egraph[ctx.egraph.find(id)].data.known(),
+            ctx.egraph.known(id).as_ref(),
             Some(Literal::Real(r)) if *r > num::BigRational::from(num::BigInt::from(0))
         )
     })
@@ -825,9 +822,9 @@ fn take_from_set(
 /// under the pc. The value is the first holder's whose share is known positive,
 /// behind an `ite` on each holder before it that may be positive; fresh when no
 /// holder is known positive.
-fn value_at(ctx: &mut VerifyContext<'_>, holders: &[Share], ty: &Type, pc_lits: &[Lit]) -> egg::Id {
+fn value_at(ctx: &mut VerifyContext<'_>, holders: &[Share], ty: &Type, pc_lits: &[Lit]) -> Id {
     let perms = assume_pairwise(ctx, holders, pc_lits);
-    let positive: Vec<egg::Id> = perms
+    let positive: Vec<Id> = perms
         .iter()
         .map(|&p| expr!(ctx, (0 / 1) < r { p }))
         .collect();
@@ -852,12 +849,8 @@ fn value_at(ctx: &mut VerifyContext<'_>, holders: &[Share], ty: &Type, pc_lits: 
 
 /// For every two `holders`, `pc ∧ 0 < p_i ∧ 0 < p_j ⇒ v_i == v_j`. Returns the
 /// holders' amounts as ids, in order.
-fn assume_pairwise(
-    ctx: &mut VerifyContext<'_>,
-    holders: &[Share],
-    pc_lits: &[Lit],
-) -> Vec<egg::Id> {
-    let perms: Vec<egg::Id> = holders.iter().map(|h| h.perm.to_id(ctx)).collect();
+fn assume_pairwise(ctx: &mut VerifyContext<'_>, holders: &[Share], pc_lits: &[Lit]) -> Vec<Id> {
+    let perms: Vec<Id> = holders.iter().map(|h| h.perm.to_id(ctx)).collect();
     for i in 0..holders.len() {
         for j in i + 1..holders.len() {
             let (vi, vj) = (holders[i].value, holders[j].value);

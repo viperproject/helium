@@ -5,10 +5,8 @@
 //! ([`VerifyContext::func_ret_type`](crate::verify::context::VerifyContext::func_ret_type)).
 
 use crate::dhash::HashMap;
+use crate::verify::egraph::{EGraph, Id};
 
-use egg::{EGraph, Id};
-
-use crate::verify::analysis::ConstFold;
 use crate::verify::lang::{FuncId, Symbolic};
 use crate::vmir::{BinOp, Literal, Type};
 
@@ -18,7 +16,7 @@ use crate::vmir::{BinOp, Literal, Type};
 /// the irreducible sources: `Fresh` from `fresh_types`, `FuncApp(f, tys, _)`
 /// from `func_ret(f, tys)`. Shared by grafting and the visualization.
 pub(crate) fn infer_type(
-    egraph: &EGraph<Symbolic, ConstFold>,
+    egraph: &EGraph,
     fresh_types: &HashMap<u32, Type>,
     func_ret: &dyn Fn(FuncId, &[Type]) -> Option<Type>,
     id: Id,
@@ -29,9 +27,8 @@ pub(crate) fn infer_type(
         return t.clone();
     }
     memo.insert(canon, None); // seed for cycles
-    let nodes = egraph[canon].nodes.clone();
     let mut result = None;
-    for node in &nodes {
+    for node in &egraph.class_terms(canon) {
         let t = match node {
             Symbolic::Lit(l) => Some(lit_type(l)),
             Symbolic::RealCast(_) => Some(Type::Real),

@@ -5,13 +5,14 @@
 //! distinct from any VMIR declaration id — so no synthetic tester/`@dtor`/
 //! constructor declarations exist. Ids are allocated per **concept**
 //! `(adt-head)`; minting one mints its whole concept (every constructor, tester
-//! and projection) and appends its reduction rules.
+//! and projection) and records the [`Role`] of each, which is all the structural
+//! rules know of them.
 //!
 //! The e-graph is **polymorphic**, not monomorphized: a generic op gets **one** id
-//! per concept, and its ground type arguments ride in the `FuncApp` operator
-//! identity (the discriminant, `Symbolic::FuncApp(FuncId, Box<[Type]>, _)`), not as
-//! children. Distinctness across instantiations (`Box[Int]` vs `Box[Bool]`) comes
-//! from the differing discriminant, so the reductions are instantiation-agnostic.
+//! per concept, and its ground type arguments are part of the application
+//! (`Symbolic::FuncApp(FuncId, Box<[Type]>, _)`), not children. That keeps
+//! instantiations apart (`Box[Int]` vs `Box[Bool]`), and the reductions are
+//! instantiation-agnostic.
 //!
 //! The allocator is owned by `verify::verify` and threaded `&mut` through each
 //! (sequential) verification unit, so a concept gets the **same** id wherever it
@@ -21,13 +22,10 @@
 use crate::dhash::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::verify::analysis::ConstFold;
+use crate::verify::egraph::symbols::{Role, Symbols};
 use crate::verify::heap::LocationKind;
-use crate::verify::lang::{FuncId, Symbolic};
-use crate::verify::rewrite::{accessor_rule, is_rule, proj_rule, variant_narrow_rule};
+use crate::verify::lang::FuncId;
 use crate::vmir::{Declaration, MemberId, Program, Type};
-
-type Rule = egg::Rewrite<Symbolic, ConstFold>;
 
 #[derive(Debug, Clone, Copy)]
 pub enum FuncKind {
@@ -95,7 +93,7 @@ impl FuncPreToken {
 }
 
 /// Allocates and names the verifier ids for polymorphic ADT constructors /
-/// testers / projections, and accumulates their reduction rules.
+/// testers / projections, and records their roles for the rules.
 pub struct FuncRegistry {
     /// Next func id to mint (starts past every real declaration id, so a minted
     /// id never collides with a plain function reusing its declaration index).
@@ -106,9 +104,8 @@ pub struct FuncRegistry {
 
     /// Keyed by **concept**, not by type instantiation: one id per `(head,
     /// variant)` / `(head, variant, field)`. The e-graph is polymorphic —
-    /// the ground type args ride in the `FuncApp` discriminant, so a single id
-    /// serves every instantiation (distinctness comes from the differing
-    /// discriminant, not from per-instance ids or type e-classes).
+    /// the ground type args are part of the application, so a single id serves
+    /// every instantiation.
     cons: HashMap<(MemberId, usize), FuncId>,
     proj: HashMap<(MemberId, usize, usize), FuncId>,
     /// The tester `Adt::Ctor?` of each `(head, variant)`: the discriminator
@@ -122,7 +119,7 @@ pub struct FuncRegistry {
     /// function's own args `fargs`. Minted identically for every function flavour
     /// except an opaque one ([`FuncPreToken::Opaque`], entered up front by
     /// [`FuncRegistry::new`]): it is the `forall`-style presence trigger that
-    /// gates the definitional body-unfold (`rewrite::function_rule`), and its
+    /// gates the definitional body-unfold (`rewrite::function`), and its
     /// *truth*, released at the call under that call's pc, is what lets the
     /// function's facts fire. The one and only precondition token.
     fn_pre_token: HashMap<MemberId, FuncPreToken>,
@@ -131,7 +128,14 @@ pub struct FuncRegistry {
     fn_value_map: HashMap<LocationKind, ValueFunction>,
     /// Display names for minted ids (which are outside the interner).
     names: HashMap<FuncId, String>,
-    rules: Vec<Rule>,
+    /// What the structural rules know of each function: the constructors, testers
+    /// and projections of every ADT, and the unique constants. Complete once
+    /// [`FuncRegistry::new`] returns, which mints every head eagerly, because
+    /// the interner built from it ([`Self::symbols`]) is shared by every e-graph
+    /// of the program.
+    roles: HashMap<FuncId, Role>,
+    /// The program's interner, made on first use.
+    symbols: std::sync::OnceLock<Arc<Symbols>>,
     /// Per ADT *head* (an `Adt` decl id, or a predicate's own Resource id for its
     /// snapshot ADT — see `Type::Snap`), its per-variant field counts — the shape
     /// needed to mint an instance.
@@ -142,25 +146,14 @@ pub struct FuncRegistry {
     /// synthetic variant — e.g. a snapshot's sole constructor). Drives minted-id
     /// names: `Adt::Ctor` when named, `Adt#i` when anonymous.
     variant_names: HashMap<MemberId, Vec<Option<String>>>,
-    /// Every minted constructor id, mapped to the ADT head it belongs to. Read by
-    /// the `ConstFold` analysis to decide constructor distinctness (two different
-    /// constructors of one head, at one instantiation, sharing an e-class ⇒ that
-    /// class is contradictory). It must be complete before any e-graph exists,
-    /// which is why [`FuncRegistry::new`] mints every head eagerly rather than on
-    /// first use.
-    ctor_head: HashMap<FuncId, MemberId>,
-    /// The ids of every `unique` domain function (`vmir::Function::unique`). Read
-    /// by the `ConstFold` analysis to decide unique-constant distinctness (two
-    /// different unique constants, or one at two instantiations, sharing an
-    /// e-class ⇒ that class is contradictory). Declaration-backed, so complete
-    /// from [`FuncRegistry::new`] on.
+    /// The ids of every `unique` domain function (`vmir::Function::unique`).
     unique_fns: HashSet<FuncId>,
     /// The `forall`s **reached so far**, compiled on demand (see
     /// [`crate::verify::quant::intern_forall`]). It lives here because interning a
-    /// recipe needs the `FuncId` minting this registry owns. Shared with the single
-    /// instantiation rule, which only reads: a recipe is added on the eval walk,
-    /// never from inside a rule, and egg sees the resulting e-node on the next
-    /// iteration either way.
+    /// recipe needs the `FuncId` minting this registry owns. Shared with the
+    /// interner ([`Symbols`]), through which a graph compiles the recipe of a
+    /// quantifier that reaches it: a recipe is added on the eval walk, never from
+    /// inside a rule.
     quant_table: std::sync::Arc<std::sync::RwLock<crate::verify::quant::RecipeTable>>,
     /// The signature of each skolem function, by its [`FuncKind::Skolem`] index.
     skolems: Vec<SkolemSig>,
@@ -266,6 +259,7 @@ impl FuncRegistry {
                     program.name(id)
                 );
                 registry.unique_fns.insert(func_id_for_member(id));
+                registry.roles.insert(func_id_for_member(id), Role::Unique);
             }
             // The opaque functions are recorded explicitly now; every other
             // function's `f%pre` is minted lazily by `fn_pre_token`, so the ids
@@ -276,9 +270,8 @@ impl FuncRegistry {
                 registry.fn_pre_token.insert(id, FuncPreToken::Opaque);
             }
         }
-        // Mint every head up front. Lazily minting on first use would leave
-        // `ctor_head` incomplete for any `ConstFold` built before that use, and
-        // the analysis is handed an immutable snapshot of the table.
+        // Mint every head up front: the roles must be complete before the first
+        // e-graph exists (see `roles`).
         let heads: Vec<MemberId> = registry.shapes.keys().copied().collect();
         for head in heads {
             registry.ensure(head);
@@ -288,8 +281,7 @@ impl FuncRegistry {
 
     /// The program's compiled `forall`s, filled in **as bodies are walked** —
     /// a recipe exists only once the quantifier that needs it has been reached.
-    /// Cheap to clone (`Arc`); the single instantiation rule holds the same handle
-    /// and only ever reads through it.
+    /// Cheap to clone (`Arc`).
     pub(crate) fn quant_table(
         &self,
     ) -> &std::sync::Arc<std::sync::RwLock<crate::verify::quant::RecipeTable>> {
@@ -297,7 +289,7 @@ impl FuncRegistry {
     }
 
     /// An allocator with no ADT heads: only the builtin `Option` ids, names and
-    /// rules. The base [`FuncRegistry::new`] builds on; also used directly by
+    /// roles. The base [`FuncRegistry::new`] builds on; also used directly by
     /// tests / programs without ADTs.
     pub fn empty() -> Self {
         let mut names = HashMap::default();
@@ -307,20 +299,15 @@ impl FuncRegistry {
         names.insert(BUILTIN_OPTION_IS_SOME, "Option::Some?".to_string());
         names.insert(BUILTIN_OPTION_IS_NONE, "Option::None?".to_string());
 
-        let rules = vec![
-            proj_rule(BUILTIN_OPTION_VALUE, BUILTIN_OPTION_SOME, 0),
-            accessor_rule(BUILTIN_OPTION_SOME, Box::new([BUILTIN_OPTION_VALUE])),
-            variant_narrow_rule(
-                BUILTIN_OPTION_HEAD,
-                Arc::from([BUILTIN_OPTION_SOME, BUILTIN_OPTION_NONE]),
-                Arc::from([BUILTIN_OPTION_IS_SOME, BUILTIN_OPTION_IS_NONE]),
-            ),
-            is_rule(BUILTIN_OPTION_IS_SOME, BUILTIN_OPTION_SOME, false),
-            is_rule(BUILTIN_OPTION_IS_NONE, BUILTIN_OPTION_NONE, false),
-        ];
-        let mut ctor_head = HashMap::default();
-        ctor_head.insert(BUILTIN_OPTION_SOME, BUILTIN_OPTION_HEAD);
-        ctor_head.insert(BUILTIN_OPTION_NONE, BUILTIN_OPTION_HEAD);
+        let ctors: Arc<[FuncId]> = Arc::from([BUILTIN_OPTION_SOME, BUILTIN_OPTION_NONE]);
+        let mut roles = HashMap::default();
+        add_roles(
+            &mut roles,
+            BUILTIN_OPTION_HEAD,
+            &ctors,
+            &[BUILTIN_OPTION_IS_SOME, BUILTIN_OPTION_IS_NONE],
+            &[vec![BUILTIN_OPTION_VALUE], vec![]],
+        );
 
         let kind: HashMap<_, _> = [
             (
@@ -373,11 +360,11 @@ impl FuncRegistry {
             fn_pre_token: HashMap::default(),
             fn_value_map: Default::default(),
             names,
-            rules,
+            roles,
+            symbols: Default::default(),
             shapes: HashMap::default(),
             head_names: HashMap::default(),
             variant_names: HashMap::default(),
-            ctor_head,
             unique_fns: HashSet::default(),
             quant_table: Default::default(),
             skolems: Vec::new(),
@@ -389,7 +376,7 @@ impl FuncRegistry {
 
     /// Constructor id for variant `variant` of `adt` (minting the concept on first
     /// use). Polymorphic — one id for every instantiation; the ground type args
-    /// ride in the `FuncApp` discriminant, never key the id.
+    /// are part of the application, never key the id.
     pub fn cons(&mut self, adt: MemberId, variant: usize) -> FuncId {
         self.ensure(adt);
         self.cons[&(adt, variant)]
@@ -428,7 +415,7 @@ impl FuncRegistry {
     /// use), keyed on the function member and applied to the function's own args
     /// `fargs`. Uninterpreted — no unfold rule — it is only ever *added* (present)
     /// at a genuine value-position call line; its presence is the trigger that
-    /// lets [`crate::verify::rewrite::function_rule`] unfold `f(fargs)==body`.
+    /// lets [`crate::verify::rewrite::function`] unfold `f(fargs)==body`.
     /// Identical for heap-free and heap-dep functions. A function with no
     /// precondition, no postcondition and no body is [`FuncPreToken::Opaque`]
     /// (recorded by [`FuncRegistry::new`]) and never gets a token.
@@ -635,17 +622,11 @@ impl FuncRegistry {
         BUILTIN_OPTION_VALUE
     }
 
-    /// The reduction rules minted so far, to inject into a context's runner.
-    /// An immutable snapshot of the constructor → ADT-head table, for the
-    /// `ConstFold` analysis. Complete: `new` mints every head eagerly.
-    pub fn ctor_table(&self) -> std::sync::Arc<HashMap<FuncId, MemberId>> {
-        std::sync::Arc::new(self.ctor_head.clone())
-    }
-
-    /// An immutable snapshot of the `unique` function ids, for the `ConstFold`
-    /// analysis. Complete: `new` records every declaration.
-    pub fn unique_table(&self) -> std::sync::Arc<HashSet<FuncId>> {
-        std::sync::Arc::new(self.unique_fns.clone())
+    /// The program's interner, with the role of every function known to the
+    /// structural rules.
+    pub(crate) fn symbols(&self) -> Arc<Symbols> {
+        let make = || Arc::new(Symbols::new(self.roles.clone(), self.quant_table.clone()));
+        Arc::clone(self.symbols.get_or_init(make))
     }
 
     /// Whether `f` is a `unique` domain function.
@@ -661,26 +642,14 @@ impl FuncRegistry {
         fns
     }
 
-    pub fn rules(&self) -> &[Rule] {
-        &self.rules
-    }
-
     /// Display name for a minted id (`None` if `f` is not allocator-minted).
     pub fn name(&self, f: FuncId) -> Option<&str> {
         self.names.get(&f).map(String::as_str)
     }
 
-    /// Mint the **concept** `adt` (every constructor, tester and projection,
-    /// plus their reduction rules) if not already present. One concept covers
-    /// every instantiation; the ground type args live in the `FuncApp`
-    /// discriminant, so the reductions are instantiation-agnostic.
-    ///
-    /// Rules per head: `is` per variant (a tester folds to a literal from its
-    /// argument's variant set; for a single-variant head it always holds),
-    /// `accessor` per variant with fields (every constructor application gets
-    /// its projection terms, which also gives injectivity), `proj` per field,
-    /// and one `variant-narrow` that narrows a value's variant set from its
-    /// decided testers.
+    /// Mint the **concept** `adt` (every constructor, tester and projection, with
+    /// its [`Role`]) if not already present. One concept covers every
+    /// instantiation; the ground type args are carried by the application.
     fn ensure(&mut self, adt: MemberId) {
         if self.adt_is.contains_key(&(adt, 0usize)) {
             return;
@@ -692,7 +661,11 @@ impl FuncRegistry {
             .clone();
         let label = self.label(adt);
 
-        let singleton = counts.len() == 1;
+        assert!(
+            self.symbols.get().is_none(),
+            "an ADT was minted after the interner took the roles"
+        );
+        let mut projections = Vec::with_capacity(counts.len());
         for (variant, &fields) in counts.iter().enumerate() {
             // `Adt::Ctor` for a named constructor, `Adt::#i` for an anonymous one.
             let cons_label = match self.variant_name(adt, variant) {
@@ -706,9 +679,7 @@ impl FuncRegistry {
             self.adt_is.insert((adt, variant), is_id);
 
             let cons_id = self.mint(cons_label.clone(), FuncKind::Cons { head: adt, variant });
-            self.rules.push(is_rule(is_id, cons_id, singleton));
             self.cons.insert((adt, variant), cons_id);
-            self.ctor_head.insert(cons_id, adt);
 
             let mut accessors = Vec::with_capacity(fields);
             for field in 0..fields {
@@ -721,20 +692,14 @@ impl FuncRegistry {
                     },
                 );
                 self.proj.insert((adt, variant, field), proj_id);
-                self.rules.push(proj_rule(proj_id, cons_id, field));
                 accessors.push(proj_id);
             }
-            if fields > 0 {
-                self.rules.push(accessor_rule(cons_id, accessors.into()));
-            }
+            projections.push(accessors);
         }
 
-        if !counts.is_empty() {
-            let testers: Arc<[FuncId]> =
-                (0..counts.len()).map(|v| self.adt_is[&(adt, v)]).collect();
-            let ctors: Arc<[FuncId]> = (0..counts.len()).map(|v| self.cons[&(adt, v)]).collect();
-            self.rules.push(variant_narrow_rule(adt, ctors, testers));
-        }
+        let testers: Vec<FuncId> = (0..counts.len()).map(|v| self.adt_is[&(adt, v)]).collect();
+        let ctors: Arc<[FuncId]> = (0..counts.len()).map(|v| self.cons[&(adt, v)]).collect();
+        add_roles(&mut self.roles, adt, &ctors, &testers, &projections);
     }
 
     /// The source constructor name of `adt`'s `variant`, if any.
@@ -774,4 +739,32 @@ impl FuncRegistry {
 /// Derives the verifier `FuncId` for a plain, declaration-backed function.
 pub fn func_id_for_member(member: MemberId) -> FuncId {
     FuncId(usize::from(member))
+}
+
+/// Record the roles of an ADT's functions, indexed by variant.
+fn add_roles(
+    roles: &mut HashMap<FuncId, Role>,
+    adt: MemberId,
+    ctors: &Arc<[FuncId]>,
+    testers: &[FuncId],
+    projections: &[Vec<FuncId>],
+) {
+    for ((&ctor, &tester), fields) in ctors.iter().zip(testers).zip(projections) {
+        roles.insert(
+            ctor,
+            Role::Ctor {
+                adt,
+                projections: fields.as_slice().into(),
+            },
+        );
+        roles.insert(
+            tester,
+            Role::Tester {
+                adt,
+                ctor,
+                ctors: Arc::clone(ctors),
+            },
+        );
+        roles.extend(fields.iter().map(|&f| (f, Role::Projection)));
+    }
 }

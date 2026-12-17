@@ -1,6 +1,6 @@
 // Inverting a Prusti-shaped enum *snapshot tower* after a snapshot round-trip.
-// This is the end-to-end shape the constructor half of `ite-reduce`'s
-// arm-differs pinning exists for (see ctor_arm_pins_ite_condition.vpr).
+// This is the end-to-end shape the constructor half of `ite-identity`'s
+// pinning exists for (see ctor_arm_pins_ite_condition.vpr).
 //
 // `make_generic` / `make_concrete` destroy the `Outer` chunk and re-inhale a
 // fresh, havocked one; the only link between old and new is the pair of

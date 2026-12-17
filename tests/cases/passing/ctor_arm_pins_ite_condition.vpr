@@ -1,9 +1,9 @@
-// `ite-reduce`'s arm-differs pinning at ADT constructors, not just literals.
+// `ite-arm-excluded`'s pinning at ADT constructors, not just literals.
 //
 // The class's value is pinned to one constructor; an arm pinned to a *different*
 // constructor of the same ADT cannot be the one taken, so the condition is
 // pinned to the other side. Free constructors are what makes this sound — the
-// same premise `ConstFold` uses to fold a `Ctor == Ctor` comparison to `false`
+// same premise folding uses to fold a `Ctor == Ctor` comparison to `false`
 // and to declare a two-constructor class inconsistent.
 //
 // The negative half (identical arms and the arm that *does* match) lives in

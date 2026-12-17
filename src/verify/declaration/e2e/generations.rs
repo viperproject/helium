@@ -2,7 +2,7 @@
 //! bound, at a fixpoint, with every instance within the bound built.
 
 use super::*;
-use crate::verify::rewrite::forall::MAX_GENERATION;
+use crate::verify::rewrite::MAX_GENERATION;
 
 fn verify_all(input: &str) -> (Vec<crate::verify::VerifyResult>, crate::verify::VerifyStats) {
     let analyzed = crate::vmir::analyze(lower(input)).expect("acyclic");
@@ -45,9 +45,10 @@ method near(a: Int) {
     assert!(stats.inst_deferred > 0);
 }
 
-/// `f(i) == f(i + 1)` from `f(0)`: reaching `f(d)` takes the instance at
-/// `i = d - 1`, whose binding is the literal a generation-`(d - 1)` instance
-/// folded. Depth `MAX_GENERATION` is derived, one more is not: the e-graph
+/// `f(i) == f(i + 1)` from `f(2)`: reaching `f(2 + d)` takes the instance at
+/// `i = 1 + d`, whose binding is the literal a generation-`(d - 1)` instance
+/// folded. (Not from `f(0)`: `0` and `1` are terms of every graph, so the step to
+/// `1` would be free.) Depth `MAX_GENERATION` is derived, one more is not: the e-graph
 /// leaves that one to Z3, which proves it only when retried with the axiom.
 #[test]
 fn derivations_reach_exactly_the_generation_bound() {
@@ -59,11 +60,12 @@ domain Succ {{
     axiom step {{ forall i: Int :: {{ f(i) }} f(i) == f(i + 1) }}
 }}
 method m()
-    requires f(0)
+    requires f(2)
 {{
-    assert f({d})
+    assert f({})
 }}
-"#
+"#,
+            2 + d
         )
     };
     let (results, stats) = verify_all(&program(MAX_GENERATION));

@@ -144,7 +144,7 @@ method client(v: Int, b: Bool)
 fn unconditional_call_still_unfolds() {
     // The definitional axiom is no longer an e-class merge when a token is
     // present: it is `ite(tok, f(args) == body, true) == true`, which needs
-    // `ite-reduce` then `eq-true-union` to land the merge. This is the
+    // `ite-identity` then `eq-true-union` to land the merge. This is the
     // dominant shape in the corpus, so it is worth pinning on its own.
     let input = r#"
 function inc(x: Int): Int
@@ -415,6 +415,37 @@ method client(b: Bool)
         verify_named_method(&program, "client").is_err(),
         "a vacuous verdict from a dead arm must not discharge the join's `assert false`"
     );
+}
+
+/// A path whose last literal is *negative* is contradictory: from `c || p` and
+/// `c || !p`, `!c` refutes itself, which shows only once `!c` is assumed. The goal
+/// `!c ==> false` (the permission is held only under `c`) is `c` itself, so the prover has no conditional to read the
+/// assumption off and must assume the goal false (`prove_by_ite_decomposition`,
+/// `refuting`).
+#[test]
+fn a_path_is_refuted_through_a_negative_literal() {
+    let verify = |second: &str| {
+        let input = format!(
+            r#"
+field f: Int
+method client(r: Ref, a: Int, b: Int, p: Bool)
+    requires a == b || p
+    requires {second}
+{{
+    inhale a == b ? acc(r.f) : true
+    exhale acc(r.f)
+}}
+"#
+        );
+        let analyzed = crate::vmir::analyze(lower(&input)).expect("acyclic");
+        let (results, _, stats) =
+            crate::verify::verify_with_stats(&analyzed, &crate::Config::default());
+        let verified = results.iter().all(|(_, r)| r.is_ok());
+        (verified, stats.z3_timing.0.calls)
+    };
+    // The e-graph's own proof is meant, not Z3's.
+    assert_eq!(verify("a == b || !p"), (true, 0));
+    assert!(!verify("true").0);
 }
 
 #[test]

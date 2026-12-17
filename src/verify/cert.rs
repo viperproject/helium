@@ -1,25 +1,24 @@
 //! Verified-body **definitions**: a function's or resource's body captured once
 //! as an add-only **term recipe** and rebuilt at each call site with
-//! [`build_instance`](crate::verify::rewrite::build_instance) (formal params →
+//! [`build_instance_releasing_tokens`](crate::verify::rewrite::build_instance_releasing_tokens) (formal params →
 //! actual args). Unlike the earlier e-graph certificates these import **no
 //! e-classes**, so a merge proven during the body's own verification (e.g. a
 //! precondition equality) never rides along into a caller — the caller re-derives
 //! whatever it needs itself. See the plan's Findings B/C.
 
-use crate::verify::analysis::ConstFold;
+use crate::verify::egraph::{EGraph, Id};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::LocationKind;
-use crate::verify::lang::{FuncId, Symbolic};
+use crate::verify::lang::FuncId;
 use crate::verify::rewrite::{AxiomInst, AxiomPure};
 use crate::vmir;
 use crate::vmir::{MemberId, PermInst, PermVal, Polarity, Type, Val};
-use egg::{EGraph, Id};
 use std::rc::Rc;
 
 /// A (non-recursive) function's verified body as a **pure term recipe** — the
 /// definition `f(params) == <steps>[res]`, add-only. Unlike a certificate this
 /// imports **no e-classes**: the function unfold rule rebuilds `steps` at each
-/// call site with [`build_instance`](crate::verify::rewrite::build_instance)
+/// call site with [`build_instance_releasing_tokens`](crate::verify::rewrite::build_instance_releasing_tokens)
 /// (params → args), so precondition-derived merges from the body's verification
 /// never ride along (Finding B). `steps` is in dense recipe-temp space (params at
 /// `Val::Temp(0..n_params)`, one slot per step); `res` is the result Val.
@@ -92,7 +91,7 @@ pub(crate) struct PostRecipe {
 /// One propagated precondition token: a nested callee's `g%pre(gargs)` step plus
 /// the **callee-internal** path condition guarding the call that produced it.
 /// Released as `guards ==> token` (and, in a function definition, additionally
-/// under the enclosing `f%pre` — see `FunctionUnfoldApplier`), giving
+/// under the enclosing `f%pre` — see `rewrite::function`), giving
 /// `f_pre(a) ==> (b[x:=a] ==> g_pre(gargs[x:=a]))` for a body
 /// `f(x) { b ? g(x) : .. }`. Without the guards the release is too eager: `g`'s
 /// own axioms would fire at args where this body never calls it.
@@ -133,7 +132,7 @@ impl SeedRef {
 }
 
 /// A self-contained pure recipe rebuilt at a call site with
-/// [`build_instance`](crate::verify::rewrite::build_instance). Its `steps` live
+/// [`build_instance_releasing_tokens`](crate::verify::rewrite::build_instance_releasing_tokens). Its `steps` live
 /// in dense recipe-temp space: `Val::Temp(0..seed_refs.len())` are the seed
 /// (resolved per `seed_refs`), then one temp per step. `res` is the output Val.
 #[derive(Clone)]
@@ -156,17 +155,16 @@ pub(crate) struct BodyRecipe {
 
 impl BodyRecipe {
     /// Rebuild this recipe in `egraph`, resolving each seed slot via `resolve`.
-    /// Add-only (imports no e-classes). `changed` accumulates altered classes.
+    /// Add-only (imports no e-classes).
     ///
     /// `pc` is the graft site's path condition (outermost-first), applied to the
     /// [`Self::token_steps`] releases — the built terms themselves need no guard,
     /// being terms rather than facts.
     pub(crate) fn build(
         &self,
-        egraph: &mut EGraph<Symbolic, ConstFold>,
+        egraph: &mut EGraph,
         resolve: impl Fn(&SeedRef) -> Id,
         pc: &[(Id, Polarity)],
-        changed: &mut Vec<Id>,
     ) -> Id {
         let seed: Vec<Id> = self.seed_refs.iter().map(resolve).collect();
         crate::verify::rewrite::build_instance_releasing_tokens(
@@ -176,7 +174,6 @@ impl BodyRecipe {
             &seed,
             &self.token_steps,
             pc,
-            changed,
         )
     }
 }
@@ -192,7 +189,7 @@ impl BodyRecipe {
 /// recipe — but a `wildcard` is not an amount, it is a symbolic picked when the
 /// slot is grafted. Flattening used to force an `AxiomPure::Wildcard` *step* to
 /// exist, and a step is rebuilt wherever the recipe is rebuilt — including inside
-/// an egg applier, which has no `VerifyContext` and so minted from a
+/// a rule's action, which has no `VerifyContext` and so minted from a
 /// process-global counter. Keeping the permission in its own space means
 /// `build_perm` does the picking, at a site that holds `ctx`.
 #[derive(Clone)]

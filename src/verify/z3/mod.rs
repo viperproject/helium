@@ -1,3 +1,4 @@
+use crate::verify::egraph::Id;
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use itertools::Itertools;
 
@@ -8,7 +9,6 @@ use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
 use crate::verify::stats;
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, Polarity, Type, Val};
 use crate::{HashMap, vmir};
-use egg::Id;
 
 pub(crate) mod log;
 use std::borrow::Cow;
@@ -233,7 +233,7 @@ pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
         coll_axiom_nodes: tr.coll_axiom_nodes.clone(),
         coll_axiom_instances: tr.coll_axiom_instances.clone(),
         unique_sorts_asserted: tr.unique_sorts_asserted.clone(),
-        live_ids: ctxt.egraph.nodes().len(),
+        live_ids: ctxt.egraph.len(),
     }
 }
 
@@ -304,7 +304,7 @@ fn cached_class_type(
     if visiting.contains(&id) {
         return None;
     }
-    let nodes = &ctxt.egraph[id].nodes;
+    let nodes = ctxt.egraph.class_terms(id);
     // Nodes with a type of their own first: no recursion, and nearly every
     // class has one.
     let ty = nodes
@@ -378,12 +378,10 @@ const COLL_AXIOM_WEIGHT: u32 = 10;
 pub(crate) fn sync_facts(ctxt: &mut VerifyContext) {
     assert_global_unique_sorts(ctxt);
     let start = ctxt.z3translator.max_node_id;
-    let end = ctxt.egraph.nodes().len();
+    let end = ctxt.egraph.len();
     for i in start..end {
         let id = Id::from(i);
-        // Clone just this node: translating needs `ctxt` mutably (the caches),
-        // so the node list cannot stay borrowed across the call.
-        let node = ctxt.egraph.id_to_node(id).clone();
+        let node = ctxt.egraph.term(id);
         // A quantifier is asserted per instance, after the ground facts: a
         // collection axiom for good, a program's only on a retry.
         if let Symbolic::Forall(rid, ..) = node {
@@ -432,11 +430,10 @@ pub(crate) fn sync_facts(ctxt: &mut VerifyContext) {
     // to its root now rather than to its absorber, so a chain of merges since
     // the last sync needs no constants for the ids in between.
     let start = ctxt.z3translator.max_merges_is;
-    let end = ctxt.egraph.union_log().len();
+    let end = ctxt.egraph.absorbed().len();
     for i in start..end {
-        let (_, absorbed) = ctxt.egraph.union_log()[i];
-        let Some(Some(c_absorbed)) = ctxt.z3translator.consts.get(usize::from(absorbed)).cloned()
-        else {
+        let absorbed = ctxt.egraph.absorbed()[i];
+        let Some(Some(c_absorbed)) = ctxt.z3translator.consts.get(absorbed.index()).cloned() else {
             continue;
         };
         let c_root = class_const_given_sort(ctxt, absorbed, &c_absorbed.get_sort());
@@ -613,7 +610,7 @@ pub(crate) fn assert_program_foralls(ctxt: &mut VerifyContext) {
 /// quantifier does not translate (see [`forall_to_z3`]).
 fn forall_fact(ctxt: &mut VerifyContext, i: usize, tys: &[Type]) -> Option<Bool> {
     let id = Id::from(i);
-    let Symbolic::Forall(rid, _, caps) = ctxt.egraph.id_to_node(id).clone() else {
+    let Symbolic::Forall(rid, _, caps) = ctxt.egraph.term(id) else {
         panic!("node {i} is listed as a quantifier but is not one");
     };
     let Some(q) = forall_to_z3(ctxt, rid, tys, &caps) else {
@@ -638,7 +635,7 @@ fn forall_fact(ctxt: &mut VerifyContext, i: usize, tys: &[Type]) -> Option<Bool>
 /// sort, and an instance at `Seq<T>` declares `Seq<Seq<T>>`, so the set would
 /// never stop growing.
 fn forall_type_args(ctxt: &VerifyContext, i: usize) -> Vec<Box<[Type]>> {
-    let Symbolic::Forall(rid, payload, _) = ctxt.egraph.id_to_node(Id::from(i)) else {
+    let Symbolic::Forall(rid, payload, _) = &ctxt.egraph.term(Id::from(i)) else {
         panic!("node {i} is listed as a quantifier but is not one");
     };
     let open = |t: &Type| {
@@ -729,7 +726,7 @@ pub(crate) fn build_goal(ctxt: &mut VerifyContext, id: Id) -> Bool {
         .unwrap()
 }
 
-pub(crate) fn build_pc(ctxt: &mut VerifyContext, pc: &[(egg::Id, Polarity)]) -> Vec<Bool> {
+pub(crate) fn build_pc(ctxt: &mut VerifyContext, pc: &[(Id, Polarity)]) -> Vec<Bool> {
     pc.iter()
         .map(|(id, p)| {
             let c_const = class_const_given_sort(ctxt, *id, &Sort::bool())

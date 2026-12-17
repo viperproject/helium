@@ -1,4 +1,4 @@
-// Soundness canary for the constructor half of `ite-reduce`'s arm-differs
+// Soundness canary for the constructor half of `ite-arm-excluded`'s
 // pinning (see passing/ctor_arm_pins_ite_condition.vpr).
 //
 // Both arms are the *same* constructor application, so neither can be ruled

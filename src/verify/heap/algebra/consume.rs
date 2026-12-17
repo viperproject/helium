@@ -10,6 +10,7 @@
 //! location's (`failing/value_from_chunk_without_permission/`).
 
 use super::*;
+use crate::verify::egraph::Id;
 use crate::verify::{
     context::{Effort, VerifyContext},
     error::VerifyError,
@@ -25,9 +26,9 @@ pub(in crate::verify::heap) fn heap_subtract(
     ctx: &mut VerifyContext<'_>,
     h1: &Heap,
     kind: &LocationKind,
-    addr: egg::Id,
+    addr: Id,
     needed: ChunkPerm,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
     demand: Demand,
 ) -> Result<(Heap, Value), VerifyError> {
     heap_subtract_inner(
@@ -125,9 +126,9 @@ fn heap_subtract_inner(
     ctx: &mut VerifyContext<'_>,
     h1: &Heap,
     kind: &LocationKind,
-    addr: egg::Id,
+    addr: Id,
     needed: ChunkPerm,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
     demand: Demand,
     pass: ConsumePass,
 ) -> Result<(Heap, Value), VerifyError> {
@@ -311,7 +312,7 @@ fn debit_wildcard(
     kind: &LocationKind,
     existing: &Chunk,
     needed: &ChunkPerm,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
 ) -> Result<(Heap, Value), VerifyError> {
     // Walk the DEMAND's branch structure: a gated `exhale b ==> acc(x.f, wildcard)`
     // takes a share only where `b` holds, and states nothing where it does not.
@@ -356,7 +357,7 @@ fn debit_wildcard_walk(
     ctx: &mut VerifyContext<'_>,
     held: &ChunkPerm,
     needed: &ChunkPerm,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
 ) -> (ChunkPerm, Option<VerifyError>) {
     match needed.shape() {
         // Nothing demanded on this arm: no obligation, no fact, no debit.
@@ -443,9 +444,9 @@ fn heap_subtract_summarized_fallbacks(
     out: Heap,
     kind: &LocationKind,
     existing: Option<&Chunk>,
-    addr: egg::Id,
+    addr: Id,
     needed: &ChunkPerm,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
 ) -> Result<(Heap, Value), VerifyError> {
     // 1. pc-implied aliasing. The whole partner *set* is collected, not the first
     //    hit: several held chunks can coincide with the demand under the pc, and only
@@ -485,7 +486,7 @@ fn subtract_miss_trace(
     h1: &Heap,
     kind: &LocationKind,
     existing: Option<&Chunk>,
-    addr: egg::Id,
+    addr: Id,
     needed: &ChunkPerm,
 ) {
     let chunk2_perm = needed.to_id(ctx);
@@ -528,7 +529,7 @@ fn pc_alias_members(
     h1: &Heap,
     kind: &LocationKind,
     existing: Option<&Chunk>,
-    partners: &[egg::Id],
+    partners: &[Id],
 ) -> Vec<Chunk> {
     existing
         .cloned()
@@ -553,9 +554,9 @@ pub(in crate::verify::heap) fn subtract_location(
     ctx: &mut VerifyContext<'_>,
     heap: &Heap,
     kind: &LocationKind,
-    addr: egg::Id,
+    addr: Id,
     needed: ChunkPerm,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
     demand: Demand,
 ) -> Result<(Heap, Value), VerifyError> {
     if heap.qp_chunks_of(kind).is_empty() {

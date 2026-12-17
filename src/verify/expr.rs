@@ -21,7 +21,7 @@
 //!
 //! # Grammar
 //!
-//! Operands are `{rust_expr}` (an already-built [`egg::Id`]), a nested
+//! Operands are `{rust_expr}` (an already-built [`Id`]), a nested
 //! parenthesised term, or a literal keyword. Braces are what make the macro
 //! unambiguous: it never has to guess whether a token is a term or a value.
 //!
@@ -29,7 +29,7 @@
 //! true | false                 boolean literals
 //! 1                            integer literal
 //! 1/1                          rational literal (`Real`); `0/1` is zero
-//! {e}                          a Rust expression evaluating to an `egg::Id`
+//! {e}                          a Rust expression evaluating to an `Id`
 //! (..)                         a nested term
 //!
 //! not A                        ite(A, false, true)
@@ -47,32 +47,31 @@
 //! # What it deliberately does not cover
 //!
 //! Chains whose shape is decided at **runtime** stay functions:
-//! [`VerifyContext::implication`] and `rewrite::function::fold_guards` fold a
+//! [`VerifyContext::implication`] and `rewrite::recipe::Builder::guarded` fold a
 //! `Polarity`-tagged list, so their `ite` arms swap based on a value, not on
 //! syntax. A macro there would only obscure the branch.
 
-use crate::verify::analysis::ConstFold;
 use crate::verify::context::VerifyContext;
+use crate::verify::egraph::{EGraph, Id};
 use crate::verify::lang::Symbolic;
 
 /// Anything that can intern a node. Lets [`expr!`] serve both the verifier
 /// (where `add` also mirrors into the block scratch — see
-/// [`VerifyContext::add`]) and the rewrite appliers, which hold a bare `EGraph`
-/// and would otherwise have to keep spelling nodes by hand.
+/// [`VerifyContext::add`]) and code that holds a bare `EGraph`.
 pub(crate) trait NodeSink {
-    fn node(&mut self, n: Symbolic) -> egg::Id;
+    fn node(&mut self, n: Symbolic) -> Id;
 }
 
 impl NodeSink for VerifyContext<'_> {
     /// Routes through [`VerifyContext::add`], **not** `egraph.add` — the scratch
-    /// mirror and the fixpoint-cache invalidation live there.
-    fn node(&mut self, n: Symbolic) -> egg::Id {
+    /// mirror lives there.
+    fn node(&mut self, n: Symbolic) -> Id {
         self.add(n)
     }
 }
 
-impl NodeSink for egg::EGraph<Symbolic, ConstFold> {
-    fn node(&mut self, n: Symbolic) -> egg::Id {
+impl NodeSink for EGraph {
+    fn node(&mut self, n: Symbolic) -> Id {
         self.add(n)
     }
 }

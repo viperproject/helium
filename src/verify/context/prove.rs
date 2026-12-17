@@ -10,11 +10,11 @@
 use crate::verify::context::graph_utils::{self, ProbeGraph};
 use crate::{
     verify::{
-        analysis::ConstFold,
         context::{
-            VerifyContext, graph_inconsistent,
+            VerifyContext,
             scratch::{BlockScratch, ScratchId},
         },
+        egraph::{EGraph, FALSE, Id, TRUE},
         lang::Symbolic,
         stats,
     },
@@ -73,7 +73,7 @@ impl<'a> VerifyContext<'a> {
     }
 
     /// The current block's control cube, as live ids. Empty outside a block body.
-    pub(crate) fn current_cube(&self) -> &[(egg::Id, Polarity)] {
+    pub(crate) fn current_cube(&self) -> &[(Id, Polarity)] {
         &self.current_cube
     }
 
@@ -116,8 +116,8 @@ impl<'a> VerifyContext<'a> {
     /// `effort` says whether the last rung, Z3, may run (see [`Effort`]).
     pub(crate) fn prove_under_pc(
         &mut self,
-        goal: egg::Id,
-        pc_lits: &[(egg::Id, Polarity)],
+        goal: Id,
+        pc_lits: &[(Id, Polarity)],
         effort: Effort,
         obligation: Obligation,
     ) -> bool {
@@ -216,14 +216,12 @@ impl<'a> VerifyContext<'a> {
         // straight to the `ite_decompose` tier. Only functions/resources reach
         // here, and their `saturate` tier always ran the full rule set, so the premise
         // (the live graph is fully saturated) holds.
-        if pc_lits.iter().all(|(id, pol)| {
-            matches!(
-                self.egraph[*id].data.known(),
-                Some(Literal::Bool(b)) if *b == matches!(pol, Polarity::Positive)
-            )
-        }) {
+        if pc_lits
+            .iter()
+            .all(|(id, pol)| self.egraph.truth(*id) == Some(*pol == Polarity::Positive))
+        {
             let probe = ProbeGraph::clone_of(&self.egraph);
-            let proven = self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated)
+            let proven = self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated, false)
                 || self.prove_by_z3(goal, pc_lits, effort, obligation);
             if proven {
                 self.record_proven(imp, true_, pc_lits.is_empty());
@@ -233,33 +231,26 @@ impl<'a> VerifyContext<'a> {
 
         // Tier 3: clone, assume the path condition, saturate the clone, check.
         let mut probe = ProbeGraph::clone_of(&self.egraph);
-        let true_p = probe.add(Symbolic::Lit(Literal::Bool(true)));
-        let false_p = probe.add(Symbolic::Lit(Literal::Bool(false)));
         let mut unsat_pc = false;
         for (id, pol) in pc_lits {
             let want_true = matches!(pol, Polarity::Positive);
-            match probe[*id].data.known() {
-                Some(Literal::Bool(b)) if *b != want_true => {
-                    // PC literal contradicts its required polarity → off-path,
-                    // so `pc ⇒ goal` is vacuously true. (Guard also avoids a
-                    // `true == false` ConstFold conflict from the union below.)
-                    unsat_pc = true;
-                    break;
-                }
-                _ => {
-                    probe.union(*id, if want_true { true_p } else { false_p });
-                }
+            if probe.truth(*id) == Some(!want_true) {
+                // PC literal contradicts its required polarity → off-path,
+                // so `pc ⇒ goal` is vacuously true.
+                unsat_pc = true;
+                break;
             }
+            probe.union(*id, if want_true { TRUE } else { FALSE });
         }
         stats::bump(|s| s.prove_probe += 1);
         let proven = if unsat_pc {
             true
         } else {
-            let probe = ProbeGraph::adopt(self.run_probe_until(probe.take(), goal));
+            graph_utils::run_probe(&mut probe, Some(goal));
             // Then the non-forking ite-goal decomposition, and finally Z3, which
             // adds arithmetic and real case splits.
-            probe.find(goal) == probe.find(true_p)
-                || self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated)
+            probe.find(goal) == probe.find(TRUE)
+                || self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated, false)
                 || self.prove_by_z3(goal, pc_lits, effort, obligation)
         };
 
@@ -287,16 +278,16 @@ impl<'a> VerifyContext<'a> {
     /// stop here.
     ///
     /// No rule is run and no scratch is built: `false` when there is none yet.
-    fn refuted_in_block(&mut self, goal: egg::Id, pc_lits: &[(egg::Id, Polarity)]) -> bool {
+    fn refuted_in_block(&mut self, goal: Id, pc_lits: &[(Id, Polarity)]) -> bool {
         if !self.in_block {
             return false;
         }
         let Some(sc) = self.scratch.as_mut() else {
             return false;
         };
-        let mut folds_to = |id: egg::Id, want: bool| {
+        let mut folds_to = |id: Id, want: bool| {
             let id = sc.import(&self.egraph, id);
-            matches!(sc.known(id), Some(Literal::Bool(b)) if *b == want)
+            sc.known(id) == Some(Literal::Bool(want))
         };
         folds_to(goal, false)
             && pc_lits
@@ -312,13 +303,11 @@ impl<'a> VerifyContext<'a> {
     /// a join's is weaker), and the scratch is built lazily, on the block's first
     /// `probe`-tier obligation — most blocks never reach the `probe` tier, and
     /// building at entry measured 1.8x slower on `structs_enums`.
-    pub(crate) fn begin_block(&mut self, cube: Vec<(egg::Id, Polarity)>) {
+    pub(crate) fn begin_block(&mut self, cube: Vec<(Id, Polarity)>) {
         self.block_dead = false;
         self.scratch = match self.scratch.take() {
             Some(sc) if sc.serves(&cube) => {
-                let true_id = expr!(self, true);
-                let false_id = expr!(self, false);
-                let sc = sc.refine(&self.egraph, &cube, true_id, false_id);
+                let sc = sc.refine(&self.egraph, &cube);
                 // As at a build: an inherited scratch that contradicts the new cube
                 // decides the block dead once, for every obligation in it.
                 self.block_dead = sc.is_inconsistent();
@@ -355,10 +344,8 @@ impl<'a> VerifyContext<'a> {
         if self.scratch.is_some() {
             return;
         }
-        let true_id = expr!(self, true);
-        let false_id = expr!(self, false);
         let t_clone = std::time::Instant::now();
-        let sc = BlockScratch::build(&self.egraph, &self.current_cube, true_id, false_id);
+        let sc = BlockScratch::build(&self.egraph, &self.current_cube);
         // `pc ⇒ false`, in its cheap *assume* form: the cube literals are already
         // merged with their polarities, so a contradiction among them has surfaced
         // as `true == false`. Recording it here decides the block's reachability
@@ -369,7 +356,7 @@ impl<'a> VerifyContext<'a> {
         if std::env::var_os("HELIUM_TRACE_SCRATCH").is_some() {
             eprintln!(
                 "[scratch-build] ground {}n/{}c ids {} cube {} | clone+union+rebuild {:?}",
-                self.egraph.total_number_of_nodes(),
+                self.egraph.len(),
                 self.egraph.number_of_classes(),
                 sc.watermark(),
                 self.current_cube.len(),
@@ -384,12 +371,9 @@ impl<'a> VerifyContext<'a> {
     /// Saturate the block scratch under the full rule set if it changed since the
     /// last saturation. Counted separately from the live/probe saturations.
     pub(super) fn saturate_scratch(&mut self) {
-        // Take the scratch out for the run: `full_rules` borrows all of `self`.
-        let Some(mut sc) = self.scratch.take_if(|s| s.needs_saturate()) else {
-            return;
-        };
-        sc.saturate(self.full_rules());
-        self.scratch = Some(sc);
+        if let Some(sc) = self.scratch.as_mut().filter(|s| s.needs_saturate()) {
+            sc.saturate();
+        }
     }
 
     /// Run only the terminating structural reductions on the block scratch — the
@@ -398,12 +382,9 @@ impl<'a> VerifyContext<'a> {
     /// separate from [`Self::saturate_scratch`] is what stops every heap lookup from
     /// paying a full saturation (the in-block equivalent of ground's cheap `reduce`).
     pub(super) fn reduce_scratch(&mut self) {
-        // Take the scratch out for the run: `reduce_rules` borrows all of `self`.
-        let Some(mut sc) = self.scratch.take_if(|s| s.needs_reduce()) else {
-            return;
-        };
-        sc.reduce(self.reduce_rules());
-        self.scratch = Some(sc);
+        if let Some(sc) = self.scratch.as_mut().filter(|s| s.needs_reduce()) {
+            sc.reduce();
+        }
     }
 
     /// The `probe` tier against the per-block scratch. The scratch already has the block
@@ -414,22 +395,13 @@ impl<'a> VerifyContext<'a> {
     /// [`Self::prove_by_ite_decomposition`], which assumes them by telescoping the
     /// chain. Assuming them here in a loop and saturating would be the same work
     /// with a full saturation where a reduce per literal does.
-    pub(super) fn prove_via_scratch(
-        &mut self,
-        goal: egg::Id,
-        pc_lits: &[(egg::Id, Polarity)],
-    ) -> bool {
+    pub(super) fn prove_via_scratch(&mut self, goal: Id, pc_lits: &[(Id, Polarity)]) -> bool {
         // Ground size at the moment the `probe` tier is reached, before the scratch is built or
         // touched — paired below with the scratch size the obligation actually
         // reasons over (`HELIUM_TRACE_SCRATCH`).
         let trace = std::env::var_os("HELIUM_TRACE_SCRATCH").is_some();
         let g0 = if trace {
-            let t = self.egraph.find(self.true_id_cached());
-            (
-                self.egraph.total_number_of_nodes(),
-                self.egraph.number_of_classes(),
-                self.egraph[t].nodes.len(),
-            )
+            super::graph_sizes(&self.egraph)
         } else {
             (0, 0, 0)
         };
@@ -488,36 +460,36 @@ impl<'a> VerifyContext<'a> {
             stats::bump(|s| s.block_scratch_freehits += 1);
             return true;
         }
-        let all_sat = tpc.iter().all(|(tid, pol)| {
-            matches!(
-                sc.known(*tid),
-                Some(Literal::Bool(b)) if *b == matches!(pol, Polarity::Positive)
-            )
-        });
+        let all_sat = tpc
+            .iter()
+            .all(|(tid, pol)| sc.known(*tid) == Some(Literal::Bool(*pol == Polarity::Positive)));
         // Nothing below can prove a goal that is `false` under a pc the cube
         // implies (see [`Self::refuted_in_block`]), so spare the clones.
-        if all_sat && matches!(sc.known(tg), Some(Literal::Bool(false))) {
+        if all_sat && sc.known(tg) == Some(Literal::Bool(false)) {
             return false;
         }
-        let probe_base = ProbeGraph::timed(|| sc.detached_clone());
+        let probe_base = sc.detached_clone();
 
         // Free hit: the cube already implies the pc — no extra assumption needed,
         // go straight to the goal-structural decomposition on the warm scratch.
         if all_sat {
             stats::bump(|s| s.block_scratch_freehits += 1);
-            return self.prove_by_ite_decomposition(&probe_base, tg.in_clone(), Rung::Saturated);
+            return self.prove_by_ite_decomposition(
+                &probe_base,
+                tg.in_clone(),
+                Rung::Saturated,
+                false,
+            );
         }
 
         // Off-path: a literal that already folds against its required polarity
         // makes `pc ⇒ goal` vacuously true. O(k) folds, no allocation — kept ahead
         // of the chain below, which would only reach that literal after
         // telescoping the ones outside it.
-        if tpc.iter().any(|(tid, pol)| {
-            matches!(
-                sc.known(*tid),
-                Some(Literal::Bool(b)) if *b != matches!(pol, Polarity::Positive)
-            )
-        }) {
+        if tpc
+            .iter()
+            .any(|(tid, pol)| sc.known(*tid) == Some(Literal::Bool(*pol == Polarity::Negative)))
+        {
             return true;
         }
 
@@ -529,20 +501,20 @@ impl<'a> VerifyContext<'a> {
         // the ground one, but in a clone of the scratch (same ids, hence `in_clone`), so
         // the nodes die with the clone;
         // `prove_under_pc` still memoizes the ground `imp`.
+        let refuting = sc.known(tg) == Some(Literal::Bool(false));
         let mut probe = probe_base;
-        let true_p = probe.add(Symbolic::Lit(Literal::Bool(true)));
         let mut imp = tg.in_clone();
         for (tid, pol) in tpc.iter().rev() {
             let id = tid.in_clone();
             imp = match pol {
-                Polarity::Positive => probe.add(Symbolic::Ite([id, imp, true_p])),
-                Polarity::Negative => probe.add(Symbolic::Ite([id, true_p, imp])),
+                Polarity::Positive => probe.add(Symbolic::Ite([id, imp, TRUE])),
+                Polarity::Negative => probe.add(Symbolic::Ite([id, TRUE, imp])),
             };
         }
         probe.rebuild();
         // The scratch arrives saturated and the chain assumes nothing until its
         // first pick, so no saturation is owed up front.
-        self.prove_by_ite_decomposition(&probe, imp, Rung::Saturated)
+        self.prove_by_ite_decomposition(&probe, imp, Rung::Saturated, refuting)
     }
 
     /// Persist a proven obligation so future identical ones hit the `memo` tier.
@@ -557,7 +529,7 @@ impl<'a> VerifyContext<'a> {
     /// drags the whole chain permanently into the `true` class (the measured #1
     /// growth driver) when the verdict alone is what the memo needs. The cost is
     /// losing auto-propagation of `goal` once its pc lands unconditionally.
-    fn record_proven(&mut self, imp: egg::Id, true_: egg::Id, pc_empty: bool) {
+    fn record_proven(&mut self, imp: Id, true_: Id, pc_empty: bool) {
         if self.config.prover.oob_memo && !pc_empty {
             let canon = self.egraph.find(imp);
             self.proven_imps.insert(canon);
@@ -589,14 +561,21 @@ impl<'a> VerifyContext<'a> {
     /// and it is how a negated goal (`!(x == 0)` under `0 < x`, the spelling Prusti
     /// emits for MIR asserts) reaches its path-condition contradiction.
     ///
+    /// Its dual `ite(c, true, false)` is `c` itself and is never a term of its own
+    /// (the e-graph's constructors simplify it), so there is no node to read the
+    /// assumption off. It ends the chain of a path condition whose last literal is
+    /// `¬c` when the question is whether the path is contradictory. The caller says
+    /// so with `refuting`, and a goal class without a candidate is then refuted as
+    /// it stands: assumed false, with `false` left to prove.
+    ///
     /// Terminates without a depth cap: each iteration assumes one
     /// *previously-unknown* condition and the e-graph has finitely many, which the
     /// `assumed` set makes explicit. `prover.ite_decompose = false` disables it.
     ///
     /// **Cost model.** A link only needs the *terminating* reductions: assuming
     /// `cᵢ` const-folds the `ite` and the next link is the surviving arm's own
-    /// class, so the loop runs [`Self::run_reduce`] per pick and escalates to a
-    /// full [`Self::run_probe`] only when the chain **stalls** — no candidate in
+    /// class, so the loop runs [`graph_utils::run_reduce`] per pick and escalates to a
+    /// full [`graph_utils::run_probe`] only when the chain **stalls** — no candidate in
     /// the goal class. That is where rules are genuinely needed: a guarded fact
     /// that reaches the goal class through an axiom or a quantifier instantiation,
     /// or an arm whose `true` only shows after saturation. Saturations are then
@@ -608,9 +587,10 @@ impl<'a> VerifyContext<'a> {
     /// fixpoint.
     fn prove_by_ite_decomposition(
         &mut self,
-        probe: &egg::EGraph<Symbolic, ConstFold>,
-        goal: egg::Id,
+        probe: &EGraph,
+        goal: Id,
         entry: Rung,
+        refuting: bool,
     ) -> bool {
         if !self.config.prover.ite_decompose {
             return false;
@@ -620,19 +600,19 @@ impl<'a> VerifyContext<'a> {
         let mut work = ProbeGraph::clone_of(probe);
         let mut goal = goal;
         let mut rung = entry;
-        let mut assumed: crate::dhash::HashSet<egg::Id> = crate::dhash::HashSet::default();
+        let mut assumed: crate::dhash::HashSet<Id> = crate::dhash::HashSet::default();
         loop {
             // The assumptions accumulated along this chain are contradictory, so
             // the surviving arm is unreachable and the goal holds vacuously. This
             // is what closes the `ite(c, false, true)` shape — `¬c` need not be
             // *derivable*, it is enough that assuming `c` refutes itself, which is
             // strictly weaker than asking saturation to produce `¬c` outright.
-            if graph_inconsistent(&work) {
+            if work.is_inconsistent() {
                 stats::bump(|s| s.prove_ite_decompose += 1);
                 return true;
             }
             let g = work.find(goal);
-            if Self::known_bool_class(&work, g, true) {
+            if work.truth(g) == Some(true) {
                 stats::bump(|s| s.prove_ite_decompose += 1);
                 return true;
             }
@@ -649,31 +629,29 @@ impl<'a> VerifyContext<'a> {
             // identical graph. Within what is left, the positive implication
             // `c ⟹ e` (the as-written direction) is preferred over its negated
             // dual.
-            let usable = |work: &egg::EGraph<Symbolic, ConstFold>,
-                          assumed: &crate::dhash::HashSet<egg::Id>,
-                          cond: egg::Id,
-                          branch: egg::Id| {
-                work.find(branch) != g && !assumed.contains(&work.find(cond))
-            };
-            let mut plan: Option<(egg::Id, bool, egg::Id)> = None;
-            for node in &work[g].nodes {
-                let Symbolic::Ite([c, x, y]) = node else {
-                    continue;
+            let usable =
+                |work: &EGraph, assumed: &crate::dhash::HashSet<Id>, cond: Id, branch: Id| {
+                    work.find(branch) != g && !assumed.contains(&work.find(cond))
                 };
-                let (c, x, y) = (work.find(*c), work.find(*x), work.find(*y));
+            let mut plan: Option<(Id, bool, Id)> = None;
+            for [c, x, y] in work.ites(g) {
                 // ite(c, e, true) ⟸ e under c
-                if Self::known_bool_class(&work, y, true) && usable(&work, &assumed, c, x) {
+                if work.truth(y) == Some(true) && usable(&work, &assumed, c, x) {
                     plan = Some((c, true, x));
                     break;
                 }
                 // ite(c, true, e) ⟸ e under ¬c — the negated dual, taken only if
                 // no positive candidate in this class works out.
-                if Self::known_bool_class(&work, x, true)
-                    && usable(&work, &assumed, c, y)
-                    && plan.is_none()
-                {
+                if work.truth(x) == Some(true) && usable(&work, &assumed, c, y) && plan.is_none() {
                     plan = Some((c, false, y));
                 }
+            }
+            if plan.is_none()
+                && refuting
+                && work.truth(g).is_none()
+                && usable(&work, &assumed, g, FALSE)
+            {
+                plan = Some((g, false, FALSE));
             }
             let Some((cond, want, branch)) = plan else {
                 // Stalled: no usable candidate in the goal class. Escalate one
@@ -684,11 +662,11 @@ impl<'a> VerifyContext<'a> {
                 // never on a link that did not need them.
                 match rung {
                     Rung::Rebuilt => {
-                        work = ProbeGraph::adopt(self.run_reduce(work.take()));
+                        graph_utils::run_reduce(&mut work);
                         rung = Rung::Reduced;
                     }
                     Rung::Reduced => {
-                        work = ProbeGraph::adopt(self.run_probe_until(work.take(), goal));
+                        graph_utils::run_probe(&mut work, Some(goal));
                         rung = Rung::Saturated;
                     }
                     Rung::Saturated => return false,
@@ -697,7 +675,7 @@ impl<'a> VerifyContext<'a> {
             };
             // If the condition already can't take `want`, the constant-`true`
             // arm is the only reachable one — the goal holds outright.
-            if Self::known_bool_class(&work, cond, !want) {
+            if work.truth(cond) == Some(!want) {
                 stats::bump(|s| s.prove_ite_decompose += 1);
                 return true;
             }
@@ -706,13 +684,11 @@ impl<'a> VerifyContext<'a> {
             if !assumed.insert(work.find(cond)) {
                 return false;
             }
-            let lit = work.add(Symbolic::Lit(Literal::Bool(want)));
-            work.union(cond, lit);
-            // A rebuild is the whole cost of a link. `ConstFold` folds an `Ite`
-            // whose condition is a known bool by propagating the taken arm's data
-            // (see `analysis`), rebuild propagates that to parents, and the next
-            // pick is a scan of the surviving arm's own class — no rule derives
-            // either. Anything more is bought at the stall above, not here.
+            work.union(cond, if want { TRUE } else { FALSE });
+            // A rebuild is the whole cost of a link: it folds an `ite` whose
+            // condition is known to the arm taken, up through its parents, and the
+            // next pick is a scan of the surviving arm's own class. Anything more
+            // is bought at the stall above, not here.
             work.rebuild();
             rung = Rung::Rebuilt;
             goal = branch;
@@ -721,8 +697,8 @@ impl<'a> VerifyContext<'a> {
 
     fn prove_by_z3(
         &mut self,
-        goal: egg::Id,
-        pc_lits: &[(egg::Id, Polarity)],
+        goal: Id,
+        pc_lits: &[(Id, Polarity)],
         effort: Effort,
         obligation: Obligation,
     ) -> bool {
@@ -739,8 +715,8 @@ impl<'a> VerifyContext<'a> {
         let rlimit_before = logging.then(|| self.z3_rlimit_count()).flatten();
 
         // A goal that reaches a quantifier needs the program's quantifiers, so
-        // it skips the try without them. One analysis read.
-        let needs_foralls = self.egraph[goal].data.reaches_forall();
+        // it skips the try without them. One walk over the goal's terms.
+        let needs_foralls = self.egraph.reaches_forall(goal);
         if effort == Effort::QuantifierFree && needs_foralls {
             stats::bump(|s| s.prove_z3_skipped += 1);
             return false;
@@ -847,11 +823,7 @@ impl<'a> VerifyContext<'a> {
 
     /// A Z3 query by canonical class: its goal, and its path condition sorted
     /// and deduplicated (the same literals in another order ask the same).
-    fn z3_query_key(
-        &self,
-        goal: egg::Id,
-        pc: &[(egg::Id, Polarity)],
-    ) -> crate::verify::z3::QueryKey {
+    fn z3_query_key(&self, goal: Id, pc: &[(Id, Polarity)]) -> crate::verify::z3::QueryKey {
         let mut lits: Vec<_> = pc
             .iter()
             .map(|(id, pol)| (self.egraph.find(*id), *pol))
@@ -879,11 +851,6 @@ impl<'a> VerifyContext<'a> {
         res
     }
 
-    /// Whether e-class `id` folds to the boolean literal `b` in `probe`.
-    fn known_bool_class(probe: &egg::EGraph<Symbolic, ConstFold>, id: egg::Id, b: bool) -> bool {
-        matches!(probe[probe.find(id)].data.known(), Some(Literal::Bool(v)) if *v == b)
-    }
-
     /// Which held chunk addresses coincide with `addr` in the **block scratch** —
     /// the graph that already has this block's cube assumed and saturated, reused
     /// across the block's obligations. `None` outside a block (functions and
@@ -894,9 +861,9 @@ impl<'a> VerifyContext<'a> {
     /// asks, answered by `find` instead of by a fresh saturation.
     pub(crate) fn scratch_alias_partners(
         &mut self,
-        addr: egg::Id,
-        chunk_addrs: &[egg::Id],
-    ) -> Option<Vec<egg::Id>> {
+        addr: Id,
+        chunk_addrs: &[Id],
+    ) -> Option<Vec<Id>> {
         if !self.in_block {
             return None;
         }
@@ -938,7 +905,7 @@ impl<'a> VerifyContext<'a> {
 
     /// Whether `pc_lits` *is* the current block's control cube — the precondition
     /// for reading an answer off the scratch, which has assumed exactly that cube.
-    pub(crate) fn cube_matches(&self, pc_lits: &[(egg::Id, Polarity)]) -> bool {
+    pub(crate) fn cube_matches(&self, pc_lits: &[(Id, Polarity)]) -> bool {
         self.current_cube.len() == pc_lits.len()
             && self
                 .current_cube
@@ -947,40 +914,13 @@ impl<'a> VerifyContext<'a> {
                 .all(|(a, b)| self.egraph.find(a.0) == self.egraph.find(b.0) && a.1 == b.1)
     }
 
-    /// [`graph_utils::run_probe`] with the full rule set.
-    pub(crate) fn run_probe(
-        &self,
-        probe: egg::EGraph<Symbolic, ConstFold>,
-    ) -> egg::EGraph<Symbolic, ConstFold> {
-        graph_utils::run_probe(probe, self.full_rules())
-    }
-
-    /// [`graph_utils::run_probe_until`] with the full rule set.
-    pub(crate) fn run_probe_until(
-        &self,
-        probe: egg::EGraph<Symbolic, ConstFold>,
-        goal: egg::Id,
-    ) -> egg::EGraph<Symbolic, ConstFold> {
-        graph_utils::run_probe_until(probe, self.full_rules(), goal)
-    }
-
-    /// [`graph_utils::run_reduce`] with the reduce rule set.
-    ///
-    /// This is what an `ite_decompose` link costs between picks: assuming a
-    /// condition makes the surviving arm's `ite` collapse by const-fold plus these
-    /// reductions, which is all the *telescope* needs — the full rule set is only
-    /// required when the chain stalls (see [`Self::prove_by_ite_decomposition`]).
-    fn run_reduce(
-        &self,
-        probe: egg::EGraph<Symbolic, ConstFold>,
-    ) -> egg::EGraph<Symbolic, ConstFold> {
-        graph_utils::run_reduce(probe, self.reduce_rules())
+    /// Run every rule over the throwaway graph `probe`.
+    pub(crate) fn run_probe(&self, probe: &mut EGraph) {
+        graph_utils::run_probe(probe, None);
     }
 
     /// Run `f` with `self.egraph` swapped for a scratch clone of the live
-    /// graph, restoring the live graph — and its fixpoint cache, which `f`'s
-    /// scratch runs would otherwise clobber — afterwards. The whole extent is
-    /// a scratch memo scope.
+    /// graph, restoring the live graph afterwards.
     ///
     /// The block scratch is **detached** for the extent: inside `f` the "ground"
     /// graph is a throwaway whose ids are restored away afterwards, so mirroring
@@ -988,9 +928,8 @@ impl<'a> VerifyContext<'a> {
     /// stale entry makes `tr` hand back an unrelated class. Detached, `f`'s
     /// obligations take the non-block path (saturate + clone the throwaway).
     pub(crate) fn with_scratch_graph<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let _scope = crate::verify::rewrite::ScratchScope::enter();
-        let live = self.egraph.clone();
-        let clean = self.clean;
+        let copy = self.egraph.scratch_clone();
+        let live = std::mem::replace(&mut self.egraph, copy);
         let scratch = self.scratch.take();
         let in_block = std::mem::replace(&mut self.in_block, false);
         let solver_state = crate::verify::z3::enter_scratch(self);
@@ -999,7 +938,6 @@ impl<'a> VerifyContext<'a> {
         self.in_block = in_block;
         self.scratch = scratch;
         self.egraph = live;
-        self.clean = clean;
         out
     }
 }

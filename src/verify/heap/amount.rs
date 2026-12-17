@@ -45,6 +45,7 @@
 //!
 //! [`qp_perm_at`]: super::quantified_permissions::qp_perm_at
 
+use crate::verify::egraph::Id;
 use std::rc::Rc;
 
 use crate::dhash::HashMap;
@@ -97,7 +98,7 @@ struct SetKey {
 pub(super) struct Builder {
     kind: LocationKind,
     /// Each argument's e-class, and its recipe in a certificate walk.
-    args: Vec<(egg::Id, Option<Val>)>,
+    args: Vec<(Id, Option<Val>)>,
     /// The body definitions applied, each with the arguments of its captures.
     defs: Vec<(RecipeId, Vec<usize>)>,
     at: E,
@@ -121,7 +122,7 @@ impl Builder {
 
     /// The argument `id`, with its recipe if it has one; one argument per
     /// e-class.
-    pub(super) fn arg(&mut self, ctx: &VerifyContext<'_>, id: egg::Id, recipe: Option<Val>) -> E {
+    pub(super) fn arg(&mut self, ctx: &VerifyContext<'_>, id: Id, recipe: Option<Val>) -> E {
         let id = ctx.egraph.find(id);
         let i = match self
             .args
@@ -150,7 +151,7 @@ impl Builder {
         }
     }
 
-    pub(super) fn args(&self) -> Vec<egg::Id> {
+    pub(super) fn args(&self) -> Vec<Id> {
         self.args.iter().map(|&(id, _)| id).collect()
     }
 
@@ -403,9 +404,9 @@ impl Builder {
         &self,
         ctx: &mut VerifyContext<'_>,
         e: &E,
-        addr: egg::Id,
+        addr: Id,
         through_defs: bool,
-    ) -> Result<egg::Id, VerifyError> {
+    ) -> Result<Id, VerifyError> {
         let g = |ctx: &mut VerifyContext<'_>, e: &E| self.ground(ctx, e, addr, through_defs);
         Ok(match &**e {
             Term::Arg(i) => self.args[*i].0,
@@ -465,7 +466,7 @@ impl Builder {
         };
         let args = self.args();
         for (def, idx) in &self.defs {
-            let caps: Vec<egg::Id> = idx.iter().map(|&i| args[i]).collect();
+            let caps: Vec<Id> = idx.iter().map(|&i| args[i]).collect();
             assume_definition(ctx, *def, &caps);
         }
         assume_definition(ctx, recipe, &args);
@@ -658,8 +659,8 @@ pub(super) fn check(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
     set: &QuantChunk,
-    addr: egg::Id,
-    perm: egg::Id,
+    addr: Id,
+    perm: Id,
 ) {
     thread_local! {
         static ON: bool = std::env::var_os("HELIUM_CHECK_AMOUNTS").is_some();
@@ -685,7 +686,7 @@ pub(super) fn check(
         }
         let args = b.args();
         for (def, idx) in &b.defs {
-            let caps: Vec<egg::Id> = idx.iter().map(|&i| args[i]).collect();
+            let caps: Vec<Id> = idx.iter().map(|&i| args[i]).collect();
             assume_definition(ctx, *def, &caps);
         }
         let d = b.ground(ctx, &e, addr, true)?;
@@ -748,7 +749,7 @@ pub(super) fn lookup_trigger(
 
 /// Assume the definition `def` over `caps`, unguarded: it holds for any
 /// arguments.
-pub(super) fn assume_definition(ctx: &mut VerifyContext<'_>, def: RecipeId, caps: &[egg::Id]) {
+pub(super) fn assume_definition(ctx: &mut VerifyContext<'_>, def: RecipeId, caps: &[Id]) {
     crate::verify::qp_trace::recipe(ctx, "amount definition", def, caps);
     let node = ctx.add(Symbolic::Forall(def, Box::new([]), caps.into()));
     ctx.assume_guarded(node, std::iter::empty());
@@ -804,7 +805,7 @@ impl Steps {
 }
 
 /// The types of `ids`, inferred; `None` if one cannot be.
-pub(super) fn types_of(ctx: &VerifyContext<'_>, ids: &[egg::Id]) -> Option<Vec<Type>> {
+pub(super) fn types_of(ctx: &VerifyContext<'_>, ids: &[Id]) -> Option<Vec<Type>> {
     let mut memo = HashMap::default();
     ids.iter()
         .map(|&id| ctx.infer_type(id, &mut memo))
@@ -859,11 +860,11 @@ pub(super) fn assume_sets_agree(
 /// differ: `kept`'s values become the fresh `map`, which reads the returned
 /// values `new` inside the taken `region` and `kept`'s own `old` elsewhere.
 pub(crate) struct Restored<'a> {
-    pub(crate) map: egg::Id,
+    pub(crate) map: Id,
     pub(crate) region: &'a QuantChunk,
     pub(crate) kept: &'a QuantChunk,
-    pub(crate) new: egg::Id,
-    pub(crate) old: egg::Id,
+    pub(crate) new: Id,
+    pub(crate) old: Id,
 }
 
 /// Define a restored map (see [`Restored`]), for every location:

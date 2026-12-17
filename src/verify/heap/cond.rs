@@ -9,6 +9,7 @@
 //! Rust without saturation. [`Cube::holds_under`] is the one semantic check: it
 //! falls back to the prover for a literal the pc does not mention verbatim.
 
+use crate::verify::egraph::Id;
 use std::ops::Deref;
 use std::rc::Rc;
 
@@ -17,7 +18,7 @@ use crate::verify::lang::Symbolic;
 use crate::vmir::Polarity;
 
 /// One literal of a cube: an e-class and the polarity it is assumed with.
-pub(crate) type Lit = (egg::Id, Polarity);
+pub(crate) type Lit = (Id, Polarity);
 
 /// A conjunction of literals; empty is `true`. Shared, so cloning one (per
 /// chunk, per heap clone) is O(1).
@@ -156,9 +157,9 @@ pub(crate) fn meet(ctx: &VerifyContext<'_>, a: &[Lit], b: &[Lit]) -> Option<Vec<
 /// unchanged (no node).
 pub(super) fn gate_bool_by_cube(
     ctx: &mut VerifyContext<'_>,
-    fact: egg::Id,
-    cube: &[(egg::Id, Polarity)],
-) -> egg::Id {
+    fact: Id,
+    cube: &[(Id, Polarity)],
+) -> Id {
     let false_ = expr!(ctx, false);
     cube.iter().fold(fact, |acc, (lit, pol)| {
         let arms = if matches!(pol, Polarity::Positive) {

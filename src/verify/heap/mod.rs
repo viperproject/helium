@@ -21,6 +21,7 @@ pub(crate) use restrict::{
 };
 pub(crate) use spread::SpreadFns;
 
+use crate::verify::egraph::Id;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -131,16 +132,16 @@ impl MergeTrace {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Scale {
     /// A fixed amount: `1/2`, a symbolic `p`.
-    Amount(egg::Id),
+    Amount(Id),
     /// A `wildcard`, evaluated to a fresh positive amount. Every leaf it scales
     /// is wildcard-derived, whatever its own amount was, so a later take from
     /// it debits a fresh smaller share rather than a fixed amount.
-    Wildcard(egg::Id),
+    Wildcard(Id),
 }
 
 impl Scale {
     /// The amount's term (the fresh positive amount, for a `wildcard`).
-    pub(crate) fn amount(self) -> egg::Id {
+    pub(crate) fn amount(self) -> Id {
         match self {
             Scale::Amount(id) | Scale::Wildcard(id) => id,
         }
@@ -155,7 +156,7 @@ impl Scale {
 pub enum ChunkPerm {
     Zero,
     Leaf {
-        id: egg::Id,
+        id: Id,
         /// Whether this amount **came from** a `wildcard` — origin, not sign. A
         /// `1/2` is positive too, and must not trigger [`perm_add_wildcard`]'s
         /// fresh-share rule; a `wildcard` must, however its class const-folds.
@@ -169,7 +170,7 @@ pub enum ChunkPerm {
         then: Box<ChunkPerm>,
     },
     Select {
-        cond: egg::Id,
+        cond: Id,
         then: Box<ChunkPerm>,
         els: Box<ChunkPerm>,
     },
@@ -182,11 +183,11 @@ pub enum ChunkPerm {
 pub(super) enum Shape<'a> {
     Zero,
     Leaf {
-        id: egg::Id,
+        id: Id,
         wild: bool,
     },
     Branch {
-        cond: egg::Id,
+        cond: Id,
         then: Cow<'a, ChunkPerm>,
         els: Cow<'a, ChunkPerm>,
     },
@@ -194,13 +195,13 @@ pub(super) enum Shape<'a> {
 
 impl ChunkPerm {
     /// A concrete leaf: an amount with no `wildcard` in its provenance.
-    pub(crate) fn leaf(id: egg::Id) -> Self {
+    pub(crate) fn leaf(id: Id) -> Self {
         ChunkPerm::Leaf { id, wild: false }
     }
 
     /// A leaf minted from a `wildcard` (or from a term one flowed into). Selects
     /// the fresh-share rule on the produce side; see the `wild` field.
-    pub(crate) fn wild_leaf(id: egg::Id) -> Self {
+    pub(crate) fn wild_leaf(id: Id) -> Self {
         ChunkPerm::Leaf { id, wild: true }
     }
 
@@ -298,7 +299,7 @@ impl ChunkPerm {
         match self {
             ChunkPerm::Zero => true,
             ChunkPerm::Leaf { id, .. } => matches!(
-                ctx.egraph[ctx.egraph.find(*id)].data.known(),
+                ctx.egraph.known(*id).as_ref(),
                 Some(Literal::Real(r)) if *r == num::BigRational::from(num::BigInt::from(0))
             ),
             ChunkPerm::Gate { .. } | ChunkPerm::Select { .. } => false,
@@ -348,7 +349,7 @@ impl ChunkPerm {
     /// literal's own polarity it drops out, under the other the gate is `Zero`.
     fn collapse_same_cond(
         ctx: &VerifyContext<'_>,
-        cond_c: egg::Id,
+        cond_c: Id,
         arm: ChunkPerm,
         take_then: bool,
     ) -> ChunkPerm {
@@ -392,12 +393,7 @@ impl ChunkPerm {
     /// same condition class is decided, so only the matching side survives. The
     /// public face of [`Self::collapse_same_cond`], used by `perm_add` to restrict
     /// one addend while descending into the other.
-    fn restrict(
-        ctx: &VerifyContext<'_>,
-        cond: egg::Id,
-        arm: ChunkPerm,
-        take_then: bool,
-    ) -> ChunkPerm {
+    fn restrict(ctx: &VerifyContext<'_>, cond: Id, arm: ChunkPerm, take_then: bool) -> ChunkPerm {
         Self::collapse_same_cond(ctx, ctx.egraph.find(cond), arm, take_then)
     }
 
@@ -419,10 +415,10 @@ impl ChunkPerm {
         if perm.is_zero(ctx) {
             return ChunkPerm::Zero;
         }
-        match ctx.egraph[c].data.known() {
-            Some(Literal::Bool(b)) if *b == positive => return perm,
-            Some(Literal::Bool(_)) => return ChunkPerm::Zero,
-            _ => {}
+        match ctx.egraph.truth(c) {
+            Some(b) if b == positive => return perm,
+            Some(_) => return ChunkPerm::Zero,
+            None => {}
         }
         let out = match perm {
             ChunkPerm::Gate { when, then } => {
@@ -450,22 +446,17 @@ impl ChunkPerm {
     /// give-back / untouched kill); (ii) dead-arm drop when `cond` const-folds to
     /// a boolean literal; (iii) a `Gate` when one arm is zero; (iv) otherwise a
     /// `Select`. Deterministic, bounded.
-    pub fn select(
-        ctx: &mut VerifyContext<'_>,
-        cond: egg::Id,
-        then: ChunkPerm,
-        els: ChunkPerm,
-    ) -> Self {
+    pub fn select(ctx: &mut VerifyContext<'_>, cond: Id, then: ChunkPerm, els: ChunkPerm) -> Self {
         let cond_c = ctx.egraph.find(cond);
         let then = Self::collapse_same_cond(ctx, cond_c, then, true);
         let els = Self::collapse_same_cond(ctx, cond_c, els, false);
         if Self::same(ctx, &then, &els) {
             return then;
         }
-        match ctx.egraph[cond_c].data.known() {
-            Some(Literal::Bool(true)) => return then,
-            Some(Literal::Bool(false)) => return els,
-            _ => {}
+        match ctx.egraph.truth(cond_c) {
+            Some(true) => return then,
+            Some(false) => return els,
+            None => {}
         }
         if els.is_zero(ctx) {
             return Self::gate_lit(ctx, (cond, Polarity::Positive), then);
@@ -486,7 +477,7 @@ impl ChunkPerm {
     /// (sufficiency, bound/non-alias axioms, `perm > 0` framing). For a `Leaf`
     /// this is the identity (no node added). A `Gate` lowers to exactly the
     /// `ite(l, …, 0)` chain it stands for.
-    pub fn to_id(&self, ctx: &mut VerifyContext<'_>) -> egg::Id {
+    pub fn to_id(&self, ctx: &mut VerifyContext<'_>) -> Id {
         match self {
             ChunkPerm::Zero => expr!(ctx, 0 / 1),
             ChunkPerm::Leaf { id, .. } => *id,
@@ -511,7 +502,7 @@ impl ChunkPerm {
     }
 
     /// The leaf amount id if this is a bare `Leaf` (no branch structure).
-    pub fn as_leaf(&self) -> Option<egg::Id> {
+    pub fn as_leaf(&self) -> Option<Id> {
         match self {
             ChunkPerm::Leaf { id, .. } => Some(*id),
             _ => None,
@@ -525,8 +516,8 @@ impl ChunkPerm {
     /// A leaf only describes the permission *under its own arm*, so any fact
     /// stated about it must be gated by that cube. `Zero` arms hold nothing and
     /// are skipped.
-    fn for_each_leaf_under(&self, f: &mut impl FnMut(egg::Id, &[Lit])) {
-        fn go(p: &ChunkPerm, path: &mut Vec<Lit>, f: &mut impl FnMut(egg::Id, &[Lit])) {
+    fn for_each_leaf_under(&self, f: &mut impl FnMut(Id, &[Lit])) {
+        fn go(p: &ChunkPerm, path: &mut Vec<Lit>, f: &mut impl FnMut(Id, &[Lit])) {
             match p {
                 ChunkPerm::Zero => {}
                 ChunkPerm::Leaf { id, .. } => f(*id, path),
@@ -552,7 +543,7 @@ impl ChunkPerm {
     /// A representative e-class id for debug display, WITHOUT mutating the graph
     /// (a `Leaf`'s id, or a branch's condition); `None` for `Zero`, which has no
     /// e-class until lowered. Viz and tests only — not a real perm id.
-    fn repr_id(&self) -> Option<egg::Id> {
+    fn repr_id(&self) -> Option<Id> {
         match self {
             ChunkPerm::Zero => None,
             ChunkPerm::Leaf { id, .. } => Some(*id),
@@ -645,7 +636,7 @@ enum Taken {
     Set(SetBody),
     /// `perm` exhaled at the single location `addr`. Counts only at an address
     /// equal to `addr`.
-    Single { addr: egg::Id, perm: ChunkPerm },
+    Single { addr: Id, perm: ChunkPerm },
     /// This set's share of an exhaled set `demand` that no single holder
     /// covered: the exhale split it greedily over every holder of `before`
     /// (the heap just before it), each giving `min(what it holds, what is still
@@ -796,7 +787,7 @@ impl Heap {
     }
 
     /// The chunk held at `addr` within `kind`'s group (exact e-class match).
-    fn chunk(&self, kind: &LocationKind, addr: egg::Id) -> Option<&Chunk> {
+    fn chunk(&self, kind: &LocationKind, addr: Id) -> Option<&Chunk> {
         self.chunks_of(kind).iter().find(|c| c.addr == addr)
     }
 
@@ -817,7 +808,7 @@ impl Heap {
     }
 
     /// Drop the chunk at `addr` in `kind`'s group.
-    fn without_chunk(&self, kind: &LocationKind, addr: egg::Id) -> Self {
+    fn without_chunk(&self, kind: &LocationKind, addr: Id) -> Self {
         if self.group(kind).is_none() {
             return self.clone();
         }
@@ -892,7 +883,7 @@ impl Heap {
         &self,
         ctx: &VerifyContext<'_>,
         kind: &LocationKind,
-        addr: egg::Id,
+        addr: Id,
     ) -> Option<&Chunk> {
         let canon = ctx.egraph.find(addr);
         let mut at = self
@@ -926,7 +917,7 @@ mod tests {
             .collect();
         let build = || {
             kinds.iter().enumerate().fold(Heap::empty(), |h, (i, k)| {
-                let id = egg::Id::from(i);
+                let id = Id::from(i);
                 h.with_chunk(k, Chunk::new(id, id, id))
             })
         };

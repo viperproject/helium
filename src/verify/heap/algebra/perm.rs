@@ -1,5 +1,6 @@
 //! Permission amounts: arithmetic over [`ChunkPerm`] and the proofs about it (sufficient, positive, write).
 
+use crate::verify::egraph::{Id, Node};
 use crate::verify::heap::cond::{Lit, meet, negate_cube};
 use crate::verify::{
     context::{Effort, VerifyContext},
@@ -76,7 +77,7 @@ pub(in crate::verify::heap) fn perm_add_wildcard(
             // proof: every permission reaching a chunk has passed `Combine`'s
             // `perm ≥ 0`, or — for the wildcard-bearing perms that skip it
             // (a [`crate::vmir::PermVal`]) — is non-negative by construction.
-            let mut facts: Vec<egg::Id> = Vec::new();
+            let mut facts: Vec<Id> = Vec::new();
             if ypos {
                 facts.push(expr!(ctx, { x } < r { s }));
             }
@@ -114,7 +115,7 @@ pub(in crate::verify::heap) fn perm_add_wildcard(
 ///
 /// The visited set only breaks cycles — ids are removed on the way out, so a
 /// shared subterm is not poisoned by an in-progress ancestor.
-fn perm_known_positive(ctx: &VerifyContext<'_>, id: egg::Id) -> bool {
+fn perm_known_positive(ctx: &VerifyContext<'_>, id: Id) -> bool {
     perm_sign(ctx, id, true, &mut crate::dhash::HashSet::default())
 }
 
@@ -125,40 +126,34 @@ fn perm_known_positive(ctx: &VerifyContext<'_>, id: egg::Id) -> bool {
 /// Deliberately not a `prove_under_pc`: this runs inside [`perm_sign`], a structural
 /// path-independent judgement on the *term*, and a probe there would put a prover
 /// call under every leaf of every merge.
-fn positivity_known(ctx: &VerifyContext<'_>, id: egg::Id) -> bool {
+fn positivity_known(ctx: &VerifyContext<'_>, id: Id) -> bool {
     let zero = num::BigRational::from(num::BigInt::from(0));
-    let Some(z) = ctx.egraph.lookup(Symbolic::Lit(Literal::Real(zero))) else {
+    let Some(z) = ctx.egraph.lookup(&Symbolic::Lit(Literal::Real(zero))) else {
         return false;
     };
-    let Some(lt) = ctx
-        .egraph
-        .lookup(Symbolic::Binary(BinOp::LtR, [z, ctx.egraph.find(id)]))
-    else {
+    let Some(lt) = ctx.egraph.lookup(&Symbolic::Binary(BinOp::LtR, [z, id])) else {
         return false;
     };
-    matches!(
-        ctx.egraph[ctx.egraph.find(lt)].data.known(),
-        Some(Literal::Bool(true))
-    )
+    ctx.egraph.truth(lt) == Some(true)
 }
 
 /// `strict`: `0 < t`. Otherwise `0 ≤ t`, which additionally admits `0` itself and
 /// a sum/product/`ite` of non-negatives.
 fn perm_sign(
     ctx: &VerifyContext<'_>,
-    id: egg::Id,
+    id: Id,
     strict: bool,
-    seen: &mut crate::dhash::HashSet<(egg::Id, bool)>,
+    seen: &mut crate::dhash::HashSet<(Id, bool)>,
 ) -> bool {
     let id = ctx.egraph.find(id);
     if !seen.insert((id, strict)) {
         return false;
     }
     // A known literal settles the class outright, whatever nodes it holds.
-    let out = match ctx.egraph[id].data.known() {
+    let out = match ctx.egraph.known(id) {
         Some(Literal::Real(r)) => {
             let zero = num::BigRational::from(num::BigInt::from(0));
-            if strict { *r > zero } else { *r >= zero }
+            if strict { r > zero } else { r >= zero }
         }
         // A standing positivity fact settles it too, without inspecting nodes: a
         // wildcard is minted with `0 < w` unioned into `true`, and so is every fresh
@@ -168,20 +163,20 @@ fn perm_sign(
         // A pure `lookup` — no node is added, so asking never grows the graph.
         _ if strict && positivity_known(ctx, id) => true,
         // Any node witnessing the sign settles it: all nodes of a class are equal.
-        _ => ctx.egraph[id].nodes.iter().any(|n| match n {
-            Symbolic::Ite([_, t, e]) => {
-                perm_sign(ctx, *t, strict, seen) && perm_sign(ctx, *e, strict, seen)
+        _ => ctx.egraph.members(id).any(|n| match n {
+            Node::Ite([_, t, e]) => {
+                perm_sign(ctx, t, strict, seen) && perm_sign(ctx, e, strict, seen)
             }
-            Symbolic::Binary(BinOp::AddR, [x, y]) => {
+            Node::Bin(BinOp::AddR, [x, y]) => {
                 if strict {
-                    (perm_sign(ctx, *x, true, seen) && perm_sign(ctx, *y, false, seen))
-                        || (perm_sign(ctx, *y, true, seen) && perm_sign(ctx, *x, false, seen))
+                    (perm_sign(ctx, x, true, seen) && perm_sign(ctx, y, false, seen))
+                        || (perm_sign(ctx, y, true, seen) && perm_sign(ctx, x, false, seen))
                 } else {
-                    perm_sign(ctx, *x, false, seen) && perm_sign(ctx, *y, false, seen)
+                    perm_sign(ctx, x, false, seen) && perm_sign(ctx, y, false, seen)
                 }
             }
-            Symbolic::Binary(BinOp::MulR, [x, y]) => {
-                perm_sign(ctx, *x, strict, seen) && perm_sign(ctx, *y, strict, seen)
+            Node::Bin(BinOp::MulR, [x, y]) => {
+                perm_sign(ctx, x, strict, seen) && perm_sign(ctx, y, strict, seen)
             }
             _ => false,
         }),
@@ -204,8 +199,8 @@ impl PermSum {
     }
 
     /// The sum as one term, linear in the size of the addends.
-    pub(in crate::verify::heap) fn to_id(&self, ctx: &mut VerifyContext<'_>) -> egg::Id {
-        let ids: Vec<egg::Id> = self.0.iter().map(|p| p.to_id(ctx)).collect();
+    pub(in crate::verify::heap) fn to_id(&self, ctx: &mut VerifyContext<'_>) -> Id {
+        let ids: Vec<Id> = self.0.iter().map(|p| p.to_id(ctx)).collect();
         ids.into_iter()
             .reduce(|a, b| ctx.add(Symbolic::Binary(BinOp::AddR, [a, b])))
             .unwrap_or_else(|| expr!(ctx, 0 / 1))
@@ -213,7 +208,7 @@ impl PermSum {
 }
 
 /// What [`prove_perm_leaves`] asks of a path: `ok(ctx, amount, pc, complete)`.
-type PathAsk<'a> = dyn Fn(&mut VerifyContext<'_>, egg::Id, &[Lit], bool) -> bool + 'a;
+type PathAsk<'a> = dyn Fn(&mut VerifyContext<'_>, Id, &[Lit], bool) -> bool + 'a;
 
 /// Prove `ok` of the sum of the addends `held` on every path through their
 /// branches: a branch pushes its condition into the pc and requires both arms.
@@ -239,7 +234,7 @@ fn prove_perm_leaves(
 fn walk_sum(
     ctx: &mut VerifyContext<'_>,
     addends: &[ChunkPerm],
-    sum: Option<egg::Id>,
+    sum: Option<Id>,
     pc: &[Lit],
     ok: &PathAsk<'_>,
 ) -> bool {
@@ -275,7 +270,7 @@ fn addend_cases(
     addend: &ChunkPerm,
     pc: &[Lit],
     last: bool,
-    cases: &mut Vec<(Vec<Lit>, Option<egg::Id>)>,
+    cases: &mut Vec<(Vec<Lit>, Option<Id>)>,
 ) {
     if let ChunkPerm::Gate { when, then } = addend
         && !last
@@ -309,7 +304,7 @@ fn addend_cases(
 /// quantifiers, and a literal one is not asked at all (`None`).
 fn path_effort(
     ctx: &VerifyContext<'_>,
-    amount: egg::Id,
+    amount: Id,
     complete: bool,
     effort: Effort,
 ) -> Option<Effort> {
@@ -322,9 +317,9 @@ fn path_effort(
 
 /// The folded rational value of an e-class, if known — used by the per-leaf
 /// fast paths to decide a comparison against a literal WITHOUT a prove_under_pc.
-pub(super) fn known_real(ctx: &VerifyContext<'_>, id: egg::Id) -> Option<num::BigRational> {
-    match ctx.egraph[ctx.egraph.find(id)].data.known() {
-        Some(Literal::Real(r)) => Some(r.clone()),
+pub(super) fn known_real(ctx: &VerifyContext<'_>, id: Id) -> Option<num::BigRational> {
+    match ctx.egraph.known(id) {
+        Some(Literal::Real(r)) => Some(r),
         _ => None,
     }
 }
@@ -333,8 +328,8 @@ pub(super) fn known_real(ctx: &VerifyContext<'_>, id: egg::Id) -> Option<num::Bi
 pub(in crate::verify::heap) fn prove_sufficient(
     ctx: &mut VerifyContext<'_>,
     held: &PermSum,
-    needed: egg::Id,
-    pc_lits: &[(egg::Id, Polarity)],
+    needed: Id,
+    pc_lits: &[(Id, Polarity)],
     effort: Effort,
 ) -> bool {
     prove_perm_leaves(ctx, held, pc_lits, &|ctx, h, pc, complete| {
@@ -382,7 +377,7 @@ pub(in crate::verify::heap) fn prove_sufficient_aligned(
     held: &PermSum,
     needed: &ChunkPerm,
     wildcard: WildcardAsks,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
     effort: Effort,
 ) -> bool {
     match needed.shape() {
@@ -443,10 +438,10 @@ pub(in crate::verify::heap) fn prove_sufficient_aligned(
 /// class in a cyclic e-graph, and re-splitting it would not terminate.
 fn sufficient_leaf(
     ctx: &mut VerifyContext<'_>,
-    h: egg::Id,
-    needed: egg::Id,
-    pc: &[(egg::Id, Polarity)],
-    seen: &mut Vec<egg::Id>,
+    h: Id,
+    needed: Id,
+    pc: &[(Id, Polarity)],
+    seen: &mut Vec<Id>,
     effort: Effort,
 ) -> bool {
     // Fast path: two known literals that already satisfy `h ≥ needed` need
@@ -467,13 +462,10 @@ fn sufficient_leaf(
     // over addresses and merge conditions — where the split has nothing to decide
     // and each arm drags in another two probes. Restricting to the gate is what
     // keeps this a fallback rather than a search.
-    let ites: Vec<[egg::Id; 3]> = ctx.egraph[cls]
-        .nodes
-        .iter()
-        .filter_map(|n| match n {
-            Symbolic::Ite(arms) => Some(*arms),
-            _ => None,
-        })
+    let ites: Vec<[Id; 3]> = ctx
+        .egraph
+        .ites(cls)
+        .into_iter()
         .filter(|[_, t, e]| known_real(ctx, *t).is_some() && known_real(ctx, *e).is_some())
         .collect();
     if ites.is_empty() || seen.contains(&cls) {
@@ -519,7 +511,7 @@ fn sufficient_leaf(
 pub(in crate::verify::heap) fn prove_perm_positive(
     ctx: &mut VerifyContext<'_>,
     held: &PermSum,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
     effort: Effort,
     obligation: crate::verify::origin::Obligation,
 ) -> bool {
@@ -555,7 +547,7 @@ pub(in crate::verify::heap) fn prove_perm_write(
     ctx: &mut VerifyContext<'_>,
     held: &PermSum,
     bound: &Bound,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
     effort: Effort,
 ) -> bool {
     let Bound::Bounded(cap) = bound else {
@@ -627,7 +619,7 @@ pub(in crate::verify::heap) fn perm_add(
 pub(in crate::verify::heap) fn perm_sub(
     ctx: &mut VerifyContext<'_>,
     held: &ChunkPerm,
-    needed: egg::Id,
+    needed: Id,
 ) -> ChunkPerm {
     match held.shape() {
         // Taken from nothing: what is left is `0 - needed`, which is `0` exactly
@@ -706,7 +698,7 @@ pub(in crate::verify::heap) fn perm_all_zero(ctx: &VerifyContext<'_>, perm: &Chu
 /// consume to succeed. Heap operations reach for the summary only as a fallback
 /// ([`heap_subtract_inner`]), matching Silicon's split between greedy chunk
 /// matching and `--exhaleMode=1`.
-pub(in crate::verify::heap) fn perm_value(ctx: &mut VerifyContext<'_>, total: &PermSum) -> egg::Id {
+pub(in crate::verify::heap) fn perm_value(ctx: &mut VerifyContext<'_>, total: &PermSum) -> Id {
     // `perm(loc)` is asked for as a *value*, so the branch structure has to be
     // materialized here — the one place it is.
     let id = total.to_id(ctx);

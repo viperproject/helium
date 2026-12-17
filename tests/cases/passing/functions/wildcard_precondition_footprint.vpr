@@ -6,7 +6,7 @@
 // a wildcard:
 //
 //   * `sum`'s body entry PRODUCES its own `sum#requires` footprint from the snapshot
-//     parameter -- the path that used to mint a wildcard from inside an egg applier,
+//     parameter -- the path that used to mint a wildcard from inside a rule's action,
 //     via a process-global counter, because the permission had been flattened into
 //     recipe steps. A census (2026-08-18) attributed every such mint to exactly this
 //     shape: one per heap-dependent function in a file.

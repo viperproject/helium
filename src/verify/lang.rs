@@ -1,7 +1,7 @@
+use crate::verify::egraph::Id;
 use crate::vmir::Literal;
 use crate::vmir::Type;
 use crate::vmir::{BinOp, CollKind, CollOp};
-use egg::*;
 use std::fmt::{Display, Formatter};
 
 /// A verifier-allocated function-application id in the e-graph. **Disconnected
@@ -29,17 +29,15 @@ pub enum Symbolic {
     Ite([Id; 3]),
     /// A function application `f[type_args](value_args)`. The e-graph is
     /// **polymorphic**: one `FuncId` per concept, with the **ground** type
-    /// instantiation carried in the enode payload. It is *not* a child (ground
-    /// types never merge, so they want no e-class) and *not* in the discriminant
-    /// (which would fragment egg's `classes_by_op` op-index per instantiation).
-    /// Distinctness — `mk[Int]` ≠ `mk[Bool]` — comes from the enode's derived
-    /// `Eq`/`Hash` via egg's congruence `memo`. `children()` returns only the
-    /// value args; the [`Discriminant`] is the concept `FuncId` alone.
+    /// instantiation carried in the term. It is *not* a child: ground types never
+    /// merge, so they want no e-class. `mk[Int]` and `mk[Bool]` are different
+    /// terms because their type arguments are part of the row's key.
+    ///
     /// Addresses are ordinary function applications too: a field/predicate's
     /// address function (its own `FuncId`) over its args, with the rich
     /// `Type::Addr{group,value,bound}` as its return type (its signature, so
     /// recoverable by `infer_type`). No dedicated location
-    /// sort or sentinel id. (No rewrite rule matches an address `FuncId`.)
+    /// sort or sentinel id.
     FuncApp(FuncId, Box<[Type]>, Box<[Id]>),
     RealCast(Id),
     /// A pure `forall`: the compiled body (`RecipeId`, interned program-wide) as
@@ -62,12 +60,12 @@ pub enum Symbolic {
     /// (fixed by an enclosing instantiation) or `Generic(i)` itself (still open, to
     /// be fixed by the type arguments of the trigger terms an instantiation
     /// matches). Empty for a ground quantifier. Like `FuncApp`'s, it is payload,
-    /// not a child, and not in the discriminant.
+    /// not a child.
     Forall(RecipeId, Box<[Type]>, Box<[Id]>),
 
     /// A collection operation on a collection of these type arguments (`[Int]`
     /// for a `Range`), operands in `PureInst::Coll` order. Like `FuncApp`'s,
-    /// the types are payload, not children, and not in the discriminant.
+    /// the types are payload, not children.
     Coll(Box<[Type]>, CollOp, Box<[Id]>),
 
     /// The singleton collection of one element, of this kind and element type
@@ -75,70 +73,9 @@ pub enum Symbolic {
     CollLit(CollKind, Box<Type>, Id),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Discriminant {
-    Fresh(u32),
-    Lit(Literal),
-    Binary(BinOp),
-    Ite,
-    /// The concept id alone (no type instantiation). Keeping the type args out of
-    /// the discriminant means egg's `classes_by_op` indexes one bucket per concept
-    /// (not per instantiation), and `discriminant()` stays a cheap `Copy`.
-    /// Distinctness across instantiations does *not* rely on this — it comes from
-    /// the full-enode `Eq`/`Hash` in the congruence memo (see [`Symbolic::FuncApp`]).
-    FuncApp(FuncId),
-    RealCast,
-    /// Every quantifier, in one `classes_by_op` bucket. The recipe is deliberately
-    /// *not* in the discriminant: the single instantiation rule re-reads each
-    /// matched node for its recipe and captures anyway, so per-recipe bucketing
-    /// bought nothing — and it made the searcher enumerate every recipe in the
-    /// program, including the quantifiers of methods this unit will never touch.
-    Forall,
-    Coll(CollOp),
-    CollLit(CollKind),
-}
-
-impl Language for Symbolic {
-    type Discriminant = Discriminant;
-
-    fn discriminant(&self) -> Self::Discriminant {
-        use Discriminant as D;
-        use Symbolic as S;
-        match self {
-            S::Fresh(s) => D::Fresh(*s),
-            S::Lit(l) => D::Lit(l.clone()),
-            S::Binary(op, _) => D::Binary(*op),
-            S::Ite(_) => D::Ite,
-            S::FuncApp(id, _, _) => D::FuncApp(*id),
-            S::RealCast(_) => D::RealCast,
-            S::Forall(..) => D::Forall,
-            S::Coll(_, op, _) => D::Coll(*op),
-            S::CollLit(kind, ..) => D::CollLit(*kind),
-        }
-    }
-
-    fn matches(&self, other: &Self) -> bool {
-        use Symbolic::*;
-        match (self, other) {
-            (Fresh(s1), Fresh(s2)) => s1 == s2,
-            (Lit(l1), Lit(l2)) => l1 == l2,
-            (Binary(op1, _), Binary(op2, _)) => op1 == op2,
-            (Ite(_), Ite(_)) => true,
-            (RealCast(_), RealCast(_)) => true,
-            // Operator identity is the concept id + value arity, consistent with
-            // the type-blind discriminant. (Distinctness across instantiations is
-            // the memo's job via full-enode `Eq`, not `matches`.)
-            (FuncApp(id1, _, args1), FuncApp(id2, _, args2)) => {
-                id1 == id2 && args1.len() == args2.len()
-            }
-            (Forall(r1, _, caps1), Forall(r2, _, caps2)) => r1 == r2 && caps1.len() == caps2.len(),
-            (Coll(_, op1, _), Coll(_, op2, _)) => op1 == op2,
-            (CollLit(k1, ..), CollLit(k2, ..)) => k1 == k2,
-            _ => false,
-        }
-    }
-
-    fn children(&self) -> &[Id] {
+impl Symbolic {
+    /// The classes the term is built from.
+    pub fn children(&self) -> &[Id] {
         use Symbolic::*;
         match self {
             Fresh(..) | Lit(..) => &[],
@@ -154,7 +91,15 @@ impl Language for Symbolic {
         }
     }
 
-    fn children_mut(&mut self) -> &mut [Id] {
+    /// The same term over `f` of each child.
+    pub fn map_children(mut self, mut f: impl FnMut(Id) -> Id) -> Self {
+        for c in self.children_mut() {
+            *c = f(*c);
+        }
+        self
+    }
+
+    pub fn children_mut(&mut self) -> &mut [Id] {
         use Symbolic::*;
         match self {
             Fresh(..) | Lit(..) => &mut [],
@@ -209,91 +154,24 @@ impl Display for Symbolic {
     }
 }
 
-/// Error from [`Symbolic::from_op`] when a rewrite-pattern token is unknown.
-#[derive(Debug)]
-pub struct FromOpError(String);
-
-impl Display for FromOpError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for FromOpError {}
-
-impl FromOp for Symbolic {
-    type Error = FromOpError;
-
-    /// Parse a node from an s-expression operator + already-parsed children.
-    /// Enables egg's string `rewrite!` macro (no type tags to encode now).
-    /// Pattern variables (`?x`) are handled by egg before this is called.
-    fn from_op(op: &str, children: Vec<Id>) -> Result<Self, Self::Error> {
-        use Symbolic::*;
-        let bin = |o: BinOp| {
-            if children.len() == 2 {
-                Ok(Binary(o, [children[0], children[1]]))
-            } else {
-                Err(FromOpError(format!("`{op}` expects 2 children")))
-            }
-        };
-        match (op, children.len()) {
-            ("true", 0) => Ok(Lit(Literal::Bool(true))),
-            ("false", 0) => Ok(Lit(Literal::Bool(false))),
-            ("null", 0) => Ok(Lit(Literal::Null)),
-            ("ite", 3) => Ok(Ite([children[0], children[1], children[2]])),
-            ("real", 1) => Ok(RealCast(children[0])),
-            // Sort-tagged arithmetic and comparison (`i` = Int, `r` = Real). The
-            // bare forms are rejected below: a pattern like `(- ?x ?x)` that does
-            // not say which sort it means cannot decide whether to produce `0` or
-            // `0/1`, and guessing merges an `Int` literal with a `Real` one.
-            ("+i", _) => bin(BinOp::AddI),
-            ("+r", _) => bin(BinOp::AddR),
-            ("-i", _) => bin(BinOp::SubI),
-            ("-r", _) => bin(BinOp::SubR),
-            ("*i", _) => bin(BinOp::MulI),
-            ("*r", _) => bin(BinOp::MulR),
-            ("/i", _) => bin(BinOp::DivI),
-            ("/r", _) => bin(BinOp::DivR),
-            ("mod", _) => bin(BinOp::Mod),
-            ("<i", _) => bin(BinOp::LtI),
-            ("<r", _) => bin(BinOp::LtR),
-            // Polymorphic: no sort to name.
-            ("==", _) => bin(BinOp::Eq),
-            ("+" | "-" | "*" | "/" | "<", _) => Err(FromOpError(format!(
-                "`{op}` is sort-ambiguous — write `{op}i` (Int) or `{op}r` (Real)"
-            ))),
-            // A bare integer is `Lit(Int)`; a fraction (`0/1`, `1/2`) is `Lit(Real)`.
-            (lit, 0) => {
-                if let Ok(n) = lit.parse::<num::BigInt>() {
-                    Ok(Lit(Literal::Int(n)))
-                } else if let Ok(r) = lit.parse::<num::BigRational>() {
-                    Ok(Lit(Literal::Real(r)))
-                } else {
-                    Err(FromOpError(format!("unknown leaf `{lit}`")))
-                }
-            }
-            // `Symbolic::Coll` is deliberately absent: an operator name alone has no
-            // element type, and a placeholder would build a wrong node.
-            _ => Err(FromOpError(format!("unknown op `{op}`/{}", children.len()))),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dhash::HashMap;
-    use crate::verify::analysis::ConstFold;
+    use crate::verify::egraph::EGraph;
+    use crate::verify::func_registry::FuncRegistry;
     use crate::verify::types::infer_type;
     use crate::vmir::{MapOp, MultisetOp, SeqOp, SetOp};
 
-    type Graph = EGraph<Symbolic, ConstFold>;
+    fn graph() -> EGraph {
+        EGraph::new(FuncRegistry::empty().symbols(), &[])
+    }
 
-    fn coll(g: &mut Graph, elem: Type, op: impl Into<CollOp>, args: &[Id]) -> Id {
+    fn coll(g: &mut EGraph, elem: Type, op: impl Into<CollOp>, args: &[Id]) -> Id {
         g.add(Symbolic::Coll(Box::new([elem]), op.into(), args.into()))
     }
 
-    fn ty_of(g: &Graph, id: Id) -> Option<Type> {
+    fn ty_of(g: &EGraph, id: Id) -> Option<Type> {
         infer_type(
             g,
             &HashMap::default(),
@@ -308,7 +186,7 @@ mod tests {
     /// the node, so congruence never merges them.
     #[test]
     fn seq_and_set_nodes_of_one_shape_stay_apart() {
-        let mut g = Graph::default();
+        let mut g = graph();
         let (s, x) = (g.add(Symbolic::Fresh(0)), g.add(Symbolic::Fresh(1)));
         let seq_in = coll(&mut g, Type::Int, SeqOp::Contains, &[s, x]);
         let set_in = coll(&mut g, Type::Int, SetOp::Contains, &[s, x]);
@@ -317,18 +195,13 @@ mod tests {
         g.rebuild();
         assert_ne!(g.find(seq_in), g.find(set_in));
         assert_ne!(g.find(seq_lit), g.find(set_lit));
-        // The discriminant keeps them in different `classes_by_op` buckets.
-        assert_ne!(
-            g.id_to_node(seq_in).discriminant(),
-            g.id_to_node(set_in).discriminant()
-        );
     }
 
     /// Set operations are ordinary congruent nodes: equal operands make equal
     /// unions.
     #[test]
     fn set_operations_are_congruent() {
-        let mut g = Graph::default();
+        let mut g = graph();
         let (a, a2, b) = (
             g.add(Symbolic::Fresh(0)),
             g.add(Symbolic::Fresh(1)),
@@ -348,7 +221,7 @@ mod tests {
     /// Each set node's type is recovered from the node alone.
     #[test]
     fn set_node_types_are_inferred() {
-        let mut g = Graph::default();
+        let mut g = graph();
         let (a, b, x) = (
             g.add(Symbolic::Fresh(0)),
             g.add(Symbolic::Fresh(1)),
@@ -391,7 +264,7 @@ mod tests {
         ];
         g.rebuild();
         for (id, want) in cases {
-            assert_eq!(ty_of(&g, id), Some(want), "{}", g.id_to_node(id));
+            assert_eq!(ty_of(&g, id), Some(want), "{}", g.term(id));
         }
     }
 
@@ -400,14 +273,14 @@ mod tests {
     /// values.
     #[test]
     fn map_node_types_are_inferred() {
-        let mut g = Graph::default();
+        let mut g = graph();
         let (m, n, k, v) = (
             g.add(Symbolic::Fresh(0)),
             g.add(Symbolic::Fresh(1)),
             g.add(Symbolic::Fresh(2)),
             g.add(Symbolic::Fresh(3)),
         );
-        let map = |g: &mut Graph, op: MapOp, args: &[Id]| {
+        let map = |g: &mut EGraph, op: MapOp, args: &[Id]| {
             g.add(Symbolic::Coll(
                 Box::new([Type::Ref, Type::Bool]),
                 op.into(),
@@ -426,7 +299,7 @@ mod tests {
         ];
         g.rebuild();
         for (id, want) in cases {
-            assert_eq!(ty_of(&g, id), Some(want), "{}", g.id_to_node(id));
+            assert_eq!(ty_of(&g, id), Some(want), "{}", g.term(id));
         }
     }
 
@@ -434,9 +307,9 @@ mod tests {
     /// arguments are part of the node.
     #[test]
     fn map_instantiations_stay_apart() {
-        let mut g = Graph::default();
+        let mut g = graph();
         let (m, k) = (g.add(Symbolic::Fresh(0)), g.add(Symbolic::Fresh(1)));
-        let at = |g: &mut Graph, v: Type| {
+        let at = |g: &mut EGraph, v: Type| {
             g.add(Symbolic::Coll(
                 Box::new([Type::Int, v]),
                 MapOp::Lookup.into(),
@@ -447,20 +320,20 @@ mod tests {
         let bool_val = at(&mut g, Type::Bool);
         g.rebuild();
         assert_ne!(g.find(int_val), g.find(bool_val));
-        assert_eq!(g.id_to_node(int_val).to_string(), "map.at<Int, Int>");
+        assert_eq!(g.term(int_val).to_string(), "map.at<Int, Int>");
     }
 
     /// Each multiset node's type is recovered from the node and its element
     /// type: `x in m` is an `Int` count, not a `Bool`.
     #[test]
     fn multiset_node_types_are_inferred() {
-        let mut g = Graph::default();
+        let mut g = graph();
         let (a, b, x) = (
             g.add(Symbolic::Fresh(0)),
             g.add(Symbolic::Fresh(1)),
             g.add(Symbolic::Fresh(2)),
         );
-        let ms = |g: &mut Graph, op: MultisetOp, args: &[Id]| {
+        let ms = |g: &mut EGraph, op: MultisetOp, args: &[Id]| {
             g.add(Symbolic::Coll(
                 Box::new([Type::Ref]),
                 op.into(),
@@ -492,7 +365,7 @@ mod tests {
         ];
         g.rebuild();
         for (id, want) in cases {
-            assert_eq!(ty_of(&g, id), Some(want), "{}", g.id_to_node(id));
+            assert_eq!(ty_of(&g, id), Some(want), "{}", g.term(id));
         }
     }
 
@@ -500,7 +373,7 @@ mod tests {
     /// the kind is part of the operation.
     #[test]
     fn multiset_and_set_ops_stay_apart() {
-        let mut g = Graph::default();
+        let mut g = graph();
         let (a, b) = (g.add(Symbolic::Fresh(0)), g.add(Symbolic::Fresh(1)));
         let set_u = g.add(Symbolic::Coll(
             Box::new([Type::Int]),
@@ -514,6 +387,6 @@ mod tests {
         ));
         g.rebuild();
         assert_ne!(g.find(set_u), g.find(ms_u));
-        assert_eq!(g.id_to_node(ms_u).to_string(), "mset.union<Int>");
+        assert_eq!(g.term(ms_u).to_string(), "mset.union<Int>");
     }
 }
