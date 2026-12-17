@@ -652,8 +652,6 @@ mod tests {
         groups: &[&[(FuncId, &[usize], bool)]],
         mark: FuncId,
     ) -> (Rewrite<Symbolic, ConstFold>, RecipeId) {
-        use crate::verify::quant::{QuantRecipe, RecipeTable};
-        use crate::vmir::Val;
         let groups = groups
             .iter()
             .map(|g| {
@@ -671,7 +669,16 @@ mod tests {
                     .collect()
             })
             .collect();
-        let (table, rid) = RecipeTable::of(QuantRecipe {
+        let (table, rid) = marker_recipe(n, groups, mark);
+        (forall_rule(Arc::new(RwLock::new(table))), rid)
+    }
+
+    fn marker_recipe(
+        n: usize,
+        groups: Vec<Vec<PreparedTrigger>>,
+        mark: FuncId,
+    ) -> (RecipeTable, RecipeId) {
+        RecipeTable::of(crate::verify::quant::QuantRecipe {
             n_caps: 0,
             bound: vec![Type::Int; n].into(),
             n_tys: 0,
@@ -682,10 +689,9 @@ mod tests {
                 type_args: vec![],
                 args: vec![Val::Temp(0)],
             })],
-            res: Val::Literal(Literal::Bool(true)),
+            res: crate::vmir::TRUE,
             guard: None,
-        });
-        (forall_rule(Arc::new(RwLock::new(table))), rid)
+        })
     }
 
     fn saturate(
@@ -927,26 +933,10 @@ mod tests {
     /// must fire whether we inspect the surviving or the absorbed class.
     #[test]
     fn incremental_nested_trigger_merges_from_either_side() {
-        use crate::verify::quant::{QuantRecipe, RecipeTable};
         let (f, h, mark) = (FuncId(0), FuncId(1), FuncId(2));
         for (flip, pad) in [(false, false), (true, false), (false, true), (true, true)] {
-            let (table, rid) = RecipeTable::of(QuantRecipe {
-                n_caps: 0,
-                bound: Box::new([Type::Int]),
-                n_tys: 0,
-                own_tys: vec![],
-                groups: vec![vec![PreparedTrigger::any(fn_term(
-                    f,
-                    vec![fn_term(h, vec![PreparedTerm::Bound(0)])],
-                ))]],
-                insts: vec![AxiomInst::Val(AxiomPure::App {
-                    func: mark,
-                    type_args: vec![],
-                    args: vec![Val::Temp(0)],
-                })],
-                res: Val::Literal(Literal::Bool(true)),
-                guard: None,
-            });
+            let term = fn_term(f, vec![fn_term(h, vec![PreparedTerm::Bound(0)])]);
+            let (table, rid) = marker_recipe(1, vec![vec![PreparedTrigger::any(term)]], mark);
             let rule = forall_rule(Arc::new(RwLock::new(table)));
             let mut g = EGraph::<Symbolic, ConstFold>::default();
             let a = g.add(Symbolic::Fresh(0));
@@ -1232,5 +1222,94 @@ mod tests {
             g.lookup(Symbolic::FuncApp(mark, Box::new([]), Box::new([x])))
                 .is_some()
         );
+    }
+
+    /// Merging h(x) into a completes f(g(h(x)), y) at one root. Other
+    /// f applications use k(a), put g(a) in the wrong slot, or avoid a.
+    fn merge_case(n: u32, paths: usize, noise: &str) -> (Graph, RecipeTable, Id) {
+        use PreparedTerm::Bound;
+        let [f, g, k] = [0, 1, 2].map(FuncId);
+        let groups = (0..paths)
+            .map(|i| {
+                let inner = fn_term(g, vec![fn_term(H, vec![Bound(0)])]);
+                let root = if i == 0 { f } else { FuncId(5 + i) };
+                vec![PreparedTrigger::any(fn_term(root, vec![inner, Bound(1)]))]
+            })
+            .collect();
+        let (table, rid) = marker_recipe(2, groups, MARK);
+        let mut graph = Graph::default();
+        let [a, b] = [n, n + 1].map(|i| graph.add(Symbolic::Fresh(i)));
+        let ga = app_node(&mut graph, g, &[a]);
+        let ka = app_node(&mut graph, k, &[a]);
+        app_node(&mut graph, f, &[ga, b]);
+        for i in 0..n {
+            let v = graph.add(Symbolic::Fresh(i));
+            let args = match noise {
+                "operator" => [ka, v],
+                "position" => [v, ga],
+                _ => [b, v],
+            };
+            app_node(&mut graph, f, &args);
+        }
+        holds(&mut graph, rid);
+        (graph, table, a)
+    }
+
+    const H: FuncId = FuncId(3);
+    const MARK: FuncId = FuncId(4);
+
+    #[test]
+    fn nested_merge_only_schedules_reachable_roots() {
+        for noise in ["operator", "position"] {
+            let (mut graph, table, a) = merge_case(8, 2, noise);
+            let x = graph.add(Symbolic::Fresh(10));
+            let hx = app_node(&mut graph, H, &[x]);
+            ForallIndex::with_batch::<()>(&mut graph, &table, |_, _, _| vec![]);
+            graph.union(a, hx);
+            ForallIndex::with_batch::<()>(&mut graph, &table, |_, _, batch| {
+                assert_eq!(batch.groups.len(), 1);
+                assert_eq!(
+                    batch.deltas.values().map(index::Delta::len).sum::<usize>(),
+                    1
+                );
+                vec![]
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "perf benchmark; run in release mode with --ignored --nocapture"]
+    fn nested_merge_paths() {
+        for (n, paths) in [(1_000, 1), (10_000, 1), (100_000, 1), (10_000, 256)] {
+            for noise in ["control", "operator", "position"] {
+                let (mut graph, table, a) = merge_case(n, paths, noise);
+                let rule = forall_rule(Arc::new(RwLock::new(table)));
+                let mut samples = [0; 11];
+                for (i, sample) in samples.iter_mut().enumerate() {
+                    let x = graph.add(Symbolic::Fresh(n + 2 + i as u32));
+                    let hx = app_node(&mut graph, H, &[x]);
+                    graph.rebuild();
+                    let initial = rule.search(&graph);
+                    rule.apply(&mut graph, &initial);
+                    graph.union(a, hx);
+                    graph.rebuild();
+                    let start = std::time::Instant::now();
+                    let matches = rule.search(&graph);
+                    rule.apply(&mut graph, &matches);
+                    *sample = start.elapsed().as_nanos();
+                    graph.rebuild();
+                    assert!(
+                        graph
+                            .lookup(Symbolic::FuncApp(MARK, Box::new([]), Box::new([x])))
+                            .is_some()
+                    );
+                }
+                samples.sort_unstable();
+                eprintln!(
+                    "MERGE {noise} {n} paths={paths} median_ns={}",
+                    samples[samples.len() / 2]
+                );
+            }
+        }
     }
 }

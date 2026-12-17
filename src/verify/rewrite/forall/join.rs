@@ -29,8 +29,8 @@ pub(in crate::verify) struct TriggerPlan {
     apps: Vec<(TermHead, Vec<usize>, usize)>,
     // Root operator, result slot, and whether the result must be true.
     pub(super) roots: Vec<(Discriminant, usize, bool)>,
-    // Nested operator and the distance to climb to reach its root.
-    pub(super) nested: Vec<(Discriminant, usize)>,
+    // Nested operator, distance to its root, parent operator and argument.
+    pub(super) nested: Vec<(Discriminant, usize, Discriminant, usize)>,
 }
 
 impl TriggerPlan {
@@ -57,21 +57,22 @@ impl TriggerPlan {
         match term {
             Bound(i) => return *i,
             Capture(i) => self.inputs.push((slot, Val::Temp(*i))),
-            Lit(l) => {
-                self.inputs.push((slot, Val::Literal(l.clone())));
-                if depth > 0 {
-                    self.nested.push((Discriminant::Lit(l.clone()), depth));
-                }
-            }
+            Lit(l) => self.inputs.push((slot, Val::Literal(l.clone()))),
             Wild | App { .. } => {}
         }
         self.slots += 1;
         if let App { head, args } = term {
-            if depth > 0 {
-                self.nested.push((head.discriminant(), depth));
+            let mut inputs = Vec::with_capacity(args.len());
+            for (i, arg) in args.iter().enumerate() {
+                inputs.push(self.lower(arg, depth + 1));
+                let child = match arg {
+                    App { head, .. } => head.discriminant(),
+                    Lit(l) => Discriminant::Lit(l.clone()),
+                    _ => continue,
+                };
+                self.nested.push((child, depth + 1, head.discriminant(), i));
             }
-            let args = args.iter().map(|a| self.lower(a, depth + 1)).collect();
-            self.apps.push((head.clone(), args, slot));
+            self.apps.push((head.clone(), inputs, slot));
         }
         slot
     }
@@ -358,10 +359,6 @@ impl TermHead {
     pub(super) fn in_class<'a>(&self, g: &'a Graph, c: Id, tys: &[Type]) -> &'a [Symbolic] {
         let nodes = g[c].nodes.as_slice();
         debug_assert!(g.clean);
-        if let [n] = nodes {
-            return &nodes[..usize::from(n.discriminant() == self.discriminant())];
-        }
-
         let op = self.discriminant();
         let substituted;
         let pat = if tys.is_empty() {

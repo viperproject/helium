@@ -29,6 +29,8 @@ struct Bucket {
     triggers: Vec<(Group, usize)>,
     truth: bool,
     depth: usize,
+    // Union across triggers. The join checks the full path for each group.
+    nested_args: HashSet<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -47,13 +49,6 @@ pub(in crate::verify) struct TriggerChanges {
     became_true: Vec<Symbolic>,
     ancestors: Vec<(Id, usize)>,
     roots: Vec<Id>,
-}
-
-fn application(n: &Symbolic) -> bool {
-    matches!(
-        n,
-        Symbolic::FuncApp(..) | Symbolic::Coll(..) | Symbolic::CollLit(..)
-    )
 }
 
 /// The only graph reads available to guard evaluation. Every observation
@@ -131,32 +126,38 @@ impl ForallIndex {
                 retries.extend(jobs.into_values().flatten());
             }
         }
-        // Expand only as far as a nested pattern can reach. Keep the largest
-        // remaining distance when paths through the graph meet.
+        // Process a layer at a time. A parent reached from many children
+        // only needs to check its nested arguments once in this layer.
         let mut seen = HashMap::default();
-        while let Some((c, h)) = changes.ancestors.pop() {
-            let c = g.find(c);
-            let depth = seen.entry(c).or_insert(0);
-            if *depth >= h {
-                continue;
+        let mut parents = Vec::new();
+        while !changes.ancestors.is_empty() {
+            for (c, h) in changes.ancestors.drain(..) {
+                let c = g.find(c);
+                let depth = seen.entry(c).or_insert(0);
+                if h > *depth {
+                    *depth = h;
+                    parents.extend(g[c].parents());
+                }
             }
-            *depth = h;
-            for p in g[c].parents() {
-                if application(g.id_to_node(p)) {
+            parents.sort_unstable();
+            parents.dedup();
+            for p in parents.drain(..) {
+                let node = g.id_to_node(p);
+                let Some(b) = self.buckets.get(&node.discriminant()) else {
+                    continue;
+                };
+                let inputs = b.nested_args.iter().filter_map(|&i| node.children().get(i));
+                if let Some(&h) = inputs.filter_map(|&x| seen.get(&g.find(x))).max() {
                     changes.dirty.push(p);
-                    if h > 1 {
-                        changes.ancestors.push((p, h - 1))
+                    if h > 1 && b.depth > 0 {
+                        changes.ancestors.push((p, (h - 1).min(b.depth)))
                     }
                 }
             }
         }
         let mut batch = Batch::default();
-        let mut record = |node: Symbolic, class| {
-            batch
-                .deltas
-                .entry(node.discriminant())
-                .or_default()
-                .insert(node, class);
+        let mut record = |op, node, class| {
+            batch.deltas.entry(op).or_default().insert(node, class);
         };
         // A new group searches the whole graph, including every older node.
         let first = self
@@ -177,7 +178,9 @@ impl ForallIndex {
                     let key = Group { quant: id, group };
                     retries.push(key);
                     if new {
-                        for (op, depth) in &plan.nested {
+                        for (op, depth, parent, i) in &plan.nested {
+                            let parent = self.buckets.entry(parent.clone()).or_default();
+                            parent.nested_args.insert(*i);
                             let b = self.buckets.entry(op.clone()).or_default();
                             b.depth = b.depth.max(*depth);
                         }
@@ -188,18 +191,20 @@ impl ForallIndex {
                         }
                     }
                 }
-            } else if application(node)
-                && self
+            } else {
+                let op = node.discriminant();
+                if self
                     .buckets
-                    .get(&node.discriminant())
+                    .get(&op)
                     .is_some_and(|b| !b.triggers.is_empty())
-            {
-                record(node.clone().map_children(|c| g.find(c)), g.find(id));
+                {
+                    record(op, node.clone().map_children(|c| g.find(c)), g.find(id));
+                }
             }
         }
         for mut node in changes.became_true {
             let class = g.lookup(&mut node).expect("merged application");
-            record(node, class);
+            record(node.discriminant(), node, class);
         }
 
         // A registration or a retry covers every delta for the group.
@@ -315,9 +320,7 @@ impl TriggerChanges {
             let node = g.id_to_node(p);
             if let Symbolic::Forall(..) = node {
                 self.dirty.push(p)
-            } else if application(node)
-                && let Some(b) = buckets.get(&node.discriminant())
-            {
+            } else if let Some(b) = buckets.get(&node.discriminant()) {
                 self.dirty.push(p);
                 if b.depth > 0 {
                     self.ancestors.push((p, b.depth))
@@ -325,8 +328,7 @@ impl TriggerChanges {
             }
         }
         for n in &g[side].nodes {
-            if (application(n) || matches!(n, Symbolic::Lit(_)))
-                && let Some(b) = buckets.get(&n.discriminant())
+            if let Some(b) = buckets.get(&n.discriminant())
                 && b.depth > 0
             {
                 self.ancestors.push((side, b.depth))
