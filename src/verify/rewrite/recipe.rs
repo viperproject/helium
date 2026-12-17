@@ -243,11 +243,10 @@ pub(crate) fn build_instance_vals(
     build_instance_vals_guarded(egraph, insts, vals_seed, changed, None, &[])
 }
 
-/// [`build_instance_vals`] with the enclosing release gate, so a `g%pre` token
-/// the body propagates is released as `token_guard ==> g%pre(gargs)` rather than
-/// outright. Pass the guard the enclosing release itself sits behind: a
-/// function unfold's `f%pre(fargs)` class, or a quantifier's own e-class. `None`
-/// releases the propagated token unguarded (status quo).
+/// Like [`build_instance_vals`], substituting `types` into the recipe.
+/// An empty slice preserves the original types. Propagated `g%pre` tokens
+/// are gated by the enclosing function's precondition or quantifier class.
+/// Passing `None` releases them unconditionally.
 pub(crate) fn build_instance_vals_guarded(
     egraph: &mut EGraph<Symbolic, ConstFold>,
     insts: &[AxiomInst],

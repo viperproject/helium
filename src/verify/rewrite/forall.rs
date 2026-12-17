@@ -149,16 +149,13 @@ impl Searcher<Symbolic, ConstFold> for ForallSearcher {
     }
 }
 
-/// Anchor one trigger at the changed application and join the remaining terms
-/// against the graph. Instantiate the body at `caps ++ σ` and add the **guarded**
-/// clause `Ite(forall, res[caps, σ], true) == true`: the instance is released only
-/// once that forall e-class merges `true` (existing `ite-true` rule), so
-/// instantiating is sound regardless of the quantifier's truth.
+/// New and retried groups search the full graph. An incremental search
+/// restricts one trigger to changed applications, in any join order.
+/// The clause `Ite(forall, res[caps, σ], true) == true` releases its
+/// instance only when the quantifier becomes true.
 ///
-/// A generic quantifier (non-empty type payload) is instantiated at the types
-/// its payload and the matched trigger terms fix: its body is built with them
-/// substituted in, so every node it adds is ground (or, for a nested quantifier,
-/// carries the fixed types in its own payload).
+/// The payload and matching terms fix the types of a generic quantifier.
+/// Substitute those types into the body and any nested quantifier payloads.
 ///
 /// Memoized per `(recipe, types, caps ++ σ)` (canonicalized at insert) — a
 /// saturation-cost guard only, since instances are idempotent.
@@ -777,9 +774,7 @@ mod tests {
         }
     }
 
-    /// `forall x, y :: {r(x, y), true: p(y)} mark(x)`, the true-trigger second
-    /// in its group: it anchors the join, and the ordinary term then binds `x`
-    /// only for a `y` whose `p(y)` holds.
+    /// In `{r(x, y), true: p(y)}`, only pairs with a known true `p(y)` qualify.
     #[test]
     fn true_trigger_in_a_multi_pattern() {
         let (r, p, mark) = (FuncId(0), FuncId(1), FuncId(2));
@@ -795,8 +790,9 @@ mod tests {
         holds(&mut g, rid);
         // Only p(y1) contributes to the cost, even though true also holds
         // the quantifier and the literal itself.
-        let PreparedTerm::App { head, .. } = fn_term(p, vec![PreparedTerm::Bound(1)]) else {
-            unreachable!()
+        let head = TermHead::Func {
+            func: p,
+            type_args: Box::new([]),
         };
         assert_eq!(head.in_class(&g, t, &[]).len(), 1);
         let g = saturate(g, &rule);

@@ -141,14 +141,15 @@ impl<'a> Relation<'a> {
         (best.0 > 0).then_some(best)
     }
 
-    /// Start with constant-time bounds. Only count additional rows in
-    /// an operator bucket while it could beat the cheapest known probe.
+    /// Check bound inputs first. Count operator rows only while that
+    /// bucket could beat the cheapest known probe.
     fn select(
         plan: &[Self],
         g: &'a Graph,
         slots: &Slots,
         types: &[Type],
-    ) -> Option<(usize, usize, Source<'a>)> {
+        repeated: bool,
+    ) -> Option<(usize, usize, Source<'a>, Option<Key>)> {
         let mut best = (0, usize::MAX, Source::Operator);
         for (i, r) in plan.iter().enumerate() {
             let (cost, source) = r.cursor(g, slots, types)?;
@@ -156,12 +157,17 @@ impl<'a> Relation<'a> {
                 best = (i, cost, source)
             }
         }
+        let key = (repeated && best.1 > 1).then(|| Self::key(plan, slots, types));
         if best.1 > 1 {
-            if plan.iter().any(|r| !r.cache.is_empty()) {
-                let key = Self::key(plan, slots, types);
+            if let Some(k) = &key {
                 for (i, r) in plan.iter().enumerate() {
-                    if let Some((j, _, rows)) = r.cache.get_full(&key) {
-                        return (!rows.is_empty()).then_some((i, rows.len(), Source::Cached(j)));
+                    if let Some((j, _, rows)) = r.cache.get_full(k) {
+                        return (!rows.is_empty()).then_some((
+                            i,
+                            rows.len(),
+                            Source::Cached(j),
+                            None,
+                        ));
                     }
                 }
             }
@@ -185,7 +191,7 @@ impl<'a> Relation<'a> {
                 }
             }
         }
-        Some(best)
+        Some((best.0, best.1, best.2, key.filter(|_| best.1 > 1)))
     }
 
     fn scan(
@@ -275,11 +281,9 @@ fn join(
     if plan.is_empty() {
         return emit(slots, types);
     }
-    let Some((next, cost, source)) = Relation::select(plan, g, slots, types) else {
+    let Some((next, cost, source, key)) = Relation::select(plan, g, slots, types, repeated) else {
         return;
     };
-    let key = (repeated && cost > 1 && !matches!(source, Source::Cached(_)))
-        .then(|| Relation::key(plan, slots, types));
     plan.swap(0, next);
     let (r, rest) = plan.split_first_mut().unwrap();
     if let Some(key) = key {
@@ -355,6 +359,16 @@ mod tests {
         }
     }
 
+    fn relation(head: &TermHead, args: Vec<usize>, result: usize) -> Relation<'_> {
+        Relation {
+            head,
+            args,
+            result,
+            delta: None,
+            cache: Ordered::default(),
+        }
+    }
+
     #[test]
     fn shared_domains_reuse_failed_membership_lookups() {
         // domain(m) = d for several maps. All membership facts concern other sets.
@@ -369,13 +383,6 @@ mod tests {
         }
         g.rebuild();
         let [domain, contains] = [0, 1].map(func);
-        let relation = |head, args, result| Relation {
-            head,
-            args,
-            result,
-            delta: None,
-            cache: Ordered::default(),
-        };
         let mut plan = [
             relation(&domain, vec![0], 1),
             relation(&contains, vec![1, 2], 3),
@@ -407,13 +414,6 @@ mod tests {
         g.add(app(2, vec![d, last]));
         g.rebuild();
         let [left, right, outer] = [0, 1, 2].map(func);
-        let relation = |head, args, result| Relation {
-            head,
-            args,
-            result,
-            delta: None,
-            cache: Ordered::default(),
-        };
         let mut plan = [
             relation(&left, vec![0], 2),
             relation(&right, vec![1], 3),
@@ -497,11 +497,8 @@ mod tests {
             g.rebuild();
             let slots = vec![None, Some(g.find(t))];
             let rel = Relation {
-                head: &head,
-                args: vec![0],
-                result: 1,
                 delta: Some(&delta),
-                cache: Ordered::default(),
+                ..relation(&head, vec![0], 1)
             };
             let (cost, source) = rel.cursor(&g, &slots, &[]).unwrap();
             assert_eq!(cost, 1);
@@ -523,26 +520,16 @@ mod tests {
         g.rebuild();
         let last = g.lookup(Symbolic::Fresh(99)).unwrap();
         let slots = vec![Some(x), Some(last), None, None, None];
-        let plan = [
-            Relation {
-                head: &func(1),
-                args: vec![0, 2],
-                result: 3,
-                delta: None,
-                cache: Ordered::default(),
-            },
-            Relation {
-                head: &func(0),
-                args: vec![0, 1],
-                result: 4,
-                delta: None,
-                cache: Ordered::default(),
-            },
-        ];
-        let (next, cost, source) = Relation::select(&plan, &g, &slots, &[]).unwrap();
+        let [f, g1] = [0, 1].map(func);
+        let plan = [relation(&g1, vec![0, 2], 3), relation(&f, vec![0, 1], 4)];
+        let (next, cost, source, _) = Relation::select(&plan, &g, &slots, &[], false).unwrap();
         assert_eq!((next, cost), (1, 1));
-        assert!(matches!(source,Source::Exact(ref node) if g.lookup(node.clone())==y));
+        let Source::Exact(node) = source else {
+            panic!("expected exact lookup")
+        };
+        assert_eq!(g.lookup(node), y);
     }
+
     #[test]
     fn open_map_domain_skips_other_operators_but_keeps_both_value_types() {
         use crate::vmir::MapOp;
