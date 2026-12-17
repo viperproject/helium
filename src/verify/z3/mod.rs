@@ -32,14 +32,14 @@ pub(crate) struct Z3Translation {
     /// Declarations only, so they survive a scratch scope; the facts over them
     /// do not, which `unique_sorts_asserted` tracks.
     unique_sorts: HashMap<Type, UniqueSort>,
-    /// The sorts whose unique-constant facts are asserted in the current
-    /// solver scope.
+    /// The sorts whose unique-constant facts are asserted on the current
+    /// solver.
     unique_sorts_asserted: crate::dhash::HashSet<Type>,
     max_node_id: usize,
     max_merges_is: usize,
     /// The program's `Forall` nodes, by node index. Never asserted for good: a
-    /// query the solver fails without them is retried once with them, in a
-    /// solver scope of its own ([`assert_program_foralls`]).
+    /// query the solver fails without them is retried once with them, on a
+    /// throwaway solver ([`assert_program_foralls`]).
     program_foralls: Vec<usize>,
     /// The built-in collection axioms' `Forall` nodes, by node index, and the
     /// instances of them asserted so far ([`instantiate_coll_axioms`]).
@@ -168,15 +168,15 @@ fn set_silicon_params() {
     });
 }
 
-/// The solver one context keeps for all its queries; its creation is counted as
-/// `z3_timing.init`.
+/// A solver without facts: the one a context keeps for its queries, or a
+/// throwaway one ([`fork_solver`]). Its creation is counted as `z3_timing.init`.
 ///
 /// Every check is limited to `rlimit` resource units (`z3.rlimit` in
 /// [`crate::config`]). The persistent solver can get stuck on one query for
 /// minutes; running out of units ends it as `unknown`, which the rung treats as
 /// "not proven". Unlike a timeout, the limit gives the same verdict on every
 /// machine. Z3 applies `rlimit` to each check, although its `rlimit count`
-/// statistic keeps running over the solver's life.
+/// statistic keeps running over all solvers of the thread's Z3 context.
 pub(crate) fn new_solver(rlimit: u32) -> Solver {
     let t = std::time::Instant::now();
     set_silicon_params();
@@ -188,9 +188,23 @@ pub(crate) fn new_solver(rlimit: u32) -> Solver {
     solver
 }
 
-/// The translator state that names e-graph ids, saved while a throwaway graph
-/// stands in for the live one (`VerifyContext::with_scratch_graph`).
+/// Swap the context's solver for a throwaway one with the same facts, and return
+/// the original, which the caller puts back when done. Used instead of
+/// `push`/`pop`: the facts are asserted again, but nothing the throwaway solver
+/// does can touch the original.
+pub(crate) fn fork_solver(ctxt: &mut VerifyContext) -> Solver {
+    let fork = new_solver(ctxt.config.z3.rlimit);
+    for fact in ctxt.z3translator.solver.get_assertions() {
+        assert_fact(&fork, &fact);
+    }
+    std::mem::replace(&mut ctxt.z3translator.solver, fork)
+}
+
+/// The live solver and the translator state that names e-graph ids, saved while
+/// a throwaway graph stands in for the live one
+/// (`VerifyContext::with_scratch_graph`).
 pub(crate) struct ScratchScope {
+    solver: Solver,
     max_node_id: usize,
     max_merges_is: usize,
     class_types: HashMap<Id, Type>,
@@ -202,15 +216,16 @@ pub(crate) struct ScratchScope {
     live_ids: usize,
 }
 
-/// Open a solver scope before the live graph is swapped for a throwaway clone.
-/// The clone hands out ids past the live graph's, and those ids are handed out
+/// Switch to a throwaway solver before the live graph is swapped for a throwaway
+/// clone. The clone hands out ids past the live graph's, and those ids are handed out
 /// again once the live graph is back, for different terms. Everything Z3 learns
 /// about them has to go with the clone.
 pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
-    ctxt.z3translator.solver.push();
+    let solver = fork_solver(ctxt);
     ctxt.z3translator.failed = FailedQueries::default();
     let tr = &ctxt.z3translator;
     ScratchScope {
+        solver,
         max_node_id: tr.max_node_id,
         max_merges_is: tr.max_merges_is,
         class_types: tr.class_types.clone(),
@@ -222,15 +237,15 @@ pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
     }
 }
 
-/// Drop what Z3 learned on the throwaway graph: its facts (`pop`), the
+/// Drop what Z3 learned on the throwaway graph: its solver, the
 /// watermarks past the live graph, and the sorts and constants cached for its
 /// ids (a reused id may name a term of another sort). The
 /// quantifier lists and the asserted axiom instances go back to the live
 /// graph's: the clone's ids are reused, and an instance asserted inside the
-/// scope was popped with it.
+/// scope went with its solver.
 pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, scope: ScratchScope) {
     let tr = &mut ctxt.z3translator;
-    tr.solver.pop(1);
+    tr.solver = scope.solver;
     tr.failed = FailedQueries::default();
     if tr.max_node_id != scope.max_node_id || tr.max_merges_is != scope.max_merges_is {
         stats::bump(|s| s.z3_timing.0.scratch_scopes += 1);
@@ -501,7 +516,7 @@ fn assert_global_unique_sorts(ctxt: &mut VerifyContext) {
 }
 
 /// `unique@T(cᵢ) == Unique@T::cᵢ` for every unique constant `cᵢ` of sort `ty`,
-/// once per solver scope. The enumeration's constructors are pairwise
+/// once per solver. The enumeration's constructors are pairwise
 /// distinct, so the constants are: Silicon's `(distinct …)` for the sort, one
 /// fact per constant. Only `Unique@T` is finite, never `T`: a value of `T`
 /// need not be a unique constant, and `unique@T` says nothing about one that
@@ -580,8 +595,8 @@ pub(crate) fn has_program_foralls(ctxt: &VerifyContext) -> bool {
 }
 
 /// Assert every program quantifier, at every type [`forall_type_args`] finds:
-/// the retry of a query the solver failed without them. The caller opens a
-/// solver scope first and closes it after the query, so a quantifier that
+/// the retry of a query the solver failed without them. The caller
+/// switches to a throwaway solver first ([`fork_solver`]), so a quantifier that
 /// loops costs only the queries that needed it.
 pub(crate) fn assert_program_foralls(ctxt: &mut VerifyContext) {
     for i in ctxt.z3translator.program_foralls.clone() {
