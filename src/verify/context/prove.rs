@@ -143,6 +143,12 @@ impl<'a> VerifyContext<'a> {
             stats::bump(|s| s.prove_goal_true += 1);
             return true;
         }
+        // Asked before the implication is built: a refuted goal leaves no node
+        // behind and runs no rules.
+        if effort != Effort::Obligation && self.refuted_in_block(goal, pc_lits) {
+            stats::bump(|s| s.prove_refuted += 1);
+            return false;
+        }
         let imp = self.implication(goal, pc_lits.iter().rev().copied());
 
         // `memo`: already true (memoized / trivial). Under `oob_memo` a proven
@@ -173,8 +179,16 @@ impl<'a> VerifyContext<'a> {
         if self.in_block {
             // Z3 is the last rung: it runs on ground plus the cube, never on the
             // scratch (translation.typ, "Inputs").
-            let proven = self.prove_via_scratch(goal, pc_lits)
-                || self.prove_by_z3(goal, pc_lits, effort, obligation);
+            let mut proven = self.prove_via_scratch(goal, pc_lits);
+            if !proven {
+                // The scratch is saturated now, so it may refute what it did not
+                // when asked above.
+                if effort != Effort::Obligation && self.refuted_in_block(goal, pc_lits) {
+                    stats::bump(|s| s.prove_refuted += 1);
+                    return false;
+                }
+                proven = self.prove_by_z3(goal, pc_lits, effort, obligation);
+            }
             if proven {
                 // Export under the **full** path condition. `pc_lits` is only the
                 // instruction's delta; the block's cube is ambient — assumed by the
@@ -254,6 +268,40 @@ impl<'a> VerifyContext<'a> {
             self.record_proven(imp, true_, pc_lits.is_empty());
         }
         proven
+    }
+
+    /// Whether the block scratch already settles `pc ⇒ goal` negatively: `goal`
+    /// folds to `false` there and every literal of `pc` to its required polarity.
+    /// The implication then holds only if the block is unreachable, which is a
+    /// question about the block and not about this goal.
+    ///
+    /// The typical asker is a positivity proof over a drained or conditional
+    /// chunk: in the arm `tag == 0`, a chunk held where `tag == 1` contributes `0`
+    /// under `¬(tag == 1)`, so `0 < 0` is asked under a literal the cube implies.
+    /// An N-variant enum asks it N-1 times per fold.
+    ///
+    /// A `false` for such a goal loses nothing a caller with a fallback needs: if
+    /// the block is reachable it is the right answer, and if it is not (and only
+    /// Z3 can tell), every later obligation in it is still proven from the
+    /// contradiction. An [`Effort::Obligation`] has no fallback, so it must not
+    /// stop here.
+    ///
+    /// No rule is run and no scratch is built: `false` when there is none yet.
+    fn refuted_in_block(&mut self, goal: egg::Id, pc_lits: &[(egg::Id, Polarity)]) -> bool {
+        if !self.in_block {
+            return false;
+        }
+        let Some(sc) = self.scratch.as_mut() else {
+            return false;
+        };
+        let mut folds_to = |id: egg::Id, want: bool| {
+            let id = sc.import(&self.egraph, id);
+            matches!(sc.known(id), Some(Literal::Bool(b)) if *b == want)
+        };
+        folds_to(goal, false)
+            && pc_lits
+                .iter()
+                .all(|(id, pol)| folds_to(*id, matches!(pol, Polarity::Positive)))
     }
 
     /// Enter a method block: record its control cube (shared pc of all its
@@ -446,6 +494,11 @@ impl<'a> VerifyContext<'a> {
                 Some(Literal::Bool(b)) if *b == matches!(pol, Polarity::Positive)
             )
         });
+        // Nothing below can prove a goal that is `false` under a pc the cube
+        // implies (see [`Self::refuted_in_block`]), so spare the clones.
+        if all_sat && matches!(sc.known(tg), Some(Literal::Bool(false))) {
+            return false;
+        }
         let probe_base = ProbeGraph::timed(|| sc.detached_clone());
 
         // Free hit: the cube already implies the pc — no extra assumption needed,

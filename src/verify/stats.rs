@@ -155,6 +155,9 @@ pub struct VerifyStats {
     /// `Effort::Probe` goals that every e-graph tier failed and that stopped
     /// short of Z3, the rung an `Effort::Obligation` would have run.
     pub prove_z3_skipped: u64,
+    /// Goals other than an `Effort::Obligation` that the block scratch refutes
+    /// under a pc the block's cube implies: not proven, with no rule run for them.
+    pub prove_refuted: u64,
     /// Non-deterministic timing (excluded from `Eq` / the gated snapshot).
     pub timing: TimingTrend,
     /// Per-e-graph wall clock (ground vs block scratch vs probes vs clones).
@@ -399,6 +402,7 @@ impl VerifyStats {
             prove_ite_decompose,
             prove_perm_positive_structural,
             prove_z3_skipped,
+            prove_refuted,
             timing,
             graph_timing,
             z3_timing,
@@ -442,6 +446,7 @@ impl VerifyStats {
                 n(prove_perm_positive_structural),
             ),
             ("prove_z3_skipped", n(prove_z3_skipped)),
+            ("prove_refuted", n(prove_refuted)),
             (
                 "per_rule",
                 Json::obj(per_rule.iter().map(|(k, v)| (k.clone(), n(v)))),
