@@ -3,77 +3,111 @@
 use super::index::{Batch, Delta, Ordered};
 use super::{Graph, PreparedTerm, PreparedTrigger, TermHead, is_ground, match_types};
 use crate::dhash::HashSet;
-use crate::verify::lang::Symbolic;
-use crate::vmir::{Literal, Type};
+use crate::verify::lang::{Discriminant, Symbolic};
+use crate::vmir::{self, Type, Val};
 use egg::{Id, Language};
 
 type Slots = Vec<Option<Id>>;
 type Key = (Vec<(usize, Slots)>, Vec<Type>);
 type Rows = Vec<(Vec<Id>, Vec<Type>)>;
-type Emit<'a> = dyn FnMut(&mut Slots, &[Type]) + 'a;
+type Emit<'a> = dyn FnMut(&Slots, &[Type]) + 'a;
 
 struct Relation<'a> {
     head: &'a TermHead,
-    args: Vec<usize>,
+    args: &'a [usize],
     result: usize,
     delta: Option<&'a Delta>,
     cache: Ordered<Key, Rows>,
 }
 
+/// The scheduler and the matcher use the same result slots. Only the
+/// shape is shared across searches. Bindings, join order and caches are local.
+#[derive(Default)]
+pub(in crate::verify) struct TriggerPlan {
+    slots: usize,
+    inputs: Vec<(usize, Val)>,
+    apps: Vec<(TermHead, Vec<usize>, usize)>,
+    // Root operator, result slot, and whether the result must be true.
+    pub(super) roots: Vec<(Discriminant, usize, bool)>,
+    // Nested operator and the distance to climb to reach its root.
+    pub(super) nested: Vec<(Discriminant, usize)>,
+}
+
+impl TriggerPlan {
+    pub(in crate::verify) fn new(group: &[PreparedTrigger], bound: usize) -> Self {
+        let mut plan = Self {
+            slots: bound,
+            ..Self::default()
+        };
+        for t in group {
+            let root = plan.lower(&t.term, 0);
+            if let PreparedTerm::App { head, .. } = &t.term {
+                plan.roots.push((head.discriminant(), root, t.must_be_true));
+            }
+            if t.must_be_true {
+                plan.inputs.push((root, vmir::TRUE));
+            }
+        }
+        plan
+    }
+
+    fn lower(&mut self, term: &PreparedTerm, depth: usize) -> usize {
+        use PreparedTerm::*;
+        let slot = self.slots;
+        match term {
+            Bound(i) => return *i,
+            Capture(i) => self.inputs.push((slot, Val::Temp(*i))),
+            Lit(l) => {
+                self.inputs.push((slot, Val::Literal(l.clone())));
+                if depth > 0 {
+                    self.nested.push((Discriminant::Lit(l.clone()), depth));
+                }
+            }
+            Wild | App { .. } => {}
+        }
+        self.slots += 1;
+        if let App { head, args } = term {
+            if depth > 0 {
+                self.nested.push((head.discriminant(), depth));
+            }
+            let args = args.iter().map(|a| self.lower(a, depth + 1)).collect();
+            self.apps.push((head.clone(), args, slot));
+        }
+        slot
+    }
+}
+
 pub(super) fn search(
     g: &Graph,
-    group: &[PreparedTrigger],
+    group: &TriggerPlan,
     caps: &[Id],
     (batch, changed): (&Batch, Option<usize>),
     mut slots: Slots,
     types: &[Type],
-    mut emit: impl FnMut(&mut Slots, &[Type]),
+    mut emit: impl FnMut(&Slots, &[Type]),
 ) {
-    fn lower<'a>(
-        g: &Graph,
-        term: &'a PreparedTerm,
-        caps: &[Id],
-        slots: &mut Slots,
-        plan: &mut Vec<Relation<'a>>,
-    ) -> Option<usize> {
-        use PreparedTerm::*;
-        let slot = slots.len();
-        slots.push(match term {
-            Bound(i) => return Some(*i),
-            Capture(i) => Some(caps[*i]),
-            Lit(l) => Some(g.lookup(Symbolic::Lit(l.clone()))?),
-            Wild | App { .. } => None,
-        });
-        if let App { head, args } = term {
-            let args = args
-                .iter()
-                .map(|a| lower(g, a, caps, slots, plan))
-                .collect::<Option<_>>()?;
-            plan.push(Relation {
-                head,
-                args,
-                result: slot,
-                delta: None,
-                cache: Ordered::default(),
-            });
+    slots.resize(group.slots, None);
+    for (slot, input) in &group.inputs {
+        slots[*slot] = match input {
+            Val::Temp(i) => Some(caps[*i]),
+            Val::Literal(lit) => g.lookup(Symbolic::Lit(lit.clone())),
+        };
+        if slots[*slot].is_none() {
+            return;
         }
-        Some(slot)
     }
-    let mut plan = Vec::with_capacity(group.len());
-    let lowered = group.iter().enumerate().try_for_each(|(i, t)| {
-        let root = lower(g, &t.term, caps, &mut slots, &mut plan)?;
-        if t.must_be_true {
-            slots[root] = Some(g.lookup(Symbolic::Lit(Literal::Bool(true)))?);
-        }
-        if changed == Some(i) {
-            let r = plan.last_mut().unwrap();
-            r.delta = Some(&batch.deltas[&r.head.discriminant()]);
-        }
-        Some(())
-    });
-    if lowered.is_some() {
-        join(g, &mut plan, &mut slots, types, false, &mut emit)
-    }
+    let mut plan: Vec<_> = group
+        .apps
+        .iter()
+        .map(|(head, args, result)| Relation {
+            head,
+            args,
+            result: *result,
+            cache: Ordered::default(),
+            delta: (Some(*result) == changed).then(|| &batch.deltas[&head.discriminant()]),
+        })
+        .collect();
+    join(g, &mut plan, &slots, types, false, &mut emit)
 }
 
 enum Source<'a> {
@@ -222,7 +256,7 @@ impl<'a> Relation<'a> {
             }
             row[self.result] = Some(c);
             if let Some(tys) = match_types(self.head.types(), n.type_args(), types) {
-                emit(&mut row, &tys);
+                emit(&row, &tys);
             }
         };
         match source {
@@ -232,7 +266,7 @@ impl<'a> Relation<'a> {
                     for (i, &id) in self.columns().zip(ids) {
                         row[i] = Some(id)
                     }
-                    emit(&mut row, ts)
+                    emit(&row, ts)
                 }
             }
             Source::Exact(mut n) => {
@@ -273,7 +307,7 @@ impl<'a> Relation<'a> {
 fn join(
     g: &Graph,
     plan: &mut [Relation],
-    slots: &mut Slots,
+    slots: &Slots,
     types: &[Type],
     repeated: bool,
     emit: &mut Emit<'_>,
@@ -359,7 +393,7 @@ mod tests {
         }
     }
 
-    fn relation(head: &TermHead, args: Vec<usize>, result: usize) -> Relation<'_> {
+    fn relation<'a>(head: &'a TermHead, args: &'a [usize], result: usize) -> Relation<'a> {
         Relation {
             head,
             args,
@@ -383,12 +417,9 @@ mod tests {
         }
         g.rebuild();
         let [domain, contains] = [0, 1].map(func);
-        let mut plan = [
-            relation(&domain, vec![0], 1),
-            relation(&contains, vec![1, 2], 3),
-        ];
+        let mut plan = [relation(&domain, &[0], 1), relation(&contains, &[1, 2], 3)];
         let mut slots = vec![None; 4];
-        join(&g, &mut plan, &mut slots, &[], false, &mut |_, _| {
+        join(&g, &mut plan, &slots, &[], false, &mut |_, _| {
             panic!("unrelated set")
         });
         slots[1] = Some(g.find(d));
@@ -415,22 +446,15 @@ mod tests {
         g.rebuild();
         let [left, right, outer] = [0, 1, 2].map(func);
         let mut plan = [
-            relation(&left, vec![0], 2),
-            relation(&right, vec![1], 3),
-            relation(&outer, vec![2, 3], 4),
+            relation(&left, &[0], 2),
+            relation(&right, &[1], 3),
+            relation(&outer, &[2, 3], 4),
         ];
         let mut found = Vec::new();
-        join(
-            &g,
-            &mut plan,
-            &mut vec![None; 5],
-            &[],
-            false,
-            &mut |s, _| {
-                assert_eq!(s[3], Some(last));
-                found.push(s[0].unwrap());
-            },
-        );
+        join(&g, &mut plan, &vec![None; 5], &[], false, &mut |s, _| {
+            assert_eq!(s[3], Some(last));
+            found.push(s[0].unwrap());
+        });
         found.sort();
         found.dedup();
         assert_eq!(found.len(), 4);
@@ -464,7 +488,7 @@ mod tests {
         let mut hits = Vec::new();
         search(
             &g,
-            &group,
+            &TriggerPlan::new(&group, 2),
             &[],
             (&Batch::default(), None),
             vec![None; 2],
@@ -478,7 +502,7 @@ mod tests {
     #[test]
     fn empty_intersection_uses_the_smaller_input() {
         let mut g = Graph::default();
-        let t = g.add(Symbolic::Lit(Literal::Bool(true)));
+        let t = g.add(Symbolic::Lit(vmir::Literal::Bool(true)));
         let mut delta = Delta::default();
         let mut facts = Vec::new();
         for i in 0..4 {
@@ -498,7 +522,7 @@ mod tests {
             let slots = vec![None, Some(g.find(t))];
             let rel = Relation {
                 delta: Some(&delta),
-                ..relation(&head, vec![0], 1)
+                ..relation(&head, &[0], 1)
             };
             let (cost, source) = rel.cursor(&g, &slots, &[]).unwrap();
             assert_eq!(cost, 1);
@@ -521,7 +545,7 @@ mod tests {
         let last = g.lookup(Symbolic::Fresh(99)).unwrap();
         let slots = vec![Some(x), Some(last), None, None, None];
         let [f, g1] = [0, 1].map(func);
-        let plan = [relation(&g1, vec![0, 2], 3), relation(&f, vec![0, 1], 4)];
+        let plan = [relation(&g1, &[0, 2], 3), relation(&f, &[0, 1], 4)];
         let (next, cost, source, _) = Relation::select(&plan, &g, &slots, &[], false).unwrap();
         assert_eq!((next, cost), (1, 1));
         let Source::Exact(node) = source else {

@@ -1,6 +1,6 @@
 //! The scheduler records changed applications and invalidated trigger groups.
 //! Matching always queries a rebuilt graph. Only the current batch owns deltas.
-use super::{Graph, PreparedTerm};
+use super::Graph;
 use crate::dhash::{HashMap, HashSet};
 use crate::verify::analysis::Data;
 use crate::verify::lang::{Discriminant, Symbolic};
@@ -19,7 +19,7 @@ pub(super) type Delta = Ordered<Symbolic, Id>;
 
 #[derive(Default)]
 pub(super) struct Batch {
-    // None searches the whole group. Some(i) restricts term i to its delta.
+    // None searches the whole group. Some(slot) restricts that root result slot to the delta.
     pub(super) groups: Vec<(Group, Option<usize>)>,
     pub(super) deltas: Ordered<Discriminant, Delta>,
 }
@@ -99,21 +99,6 @@ impl ForallIndex {
             || !changes.roots.is_empty()
     }
 
-    fn nested(&mut self, term: &PreparedTerm, depth: usize) {
-        let op = match term {
-            PreparedTerm::App { head, args } => {
-                for a in args {
-                    self.nested(a, depth + 1)
-                }
-                head.discriminant()
-            }
-            PreparedTerm::Lit(l) => Discriminant::Lit(l.clone()),
-            _ => return,
-        };
-        let b = self.buckets.entry(op).or_default();
-        b.depth = b.depth.max(depth);
-    }
-
     /// One immutable, rebuilt graph for matching and probing. Earlier rules
     /// may have merged operands since search, leaving lookup keys stale.
     /// Restore the index before building instances so their unions notify it.
@@ -188,17 +173,18 @@ impl ForallIndex {
                 self.created(g, node, &mut retries);
             }
             if let Symbolic::Forall(rid, ..) = node {
-                for (group, ts) in table.get(*rid).groups.iter().enumerate() {
+                for (group, plan) in table.plans(*rid).iter().enumerate() {
                     let key = Group { quant: id, group };
                     retries.push(key);
                     if new {
-                        for (pos, t) in ts.iter().enumerate() {
-                            self.nested(&t.term, 0);
-                            if let PreparedTerm::App { head, .. } = &t.term {
-                                let b = self.buckets.get_mut(&head.discriminant()).unwrap();
-                                b.triggers.push((key, pos));
-                                b.truth |= t.must_be_true;
-                            }
+                        for (op, depth) in &plan.nested {
+                            let b = self.buckets.entry(op.clone()).or_default();
+                            b.depth = b.depth.max(*depth);
+                        }
+                        for (op, slot, truth) in &plan.roots {
+                            let b = self.buckets.entry(op.clone()).or_default();
+                            b.triggers.push((key, *slot));
+                            b.truth |= *truth;
                         }
                     }
                 }
@@ -221,7 +207,7 @@ impl ForallIndex {
         retries.sort_unstable();
         retries.dedup();
         let mut seen = HashMap::default();
-        for (key, pos) in retries.into_iter().map(|k| (k, None)).chain(
+        for (key, slot) in retries.into_iter().map(|k| (k, None)).chain(
             batch
                 .deltas
                 .keys()
@@ -229,8 +215,8 @@ impl ForallIndex {
         ) {
             let q = g.id_to_node(key.quant).clone().map_children(|c| g.find(c));
             let entry = seen.entry((q, key.group)).or_insert_with(HashSet::default);
-            if !entry.contains(&None) && entry.insert(pos) {
-                batch.groups.push((key, pos));
+            if !entry.contains(&None) && entry.insert(slot) {
+                batch.groups.push((key, slot));
             }
         }
         batch

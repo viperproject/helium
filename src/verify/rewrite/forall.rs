@@ -21,6 +21,7 @@ use super::*;
 mod index;
 mod join;
 pub(in crate::verify) use index::{ForallIndex, TriggerChanges};
+pub(in crate::verify) use join::TriggerPlan;
 
 type Graph = EGraph<Symbolic, ConstFold>;
 
@@ -277,10 +278,10 @@ impl ForallApplier {
             let n = recipe.bound.len();
             join::search(
                 egraph,
-                &recipe.groups[job.group],
+                &table.plans(*rid)[job.group],
                 &caps,
                 (batch, delta),
-                vec![None; n],
+                Vec::new(),
                 tys,
                 |slots, types| {
                     let &deepest = slots
@@ -466,7 +467,7 @@ mod tests {
         let n = sigma.vals.len();
         join::search(
             g,
-            &[PreparedTrigger::any(term.clone())],
+            &TriggerPlan::new(&[PreparedTrigger::any(term.clone())], n),
             caps,
             (&index::Batch::default(), None),
             sigma.vals.clone(),

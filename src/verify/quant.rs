@@ -1,7 +1,6 @@
-//! The program-level **recipe table**: every syntactic `forall` in the program,
-//! compiled once into registry-resolved pure steps + trigger patterns, and named
-//! by a [`RecipeId`] that rides in the payload of a
-//! [`Symbolic::Forall`](crate::verify::lang::Symbolic::Forall) e-node.
+//! The program-level **recipe table** assigns one [`RecipeId`] per canonical
+//! quantifier body and trigger set. Fresh axioms get distinct IDs. Each
+//! [`Symbolic::Forall`](crate::verify::lang::Symbolic::Forall) carries its ID.
 //!
 //! A VMIR `forall` body shares its *enclosing* temp space (capture is implicit,
 //! see [`vmir::Forall`]); a recipe lives in a canonical `caps ++ binders ++ steps`
@@ -9,25 +8,21 @@
 //! stated at two program points one entry — and what turns the derived capture
 //! list into the node's children.
 //!
-//! The table is built **before any verification unit runs** (`verify::verify`) and
-//! frozen thereafter: instantiation can materialize new forall *nodes* mid-run
-//! (an outer instance builds its inner quantifier with the outer σ as capture
-//! children) but never a new *recipe* — a nested body is interned innermost-first
-//! along with its encloser. That is what lets the single instantiation rule hold a
-//! plain `Arc` snapshot of the table with no staleness risk: egg cannot inject
-//! rules into a running `Runner`, but it does see a new *e-node* on the next
-//! iteration.
+//! Recipes are interned lazily as evaluation reaches each quantifier.
+//! Inner recipes are available before the enclosing one, so instantiating a
+//! body can add quantified nodes without mutating the table.
 
 use crate::dhash::HashMap;
 use std::sync::Arc;
 
-use typed_index_collections::TiVec;
+use indexmap::IndexMap;
 
 use crate::verify::cert::{BodyRecipe, PermRecipe, ResourceDefinition, SeedRef, SlotShape};
 use crate::verify::declaration::{prepare_body, prepare_trig_term};
 use crate::verify::error::VerifyError;
 use crate::verify::func_registry::FuncRegistry;
 use crate::verify::lang::RecipeId;
+use crate::verify::rewrite::forall::TriggerPlan;
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, PreparedTrigger};
 use crate::vmir::{self, InstKind, PureInst, Type, Val};
 
@@ -40,6 +35,7 @@ use crate::vmir::{self, InstKind, PureInst, Type, Val};
 /// step. [`intern`] renames the VMIR body — which shares its *enclosing* space, see
 /// [`vmir::Forall`] — into it, which is what makes two structurally identical
 /// quantifiers at different program points share one entry.
+#[derive(PartialEq, Eq, Hash)]
 pub(crate) struct QuantRecipe {
     /// The capture arity: the number of enclosing values the body reads, hence the
     /// arity of every `Symbolic::Forall` node naming this recipe.
@@ -80,6 +76,7 @@ pub(crate) struct QuantRecipe {
 /// known `0`, `5 > 0` at σ = 5). A conjunct that is a trigger term needs no
 /// guard: it is a true-trigger, which the matcher only finds in the `true`
 /// class.
+#[derive(PartialEq, Eq, Hash)]
 pub(crate) struct Guard {
     /// The steps that compute the conjuncts, in their own temp space: the seed
     /// (captures ++ binders, as for the body), then one temp per value-producing
@@ -98,28 +95,13 @@ impl QuantRecipe {
     }
 }
 
-/// The identity of a recipe: the canonicalized body **and** its triggers. Two
-/// `forall`s dedup onto one entry only when they denote the same proposition *and*
-/// were written with the same patterns — a body match alone must not pool trigger
-/// sets, or a quantifier silently instantiates on a trigger its author never wrote.
-/// Alpha-equivalence and program-point independence are free: canonicalization has
-/// already made binders and captures positional.
-#[derive(PartialEq, Eq, Hash)]
-struct RecipeKey {
-    n_caps: usize,
-    bound: Box<[Type]>,
-    n_tys: usize,
-    own_tys: Vec<usize>,
-    groups: Vec<Vec<PreparedTrigger>>,
-    insts: Vec<AxiomInst>,
-    res: Val,
-}
-
 #[derive(Default)]
 pub(crate) struct RecipeTable {
-    recipes: TiVec<RecipeId, QuantRecipe>,
-    /// Dedup index: canonicalized recipe ⟹ id.
-    by_key: HashMap<RecipeKey, RecipeId>,
+    /// The insertion index is the stable recipe ID. Interned recipes use
+    /// (None, recipe), so both the body and the triggers must match. A
+    /// fresh axiom carries its own ID to prevent sharing it with any other
+    /// entry. Plans are derived once and never participate in equality.
+    recipes: IndexMap<(Option<RecipeId>, QuantRecipe), Vec<TriggerPlan>, rustc_hash::FxBuildHasher>,
     /// Lookup index for the eval walk: the syntactic `forall` ⟹ its recipe and its
     /// derived capture list ([`vmir::Forall::free_temps`], in the *enclosing* temp
     /// space). A `vmir::Forall` is `Hash + Eq`, so no id bookkeeping is needed on
@@ -137,7 +119,24 @@ pub(crate) struct RecipeTable {
 
 impl RecipeTable {
     pub(crate) fn get(&self, id: RecipeId) -> &QuantRecipe {
-        &self.recipes[id]
+        let ((_, recipe), _) = self.recipes.get_index(id.0).expect("valid recipe ID");
+        recipe
+    }
+
+    pub(super) fn plans(&self, id: RecipeId) -> &[TriggerPlan] {
+        &self.recipes[id.0]
+    }
+
+    fn store(&mut self, recipe: QuantRecipe, fresh: Option<RecipeId>) -> RecipeId {
+        let entry = self.recipes.entry((fresh, recipe));
+        let id = RecipeId(entry.index());
+        entry.or_insert_with_key(|(_, q)| {
+            q.groups
+                .iter()
+                .map(|g| TriggerPlan::new(g, q.bound.len()))
+                .collect()
+        });
+        id
     }
 
     /// The recipes of the built-in axioms of the collection `kind`, compiled
@@ -151,15 +150,15 @@ impl RecipeTable {
         skolems: &crate::verify::builtin_axioms::Skolems,
         true_triggers: bool,
     ) -> Vec<RecipeId> {
-        let slot = &mut self.coll_axioms[kind as usize];
-        if slot.is_none() {
-            let ids = crate::verify::builtin_axioms::recipes(kind, skolems, true_triggers)
-                .into_iter()
-                .map(|r| self.recipes.push_and_get_key(r))
-                .collect();
-            *slot = Some(ids);
+        if let Some(ids) = &self.coll_axioms[kind as usize] {
+            return ids.clone();
         }
-        slot.clone().expect("just compiled")
+        let ids: Vec<_> = crate::verify::builtin_axioms::recipes(kind, skolems, true_triggers)
+            .into_iter()
+            .map(|r| self.push_fresh(r))
+            .collect();
+        self.coll_axioms[kind as usize] = Some(ids.clone());
+        ids
     }
 
     /// The axioms of `kind`'s value map, its functions `f`, compiled into the
@@ -174,17 +173,17 @@ impl RecipeTable {
         }
         let ids: Vec<RecipeId> = crate::verify::builtin_axioms::value_map::recipes(kind, f)
             .into_iter()
-            .map(|r| self.recipes.push_and_get_key(r))
+            .map(|r| self.push_fresh(r))
             .collect();
         self.value_map_axioms.insert(kind.clone(), ids.clone());
         ids
     }
 
-    /// Add a recipe built outside [`intern`], bypassing dedup: used for the
-    /// inverse axiom of a quantified permission, which names freshly minted
-    /// inverse functions and so can never equal an existing recipe.
+    /// Built-in and inverse axioms have their own identity, even when
+    /// their bodies and triggers coincide with an interned quantifier.
     pub(crate) fn push_fresh(&mut self, recipe: QuantRecipe) -> RecipeId {
-        self.recipes.push_and_get_key(recipe)
+        let id = RecipeId(self.recipes.len());
+        self.store(recipe, Some(id))
     }
 
     /// Whether `id` is one of the built-in collection axioms' recipes.
@@ -206,7 +205,7 @@ impl RecipeTable {
     #[cfg(test)]
     pub(crate) fn of(recipe: QuantRecipe) -> (Self, RecipeId) {
         let mut table = Self::default();
-        let id = table.recipes.push_and_get_key(recipe);
+        let id = table.push_fresh(recipe);
         (table, id)
     }
 
@@ -225,10 +224,7 @@ impl RecipeTable {
 }
 
 /// Compile `q` if it has not been compiled yet, and hand back its recipe id and
-/// derived capture list. This is the *only* way a recipe enters the table, and it
-/// runs on the eval walk — so a quantifier a unit never reaches costs that unit
-/// nothing, and a quantifier stated later in a body cannot be scanned for before
-/// the walk gets there.
+/// derived capture list. The evaluation walk only pays for the quantifiers it reaches.
 ///
 /// The write lock is taken once for the whole (recursive, innermost-first)
 /// operation: `std::sync::RwLock` is not reentrant, and nothing under here touches
@@ -249,27 +245,6 @@ pub(crate) fn intern_forall(
 /// ([`Canonical::new`]); `None` where no call is compiled per binding.
 pub(crate) type Certs<'a> = Option<&'a HashMap<vmir::MemberId, ResourceDefinition>>;
 
-fn intern_insts(
-    alloc: &mut FuncRegistry,
-    table: &mut RecipeTable,
-    names: &dyn Fn(vmir::MemberId) -> String,
-    insts: &[vmir::Inst],
-) -> Result<(), VerifyError> {
-    for inst in insts {
-        if let InstKind::Pure(_, PureInst::Forall(q)) = &inst.kind {
-            // Its maps would have to be capture children of the enclosing
-            // recipe's `AxiomInst::Forall`, which carries only its temps;
-            // translation rejects such a body (`lower_forall`).
-            assert!(
-                q.heap_reads().is_empty() && q.heap_calls().is_empty(),
-                "a nested quantifier reads the heap: translation rejects it"
-            );
-            intern(alloc, table, names, q, &Shape::default(), None)?;
-        }
-    }
-    Ok(())
-}
-
 /// Compile one `forall` and intern it, **innermost-first**: its nested `forall`s
 /// are interned first, so this body can name each of them by id (and read back its
 /// capture list) while compiling. Idempotent.
@@ -286,7 +261,7 @@ fn intern_insts(
 ///
 /// A body that reads the heap compiles by how its reads and calls were
 /// resolved (its [`Shape`]), which can differ between uses: it is not cached
-/// by occurrence, and its recipe is found again by [`RecipeKey`].
+/// by occurrence, and the canonical recipe determines its ID.
 fn intern(
     alloc: &mut FuncRegistry,
     table: &mut RecipeTable,
@@ -295,9 +270,24 @@ fn intern(
     shape: &Shape,
     certs: Certs<'_>,
 ) -> Result<(RecipeId, Arc<[usize]>), VerifyError> {
-    intern_insts(alloc, table, names, &q.body.insts)?;
     if let Some(entry) = table.by_forall.get(q) {
         return Ok(entry.clone());
+    }
+
+    // Type indices refer to the outermost axiom. An inner recipe gives
+    // us its entire subtree's arity, but only this level's types must be
+    // fixed by the current match.
+    let own_tys = own_generics(q);
+    let mut n_tys = own_tys.last().map_or(0, |i| i + 1);
+    for inst in &q.body.insts {
+        if let InstKind::Pure(_, PureInst::Forall(inner)) = &inst.kind {
+            assert!(
+                inner.heap_reads().is_empty() && inner.heap_calls().is_empty(),
+                "a nested quantifier reads the heap: translation rejects it"
+            );
+            let (id, _) = intern(alloc, table, names, inner, &Shape::default(), None)?;
+            n_tys = n_tys.max(table.get(id).n_tys);
+        }
     }
 
     let free = q.free_temps();
@@ -315,41 +305,17 @@ fn intern(
         &q.body.insts,
     )?;
     let res = c.rename(&q.body.res);
-    let (n_caps, insts, groups) = (c.n_caps(), c.insts, c.groups);
-    let mut generics = crate::dhash::HashSet::default();
-    forall_generics(q, true, &mut generics);
-    let n_tys = generics.iter().max().map_or(0, |m| m + 1);
-    let mut own = crate::dhash::HashSet::default();
-    forall_generics(q, false, &mut own);
-    let mut own_tys: Vec<usize> = own.into_iter().collect();
-    own_tys.sort_unstable();
-
-    let key = RecipeKey {
-        n_caps,
+    let recipe = QuantRecipe {
+        n_caps: c.n_caps(),
         bound: q.bound.clone(),
         n_tys,
-        own_tys: own_tys.clone(),
-        groups: groups.clone(),
-        insts: insts.clone(),
-        res: res.clone(),
+        own_tys,
+        groups: c.groups,
+        insts: c.insts,
+        res,
+        guard: None,
     };
-    let id = match table.by_key.get(&key) {
-        Some(&id) => id,
-        None => {
-            let id = table.recipes.push_and_get_key(QuantRecipe {
-                n_caps,
-                bound: q.bound.clone(),
-                n_tys,
-                own_tys,
-                groups,
-                insts,
-                res,
-                guard: None,
-            });
-            table.by_key.insert(key, id);
-            id
-        }
-    };
+    let id = table.store(recipe, None);
     let entry = (id, Arc::from(free));
     if shape.fixed() {
         table.by_forall.insert(q.clone(), entry.clone());
@@ -1131,18 +1097,14 @@ pub(crate) fn presence(
     })
 }
 
-/// Every `Generic(i)` index `q` mentions: its binder types, its triggers' type
-/// arguments, and every type of its body — nested quantifiers included when
-/// `deep`.
-fn forall_generics(q: &vmir::Forall, deep: bool, out: &mut crate::dhash::HashSet<usize>) {
-    fn trig(t: &vmir::TrigTerm, out: &mut crate::dhash::HashSet<usize>) {
-        t.collect_generics(out);
-    }
+fn own_generics(q: &vmir::Forall) -> Vec<usize> {
+    let mut indices = crate::dhash::HashSet::default();
+    let out = &mut indices;
     q.bound.iter().for_each(|ty| ty.collect_generics(out));
     q.triggers
         .iter()
         .flat_map(vmir::QuantTrigger::patterns)
-        .for_each(|t| trig(t, out));
+        .for_each(|t| t.collect_generics(out));
     for inst in &q.body.insts {
         let InstKind::Pure(ty, pi) = &inst.kind else {
             continue;
@@ -1157,8 +1119,71 @@ fn forall_generics(q: &vmir::Forall, deep: bool, out: &mut crate::dhash::HashSet
             }
             PureInst::Coll { tys, .. } => tys.iter().for_each(|t| t.collect_generics(out)),
             PureInst::CollLit { elem_ty, .. } => elem_ty.collect_generics(out),
-            PureInst::Forall(inner) if deep => forall_generics(inner, deep, out),
             _ => {}
         }
+    }
+    let mut sorted: Vec<_> = indices.into_iter().collect();
+    sorted.sort_unstable();
+    sorted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_type_parameters_are_carried_but_not_required_by_the_outer_trigger() {
+        let make = |i, base, insts, res| vmir::Forall {
+            ty_binders: if base == 0 { 2.into() } else { 0.into() },
+            binder_base: base,
+            bound: Box::new([Type::Generic(i)]),
+            triggers: Box::new([vmir::QuantTrigger::new([vmir::TrigTerm::App {
+                head: vmir::TrigHead::Func(vmir::MemberId(i)),
+                type_args: vec![Type::Generic(i)],
+                args: Box::new([vmir::TrigTerm::Var(base)]),
+            }])]),
+            body: vmir::FunctionBody { insts, res },
+        };
+        let inner = make(1, 1, vec![], vmir::TRUE);
+        let step = vmir::Inst::new(
+            Default::default(),
+            InstKind::Pure(Type::Bool, PureInst::Forall(Box::new(inner))),
+        );
+        let outer = make(0, 0, vec![step], Val::Temp(1));
+        let mut table = RecipeTable::default();
+        let mut alloc = FuncRegistry::empty();
+        let (id, _) = intern(
+            &mut alloc,
+            &mut table,
+            &|_| unreachable!(),
+            &outer,
+            &Shape::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(table.get(id).own_tys, [0]);
+        assert_eq!(table.get(id).n_tys, 2);
+        assert_eq!(table.plans(id).len(), 1);
+    }
+
+    #[test]
+    fn fresh_axioms_keep_their_identity_among_interned_recipes() {
+        let recipe = || QuantRecipe {
+            n_caps: 0,
+            bound: Box::new([]),
+            n_tys: 0,
+            own_tys: vec![],
+            groups: vec![],
+            insts: vec![],
+            res: vmir::TRUE,
+            guard: None,
+        };
+        let mut table = RecipeTable::default();
+        let first = table.push_fresh(recipe());
+        let shared = table.store(recipe(), None);
+        let last = table.push_fresh(recipe());
+        assert_eq!([first, shared, last], [0, 1, 2].map(RecipeId));
+        assert_eq!(table.store(recipe(), None), shared);
+        assert_eq!(table.len(), 3);
     }
 }
