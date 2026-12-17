@@ -1,6 +1,6 @@
 //! Each application contributes a relation (arguments, result). Lowering
 //! f(h(x), y) gives h(x, d) and f(d, y, r). Either can supply d.
-use super::index::{Batch, Delta};
+use super::index::{Batch, Delta, Ordered};
 use super::{Graph, PreparedTerm, PreparedTrigger, TermHead, is_ground, match_types};
 use crate::dhash::HashSet;
 use crate::verify::lang::Symbolic;
@@ -8,6 +8,7 @@ use crate::vmir::{Literal, Type};
 use egg::{Id, Language};
 
 type Slots = Vec<Option<Id>>;
+type Rows = Ordered<Vec<Type>, Vec<Vec<Id>>>;
 type Emit<'a> = dyn FnMut(&mut Slots, &[Type]) + 'a;
 
 struct Relation<'a> {
@@ -15,6 +16,7 @@ struct Relation<'a> {
     args: Vec<usize>,
     result: usize,
     delta: Option<&'a Delta>,
+    cache: Ordered<(Slots, Vec<Type>), Rows>,
 }
 
 pub(super) fn search(
@@ -51,6 +53,7 @@ pub(super) fn search(
                 args,
                 result: slot,
                 delta: None,
+                cache: Ordered::default(),
             });
         }
         Some(slot)
@@ -68,11 +71,12 @@ pub(super) fn search(
         Some(())
     });
     if lowered.is_some() {
-        join(g, &mut plan, &mut slots, types, &mut emit)
+        join(g, &mut plan, &mut slots, types, false, &mut emit)
     }
 }
 
 enum Source<'a> {
+    Cached(usize),
     Exact(Symbolic),
     Class(Id, &'a [Symbolic]),
     Parents(Id),
@@ -85,11 +89,12 @@ impl<'a> Relation<'a> {
         self.args.iter().copied().chain([self.result])
     }
 
+    fn key(&self, slots: &Slots, types: &[Type]) -> (Slots, Vec<Type>) {
+        (self.columns().map(|i| slots[i]).collect(), types.to_vec())
+    }
+
     fn ground(&self, slots: &Slots, tys: &[Type]) -> Option<Symbolic> {
-        if self.args.iter().any(|&i| slots[i].is_none()) {
-            return None;
-        }
-        let children: Box<[Id]> = self.args.iter().map(|&i| slots[i].unwrap()).collect();
+        let children: Box<[Id]> = self.args.iter().map(|&i| slots[i]).collect::<Option<_>>()?;
         let types = self.head.ground_types(tys)?;
         Some(match self.head {
             TermHead::Func { func, .. } => Symbolic::FuncApp(*func, types, children),
@@ -104,6 +109,11 @@ impl<'a> Relation<'a> {
     /// and each argument independently give an upper bound on the scan.
     fn cursor(&self, g: &'a Graph, slots: &Slots, types: &[Type]) -> Option<(usize, Source<'a>)> {
         use Source::*;
+        if !self.cache.is_empty()
+            && let Some((i, _, rows)) = self.cache.get_full(&self.key(slots, types))
+        {
+            return (!rows.is_empty()).then(|| (rows.values().map(Vec::len).sum(), Cached(i)));
+        }
         let mut best = self
             .delta
             .map_or((usize::MAX, Operator), |d| (d.len(), Delta(d)));
@@ -167,7 +177,7 @@ impl<'a> Relation<'a> {
         Some(best)
     }
 
-    fn rows(
+    fn scan(
         &self,
         source: Source<'_>,
         g: &Graph,
@@ -199,21 +209,14 @@ impl<'a> Relation<'a> {
             }
         };
         match source {
+            Source::Cached(_) => unreachable!(),
             Source::Exact(mut n) => {
                 if let Some(c) = g.lookup(&mut n) {
                     visit(c, &n)
                 }
             }
-            Source::Delta(d) => {
-                for (n, &c) in d {
-                    visit(c, n)
-                }
-            }
-            Source::Class(c, ns) => {
-                for n in ns {
-                    visit(c, n)
-                }
-            }
+            Source::Delta(d) => d.iter().for_each(|(n, &c)| visit(c, n)),
+            Source::Class(c, ns) => ns.iter().for_each(|n| visit(c, n)),
             Source::Operator => {
                 if let Some(classes) = g.classes_for_op(&self.head.discriminant()) {
                     for c in classes {
@@ -242,7 +245,14 @@ impl<'a> Relation<'a> {
     }
 }
 
-fn join(g: &Graph, plan: &mut [Relation], slots: &mut Slots, types: &[Type], emit: &mut Emit<'_>) {
+fn join(
+    g: &Graph,
+    plan: &mut [Relation],
+    slots: &mut Slots,
+    types: &[Type],
+    repeated: bool,
+    emit: &mut Emit<'_>,
+) {
     if plan.is_empty() {
         return emit(slots, types);
     }
@@ -251,55 +261,45 @@ fn join(g: &Graph, plan: &mut [Relation], slots: &mut Slots, types: &[Type], emi
     };
     plan.swap(0, next);
     let (r, rest) = plan.split_first_mut().unwrap();
-    if rest.is_empty() {
-        return r.rows(source, g, slots, types, emit);
-    }
-
-    // Close the row under functional dependencies before projecting it.
-    // Distinct h(x) can all give the same g(h(x)), hence the same outer probe.
-    let mut bound: Vec<_> = slots.iter().map(Option::is_some).collect();
-    for i in r.columns() {
-        bound[i] = true
-    }
-    let mut n = 0;
-    while let Some(i) = rest[n..]
-        .iter()
-        .position(|a| a.args.iter().all(|&i| bound[i]) && a.head.ground_types(types).is_some())
-    {
-        bound[rest[n + i].result] = true;
-        rest.swap(n, n + i);
-        n += 1;
-    }
-    let shared = |i| rest[n..].iter().any(|a| a.columns().any(|j| j == i));
-    if cost == 1 || n == rest.len() || r.args.iter().all(|&i| slots[i].is_some() || shared(i)) {
-        return r.rows(source, g, slots, types, &mut |row, tys| {
-            join(g, rest, row, tys, emit)
+    let independent = !rest.is_empty()
+        && !r
+            .columns()
+            .any(|i| slots[i].is_none() && rest.iter().any(|a| a.columns().any(|j| i == j)));
+    // Cache only scans reachable from several prefixes, or needed for
+    // a deferred product. Never retain another relation's bindings.
+    let index = if let Source::Cached(i) = source {
+        i
+    } else if cost == 1 || (!repeated && !independent) {
+        return r.scan(source, g, slots, types, &mut |s, ts| {
+            join(g, rest, s, ts, repeated || cost > 1, emit)
         });
-    }
-    // Only columns shared with the rest of the join can affect its answers.
-    // Probe once per distinct key, then expand private columns at output.
-    let private: Vec<_> = (0..slots.len())
-        .filter(|&i| bound[i] && slots[i].is_none() && !shared(i))
-        .collect();
-    let (fixed, rest) = rest.split_at_mut(n);
-    let mut groups = super::index::Ordered::<_, Vec<Vec<Id>>>::default();
-    let mut group = |row: &mut Slots, tys: &[Type]| {
-        let mut key = row.clone();
-        let vals = private.iter().map(|&i| key[i].take().unwrap()).collect();
-        groups.entry((key, tys.to_vec())).or_default().push(vals);
+    } else {
+        let mut groups = Rows::default();
+        r.scan(source, g, slots, types, &mut |s, ts| {
+            let ids = r.columns().map(|i| s[i].unwrap()).collect();
+            groups.entry(ts.to_vec()).or_default().push(ids)
+        });
+        r.cache.insert_full(r.key(slots, types), groups).0
     };
-    r.rows(source, g, slots, types, &mut |row, tys| {
-        join(g, fixed, row, tys, &mut group)
-    });
-    for ((mut seed, tys), rows) in groups {
-        join(g, rest, &mut seed, &tys, &mut |result, types| {
-            for row in &rows {
-                for (&i, &v) in private.iter().zip(row) {
-                    result[i] = Some(v)
+    for (tys, rows) in &r.cache[index] {
+        let expand = |s: &mut Slots, t: &[Type], out: &mut Emit<'_>| {
+            for ids in rows {
+                for (i, &id) in r.columns().zip(ids) {
+                    s[i] = Some(id)
                 }
-                emit(result, types)
+                out(s, t)
             }
-        });
+        };
+        // Independent inputs multiply only after both sides have matched.
+        if independent {
+            join(g, rest, slots, tys, repeated, &mut |s, t| {
+                expand(s, t, emit)
+            });
+        } else {
+            expand(&mut slots.clone(), tys, &mut |s, t| {
+                join(g, rest, s, t, true, emit)
+            });
+        }
     }
 }
 
@@ -352,6 +352,41 @@ mod tests {
             func: FuncId(i),
             type_args: Box::new([]),
         }
+    }
+
+    #[test]
+    fn shared_domains_reuse_failed_membership_lookups() {
+        // domain(m) = d for several maps. All membership facts concern other sets.
+        let mut g = Graph::default();
+        let d = g.add(Symbolic::Fresh(0));
+        for i in 1..=4 {
+            let m = g.add(Symbolic::Fresh(i));
+            let domain = g.add(Symbolic::FuncApp(FuncId(0), Box::new([]), Box::new([m])));
+            g.union(d, domain);
+            g.add(Symbolic::FuncApp(FuncId(1), Box::new([]), Box::new([m, m])));
+            g.add(Symbolic::FuncApp(FuncId(2), Box::new([]), Box::new([d, m])));
+        }
+        g.rebuild();
+        let [domain, contains] = [0, 1].map(func);
+        let relation = |head, args, result| Relation {
+            head,
+            args,
+            result,
+            delta: None,
+            cache: Ordered::default(),
+        };
+        let mut plan = [
+            relation(&domain, vec![0], 1),
+            relation(&contains, vec![1, 2], 3),
+        ];
+        let mut slots = vec![None; 4];
+        join(&g, &mut plan, &mut slots, &[], false, &mut |_, _| {
+            panic!("unrelated set")
+        });
+        slots[1] = Some(g.find(d));
+        let lookup = plan.iter().find(|r| r.result == 3).unwrap();
+        assert_eq!(lookup.cache.len(), 1);
+        assert!(lookup.cursor(&g, &slots, &[]).is_none());
     }
 
     #[test]
@@ -417,10 +452,11 @@ mod tests {
                 args: vec![0],
                 result: 1,
                 delta: Some(&delta),
+                cache: Ordered::default(),
             };
             let (cost, source) = rel.cursor(&g, &slots, &[]).unwrap();
             assert_eq!(cost, 1);
-            rel.rows(source, &g, &slots, &[], &mut |_, _| panic!("disjoint"));
+            rel.scan(source, &g, &slots, &[], &mut |_, _| panic!("disjoint"));
             delta.pop();
         }
     }
@@ -444,12 +480,14 @@ mod tests {
                 args: vec![0, 2],
                 result: 3,
                 delta: None,
+                cache: Ordered::default(),
             },
             Relation {
                 head: &func(0),
                 args: vec![0, 1],
                 result: 4,
                 delta: None,
+                cache: Ordered::default(),
             },
         ];
         let (next, cost, source) = Relation::select(&plan, &g, &slots, &[]).unwrap();
