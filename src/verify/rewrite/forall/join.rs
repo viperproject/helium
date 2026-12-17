@@ -77,6 +77,7 @@ pub(super) fn search(
 }
 
 enum Source<'a> {
+    Cached(usize),
     Exact(Symbolic),
     Class(Id, &'a [Symbolic]),
     Parents(Id),
@@ -156,6 +157,14 @@ impl<'a> Relation<'a> {
             }
         }
         if best.1 > 1 {
+            if plan.iter().any(|r| !r.cache.is_empty()) {
+                let key = Self::key(plan, slots, types);
+                for (i, r) in plan.iter().enumerate() {
+                    if let Some((j, _, rows)) = r.cache.get_full(&key) {
+                        return (!rows.is_empty()).then_some((i, rows.len(), Source::Cached(j)));
+                    }
+                }
+            }
             for (i, r) in plan.iter().enumerate() {
                 if slots[r.result].is_some() || r.delta.is_some() {
                     continue;
@@ -211,6 +220,15 @@ impl<'a> Relation<'a> {
             }
         };
         match source {
+            Source::Cached(k) => {
+                row.clone_from(slots);
+                for (ids, ts) in &self.cache[k] {
+                    for (i, &id) in self.columns().zip(ids) {
+                        row[i] = Some(id)
+                    }
+                    emit(&mut row, ts)
+                }
+            }
             Source::Exact(mut n) => {
                 if let Some(c) = g.lookup(&mut n) {
                     visit(c, &n)
@@ -257,27 +275,14 @@ fn join(
     if plan.is_empty() {
         return emit(slots, types);
     }
-    let key = repeated.then(|| Relation::key(plan, slots, types));
-    if let Some(k) = &key
-        && let Some(i) = plan.iter().position(|r| r.cache.contains_key(k))
-    {
-        plan.swap(0, i);
-        let (r, rest) = plan.split_first_mut().unwrap();
-        let mut row = slots.clone();
-        for (ids, ts) in &r.cache[k] {
-            for (i, &id) in r.columns().zip(ids) {
-                row[i] = Some(id)
-            }
-            join(g, rest, &mut row, ts, true, emit)
-        }
-        return;
-    }
     let Some((next, cost, source)) = Relation::select(plan, g, slots, types) else {
         return;
     };
+    let key = (repeated && cost > 1 && !matches!(source, Source::Cached(_)))
+        .then(|| Relation::key(plan, slots, types));
     plan.swap(0, next);
     let (r, rest) = plan.split_first_mut().unwrap();
-    if let Some(key) = key.filter(|_| cost > 1) {
+    if let Some(key) = key {
         // Retain only rows that extend to a match. A failed join then costs
         // one lookup on replay, and successful products stay factored.
         let mut rows = Rows::new();
