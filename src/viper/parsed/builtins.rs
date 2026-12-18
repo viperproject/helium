@@ -7,12 +7,14 @@ impl Exp {
         Self {
             ty: InferenceType::Unknown,
             kind: Box::new(exp),
+            annotations: Default::default(),
         }
     }
     pub fn impure(exp: ExpKind) -> Self {
         Self {
             ty: InferenceType::Impure,
             kind: Box::new(exp),
+            annotations: Default::default(),
         }
     }
 }

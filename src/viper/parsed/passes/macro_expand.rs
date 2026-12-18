@@ -202,7 +202,18 @@ impl<'i> AstWalkerMut<'_> for MacroInliner<'i> {
     fn walk_mut_block(&mut self, block: &mut crate::viper::StmtBlock) {
         let mut new_stmts = Vec::new();
 
-        for mut stmt in std::mem::take(&mut block.0) {
+        for stmt in std::mem::take(&mut block.0) {
+            // A macro call becomes the macro's statements, so annotations on the
+            // call have nothing left to be on.
+            let mut stmt = match stmt {
+                Statement::Annotated(_, inner)
+                    if matches!(&*inner, Statement::Assign(_, AssignRhs::Call(call))
+                        if call.kind == Some(StmtCallKind::Macro)) =>
+                {
+                    *inner
+                }
+                stmt => stmt,
+            };
             // Check if the statement is a macro call
             if let Statement::Assign(lhs, AssignRhs::Call(call)) = &mut stmt
                 && call.kind == Some(StmtCallKind::Macro)

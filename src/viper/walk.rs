@@ -24,6 +24,7 @@ pub trait AstWalker<'a>: Sized {
     walk_children!(walk_declaration, 'a, Declaration);
     walk_children!(walk_domain_element, 'a, DomainElement);
     walk_children!(walk_domain_element_kind, 'a, DomainElementKind);
+    walk_children!(walk_annotations, 'a, Annotations);
     walk_children!(walk_axiom, 'a, Axiom);
     walk_children!(walk_import, 'a, Import);
     walk_children!(walk_define, 'a, Define);
@@ -92,6 +93,7 @@ pub trait AstWalkerMut<'a>: Sized {
     walk_mut_children!(walk_mut_declaration, 'a, Declaration);
     walk_mut_children!(walk_mut_domain_element, 'a, DomainElement);
     walk_mut_children!(walk_mut_domain_element_kind, 'a, DomainElementKind);
+    walk_mut_children!(walk_mut_annotations, 'a, Annotations);
     walk_mut_children!(walk_mut_axiom, 'a, Axiom);
     walk_mut_children!(walk_mut_import, 'a, Import);
     walk_mut_children!(walk_mut_define, 'a, Define);
@@ -264,9 +266,20 @@ walk_enum!(
     Function(f),
     Axiom(a)
 );
-walk_struct!(Axiom, walk_axiom, walk_mut_axiom, name, exp);
-walk_struct!(Import, walk_import, walk_mut_import, path);
-walk_struct!(Define, walk_define, walk_mut_define, name, args, body);
+// Every node that carries annotations walks them, so a walker that looks at
+// annotations cannot miss one.
+walk_struct!(Annotations, walk_annotations, walk_mut_annotations);
+walk_struct!(Axiom, walk_axiom, walk_mut_axiom, annotations, name, exp);
+walk_struct!(Import, walk_import, walk_mut_import, annotations, path);
+walk_struct!(
+    Define,
+    walk_define,
+    walk_mut_define,
+    annotations,
+    name,
+    args,
+    body
+);
 walk_enum!(
     ExpOrBlock,
     walk_exp_or_block,
@@ -289,7 +302,7 @@ walk_enum!(
     Type(t)
 );
 walk_struct!(ExpBlock, walk_exp_block, walk_mut_exp_block, 0);
-walk_struct!(Exp, walk_exp, walk_mut_exp, kind);
+walk_struct!(Exp, walk_exp, walk_mut_exp, annotations, kind);
 walk_enum!(
     ExpKind,
     walk_exp_kind,
@@ -441,6 +454,7 @@ walk_enum!(
     If(e, then, else_),
     Assign(lhs, rhs),
     Block(b),
+    Annotated(annotations, s),
     Unsupported(what)
 );
 walk_enum!(
@@ -476,11 +490,12 @@ walk_enum!(
     Assign(e1, e2)
 );
 walk_struct!(Invariant, walk_invariant, walk_mut_invariant, 0);
-walk_struct!(Field, walk_field, walk_mut_field, 0);
+walk_struct!(Field, walk_field, walk_mut_field, 1, 0);
 walk_struct!(
     Domain,
     walk_domain,
     walk_mut_domain,
+    annotations,
     name,
     params,
     interpretation
@@ -489,6 +504,7 @@ walk_struct!(
     Function,
     walk_function,
     walk_mut_function,
+    annotations,
     signature,
     contract,
     body
@@ -505,6 +521,7 @@ walk_struct!(
     DomainFunction,
     walk_domain_function,
     walk_mut_domain_function,
+    annotations,
     unique,
     signature,
     interpretation
@@ -536,6 +553,7 @@ walk_struct!(
     Predicate,
     walk_predicate,
     walk_mut_predicate,
+    annotations,
     signature,
     body
 );
@@ -543,16 +561,27 @@ walk_struct!(
     Method,
     walk_method,
     walk_mut_method,
+    annotations,
     signature,
     contract,
     body
 );
-walk_struct!(Adt, walk_adt, walk_mut_adt, name, params, variants, derives);
+walk_struct!(
+    Adt,
+    walk_adt,
+    walk_mut_adt,
+    annotations,
+    name,
+    params,
+    variants,
+    derives
+);
 walk_struct!(Variant, walk_variant, walk_mut_variant, name, fields);
 walk_struct!(
     AdtConstructor,
     walk_adt_constructor,
     walk_mut_adt_constructor,
+    annotations,
     signature
 );
 

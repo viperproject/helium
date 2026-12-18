@@ -120,6 +120,10 @@ impl Counter<'_, '_> {
 
 impl<'a> AstWalker<'a> for Counter<'_, '_> {
     fn walk_statement(&mut self, stmt: &'a Statement) {
+        // Counted as the statement it wraps.
+        if let Statement::Annotated(..) = stmt {
+            return stmt.walk_children(self);
+        }
         let c = &mut *self.counts;
         c.stmts += 1;
         match stmt {
@@ -136,7 +140,10 @@ impl<'a> AstWalker<'a> for Counter<'_, '_> {
             Statement::Assign(_, AssignRhs::Call(call))
             | Statement::Var(_, Some(AssignRhs::Call(call))) => self.call_rhs(call),
             Statement::Assign(..) | Statement::Var(_, Some(_)) => c.assigns += 1,
-            Statement::Var(_, None) | Statement::Block(_) | Statement::Unsupported(_) => {}
+            Statement::Var(_, None)
+            | Statement::Block(_)
+            | Statement::Annotated(..)
+            | Statement::Unsupported(_) => {}
         }
         stmt.walk_children(self);
     }

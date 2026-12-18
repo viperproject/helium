@@ -1,0 +1,43 @@
+// An annotation Helium does not know is kept by the parser and then ignored,
+// as in Viper: this file verifies exactly as it does with every annotation
+// removed. One is written in each place the grammar allows: before each kind
+// of member (an `import` aside, which needs a second file), before a statement
+// and before an expression atom.
+
+@tool.note("field") @tool.flag()
+field f: Int
+
+@tool.note("domain")
+domain D {
+  @tool.note("domain function") function g(x: Int): Int
+  @tool.note("axiom", "with two values")
+  axiom g_is_identity { forall x: Int :: { g(x) } g(x) == @tool.note("atom") x }
+}
+
+@tool.note("function")
+function h(x: Int): Int { @dotted.key.name("atom") x }
+
+@tool.note("predicate")
+predicate P(r: Ref) { acc(r.f) }
+
+@tool.note("adt")
+adt Shade { @tool.note("constructor") Dark() Light() }
+
+@tool.note("define")
+define positive(a) (@tool.note("in a macro") a > 0)
+
+@tool.note("method")
+method m(r: Ref, y: Int) returns (z: Int)
+  requires @tool.note("precondition") acc(r.f) && positive(y)
+  ensures z == y + 1
+{
+  @tool.note("assert") @tool.note("a second one")
+  assert g(y) == h(y)
+  @tool.note("assignment") r.f := @tool.note("operand") y + 1
+  @tool.note("label") label before
+  @tool.note("if") if (@tool.note("parenthesised") (y > 0)) { z := r.f } else { z := y + 1 }
+  @tool.note("while") while (false) { @tool.note("nested") assert true }
+  assert @tool.note("quantifier") forall i: Int :: { g(i) } g(i) == i
+  assert @tool.note("negation") !Dark().isLight
+  @tool.note("fold") fold P(r)
+}

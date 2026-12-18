@@ -18,6 +18,9 @@ pub enum Statement {
     // Apply(AccExp),
     Assign(Vec<AssignLhs>, AssignRhs),
     Block(StmtBlock),
+    /// A statement with the annotations written before it (never empty): Viper's
+    /// `PAnnotatedStmt`. Lowering drops the wrapper.
+    Annotated(Annotations, Box<Statement>),
     /// A statement the verifier does not implement (`package`, `apply`,
     /// `quasihavoc`, ...), parsed only so the enclosing declaration can be
     /// reported as unsupported. See [`ExpKind::Unsupported`].
