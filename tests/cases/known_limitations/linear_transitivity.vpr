@@ -1,0 +1,14 @@
+// suite: no-z3
+// Two inequalities are combined only through the atoms of one sum. A chain
+// `x < y < z` needs their directions added, i.e. Fourier-Motzkin elimination,
+// which `verify::rewrite::linear` leaves to Z3.
+
+method chain(x: Int, y: Int, z: Int) {
+  inhale x < y && y < z
+  assert x < z
+}
+
+method scaled(p: Perm, q: Perm) {
+  inhale none < q && q <= p
+  assert q / 2 < p
+}

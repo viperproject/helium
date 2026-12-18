@@ -4,6 +4,7 @@
 //! - [`structural`]: folding, conditionals, arithmetic, equality, algebraic data
 //!   types. Stated once per program, and, where a rule joins over applications,
 //!   once per number of arguments.
+//! - [`linear`]: linear arithmetic over the integers and the reals.
 //! - [`function`]: unfolding function definitions and stating postconditions.
 //!   Three rules per number of arguments, joined with *facts*: which functions
 //!   to unfold is a table, so a new definition is a new row.
@@ -14,11 +15,12 @@
 use std::sync::Arc;
 
 use egglog_bridge::EGraph as Db;
-use egglog_core_relations::ExternalFunctionId;
 
-use crate::verify::egraph::symbols::Symbols;
+use crate::verify::egraph::symbols::{Symbols, ValueId};
+use crate::verify::egraph::{Merges, primitive, words};
 
 pub(crate) mod function;
+pub(crate) mod linear;
 pub(crate) mod quantifier;
 pub(crate) mod recipe;
 pub(crate) mod structural;
@@ -48,29 +50,31 @@ pub(crate) const MAX_GENERATION: u32 = 16;
 /// The primitives and actions the rules call, registered once per database and
 /// shared by its clones.
 pub(crate) struct Prims {
-    /// The merge function of the value table.
-    pub(crate) merge_values: ExternalFunctionId,
-    /// The merge function of the generations.
-    pub(crate) min: ExternalFunctionId,
+    pub(crate) merges: Merges,
     pub(crate) structural: structural::Prims,
+    pub(crate) linear: linear::Prims,
     pub(crate) function: function::Actions,
     pub(crate) quantifier: quantifier::Prims,
 }
 
 impl Prims {
     pub(crate) fn register(db: &mut Db, symbols: &Arc<Symbols>) -> Self {
-        let values = Arc::clone(symbols);
+        let merge = |db: &mut Db, f: fn(&Symbols, u32, u32) -> u32| {
+            let symbols = Arc::clone(symbols);
+            primitive(db, move |args| {
+                let [a, b] = words(args);
+                Some(f(&symbols, a, b))
+            })
+        };
         Self {
-            merge_values: crate::verify::egraph::primitive(db, move |args| {
-                use crate::verify::egraph::symbols::ValueId;
-                let [a, b] = crate::verify::egraph::words(args);
-                Some(values.merge(ValueId(a), ValueId(b)).0)
-            }),
-            min: crate::verify::egraph::primitive(db, |args| {
-                let [a, b] = crate::verify::egraph::words(args);
-                Some(a.min(b))
-            }),
+            merges: Merges {
+                values: merge(db, |s, a, b| s.merge(ValueId(a), ValueId(b)).0),
+                generations: merge(db, |_, a, b| a.min(b)),
+                forms: merge(db, |s, a, b| s.linear.smaller(a, b)),
+                ranges: merge(db, |s, a, b| s.linear.meet(a, b)),
+            },
             structural: structural::Prims::register(db, symbols),
+            linear: linear::Prims::register(db, symbols),
             function: function::Actions::register(db),
             quantifier: quantifier::Prims::register(db, symbols),
         }

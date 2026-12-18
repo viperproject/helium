@@ -18,6 +18,7 @@ use rustc_hash::FxBuildHasher;
 use crate::dhash::HashMap;
 use crate::verify::analysis::{AdtData, ClassValue, Data, UniqueConst};
 use crate::verify::lang::{FuncId, RecipeId};
+use crate::verify::linear::Linear;
 use crate::verify::quant::RecipeTable;
 use crate::verify::rewrite::{CompiledDef, CompiledRecipe};
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, MemberId, Type};
@@ -128,6 +129,8 @@ struct Inner {
 pub(crate) struct Symbols {
     roles: HashMap<FuncId, Role>,
     inner: RwLock<Inner>,
+    /// The linear forms and intervals.
+    pub(crate) linear: Linear,
     /// The program's quantifiers as the registry collects them, and those a
     /// graph has reached, compiled.
     recipe_table: Arc<RwLock<RecipeTable>>,
@@ -160,6 +163,7 @@ impl Symbols {
         Self {
             roles,
             inner: RwLock::new(inner),
+            linear: Linear::default(),
             recipe_table,
             recipes: Default::default(),
             defs: Default::default(),

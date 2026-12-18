@@ -1,0 +1,51 @@
+// suite: no-z3
+// Comparisons decided by the bounds on linear forms, without Z3.
+
+method sums(x: Int, y: Int) {
+  inhale 0 <= x && x < 10
+  inhale 0 <= y && y < 10
+  assert x + y <= 18
+  assert x - y >= -9
+  assert 2 * x + 3 * y < 46
+}
+
+// One comparison decides every multiple and every weaker one.
+method multiples(x: Int, y: Int) {
+  inhale x < y
+  assert x + 1 <= y
+  assert 2 * x < 2 * y + 1
+  assert !(y < x)
+  assert x != y
+  assert x - y < 5
+}
+
+method rounding(x: Int) {
+  inhale 2 * x < 3
+  assert x <= 1
+}
+
+method under_a_path_condition(x: Int, b: Bool) {
+  inhale b ==> x > 5
+  if (b) {
+    assert x + 1 > 6
+  }
+  assert b ==> 2 * x > 11
+}
+
+method contradiction(x: Int, y: Int) {
+  inhale x < y && y < x + 1
+  assert false
+}
+
+method disequal(x: Int) {
+  inhale x < 5
+  assert x + 1 != 6
+}
+
+method amounts(p: Perm, q: Perm) {
+  inhale none < p && p < write
+  inhale none < q && q <= p
+  assert none < p / 66
+  assert p / 66 < p
+  assert none < p - p / 3 - p / 3
+}

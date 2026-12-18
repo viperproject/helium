@@ -37,7 +37,7 @@ use crate::vmir::{Literal, Type};
 pub(crate) use host::{FALSE, Host, Node, Rows, TRUE, bin_identity, ite_identity, op_code, op_of};
 use symbols::{Head, Symbols};
 use tables::Tables;
-pub(crate) use tables::{DbRows, Rule, StateRows, Table, Term};
+pub(crate) use tables::{DbRows, Merges, Rule, StateRows, Table, Term};
 
 /// An e-class, by any of the terms in it: the `n`-th term built has id `n`. Two
 /// ids are equal when [`EGraph::find`] maps them to the same root.
@@ -79,6 +79,9 @@ pub(crate) enum Phase {
     Reduce,
     /// The other structural rules.
     Simplify,
+    /// Linear arithmetic. Its rows are read by its own rules only, so it starts
+    /// over from itself until it merges classes.
+    Linear,
     /// The rules that state new facts: function definitions and quantifiers.
     Instantiate,
 }
@@ -209,7 +212,7 @@ pub(crate) struct EGraph {
     host: Host,
     tables: Arc<Tables>,
     /// The installed rules, by [`Phase`].
-    rules: [Vec<RuleId>; 4],
+    rules: [Vec<RuleId>; 5],
     prims: Arc<rewrite::Prims>,
     /// How much of egglog's union-find log the host has seen.
     unions_seen: usize,
@@ -276,7 +279,7 @@ impl EGraph {
         // the input.
         let mut db = Db::new(1);
         let prims = Arc::new(rewrite::Prims::register(&mut db, &symbols));
-        let tables = Arc::new(Tables::new(&mut db, prims.merge_values, prims.min));
+        let tables = Arc::new(Tables::new(&mut db, prims.merges));
         let mut graph = Self {
             db,
             host: Host::new(symbols),
@@ -289,6 +292,7 @@ impl EGraph {
             dropped: dropped.into(),
         };
         rewrite::install_structural(&mut graph);
+        rewrite::linear::install(&mut graph);
         graph.rebuild();
         graph
     }
@@ -690,6 +694,13 @@ impl EGraph {
                 return;
             }
             if self.step(Phase::Simplify, log) {
+                continue;
+            }
+            let known = (self.len(), self.host.absorbed().len());
+            while self.step(Phase::Linear, log) && known == (self.len(), self.host.absorbed().len())
+            {
+            }
+            if known != (self.len(), self.host.absorbed().len()) {
                 continue;
             }
             if !self.step(Phase::Instantiate, log) {
