@@ -1,4 +1,4 @@
-//! Lower a Silver `field` to its address function (`Ref -> Addr<T>`).
+//! Lower a Viper `field` to its address function (`Ref -> Addr<T>`).
 //!
 //! A field is an ordinary [`vmir::Function`] interned under the field's **bare
 //! name** (no `@`-suffix) — there is no distinct "address" declaration. It has

@@ -1,4 +1,4 @@
-//! Lower a Silver `adt` (ADT) declaration to its `vmir::Adt` stub + variant
+//! Lower a Viper `adt` (ADT) declaration to its `vmir::Adt` stub + variant
 //! shapes, plus per-constructor/destructor metadata.
 
 use std::marker::PhantomData;

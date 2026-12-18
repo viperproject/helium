@@ -17,7 +17,7 @@ pub struct Domain {
 
 /// An axiom: a closed boolean fact the verifier **assumes** in every
 /// verification unit. In VMIR an axiom is a free-standing declaration, not bound
-/// to a domain (Silver domains only supply the source syntax). The body is a
+/// to a domain (Viper domains only supply the source syntax). The body is a
 /// pure, heap-free inst stream (`Pure` + the `Assume`s stitched from a callee's
 /// `#ensures`; no params, so `Val::Temp` counts from 0) whose `res` is the
 /// axiom's boolean — merged with `true` before verification. Axiom bodies are

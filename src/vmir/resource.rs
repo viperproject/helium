@@ -8,7 +8,7 @@ use std::fmt::{self, Display, Formatter};
 /// A reusable unit of proof.
 ///
 /// A resource computes a heap delta and a boolean condition, and it **always has
-/// a body** — a bodyless Silver predicate is not a resource at all, but the
+/// a body** — a bodyless Viper predicate is not a resource at all, but the
 /// `function` + `domain` pair it implied (see `translate::decl::predicate`). Its
 /// address function and snapshot type are not stored — they are mechanically
 /// implied by the definition and derived on demand (the `@addr` function via

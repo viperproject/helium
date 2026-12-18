@@ -1,4 +1,4 @@
-//! Lowers Silver `typed::Program` to `vmir::Program`.
+//! Lowers Viper `typed::Program` to `vmir::Program`.
 //!
 //! The coordinator (`translate`) runs **exactly one translator per Viper
 //! declaration** (`field`/`predicate`/`function`/`method`/`adt`/`domain`)

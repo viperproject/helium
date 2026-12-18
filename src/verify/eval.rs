@@ -882,7 +882,7 @@ pub(crate) fn eval_pure_inst(
             }
         }
         PureInst::FunctionCall(fc) => {
-            // A (possibly generic) Silver `function`: `type_args` are the
+            // A (possibly generic) Viper `function`: `type_args` are the
             // result-type vars, part of the `FuncApp` node identity (discriminant);
             // empty for a monomorphic call. Always heap-free: a heap-dependent
             // function receives its precondition snapshot as an ordinary arg.
@@ -954,7 +954,7 @@ pub(crate) fn eval_pure_inst(
                 // cascade proceeds down genuine value chains.
                 //
                 // Which calls those are is the **translator's** call, carried on the
-                // inst as `FunctionCall::export`: a value-position use of a Silver
+                // inst as `FunctionCall::export`: a value-position use of a Viper
                 // function exports, an obligation call / a call inside a contract
                 // definition / an `@addr` or domain application does not.
                 //

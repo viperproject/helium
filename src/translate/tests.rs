@@ -1,4 +1,4 @@
-//! Tests for the Silver -> VMIR translation.
+//! Tests for the Viper -> VMIR translation.
 
 use super::*;
 use crate::viper::{
@@ -211,7 +211,7 @@ method m(x: Int, y: Int)
 
 #[test]
 fn int_div_lowers_to_a_guarded_div() {
-    // `\` is Silver's integer division (`/` is permission division). It carries
+    // `\` is Viper's integer division (`/` is permission division). It carries
     // the same divisor≠0 obligation and collapses into the polymorphic VMIR
     // `Div`, whose operands are `Int` here.
     let input = r#"

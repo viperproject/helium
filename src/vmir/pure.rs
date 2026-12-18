@@ -687,7 +687,7 @@ pub enum PureInst {
     Deref(HeapVal, Val),
     /// Query the permission amount of an address in a heap.
     Perm(HeapVal, Val),
-    /// A (possibly generic) Silver `function` application. Always pure and
+    /// A (possibly generic) Viper `function` application. Always pure and
     /// heap-free: a heap-dependent function takes its precondition **snapshot**
     /// (yielded by the frame-only `exhale` of its `#requires` at the call site)
     /// as an ordinary trailing argument. Generics (`type_args`) live inside the `FunctionCall`.

@@ -13,23 +13,28 @@ set -uo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-verify="$repo/target/release/verify"
+verify="${CARGO_TARGET_DIR:-$repo/target}/release/verify"
 expected="$here/expected_failures.txt"
 
-[[ -x "$verify" ]] || { echo "build first: cargo build --release --bin verify" >&2; exit 2; }
+[[ -x "$verify" ]] || { echo "missing $verify, build first: cargo build --release --bin verify" >&2; exit 2; }
 
 if [[ $# -gt 0 ]]; then
     stems=("$@")
 else
-    mapfile -t stems < <(cd "$here/vpr" && ls -1 *.vpr 2>/dev/null | sed 's/\.vpr$//')
+    stems=()
+    for path in "$here"/vpr/*.vpr; do
+        [[ -f "$path" ]] || continue
+        stem="${path##*/}"
+        stems+=("${stem%.vpr}")
+    done
 fi
 [[ ${#stems[@]} -gt 0 ]] || { echo "no .vpr in vpr/ (run ./encode_all.sh)" >&2; exit 2; }
 
-work="$(mktemp -d)"
+work="$(mktemp -d)" || exit 2
 trap 'rm -rf "$work"' EXIT
 
 # "<stem> <member>" lines, comments and blanks dropped.
-grep -v '^\s*#' "$expected" | awk 'NF {print $1, $2}' | sort > "$work/expected"
+awk 'NF && $1 !~ /^#/ {print $1, $2}' "$expected" > "$work/expected" || exit 2
 
 regressed=0
 stale=0
@@ -40,17 +45,24 @@ for stem in "${stems[@]}"; do
     vpr="$here/vpr/$stem.vpr"
     [[ -f "$vpr" ]] || { echo "[no-vpr] $stem (run ./encode_all.sh)" >&2; exit 2; }
 
-    if ! "$verify" "$vpr" > "$work/$stem.out" 2>"$work/$stem.err"; then
-        # A non-zero exit with no [FAIL] line is a pipeline error, not a failed member.
-        if ! grep -q '\[FAIL\]' "$work/$stem.out"; then
-            echo "PIPELINE  $stem ($(tail -1 "$work/$stem.err"))"
-            regressed=$((regressed + 1))
-            continue
+    "$verify" "$vpr" > "$work/$stem.out" 2>"$work/$stem.err"
+    rc=$?
+    # A crash, no OK or FAIL row, exit 1 without a FAIL row, or a row of any
+    # other kind means the file was not fully verified.
+    if (( rc > 1 )) || ! grep -Eq '\[(OK|FAIL)\]' "$work/$stem.out" ||
+        { (( rc == 1 )) && ! grep -Fq '[FAIL]' "$work/$stem.out"; } ||
+        grep -Eq '\[(ERROR|UNSUPPORTED|SKIP)\]' "$work/$stem.out"; then
+        echo "PIPELINE  $stem (exit $rc)"
+        grep -E '\[(ERROR|UNSUPPORTED|SKIP)\]' "$work/$stem.out"
+        if (( rc > 1 )); then
+            tail -1 "$work/$stem.err" >&2
         fi
+        regressed=$((regressed + 1))
+        continue
     fi
 
     while read -r member; do
-        if grep -qx "$stem $member" "$work/expected"; then
+        if grep -Fqx "$stem $member" "$work/expected"; then
             echo "STALE     $stem::$member (now verifies — delete it from expected_failures.txt)"
             stale=$((stale + 1))
         else
@@ -59,7 +71,7 @@ for stem in "${stems[@]}"; do
     done < <(sed -n 's/.*\[OK\] \([^:]*\).*/\1/p' "$work/$stem.out")
 
     while read -r member reason; do
-        if grep -qx "$stem $member" "$work/expected"; then
+        if grep -Fqx "$stem $member" "$work/expected"; then
             allowed=$((allowed + 1))
         else
             echo "REGRESSED $stem::$member ($reason)"

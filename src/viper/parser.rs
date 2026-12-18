@@ -681,7 +681,7 @@ fn local_define_is_unsupported() {
     assert!(body.contains("Unsupported(\"local define\")"), "{body}");
 }
 
-/// `return` and `havoc` are not Silver keywords (VerCors names a variable
+/// `return` and `havoc` are not Viper keywords (VerCors names a variable
 /// `return`).
 #[test]
 fn return_and_havoc_are_names() {
@@ -910,7 +910,7 @@ fn set_operators() {
         };
         assert_eq!(got, op, "{src}");
     }
-    // As in Silver, the set operators bind like `+`: tighter than `in` and `==`.
+    // As in Viper, the set operators bind like `+`: tighter than `in` and `==`.
     let ExpKind::BinOp(BinOp::In, _, rhs) = parse("x in a union b") else {
         panic!("expected `in` at the root");
     };

@@ -89,7 +89,7 @@ pub(crate) fn emit_unfold_pair(
             function: call.resource,
             type_args: Vec::new(),
             args: call.args.clone().into(),
-            // A predicate `@addr`, not a Silver `function`: nothing to unfold.
+            // A predicate `@addr`, not a Viper `function`: nothing to unfold.
             export: false,
         }),
     );
@@ -135,7 +135,7 @@ pub(crate) fn emit_fold_pair(
             function: call.resource,
             type_args: Vec::new(),
             args: call.args.clone().into(),
-            // A predicate `@addr`, not a Silver `function`: nothing to unfold.
+            // A predicate `@addr`, not a Viper `function`: nothing to unfold.
             export: false,
         }),
     );
@@ -549,7 +549,7 @@ fn dtor_projection(
 /// The type arguments of a call to `function`: the instantiation of the generic
 /// parameters its signature mentions (`Generic(k)` ↦ `k`-th entry), found by
 /// matching the signature against the actual argument types and the result type
-/// `ret`. Empty for a callee with no recorded domain signature (a Silver
+/// `ret`. Empty for a callee with no recorded domain signature (a Viper
 /// function) or a ground signature.
 fn domain_call_type_args<Ext>(
     b: &TranslationContext<'_>,
@@ -771,7 +771,7 @@ pub(crate) fn lower_literal(lit: &typed::Literal) -> Result<Literal, Translation
     }
 }
 
-/// Lower a Silver `function` application to a VMIR `FunctionCall` (monomorphic,
+/// Lower a Viper `function` application to a VMIR `FunctionCall` (monomorphic,
 /// no `type_args`). Calls are always pure: a **heap-dependent** callee (one
 /// whose `requires` grants permission) receives the snapshot of its `#requires`
 /// resource — built here by a frame-only `exhale` of its `#requires`, which
@@ -867,7 +867,7 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
             let addr = crate::translate::resource::field_addr(b, sink, base, id.0)?;
             Ok(sink.emit_pure_guarded(ty, PureInst::Deref(hctx.value, addr)))
         }
-        // A heap-dependent Silver `function` — not generic yet, so no type args.
+        // A heap-dependent Viper `function` — not generic yet, so no type args.
         H::FunctionCall(call) => lower_func_app(b, env, sink, hctx, ty, call),
         H::Unfolding(_, _) if hctx.in_quantifier => Err(TranslationError::Unsupported(
             "`unfolding` inside a quantifier",
@@ -906,7 +906,7 @@ pub(crate) trait PureExt: Sized + Clone + std::fmt::Debug + PartialEq {
 
 /// The trigger view of an extension node (see [`PureExt::trig_node`]).
 pub(crate) enum TrigNode<'a, Ext> {
-    /// A Silver `function` application.
+    /// A Viper `function` application.
     Call(&'a typed::Call<Ext>),
     /// A field read `base.field` below a trigger's root (at the root it is a
     /// [`typed::TriggerTerm::Location`]).
@@ -962,7 +962,7 @@ impl PureExt for typed::HeapExt {
     }
 }
 
-/// Domain axioms: the only extension is a call to a precondition-free Silver
+/// Domain axioms: the only extension is a call to a precondition-free Viper
 /// `function` (typecheck-enforced), so `lower_func_app` never touches the
 /// (inert `Empty`) heap in `hctx` — no `Snap`, no `requires` assert; only the
 /// callee's `#ensures` assume is stitched.
@@ -1090,7 +1090,7 @@ fn lower_forall<Ext: PureExt>(
 
     // The body's environment: the enclosing one, with the binders bound to the
     // frame's leading temps. Shadowing an enclosing name is exactly what `insert`
-    // does here, and matches Silver's scoping.
+    // does here, and matches Viper's scoping.
     let mut inner_env = env.clone();
     for (k, bv) in q.bound.iter().enumerate() {
         inner_env.insert(bv.name.0, Val::Temp(binder_base + k));
@@ -1236,7 +1236,7 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
             )?),
         });
     }
-    // Otherwise an extension node is a trigger application only as a Silver
+    // Otherwise an extension node is a trigger application only as a Viper
     // `function` call (typecheck's `check_triggers`).
     let call = match term.exp.as_ref() {
         P::DomainFunctionCall(call) => Some(call),
@@ -1259,7 +1259,7 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
             let function = *b.name_map.get(&call.name.0).ok_or_else(|| {
                 TranslationError::UnknownIdent(b.interner.resolve(&call.name.0).to_string())
             })?;
-            // A Silver function has no `domain_fn_sigs` entry: no type arguments.
+            // A Viper function has no `domain_fn_sigs` entry: no type arguments.
             let type_args = domain_call_type_args(b, function, &call.args, &b.lower_type(&term.ty));
             let mut args = lower_args(&call.args)?;
             // A heap-dependent function also takes its precondition's snapshot,

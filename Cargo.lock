@@ -842,6 +842,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "helium"
+version = "0.1.0"
+dependencies = [
+ "derive-where",
+ "derive_more",
+ "egglog-bridge",
+ "egglog-core-relations",
+ "egglog-numeric-id",
+ "egglog-reports",
+ "hashbrown 0.16.1",
+ "im",
+ "indexmap",
+ "itertools",
+ "lasso",
+ "nonmax",
+ "num",
+ "peg",
+ "petgraph",
+ "rustc-hash",
+ "rusttyc",
+ "serde",
+ "smallvec",
+ "toml",
+ "typed-index-collections",
+ "ui_test",
+ "z3",
+]
+
+[[package]]
 name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1922,35 +1951,6 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
-
-[[package]]
-name = "silver-oxide"
-version = "0.1.0"
-dependencies = [
- "derive-where",
- "derive_more",
- "egglog-bridge",
- "egglog-core-relations",
- "egglog-numeric-id",
- "egglog-reports",
- "hashbrown 0.16.1",
- "im",
- "indexmap",
- "itertools",
- "lasso",
- "nonmax",
- "num",
- "peg",
- "petgraph",
- "rustc-hash",
- "rusttyc",
- "serde",
- "smallvec",
- "toml",
- "typed-index-collections",
- "ui_test",
- "z3",
-]
 
 [[package]]
 name = "simd-adler32"

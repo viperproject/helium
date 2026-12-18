@@ -195,8 +195,8 @@ declaration that has a call site. Delete the script once `old`-under-a-quantifie
     ./check.sh                      # every stem in expected.txt
     ./check.sh tier_a_no_arith
 
-`check.sh` classifies each mismatch and exits non-zero only on `UNSOUND`, so it can be run
-while tiers B and C are still red.
+`check.sh` classifies each mismatch. An `UNSOUND` verdict or a missing result fails the run.
+Incompleteness does not, so it can be run while tiers B and C are still red.
 
 ## Why tier B was the interesting one
 

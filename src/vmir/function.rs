@@ -4,7 +4,7 @@ use lasso::Spur;
 use std::fmt::{self, Display, Formatter};
 
 /// A **pure, heap-free** function. Its value is a plain uninterpreted
-/// application in the e-graph — no context heap. A Silver function's contracts
+/// application in the e-graph — no context heap. A Viper function's contracts
 /// are *not* stored here: they are separate boolean functions (`f#requires`,
 /// `f#ensures`) recorded in the frontend `contracts` map and stitched as pure
 /// `assume`/`assert` at definition and call sites.
@@ -41,7 +41,7 @@ pub struct Function {
     /// heap-dependent). `Result` is only expressible here — a precondition
     /// cannot mention the result.
     pub ensures: Option<ContractCall<ContractArg>>,
-    /// A Silver `unique` domain function: a **nullary**, abstract constant
+    /// A Viper `unique` domain function: a **nullary**, abstract constant
     /// (no params, no body, no contracts) whose value differs from that of every
     /// other unique function **of the same return type**, program-wide (across
     /// domains). A generic one is distinct at each instantiation of its type
@@ -159,7 +159,7 @@ pub struct FunctionCall {
     ///
     /// Set by the translator, which knows why it emitted the call, rather than
     /// re-derived by the verifier from the call's shape. It is `true` for a
-    /// genuine value-position use of a Silver `function` — the one whose result
+    /// genuine value-position use of a Viper `function` — the one whose result
     /// flows onward, so whose application really is materialized at the caller
     /// and really does need its token. A **contract** definition
     /// (`#requires` / `#ensures`) is no exception: it is an ordinary function and
@@ -170,7 +170,7 @@ pub struct FunctionCall {
     ///   `assume f#requires(..)`, the exit `assert f#ensures(..)` — which feeds no
     ///   result, so no enclosing body has to re-mint it when replayed;
     /// - a field or predicate `@addr` application and a domain function, which are
-    ///   not Silver `function`s at all: no body recipe, no unfold rule, nothing a
+    ///   not Viper `function`s at all: no body recipe, no unfold rule, nothing a
     ///   token could activate;
     /// - every call in a **method body**, which nothing ever replays — there is no
     ///   later site for the token to be re-released at, and the verifier reads

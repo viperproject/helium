@@ -18,7 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-use silver_oxide::{Config, pipeline};
+use helium::{Config, pipeline};
 
 const GATED: &[&str] = &[
     "saturations",

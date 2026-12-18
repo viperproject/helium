@@ -1,4 +1,4 @@
-//! Parse a Silver file, typecheck it, lower to VMIR, and print the resulting
+//! Parse a Viper file, typecheck it, lower to VMIR, and print the resulting
 //! `vmir::Program`.
 //!
 //! Usage: `cargo run --bin translate -- cases/foo.vpr [--derived] [--config <helium.toml>]`
@@ -10,11 +10,11 @@
 //! location and snapshot) — which are *not* stored in plain VMIR but computed on
 //! demand via `Resource::derive_location` / `derive_snapshot`.
 
-use silver_oxide::viper::{
+use helium::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
     walk::AstWalkable,
 };
-use silver_oxide::{Config, translate};
+use helium::{Config, translate};
 use std::{error::Error, fs, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn Error>> {

@@ -1,4 +1,4 @@
-// Two ADTs may declare a field of the same name (legal Silver; Silicon
+// Two ADTs may declare a field of the same name (legal Viper; Silicon
 // verifies this file). `e.f` is resolved through the type of `e`, both when
 // typechecking and when picking the projection to translate to.
 

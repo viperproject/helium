@@ -125,7 +125,7 @@ pub struct Call<Ext> {
 }
 
 /// The **heap-free** core expression variants — exactly those legal in a domain
-/// axiom. Heap-dependent constructs (`e.f`, `unfolding`, calls to Silver
+/// axiom. Heap-dependent constructs (`e.f`, `unfolding`, calls to Viper
 /// `function`s, `old`/`perm`/`result`) are supplied per context through `Ext`
 /// (see [`HeapNode`]), so `PureExpKind<!>` is provably heap-free.
 #[derive(Debug, Clone, PartialEq)]
@@ -193,13 +193,13 @@ pub enum SeqIndexOp<Ext> {
 }
 
 /// The heap-reading expression constructs, shared by every heap-bearing context
-/// (`Ext`): a field dereference, a Silver `function` call, and `unfolding`. A
+/// (`Ext`): a field dereference, a Viper `function` call, and `unfolding`. A
 /// pure context omits these by construction (its `Ext` has no `Heap` variant).
 #[derive(Debug, Clone, PartialEq)]
 pub enum HeapNode<Ext> {
-    /// Heap field access: `e.f` where `f` is a Silver `field` declaration.
+    /// Heap field access: `e.f` where `f` is a Viper `field` declaration.
     Field(TypedPureExp<Ext>, Ident),
-    /// Call to a (heap-dependent) Silver `function`.
+    /// Call to a (heap-dependent) Viper `function`.
     FunctionCall(Call<Ext>),
     /// Evaluates the inner expression under a temporary unfolding of the predicate.
     Unfolding(PredicateWithPerm<Ext>, TypedPureExp<Ext>),
@@ -270,7 +270,7 @@ pub enum HeapExt {
     Forall(Box<Forall<HeapExt>>),
 }
 
-/// The extensions allowed in a domain axiom: a call to a Silver `function`
+/// The extensions allowed in a domain axiom: a call to a Viper `function`
 /// (Viper's only restriction on such calls is that the callee has **no
 /// precondition**, which also makes it heap-free), and a pure `forall`
 /// quantifier. Field access, `unfolding`, `old`, `perm`, and `result` remain
@@ -291,7 +291,7 @@ pub enum AxiomExt {
 
 /// A pure universal quantifier: `forall x: T, ... :: { trig } body`. The `body`
 /// is boolean; `triggers` is a disjunction of trigger *groups*, each a
-/// conjunction of trigger terms (Silver's `{ .. }{ .. }` syntax). Only
+/// conjunction of trigger terms (Viper's `{ .. }{ .. }` syntax). Only
 /// `forall` reaches here — `exists` is rejected at typechecking.
 ///
 /// Triggers and body are typed with the **host's** extension `Ext`: a
@@ -435,7 +435,7 @@ pub struct Domain {
 }
 
 /// A ground (quantifier-free) domain axiom: a closed boolean expression over
-/// domain functions, ADT operations, and precondition-free Silver `function`s.
+/// domain functions, ADT operations, and precondition-free Viper `function`s.
 /// Implicitly generic over any of the owning domain's type parameters it
 /// mentions (an unconstrained instantiation defaults to the parameter itself,
 /// mirroring Silver's `ground()` rule).

@@ -1,4 +1,4 @@
-//! Lower a Silver `domain` declaration to its `vmir::Domain` stub, each of
+//! Lower a Viper `domain` declaration to its `vmir::Domain` stub, each of
 //! its (bodyless) domain functions to a `vmir::Function`, and each of its
 //! axioms to a `vmir::Axiom`. One `DomainTranslator` owns the domain
 //! stub *and* every function/axiom slot the domain declares.
@@ -139,7 +139,7 @@ impl DomainTranslator<'_, Metaed> {
         );
         for (df, fslot) in self.src.functions.iter().zip(self.fn_slots) {
             let sig = ctx.domain_fn_sigs[&ctx.name_map[&df.name.0]].clone();
-            // Silver only admits nullary `unique` functions (enforced by the
+            // Viper only admits nullary `unique` functions (enforced by the
             // typechecker); a unique function with parameters would have no
             // single value to keep distinct.
             assert!(
@@ -163,7 +163,7 @@ impl DomainTranslator<'_, Metaed> {
             );
         }
         // Axioms: the body is pure and heap-free — a callee is at most a
-        // precondition-free Silver function (typecheck-enforced), so the inert
+        // precondition-free Viper function (typecheck-enforced), so the inert
         // `Empty` heap is never read. Axiom bodies are never verified, only
         // assumed.
         let env = HashMap::default();
@@ -179,7 +179,7 @@ impl DomainTranslator<'_, Metaed> {
                 }
             };
             // The axiom's carried name matches its slot registration: the
-            // Silver name when given, the generated `{domain}#axiom{i}` slot
+            // Viper name when given, the generated `{domain}#axiom{i}` slot
             // name otherwise.
             let ax_name = match &ax.name {
                 Some(n) => ctx.interner.resolve(&n.0).to_string(),
