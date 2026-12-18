@@ -84,9 +84,13 @@ impl<'a> AstWalker<'a> for Scan {
         match &stmt.kind {
             StatementKind::Unsupported(what) => self.hit(what),
             // Viper has no multi-target assignment from an expression; only a
-            // method call may bind several targets.
+            // method call may bind several targets. A call that is an
+            // expression (an annotated one) is left to the later stages,
+            // which say what is wrong with it.
             StatementKind::Assign(targets, rhs)
-                if targets.len() > 1 && !matches!(rhs, AssignRhs::Call(_)) =>
+                if targets.len() > 1
+                    && !matches!(rhs, AssignRhs::Call(_))
+                    && !matches!(rhs, AssignRhs::Exp(e) if matches!(&*e.kind, ExpKind::Call(_))) =>
             {
                 self.hit("multi-target assignment from an expression")
             }
