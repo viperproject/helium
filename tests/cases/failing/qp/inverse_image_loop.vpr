@@ -1,0 +1,39 @@
+// A goal that cannot be proven must fail, not loop. The sets over `S`, `S[0..k]`
+// and `S[k..]` are held or owed at once, and the amount of each at an address `a`
+// is defined through its inverse: it names the image `S[inv(a)].f`. Reading every
+// `S[i].f`, the postconditions look the values up there too, and asking each set
+// for its amount at an image would name the next images without end
+// (`verify::quant::AddressDef`).
+//
+// Must FAIL (the postcondition says `x + 1` where the body finds `x`).
+
+field f: Int
+
+
+method bfind(S: Seq[Ref], x: Int, p: Perm) returns (index: Int)
+  requires p > none && p < write
+  requires forall i: Int, j: Int :: {(i in [0..|S|)), (j in [0..|S|))} {(i in [0..|S|)), S[j]} {(j in [0..|S|)), S[i]} {S[i], S[j]} i in [0..|S|) && j in [0..|S|) && i != j ==> S[i] != S[j]
+  requires forall i: Int :: {S[i]} 0 <= i && i < |S| ==> acc(S[i].f, p)
+  requires forall i: Int, j: Int :: {S[i], S[j]}
+              0 <= i && i < j && j < |S| ==> S[i].f < S[j].f
+  ensures forall i: Int :: {S[i]} 0 <= i && i < |S| ==> acc(S[i].f, p)
+  ensures -1 <= index && index < |S|
+  ensures 0 <= index && index < |S| ==> S[index].f == x + 1 //~ ERROR: assertion failed
+  ensures index == -1 ==> (forall i: Int :: {S[i]} 0 <= i && i < |S| ==> S[i].f != x)
+{
+  if (|S| == 0) {
+    index := -1
+  } elseif (|S|==1) {
+    index := x == S[0].f ? 0 : -1
+  } else {
+    var k:Int
+    inhale 0<k && k<|S|-1
+
+    if (x < S[k].f) {
+      index := bfind(S[0..k], x, p/2)
+    } else {
+      index := bfind(S[k..|S|], x, p/2)
+      index := index + (index == -1 ? 0 : k)
+    }
+  }
+}

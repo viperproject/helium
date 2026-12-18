@@ -110,6 +110,9 @@ pub struct VerifyStats {
     /// Quantifier instances skipped because the recipe's guard (a collection
     /// axiom's) was not yet true (counted each time one is tried).
     pub inst_guard_skips: u64,
+    /// Matches of a definition over an address at a mere image of one, instantiated
+    /// at that address instead (counted each time one is tried).
+    pub inst_image_redirects: u64,
     /// Complete trigger matches the forall rule found within the generation
     /// bound (counted each time a match finds one, so a match re-found on every
     /// iteration counts every time).
@@ -387,6 +390,7 @@ impl VerifyStats {
             sat_iterations,
             inst_deferred,
             inst_guard_skips,
+            inst_image_redirects,
             inst_matches,
             inst_memo_hits,
             inst_generation_peak,
@@ -428,6 +432,7 @@ impl VerifyStats {
             ("sat_iterations", n(sat_iterations)),
             ("inst_deferred", n(inst_deferred)),
             ("inst_guard_skips", n(inst_guard_skips)),
+            ("inst_image_redirects", n(inst_image_redirects)),
             ("inst_matches", n(inst_matches)),
             ("inst_memo_hits", n(inst_memo_hits)),
             ("inst_generation_peak", n(inst_generation_peak)),

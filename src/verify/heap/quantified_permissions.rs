@@ -364,6 +364,7 @@ fn mint_and_assume_inverse_axiom(
                 groups: c.groups,
                 insts: c.insts,
                 res,
+                address_def: None,
                 guard: None,
             });
             table

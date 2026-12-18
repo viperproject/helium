@@ -113,6 +113,10 @@ pub(crate) struct CompiledRecipe {
     res: Operand,
     /// The steps and the conjuncts of the condition an instance waits for.
     guard: Option<(Body, Box<[Operand]>)>,
+    /// Whether it is an [`AddressDef`](crate::verify::quant::AddressDef), and the
+    /// image its body names.
+    address_def: bool,
+    image: Option<Operand>,
 }
 
 impl CompiledRecipe {
@@ -127,6 +131,10 @@ impl CompiledRecipe {
                 let conds = g.conds.iter().map(|c| operand(symbols, c)).collect();
                 (Body::compile(symbols, &g.insts), conds)
             }),
+            address_def: recipe.address_def.is_some(),
+            image: (recipe.address_def.as_ref())
+                .and_then(|d| d.image.as_ref())
+                .map(|image| operand(symbols, image)),
         }
     }
 }
@@ -160,11 +168,6 @@ impl Prims {
                 let (seed, generations) = args.split_at(recipe.n_seed);
                 let deepest = generations.iter().map(|g| g.0).max();
                 let generation = deepest.expect("the quantifier's own") + 1;
-                if generation > MAX_GENERATION {
-                    // Found again should one of the terms become shallower.
-                    stats::bump(|s| s.inst_deferred += 1);
-                    return;
-                }
                 // Looked up here, not matched: one table less to join for every
                 // quantifier.
                 let mut quantifier = vec![Id(b.host.symbols().head(Head::Forall(rid)).0), *payload];
@@ -179,8 +182,10 @@ impl Prims {
                     tys: TysId(tys.0),
                     seed,
                 };
-                if let Err(read) = m.instantiate(&mut b, generation) {
-                    b.host.waiting.add(&m, generation, read);
+                match m.instantiate(&mut b, generation) {
+                    // Found again should one of the terms become shallower.
+                    Ok(()) | Err(Wait::TooDeep) => {}
+                    Err(wait) => b.host.waiting.add(&m, generation, wait),
                 }
             }),
         }
@@ -373,15 +378,21 @@ struct Match<'a> {
 
 impl Match<'_> {
     /// Build the instance and state it behind the quantifier: `quantifier ==>
-    /// body`. So instantiating is sound whether or not the quantifier holds. If
-    /// its guard does not hold yet, what that depended on.
-    fn instantiate<R: Rows>(
-        &self,
-        b: &mut Builder<'_, R>,
-        generation: u32,
-    ) -> Result<(), GuardReads> {
+    /// body`. So instantiating is sound whether or not the quantifier holds. An
+    /// error says what it has to wait for.
+    fn instantiate<R: Rows>(&self, b: &mut Builder<'_, R>, generation: u32) -> Result<(), Wait> {
         let symbols = Arc::clone(b.host.symbols());
         let recipe = symbols.recipe(self.rid);
+        if recipe.address_def {
+            let class = self.seed[recipe.n_caps];
+            if let Some(sources) = b.host.image_sources(class) {
+                return self.instantiate_at_sources(b, recipe.n_caps, class, sources);
+            }
+        }
+        if generation > MAX_GENERATION {
+            stats::bump(|s| s.inst_deferred += 1);
+            return Err(Wait::TooDeep);
+        }
         let mut vals: Vec<Id> = self.seed.iter().map(|&c| b.host.find(c)).collect();
         let mut key = vec![Id(self.rid.0 as u32), Id(self.tys.0)];
         key.extend_from_slice(&vals);
@@ -398,7 +409,7 @@ impl Match<'_> {
             && let Err(read) = guard_holds(b, steps, conds, &vals, self.tys)
         {
             stats::bump(|s| s.inst_guard_skips += 1);
-            return Err(read);
+            return Err(Wait::Guard(read));
         }
         b.host.first_time(&key);
         let tys = symbols.types(self.tys);
@@ -415,18 +426,76 @@ impl Match<'_> {
         }
         stats::bump(|s| s.inst_generation_peak = s.inst_generation_peak.max(generation.into()));
 
+        let terms_before = b.host.len();
         // Every term the instance adds is made at its generation. A token in the
         // body is assumed only behind the quantifier, like the instance itself.
         let outer = std::mem::replace(&mut b.host.building, generation);
         recipe
             .body
             .build(b, self.tys, &mut vals, Some(self.quantifier));
+        // A term that was there already is an address of its own.
+        if let Some(image) = recipe.image {
+            let image = b.operand(&vals, image);
+            if image.index() >= terms_before {
+                b.host.mark_image(image, vals[recipe.n_caps]);
+            }
+        }
         let res = b.operand(&vals, recipe.res);
         let fact = b.implies(self.quantifier, res);
         b.assume(fact);
         b.host.building = outer;
         Ok(())
     }
+
+    /// Instantiate a definition that matched at the image `class` at the addresses
+    /// it is an image of instead. Where the image means anything it is equal to one
+    /// of them, and congruence carries what holds there over. The match itself waits
+    /// for the class to turn out a real address, or an image of others.
+    ///
+    /// These instances are as deep as the addresses, not as the terms matched, which
+    /// belong to the image.
+    fn instantiate_at_sources<R: Rows>(
+        &self,
+        b: &mut Builder<'_, R>,
+        binder: usize,
+        class: Id,
+        sources: SmallVec<[Id; 2]>,
+    ) -> Result<(), Wait> {
+        stats::bump(|s| s.inst_image_redirects += 1);
+        let mut deferred = None;
+        for &address in &sources {
+            let mut seed: SmallVec<[Id; 8]> = self.seed.into();
+            seed[binder] = address;
+            let deepest = seed.iter().map(|&c| b.host.generation(c)).max();
+            let at_source = Match {
+                seed: &seed,
+                ..*self
+            };
+            match at_source.instantiate(b, deepest.expect("the address") + 1) {
+                Ok(()) => {}
+                // Never built there, but the class may still turn out real.
+                Err(Wait::TooDeep) => {}
+                Err(wait) => deferred = Some(wait),
+            }
+        }
+        Err(deferred.unwrap_or(Wait::Image { class, sources }))
+    }
+}
+
+/// What a match whose instance was not built waits for.
+#[derive(Clone, Debug)]
+enum Wait {
+    /// One of the terms matched to become shallower: the instance would be deeper
+    /// than [`MAX_GENERATION`]. The match is then found again, so it is not kept.
+    TooDeep,
+    /// Its guard to hold, which it may once something it read is different.
+    Guard(GuardReads),
+    /// The class it defines something at, an image of `sources`, to be a real
+    /// address or an image of others. The definition is instantiated at `sources`.
+    Image {
+        class: Id,
+        sources: SmallVec<[Id; 2]>,
+    },
 }
 
 /// What the answer of a guard depends on: it may hold once any of it is
@@ -461,12 +530,23 @@ impl GuardReads {
     }
 }
 
-/// The matches whose guard did not hold, in the order they were found, each with
-/// the generation of its instance. egglog reports a match once, so they are kept
-/// here, and looked at again every round.
+impl Wait {
+    /// Whether trying again may end differently.
+    fn is_over(&self, host: &Host) -> bool {
+        match self {
+            Wait::TooDeep => unreachable!("a match too deep is not kept"),
+            Wait::Guard(read) => read.changed(host),
+            Wait::Image { class, sources } => host.image_sources(*class).as_ref() != Some(sources),
+        }
+    }
+}
+
+/// The matches whose instance was not built, in the order they were found, each
+/// with the generation of its instance. egglog reports a match once, so they are
+/// kept here, and looked at again every round.
 #[derive(Clone, Default)]
 pub(crate) struct Waiting {
-    matches: IndexMap<OwnedMatch, (u32, GuardReads), FxBuildHasher>,
+    matches: IndexMap<OwnedMatch, (u32, Wait), FxBuildHasher>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -492,29 +572,29 @@ impl OwnedMatch {
 
 impl Waiting {
     /// A match found again is as deep as the shallowest time.
-    fn add(&mut self, m: &Match<'_>, generation: u32, read: GuardReads) {
+    fn add(&mut self, m: &Match<'_>, generation: u32, wait: Wait) {
         let m = OwnedMatch {
             rid: m.rid,
             quantifier: m.quantifier,
             tys: m.tys,
             seed: m.seed.into(),
         };
-        let waits = self.matches.entry(m).or_insert((generation, read.clone()));
-        *waits = (waits.0.min(generation), read);
+        let waits = self.matches.entry(m).or_insert((generation, wait.clone()));
+        *waits = (waits.0.min(generation), wait);
     }
 }
 
 /// Build the instances that had to wait and no longer do.
 pub(crate) fn retry_waiting<R: Rows>(b: &mut Builder<'_, R>) {
     let mut matches = std::mem::take(&mut b.host.waiting.matches);
-    matches.retain(|m, (generation, read)| {
-        if !read.changed(b.host) {
+    matches.retain(|m, (generation, wait)| {
+        if !wait.is_over(b.host) {
             return true;
         }
         match m.borrow().instantiate(b, *generation) {
-            Ok(()) => false,
+            Ok(()) | Err(Wait::TooDeep) => false,
             Err(still) => {
-                *read = still;
+                *wait = still;
                 true
             }
         }

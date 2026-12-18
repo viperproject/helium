@@ -83,6 +83,7 @@ fn axiom(kind: &LocationKind, bound: Box<[Type]>, read: &STerm, body: &STerm) ->
         ))]],
         insts: steps.insts,
         res,
+        address_def: None,
         guard: None,
     }
 }

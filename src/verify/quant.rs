@@ -67,6 +67,23 @@ pub(crate) struct QuantRecipe {
     /// true- and false-triggers ([`PreparedTrigger::must_be`]), which the matcher
     /// checks instead.
     pub(crate) guard: Option<Guard>,
+    /// Set for a definition over one address, the quantifier's only binder.
+    pub(crate) address_def: Option<AddressDef>,
+}
+
+/// A definition of something at an address `a`: a chunk set's amount there, the
+/// value a spread map has there, the agreement of two sets there.
+///
+/// An amount is defined through the set's inverse, so its instance at `a` names
+/// the **image** `f(e(inv(cs, a)))` of `a`. Where the set covers `a` that is `a`
+/// itself; where it does not, `inv(cs, a)` is unconstrained and the image means
+/// nothing. So there is nothing to define at an image that is not defined at `a`,
+/// and a match at one is instantiated at `a` instead
+/// (`rewrite::quantifier::Match::instantiate`). Defining it there too is a
+/// matching loop: every set of the heap has an image of every image.
+pub(crate) struct AddressDef {
+    /// The temp holding the image the body names, if it names one.
+    pub(crate) image: Option<Val>,
 }
 
 /// When a recipe's instances are worth building, independent of its body and
@@ -344,6 +361,7 @@ fn intern(
                 groups,
                 insts,
                 res,
+                address_def: None,
                 guard: None,
             });
             table.by_key.insert(key, id);

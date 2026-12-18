@@ -228,6 +228,7 @@ fn mint(
             groups: vec![vec![PreparedTrigger::any(trigger)]],
             insts: c.insts,
             res,
+            address_def: None,
             guard: None,
         });
     crate::verify::qp_trace::note(|| format!("restriction: {}", ctx.func_name(func)));
