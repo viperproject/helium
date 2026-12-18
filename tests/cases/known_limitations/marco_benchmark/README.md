@@ -80,7 +80,7 @@ upper bounds.
   deref outside footprint (3, the PVL kernels; fixed, see below), and one file each for
   `insufficient permission`, a heap read in a nested quantifier, a `wildcard`
   literal, a quantified permission in `assert` / `assume` and a sibling-scope
-  redeclaration (`sibling_scope_redeclaration.vpr`, Nagini SIF `lookup`).
+  redeclaration (fixed, see `tests/cases/passing/sibling_scope_redeclaration.vpr`).
 - **Timeouts** (61 files): a case that times out would only slow the suite
   down. With 8 files at a time, some of them may finish alone.
 

@@ -434,3 +434,25 @@ method client(b: Bool)
         "an unreachable arm's obligations hold vacuously"
     );
 }
+
+#[test]
+fn sibling_blocks_have_distinct_locals() {
+    let program = lower(
+        r#"
+method m(b: Bool) {
+    if (b) { var x: Int := 1; x := x + 1; assert x == 2 }
+    else { var x: Bool := false; x := !x; assert x }
+}
+define fresh() { var x: Int }
+method independent() {
+    { fresh(); x := 1 }
+    { fresh(); x := 2; assert x == 2 }
+    { fresh(); assert x == 2 }
+}
+"#,
+    );
+    assert!(verify_named_method(&program, "m").is_ok());
+    assert!(
+        matches!(verify_named_method(&program, "independent"), Err(ref e) if matches!(e.root_cause(), VerifyError::AssertionFailed))
+    );
+}

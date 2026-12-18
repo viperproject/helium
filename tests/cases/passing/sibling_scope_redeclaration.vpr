@@ -1,7 +1,4 @@
-// KNOWN LIMITATION: "name `x` already declared in this scope". Two sibling
-// blocks each declare a local `x`; the scopes do not overlap, and Silver
-// accepts this.
-//
+// Sibling blocks can reuse a local name.
 // Nagini's SIF encoding emits such blocks
 // (`PyP/nagini/sif_mpp/...secc-db-pred.py`, method `lookup`).
 method m() {
