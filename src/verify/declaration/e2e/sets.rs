@@ -129,7 +129,7 @@ method nonempty(a: Set[Int], x: Int)
 #[test]
 fn axioms_give_subset_and_extensionality() {
     let input = r#"
-method subset(a: Set[Int], b: Set[Int], c: Set[Int])
+method subsets(a: Set[Int], b: Set[Int], c: Set[Int])
     requires a subset b && b subset c
 {
     assert a subset c
@@ -148,7 +148,7 @@ method literals() {
     assert Set(1) != Set(2)
 }
 "#;
-    assert_verifies(&lower(input), &["subset", "extensional", "literals"]);
+    assert_verifies(&lower(input), &["subsets", "extensional", "literals"]);
 }
 
 #[test]
