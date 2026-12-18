@@ -650,10 +650,10 @@ fn collection_trigger_matches_its_own_kind_only() {
 /// `forall x :: {f(x)} f(g(x))` from `f(a)`: the instance at `x = g^k(a)` has
 /// generation `k + 1`, so the chain stops with `g^B(a)` built
 /// (`B = MAX_GENERATION`) and its instance deferred, at a fixpoint. The deferred
-/// instance is not forgotten: once unions with generation-0 terms make the match
-/// shallow, it is built.
+/// instance is not forgotten: once a generation-0 term is congruent to the one
+/// matched, it is built.
 #[test]
-fn deferred_instance_is_built_once_its_binding_becomes_shallow() {
+fn deferred_instance_is_built_once_its_match_becomes_shallow() {
     let trigger = PreparedTrigger::any(func_term(0, vec![PreparedTerm::Bound(0)]));
     let mut g = quantified(
         Box::new([Type::Int]),
@@ -681,6 +681,29 @@ fn deferred_instance_is_built_once_its_binding_becomes_shallow() {
     g.union(deep, named);
     saturate(&mut g);
     assert!(g.lookup(&app(1, &[deep])).is_some());
+}
+
+/// `forall x :: {f(x)} g(x)` at a deep `f(a)`: the instance is one deeper than
+/// the term it matched, whatever that term is equal to, as `tag(A(x)) == 1` is
+/// to a literal of the program. Were it the class that counts, a chain of
+/// instances through such terms would get its steps for free.
+#[test]
+fn a_union_does_not_make_the_matched_term_shallower() {
+    let trigger = PreparedTrigger::any(func_term(0, vec![PreparedTerm::Bound(0)]));
+    let mut g = quantified(
+        Box::new([Type::Int]),
+        Box::new([]),
+        vec![vec![trigger]],
+        vec![call(1, &[0])],
+    );
+    let [a] = fresh(&mut g);
+    let one = g.add(int(1));
+    let fa = add_at(&mut g, 5, app(0, &[a]));
+    g.union(fa, one);
+    saturate(&mut g);
+    assert_eq!(g.host.generation(fa), 0);
+    let ga = g.lookup(&app(1, &[a])).expect("instantiated");
+    assert_eq!(g.host.generation(ga), 6);
 }
 
 /// A quantifier that reaches the graph after the terms it matches is
@@ -859,4 +882,44 @@ fn a_waiting_guard_wakes() {
     g.union(a, zero);
     saturate(&mut g);
     assert!(marked(&g, a));
+}
+
+/// What waits belongs to one graph, not to the program: a branch that assumes
+/// the guard builds the instance, and the graph it was copied from neither has it
+/// nor forgets that it waits.
+#[test]
+fn a_branch_wakes_a_waiting_guard_for_itself_only() {
+    let (table, rid) = RecipeTable::of(QuantRecipe {
+        n_caps: 0,
+        bound: Box::new([Type::Int]),
+        n_tys: 0,
+        own_tys: vec![],
+        groups: vec![vec![PreparedTrigger::any(func_term(
+            0,
+            vec![PreparedTerm::Bound(0)],
+        ))]],
+        insts: vec![call(MARK, &[0])],
+        res: Val::Literal(Literal::Bool(true)),
+        guard: Some(Guard {
+            insts: vec![call(1, &[0])],
+            conds: vec![Val::Temp(1)],
+        }),
+    });
+    let mut parent = graph_of(HashMap::default(), table);
+    let [a] = fresh(&mut parent);
+    parent.add(app(0, &[a]));
+    let pa = parent.add(app(1, &[a]));
+    state(&mut parent, rid, Box::new([]));
+    saturate(&mut parent);
+
+    let mut branch = parent.scratch_clone();
+    branch.union(pa, TRUE);
+    saturate(&mut branch);
+    assert!(marked(&branch, a));
+    saturate(&mut parent);
+    assert!(!marked(&parent, a), "`p(a)` is only assumed in the branch");
+
+    parent.union(pa, TRUE);
+    saturate(&mut parent);
+    assert!(marked(&parent, a), "the match still waited here");
 }

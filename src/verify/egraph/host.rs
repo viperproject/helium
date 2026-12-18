@@ -112,7 +112,8 @@ pub(super) struct Pending {
     /// New terms by their encoding, so that a term built twice before the next
     /// flush is one term.
     index: HashTable<Id>,
-    pub(super) nodes: Vec<Id>,
+    /// They come with the generation they were built at.
+    pub(super) nodes: Vec<(Id, u32)>,
     pub(super) unions: Vec<[Id; 2]>,
     /// Values to merge into classes.
     pub(super) values: Vec<(Id, ValueId)>,
@@ -195,7 +196,9 @@ pub(crate) struct Host {
     /// The members of a class, as a ring.
     next: Vec<Id>,
     /// Per class root: what is known about its value, and how many quantifier
-    /// instantiations deep its shallowest term is.
+    /// instantiations deep its shallowest term is. New terms over the class are
+    /// at least that deep; a trigger match goes by the generations of the terms
+    /// themselves ([`Table::Depth`]).
     value: Vec<ValueId>,
     generation: Vec<u32>,
     /// Every id that stopped being a class root, in order.
@@ -211,7 +214,8 @@ pub(crate) struct Host {
     /// Instances already built and other one-time actions (see
     /// [`Self::first_time`]).
     done: KeySet,
-    /// Matches found but not instantiated yet.
+    /// Matches found but not instantiated yet. Each copy of a graph has its own:
+    /// a branch that assumes a guard wakes the match for itself only.
     pub(crate) waiting: Waiting,
     /// Whether this graph dies with the question it was made for.
     pub(crate) scratch: bool,
@@ -453,7 +457,7 @@ impl Host {
         self.next.push(id);
         self.value.push(value);
         self.generation.push(depth);
-        self.pending.nodes.push(id);
+        self.pending.nodes.push((id, depth));
         if value != ValueId::UNKNOWN {
             self.pending.values.push((id, value));
         }

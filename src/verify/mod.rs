@@ -116,7 +116,7 @@ pub fn verify_with_stats(
         // being verified, which is what makes recursion terminate.
         let recursive = group.len() > 1 || analyzed.dep_graph.contains_edge(group[0], group[0]);
         if recursive {
-            let scc: crate::dhash::HashSet<vmir::MemberId> = group.iter().copied().collect();
+            let scc = declaration::RecursiveScc::publish(program, &group, &mut alloc);
             let mut batch_defs = Vec::new();
             for &id in &group {
                 let name = program.name(id).to_string();

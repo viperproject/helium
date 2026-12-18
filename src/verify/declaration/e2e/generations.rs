@@ -75,13 +75,13 @@ method m()
     assert_eq!(stats.z3_timing.0.retries, 1, "only Z3, with the axiom");
 }
 
-/// An instance deferred at the bound is not forgotten: once a union makes its
-/// binding shallow, it is built. `P(nx(a))` is the program's; the loop then
-/// builds `nx^k(a)` at generation `k - 1`, so the instance at `nx^(B+1)(a)`
-/// (`B = MAX_GENERATION`) is deferred, and naming that term with a program
-/// variable `b` makes it generation 0.
+/// An instance deferred at the bound is not forgotten: once the term it matched
+/// is congruent to a shallow one, it is built. `P(nx(a))` is the program's; the
+/// loop then builds `P(nx^k(a))` at generation `k - 1`, so the instance at
+/// `nx^(B+1)(a)` (`B = MAX_GENERATION`) is deferred. `P(b)` is the program's too,
+/// and `b == nx^(B+1)(a)` makes them one.
 #[test]
-fn deferred_instance_is_built_once_its_binding_becomes_shallow() {
+fn deferred_instance_is_built_once_its_match_becomes_shallow() {
     let nx = |k: u32| (0..k).fold("a".to_string(), |t, _| format!("nx({t})"));
     let program = |last: &str| {
         format!(
@@ -92,8 +92,9 @@ domain Reach {{
     axiom step {{ forall x: Ref :: {{ P(x) }} P(x) ==> P(nx(x)) }}
 }}
 
-method m(a: Ref, b: Ref)
+method m(a: Ref, b: Ref, known: Bool)
     requires P(a)
+    requires known == P(b)
 {{
     assert P(nx(a))
     {last}

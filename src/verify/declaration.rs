@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use crate::verify::cert::{BodyRecipe, PermRecipe, SeedRef, SlotShape};
 use crate::verify::func_registry::FuncPreToken;
+use crate::verify::lang::FuncId;
 use crate::verify::rewrite::PublishedDef;
 use crate::vmir::CollKind;
 use crate::{
@@ -2732,11 +2733,10 @@ pub(crate) fn verify_function(
     function: &Function,
     certs: &HashMap<MemberId, ResourceDefinition>,
     fn_certs: &HashMap<MemberId, PublishedDef>,
-    // The members of `self_id`'s SCC iff it is a genuine recursion cycle (else
-    // `None`). In-SCC callees are retargeted to their limited twin in the recipe,
-    // and this function's own limited twin is recorded so its unfold rule frames
-    // `f(x) == f'(x)`.
-    recursive_scc: Option<&crate::dhash::HashSet<MemberId>>,
+    // `self_id`'s SCC iff it is a genuine recursion cycle. In-SCC callees are
+    // retargeted to their limited twin in the recipe, and this function's own
+    // limited twin is recorded so its unfold rule frames `f(x) == f'(x)`.
+    recursive_scc: Option<&RecursiveScc>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<Option<PublishedDef>, VerifyError> {
     let Some(body) = function.body.as_ref() else {
@@ -2761,8 +2761,10 @@ pub(crate) fn verify_function(
     // `ensures` link once the walk is done (`post_fact`). No precondition guard
     // is prepared: a function's facts are gated by its `f%pre` token, released
     // at the call.
-    let recipe =
-        crate::verify::cert::RecipeBuilder::new(function.params.len(), recursive_scc.cloned());
+    let recipe = crate::verify::cert::RecipeBuilder::new(
+        function.params.len(),
+        recursive_scc.map(|scc| scc.members.clone()),
+    );
     // A postcondition is the `ensures` link of some function. Only matters for
     // recursive calls, so only looked for in a recursion cycle.
     let is_post_contract = recursive_scc.is_some()
@@ -2781,19 +2783,8 @@ pub(crate) fn verify_function(
     // Silicon without `decreases`). Like any post, it is gated by the call's
     // `f%pre` token, which the `FunctionCall` arm mints under the call's path
     // condition.
-    if let Some(scc) = recursive_scc {
-        for &m in scc {
-            let vmir::Declaration::Function(mf) = &program.decls[m] else {
-                continue;
-            };
-            if let Some(post) = contract_post_definition(ctx.alloc, program, m, mf, false) {
-                let name = ctx.member_name(m);
-                let func = crate::verify::func_registry::func_id_for_member(m);
-                if let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(m, &name) {
-                    crate::verify::rewrite::install_post(&mut ctx.egraph, func, pre_token, post);
-                }
-            }
-        }
+    for &(func, pre_token, post) in recursive_scc.iter().flat_map(|scc| &scc.posts) {
+        crate::verify::rewrite::install_post(&mut ctx.egraph, func, pre_token, post);
     }
     // Params seed the initial `Val::Temp(0..n_params)` slots (heap-free: no ctx heap).
     let params: Vec<Id> = function
@@ -2860,6 +2851,40 @@ pub(crate) fn verify_function(
         post,
     };
     Ok(Some(PublishedDef::publish(&ctx.alloc.symbols(), def)))
+}
+
+/// A recursion cycle of functions, which are verified as one batch.
+pub(crate) struct RecursiveScc {
+    members: crate::dhash::HashSet<MemberId>,
+    /// What each body may assume about the calls it makes inside the cycle: the
+    /// function, its `f%pre` token and its postcondition. Published once, and
+    /// installed in the graph of every member that is verified.
+    posts: Vec<(FuncId, FuncId, PublishedDef)>,
+}
+
+impl RecursiveScc {
+    pub(crate) fn publish(
+        program: &vmir::Program,
+        members: &[MemberId],
+        alloc: &mut crate::verify::func_registry::FuncRegistry,
+    ) -> Self {
+        let mut posts = Vec::new();
+        for &m in members {
+            let vmir::Declaration::Function(f) = &program.decls[m] else {
+                unreachable!("analyze guarantees a recursive SCC contains only functions");
+            };
+            if let Some(post) = contract_post_definition(alloc, program, m, f, false)
+                && let FuncPreToken::PreToken(pre_token) = alloc.fn_pre_token(m, program.name(m))
+            {
+                let func = crate::verify::func_registry::func_id_for_member(m);
+                posts.push((func, pre_token, post));
+            }
+        }
+        Self {
+            members: members.iter().copied().collect(),
+            posts,
+        }
+    }
 }
 
 /// The **single** fact a function publishes to its callers: `f#ensures(params,

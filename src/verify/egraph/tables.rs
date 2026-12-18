@@ -41,9 +41,14 @@ pub(crate) enum Table {
     Address,
     /// `(head, types, args..) -> class`, one table per number of arguments.
     App(usize),
+    /// `(head, types, args..) -> generation`, for every row of `App`: how many
+    /// quantifier instances deep the application was built, the least of those
+    /// that became congruent. Unlike the generation of a class, merging it with
+    /// another term does not change it.
+    Depth(usize),
 }
 
-/// Every table but the applications'.
+/// Every table that is not stated per number of arguments.
 const FIXED: [Table; 11] = [
     Table::Bin,
     Table::Ite,
@@ -72,7 +77,8 @@ impl Table {
             Table::Post => 8,
             Table::Twin => 9,
             Table::Address => 10,
-            Table::App(n) => FIXED.len() + n,
+            Table::App(n) => FIXED.len() + 2 * n,
+            Table::Depth(n) => FIXED.len() + 2 * n + 1,
         }
     }
 
@@ -94,6 +100,12 @@ impl Table {
                 cols.resize(n + 3, true);
                 cols
             }
+            Table::Depth(n) => {
+                let mut cols = vec![false; 2];
+                cols.resize(n + 2, true);
+                cols.push(false);
+                cols
+            }
         }
     }
 }
@@ -104,16 +116,22 @@ pub(super) struct Tables {
     /// The type of a symbol column.
     symbol: ColumnTy,
     merge_values: ExternalFunctionId,
+    min: ExternalFunctionId,
     slots: Vec<Option<(FunctionId, TableAction)>>,
 }
 
 impl Tables {
-    /// `merge_values` merges two class values.
-    pub(super) fn new(db: &mut Db, merge_values: ExternalFunctionId) -> Self {
+    /// `merge_values` merges two class values, `min` two generations.
+    pub(super) fn new(
+        db: &mut Db,
+        merge_values: ExternalFunctionId,
+        min: ExternalFunctionId,
+    ) -> Self {
         let symbol = ColumnTy::Base(db.base_values_mut().register_type::<u32>());
         let mut tables = Self {
             symbol,
             merge_values,
+            min,
             slots: Vec::new(),
         };
         for table in FIXED {
@@ -135,6 +153,7 @@ impl Tables {
             .collect();
         let merge = match table {
             Table::Value => MergeFn::Primitive(self.merge_values, vec![MergeFn::Old, MergeFn::New]),
+            Table::Depth(_) => MergeFn::Primitive(self.min, vec![MergeFn::Old, MergeFn::New]),
             _ if matches!(schema.last(), Some(ColumnTy::Id)) => MergeFn::UnionId,
             // Facts about the program: stated once.
             _ => MergeFn::Old,

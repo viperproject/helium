@@ -13,8 +13,14 @@
 //! quantifier of that shape in the graph at once, and semi-naive: a match is
 //! found when the last of its terms appears. A true- or false-trigger is the same
 //! atom with `true` or `false` in its output column.
+//!
+//! The rule also joins the generation of each term it matches
+//! ([`Table::Depth`]), and an instance is one deeper than the deepest. These are
+//! the generations of the terms, not of their classes: `tag(A(x))` merged with
+//! the literal `1` is as deep as the instance that built it, though its class is
+//! that of a term of the program. A match that is too deep is found again if a
+//! congruent term is built at a lower generation, since that changes the row.
 
-use std::cell::RefCell;
 use std::sync::Arc;
 
 use egglog_bridge::EGraph as Db;
@@ -129,7 +135,8 @@ pub(crate) struct Prims {
     /// `(pattern, types, payload) -> payload`: the type payload of a generic
     /// quantifier after matching the types of one trigger application.
     match_types: ExternalFunctionId,
-    /// `(recipe, quantifier, types, captures.., binders.., matched..)`.
+    /// `(recipe, payload, types, captures.., binders.., generations..)`: the
+    /// types the quantifier was built with, then those the match fixed.
     instantiate: ExternalFunctionId,
 }
 
@@ -144,18 +151,36 @@ impl Prims {
                     .map(|t| t.0)
             }),
             instantiate: action(db, |act, args| {
-                let [rid, quantifier, tys, classes @ ..] = args else {
+                let [rid, payload, tys, args @ ..] = args else {
                     unreachable!()
                 };
-                let m = Match {
-                    rid: RecipeId(rid.index()),
-                    quantifier: *quantifier,
-                    tys: TysId(tys.0),
-                    classes,
-                };
+                let rid = RecipeId(rid.index());
                 let mut b = act.builder();
-                if let Err(wait) = m.instantiate(&mut b) {
-                    b.host.waiting.add(&m, wait);
+                let recipe = b.host.symbols().recipe(rid);
+                let (seed, generations) = args.split_at(recipe.n_seed);
+                let deepest = generations.iter().map(|g| g.0).max();
+                let generation = deepest.expect("the quantifier's own") + 1;
+                if generation > MAX_GENERATION {
+                    // Found again should one of the terms become shallower.
+                    stats::bump(|s| s.inst_deferred += 1);
+                    return;
+                }
+                // Looked up here, not matched: one table less to join for every
+                // quantifier.
+                let mut quantifier = vec![Id(b.host.symbols().head(Head::Forall(rid)).0), *payload];
+                quantifier.extend_from_slice(&seed[..recipe.n_caps]);
+                let quantifier = b
+                    .rows
+                    .get(Table::App(recipe.n_caps), &quantifier)
+                    .expect("a term with a generation has a class");
+                let m = Match {
+                    rid,
+                    quantifier,
+                    tys: TysId(tys.0),
+                    seed,
+                };
+                if let Err(read) = m.instantiate(&mut b, generation) {
+                    b.host.waiting.add(&m, generation, read);
                 }
             }),
         }
@@ -168,9 +193,8 @@ impl Prims {
 struct Group {
     caps: Vec<Term>,
     binders: Vec<Option<Term>>,
-    /// The other classes a match goes through, which count towards how deep it
-    /// is.
-    matched: Vec<Term>,
+    /// The generations of the terms a match goes through.
+    generations: Vec<Term>,
     /// The types matched by each distinct generic pattern. Two applications with
     /// the same pattern have the same types in every match, so they share the
     /// variable.
@@ -183,29 +207,30 @@ impl Group {
         match term {
             PreparedTerm::Bound(i) => self.binders[*i].get_or_insert_with(|| r.class()).clone(),
             PreparedTerm::Capture(c) => self.caps[*c].clone(),
-            PreparedTerm::Wild => {
-                let any = r.class();
-                self.matched.push(any.clone());
-                any
-            }
+            PreparedTerm::Wild => r.class(),
             PreparedTerm::Lit(lit) => {
                 let lit = r.sym(symbols.lit(lit).0);
                 let class = r.class();
                 r.row(Table::Lit, &[lit, class.clone()]);
-                self.matched.push(class.clone());
                 class
             }
             PreparedTerm::App { .. } => {
                 let class = r.class();
-                self.app(r, symbols, term, &class);
-                self.matched.push(class.clone());
+                self.app(r, symbols, term, Some(&class));
                 class
             }
         }
     }
 
-    /// The atoms that match the application `term` in class `class`.
-    fn app(&mut self, r: &mut Rule<'_>, symbols: &Symbols, term: &PreparedTerm, class: &Term) {
+    /// The atoms that match the application `term`, in class `class` if it
+    /// matters which.
+    fn app(
+        &mut self,
+        r: &mut Rule<'_>,
+        symbols: &Symbols,
+        term: &PreparedTerm,
+        class: Option<&Term>,
+    ) {
         let PreparedTerm::App { head, args } = term else {
             panic!("only an application can be a trigger");
         };
@@ -224,9 +249,23 @@ impl Group {
             let arg = self.term(r, symbols, arg);
             row.push(arg);
         }
-        row.push(class.clone());
-        r.row(Table::App(args.len()), &row);
+        self.generations.push(applied(r, row, class));
     }
+}
+
+/// The atoms that match an application by its key `row`, in class `class` if it
+/// matters which. Its generation.
+fn applied(r: &mut Rule<'_>, mut row: Vec<Term>, class: Option<&Term>) -> Term {
+    let n = row.len() - 2;
+    let generation = r.symbol();
+    if let Some(class) = class {
+        row.push(class.clone());
+        r.row(Table::App(n), &row);
+        row.pop();
+    }
+    row.push(generation.clone());
+    r.row(Table::Depth(n), &row);
+    generation
 }
 
 /// How many arguments the applications in `term` have.
@@ -260,35 +299,29 @@ pub(crate) fn install_quantifier(g: &mut EGraph, rid: RecipeId) {
             continue;
         }
         g.rule(Phase::Instantiate, "forall-instantiate", |r| {
-            let quantifier = r.class();
             let payload = r.symbol();
             let caps: Vec<Term> = (0..recipe.n_caps).map(|_| r.class()).collect();
             let mut row = vec![r.sym(symbols.head(Head::Forall(rid)).0), payload.clone()];
             row.extend(caps.iter().cloned());
-            row.push(quantifier.clone());
-            r.row(Table::App(recipe.n_caps), &row);
+            let generation = applied(r, row, None);
 
             let mut vars = Group {
                 caps,
                 binders: vec![None; recipe.bound.len()],
-                matched: Vec::new(),
+                generations: vec![generation],
                 generic: HashMap::default(),
             };
             for trigger in group {
                 let class = match trigger.must_be {
-                    Some(true) => r.the(TRUE),
-                    Some(false) => r.the(FALSE),
-                    None => {
-                        let class = r.class();
-                        vars.matched.push(class.clone());
-                        class
-                    }
+                    Some(true) => Some(r.the(TRUE)),
+                    Some(false) => Some(r.the(FALSE)),
+                    None => None,
                 };
-                vars.app(r, &symbols, &trigger.term, &class);
+                vars.app(r, &symbols, &trigger.term, class.as_ref());
             }
             // A generic quantifier's open type parameters are fixed by the types
             // of the applications matched.
-            let mut tys = payload;
+            let mut tys = payload.clone();
             let mut generic: Vec<(TysId, Term)> = vars.generic.into_iter().collect();
             generic.sort_by_key(|(pattern, _)| *pattern);
             for (pattern, ground) in generic {
@@ -300,10 +333,10 @@ pub(crate) fn install_quantifier(g: &mut EGraph, rid: RecipeId) {
                 );
                 tys = fixed;
             }
-            let mut row = vec![r.sym(rid.0 as u32), quantifier, tys];
+            let mut row = vec![r.sym(rid.0 as u32), payload, tys];
             row.extend(vars.caps);
             row.extend(vars.binders.into_iter().flatten());
-            row.extend(vars.matched);
+            row.extend(vars.generations);
             r.run(prims.quantifier.instantiate, &row);
         });
     }
@@ -334,37 +367,22 @@ struct Match<'a> {
     /// The quantifier's own class.
     quantifier: Id,
     tys: TysId,
-    /// The captures, the binders, then the other classes matched.
-    classes: &'a [Id],
+    /// The captures, then the binders.
+    seed: &'a [Id],
 }
 
 impl Match<'_> {
     /// Build the instance and state it behind the quantifier: `quantifier ==>
-    /// body`. So instantiating is sound whether or not the quantifier holds. An
-    /// error says what it has to wait for.
-    ///
-    /// An instance is one generation deeper than the deepest class its match
-    /// went through. One deeper than [`MAX_GENERATION`] waits: a union may make
-    /// a matched class shallower.
-    fn instantiate<R: Rows>(&self, b: &mut Builder<'_, R>) -> Result<(), Wait> {
+    /// body`. So instantiating is sound whether or not the quantifier holds. If
+    /// its guard does not hold yet, what that depended on.
+    fn instantiate<R: Rows>(
+        &self,
+        b: &mut Builder<'_, R>,
+        generation: u32,
+    ) -> Result<(), GuardReads> {
         let symbols = Arc::clone(b.host.symbols());
         let recipe = symbols.recipe(self.rid);
-        let deepest = self
-            .classes
-            .iter()
-            .copied()
-            .max_by_key(|&c| b.host.generation(c));
-        let generation = deepest.map_or(0, |c| b.host.generation(c)) + 1;
-        if let Some(class) = deepest
-            && generation > MAX_GENERATION
-        {
-            stats::bump(|s| s.inst_deferred += 1);
-            return Err(Wait::Shallower(class));
-        }
-        let mut vals: Vec<Id> = self.classes[..recipe.n_seed]
-            .iter()
-            .map(|&c| b.host.find(c))
-            .collect();
+        let mut vals: Vec<Id> = self.seed.iter().map(|&c| b.host.find(c)).collect();
         let mut key = vec![Id(self.rid.0 as u32), Id(self.tys.0)];
         key.extend_from_slice(&vals);
         // An instance built already needs neither its guard nor a build.
@@ -380,7 +398,7 @@ impl Match<'_> {
             && let Err(read) = guard_holds(b, steps, conds, &vals, self.tys)
         {
             stats::bump(|s| s.inst_guard_skips += 1);
-            return Err(Wait::Guard(read));
+            return Err(read);
         }
         b.host.first_time(&key);
         let tys = symbols.types(self.tys);
@@ -411,16 +429,8 @@ impl Match<'_> {
     }
 }
 
-/// What a match whose instance was not built waits for.
-#[derive(Clone, Debug)]
-enum Wait {
-    /// This class, the deepest of the match, to become shallower.
-    Shallower(Id),
-    /// Its guard to hold, which it may once something it read is different.
-    Guard(GuardReads),
-}
-
-/// What the answer of a guard depends on.
+/// What the answer of a guard depends on: it may hold once any of it is
+/// different.
 #[derive(Clone, Default, Debug)]
 struct GuardReads {
     /// The classes it went through, by their roots then, with their values.
@@ -451,22 +461,12 @@ impl GuardReads {
     }
 }
 
-impl Wait {
-    /// Whether trying again may end differently.
-    fn is_over(&self, host: &Host) -> bool {
-        match self {
-            Wait::Shallower(class) => host.generation(*class) < MAX_GENERATION,
-            Wait::Guard(read) => read.changed(host),
-        }
-    }
-}
-
-/// The matches whose instance was not built, in the order they were found.
-/// egglog reports a match once, so they are kept here, and looked at again every
-/// round.
+/// The matches whose guard did not hold, in the order they were found, each with
+/// the generation of its instance. egglog reports a match once, so they are kept
+/// here, and looked at again every round.
 #[derive(Clone, Default)]
 pub(crate) struct Waiting {
-    matches: IndexMap<OwnedMatch, Wait, FxBuildHasher>,
+    matches: IndexMap<OwnedMatch, (u32, GuardReads), FxBuildHasher>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -476,7 +476,7 @@ struct OwnedMatch {
     tys: TysId,
     /// Inline up to the size of nearly every match: a copy of a graph copies
     /// these.
-    classes: SmallVec<[Id; 8]>,
+    seed: SmallVec<[Id; 8]>,
 }
 
 impl OwnedMatch {
@@ -485,34 +485,36 @@ impl OwnedMatch {
             rid: self.rid,
             quantifier: self.quantifier,
             tys: self.tys,
-            classes: &self.classes,
+            seed: &self.seed,
         }
     }
 }
 
 impl Waiting {
-    fn add(&mut self, m: &Match<'_>, wait: Wait) {
+    /// A match found again is as deep as the shallowest time.
+    fn add(&mut self, m: &Match<'_>, generation: u32, read: GuardReads) {
         let m = OwnedMatch {
             rid: m.rid,
             quantifier: m.quantifier,
             tys: m.tys,
-            classes: m.classes.into(),
+            seed: m.seed.into(),
         };
-        self.matches.insert(m, wait);
+        let waits = self.matches.entry(m).or_insert((generation, read.clone()));
+        *waits = (waits.0.min(generation), read);
     }
 }
 
 /// Build the instances that had to wait and no longer do.
 pub(crate) fn retry_waiting<R: Rows>(b: &mut Builder<'_, R>) {
     let mut matches = std::mem::take(&mut b.host.waiting.matches);
-    matches.retain(|m, wait| {
-        if !wait.is_over(b.host) {
+    matches.retain(|m, (generation, read)| {
+        if !read.changed(b.host) {
             return true;
         }
-        match m.borrow().instantiate(b) {
+        match m.borrow().instantiate(b, *generation) {
             Ok(()) => false,
             Err(still) => {
-                *wait = still;
+                *read = still;
                 true
             }
         }
@@ -532,12 +534,73 @@ struct Probe {
 }
 
 impl Probe {
-    fn of_class(host: &Host, class: Id) -> Self {
+    fn of_class(host: &Host, read: &mut GuardReads, class: Id) -> Self {
+        read.class(host, class);
         Self {
             class: Some(host.find(class)),
             value: host.value(class),
         }
     }
+
+    fn of_operand<R: Rows>(
+        b: &Builder<'_, R>,
+        read: &mut GuardReads,
+        probes: &[Probe],
+        v: Operand,
+    ) -> Self {
+        match v {
+            Operand::Temp(n) => probes[n as usize],
+            Operand::Lit(l) => Self {
+                class: look_up(b, read, Node::Lit(l)),
+                value: b.host.symbols().literal_value(l),
+            },
+        }
+    }
+
+    /// `node`, if its operands have classes, whose value is `folded` as far as
+    /// those tell. The class's own value also reflects the unions it took part
+    /// in, so it comes first.
+    fn of_node<R: Rows>(
+        b: &Builder<'_, R>,
+        read: &mut GuardReads,
+        node: Option<Node<'_>>,
+        folded: impl FnOnce() -> ValueId,
+    ) -> Self {
+        let class = node.and_then(|node| look_up(b, read, node));
+        match class.map(|class| Self::of_class(b.host, read, class)) {
+            Some(probe) if probe.value != ValueId::UNKNOWN => probe,
+            _ => Self {
+                class,
+                value: folded(),
+            },
+        }
+    }
+
+    fn of_bin<R: Rows>(
+        b: &Builder<'_, R>,
+        read: &mut GuardReads,
+        op: BinOp,
+        [l, r]: [Probe; 2],
+    ) -> Self {
+        let symbols = b.host.symbols();
+        let node = l.class.zip(r.class).map(|(l, r)| Node::Bin(op, [l, r]));
+        Self::of_node(b, read, node, || {
+            value_of(symbols, symbols.fold_binary(op, l.value, r.value))
+        })
+    }
+}
+
+/// The class that holds `node`, if it has been built.
+fn look_up<R: Rows>(b: &Builder<'_, R>, read: &mut GuardReads, node: Node<'_>) -> Option<Id> {
+    let class = b.host.peek(&b.rows, node);
+    if class.is_none() {
+        read.missing = Some(GuardReads::size(b.host));
+    }
+    class
+}
+
+fn value_of(symbols: &Symbols, lit: Option<LitId>) -> ValueId {
+    lit.map_or(ValueId::UNKNOWN, |l| symbols.literal_value(l))
 }
 
 /// Whether every conjunct of the guard is known to be `true` at the captures
@@ -551,69 +614,42 @@ fn guard_holds<R: Rows>(
     seed: &[Id],
     tys: TysId,
 ) -> Result<(), GuardReads> {
-    let (host, rows) = (&*b.host, &b.rows);
-    let symbols = host.symbols();
-    let read = RefCell::new(GuardReads::default());
-    let of_class = |class: Id| {
-        read.borrow_mut().class(host, class);
-        Probe::of_class(host, class)
-    };
-    let look_up = |node: Node<'_>| {
-        let class = host.peek(rows, node);
-        if class.is_none() {
-            read.borrow_mut().missing = Some(GuardReads::size(host));
-        }
-        class
-    };
-    let mut probes: Vec<Probe> = seed.iter().map(|&c| of_class(c)).collect();
-    let get = |probes: &[Probe], v: Operand| match v {
-        Operand::Temp(n) => probes[n as usize],
-        Operand::Lit(l) => Probe {
-            class: look_up(Node::Lit(l)),
-            value: symbols.literal_value(l),
-        },
-    };
-    // The class's own value also reflects the unions it took part in, so it
-    // comes first.
-    let held = |node: Option<Node<'_>>, folded: &dyn Fn() -> ValueId| {
-        let class = node.and_then(look_up);
-        match class.map(of_class) {
-            Some(probe) if probe.value != ValueId::UNKNOWN => probe,
-            _ => Probe {
-                class,
-                value: folded(),
-            },
-        }
-    };
-    let literal = |lit: Option<LitId>| lit.map_or(ValueId::UNKNOWN, |l| symbols.literal_value(l));
-    let bin = |op: BinOp, l: Probe, r: Probe| {
-        held(
-            l.class.zip(r.class).map(|(l, r)| Node::Bin(op, [l, r])),
-            &|| literal(symbols.fold_binary(op, l.value, r.value)),
-        )
-    };
+    let symbols = b.host.symbols();
+    let mut read = GuardReads::default();
+    let mut probes: Vec<Probe> = seed
+        .iter()
+        .map(|&c| Probe::of_class(b.host, &mut read, c))
+        .collect();
     for step in &steps.steps {
         let probe = match step {
-            Step::Bin(op, [l, r]) => bin(*op, get(&probes, *l), get(&probes, *r)),
-            Step::CollEq { args: [l, r], .. } => bin(BinOp::Eq, get(&probes, *l), get(&probes, *r)),
+            Step::Bin(op, args) => {
+                let args = args.map(|v| Probe::of_operand(b, &mut read, &probes, v));
+                Probe::of_bin(b, &mut read, *op, args)
+            }
+            Step::CollEq { args, .. } => {
+                let args = args.map(|v| Probe::of_operand(b, &mut read, &probes, v));
+                Probe::of_bin(b, &mut read, BinOp::Eq, args)
+            }
             Step::Ite(parts) => {
-                let [c, t, e] = parts.map(|v| get(&probes, v));
+                let [c, t, e] = parts.map(|v| Probe::of_operand(b, &mut read, &probes, v));
                 match symbols.known(c.value) {
                     Some(Literal::Bool(true)) => t,
                     Some(Literal::Bool(false)) => e,
-                    _ => held(
-                        c.class
-                            .zip(t.class)
-                            .zip(e.class)
-                            .map(|((c, t), e)| Node::Ite([c, t, e])),
-                        &|| symbols.join(t.value, e.value).unwrap_or(ValueId::UNKNOWN),
-                    ),
+                    _ => {
+                        let node = match [c.class, t.class, e.class] {
+                            [Some(c), Some(t), Some(e)] => Some(Node::Ite([c, t, e])),
+                            _ => None,
+                        };
+                        Probe::of_node(b, &mut read, node, || {
+                            symbols.join(t.value, e.value).unwrap_or(ValueId::UNKNOWN)
+                        })
+                    }
                 }
             }
             Step::Cast(x) => {
-                let x = get(&probes, *x);
-                held(x.class.map(Node::Cast), &|| {
-                    literal(symbols.fold_cast(x.value))
+                let x = Probe::of_operand(b, &mut read, &probes, *x);
+                Probe::of_node(b, &mut read, x.class.map(Node::Cast), || {
+                    value_of(symbols, symbols.fold_cast(x.value))
                 })
             }
             Step::App {
@@ -621,22 +657,26 @@ fn guard_holds<R: Rows>(
                 tys: pattern,
                 args,
             } => {
-                let args: Vec<Probe> = args.iter().map(|&v| get(&probes, v)).collect();
+                let args: Vec<Probe> = args
+                    .iter()
+                    .map(|&v| Probe::of_operand(b, &mut read, &probes, v))
+                    .collect();
                 let classes: Option<Vec<Id>> = args.iter().map(|p| p.class).collect();
                 let tys = symbols.subst(*pattern, tys);
-                held(
-                    classes.as_deref().map(|c| Node::App(*head, tys, c)),
-                    &|| folded_app(symbols, *head, tys, &args),
-                )
+                let node = classes.as_deref().map(|c| Node::App(*head, tys, c));
+                Probe::of_node(b, &mut read, node, || {
+                    folded_app(symbols, *head, tys, &args)
+                })
             }
             Step::Assume(_) | Step::Token { .. } => continue,
         };
         probes.push(probe);
     }
-    let holds = conds
-        .iter()
-        .all(|&c| symbols.known(get(&probes, c).value) == Some(Literal::Bool(true)));
-    if holds { Ok(()) } else { Err(read.take()) }
+    let holds = conds.iter().all(|&c| {
+        let value = Probe::of_operand(b, &mut read, &probes, c).value;
+        symbols.known(value) == Some(Literal::Bool(true))
+    });
+    if holds { Ok(()) } else { Err(read) }
 }
 
 /// What is known about an application from its arguments' values alone.

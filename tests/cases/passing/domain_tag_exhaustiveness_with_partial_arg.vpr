@@ -1,9 +1,12 @@
 // Gobra-style ADT encoding (unique tag constants, an exhaustiveness axiom
-// triggered on `tag(t)`). With three constructors, proving the precondition `b`
-// of `check(b, y)` where the other argument `y` has a precondition of its own
-// (`pos(1)`) takes instances up to the generation bound and 1.2 million terms, so
-// a saturation cut short at fewer fails it. The Z3 rung answers `unknown`.
-// Reduced from Gobra's dafny_book/chap04 (`Eval`, where `y` is a map lookup).
+// triggered on `tag(t)`). An instance of that axiom names three terms, two of
+// them new, whose tags it matches again: with three constructors the graph
+// doubles each round, up to the generation bound. A round is two generations, the
+// instance and the constructor axiom's at its terms, though each `tag(A(x))` is
+// merged with `A_tag()`, a term of the program: counted by its class it would be
+// one, and the graph 1.2 million terms instead of 7,000.
+// The precondition of `check` needs only the second generation. The Z3 rung
+// answers `unknown`. Reduced from Gobra's dafny_book/chap04 (`Eval`).
 domain E {
   function A(a: Int): E
   unique function A_tag(): Int

@@ -33,12 +33,13 @@ pub(crate) use structural::{install_arity, install_structural, static_rule_names
 
 /// The deepest instance generation built. A termination bound: a matching loop
 /// (an instance that builds a new term its own trigger matches) has no fixpoint,
-/// and there are finitely many instances of each generation, since every class
-/// of generation `g` holds a term built by an instance of generation at most `g`
-/// or by the other rules from such classes (which terminate on their own).
+/// and there are finitely many instances of each generation: their matches go
+/// through terms of lower generations only, which are built by the instances up
+/// to there and by the other rules from those (which terminate on their own).
 ///
-/// Sized above the depth proofs need: the deepest measured is 11 (a crate's
-/// type-level arithmetic; a bound of 8 loses proofs there). Z3's defaults
+/// Sized above the depth proofs need: the deepest measured was 11 (a crate's
+/// type-level arithmetic; a bound of 8 lost proofs there), when a match counted
+/// as deep as its classes. By its terms it is at least as deep. Z3's defaults
 /// instantiate eagerly up to cost 10 and at a final check up to 20. It is the
 /// only bound there is: a saturation runs until nothing changes
 /// ([`EGraph::saturate`](crate::verify::egraph::EGraph::saturate)).
@@ -49,6 +50,8 @@ pub(crate) const MAX_GENERATION: u32 = 16;
 pub(crate) struct Prims {
     /// The merge function of the value table.
     pub(crate) merge_values: ExternalFunctionId,
+    /// The merge function of the generations.
+    pub(crate) min: ExternalFunctionId,
     pub(crate) structural: structural::Prims,
     pub(crate) function: function::Actions,
     pub(crate) quantifier: quantifier::Prims,
@@ -62,6 +65,10 @@ impl Prims {
                 use crate::verify::egraph::symbols::ValueId;
                 let [a, b] = crate::verify::egraph::words(args);
                 Some(values.merge(ValueId(a), ValueId(b)).0)
+            }),
+            min: crate::verify::egraph::primitive(db, |args| {
+                let [a, b] = crate::verify::egraph::words(args);
+                Some(a.min(b))
             }),
             structural: structural::Prims::register(db, symbols),
             function: function::Actions::register(db),

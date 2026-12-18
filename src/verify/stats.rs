@@ -105,8 +105,7 @@ pub struct VerifyStats {
     /// Iterations, each one phase of the rules run once, across all saturations/reductions/probes.
     pub sat_iterations: u64,
     /// Quantifier instances found beyond the generation bound and deferred
-    /// (counted each time one is tried: when its match is found, and when the
-    /// class that made it too deep became shallower).
+    /// (counted each time its match is found).
     pub inst_deferred: u64,
     /// Quantifier instances skipped because the recipe's guard (a collection
     /// axiom's) was not yet true (counted each time one is tried).

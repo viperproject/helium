@@ -276,7 +276,7 @@ impl EGraph {
         // the input.
         let mut db = Db::new(1);
         let prims = Arc::new(rewrite::Prims::register(&mut db, &symbols));
-        let tables = Arc::new(Tables::new(&mut db, prims.merge_values));
+        let tables = Arc::new(Tables::new(&mut db, prims.merge_values, prims.min));
         let mut graph = Self {
             db,
             host: Host::new(symbols),
@@ -313,11 +313,13 @@ impl EGraph {
         self.settled = None;
     }
 
-    /// Make sure applications to `n` arguments have a table, and with it the
-    /// rules that are stated per number of arguments.
+    /// Make sure applications to `n` arguments have their tables, and with them
+    /// the rules that are stated per number of arguments.
     pub(crate) fn ensure_arity(&mut self, n: usize) {
         if !self.tables.has(Table::App(n)) {
-            Arc::make_mut(&mut self.tables).create(&mut self.db, Table::App(n));
+            let tables = Arc::make_mut(&mut self.tables);
+            tables.create(&mut self.db, Table::App(n));
+            tables.create(&mut self.db, Table::Depth(n));
             rewrite::install_arity(self, n);
         }
     }
@@ -548,14 +550,16 @@ impl EGraph {
         self.settled = None;
         let mut rows = Vec::with_capacity(self.host.pending().nodes.len());
         let mut arities = Vec::new();
-        for &id in &self.host.pending().nodes {
+        for &(id, generation) in &self.host.pending().nodes {
             let mut row = Vec::with_capacity(6);
             if let Some(table) = self.host.row(id, &mut row) {
-                if let Table::App(n) = table
-                    && !self.tables.has(table)
-                    && !arities.contains(&n)
-                {
-                    arities.push(n);
+                if let Table::App(n) = table {
+                    if !self.tables.has(table) && !arities.contains(&n) {
+                        arities.push(n);
+                    }
+                    let mut depth = row.clone();
+                    depth.push(Id(generation));
+                    rows.push((Table::Depth(n), depth));
                 }
                 row.push(self.host.find(id));
                 rows.push((table, row));
