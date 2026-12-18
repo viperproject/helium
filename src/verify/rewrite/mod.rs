@@ -45,6 +45,23 @@ pub(crate) use structural::{install_arity, install_structural, static_rule_names
 /// ([`EGraph::saturate`](crate::verify::egraph::EGraph::saturate)).
 pub(crate) const MAX_GENERATION: u32 = 16;
 
+/// The depth of the first attempt at a question, and of the axioms every unit
+/// starts with.
+pub(crate) const FIRST_DEPTH: u32 = 2;
+
+/// The depths at which a question is tried, each on the graph the last one left.
+///
+/// Most proofs are shallow, while the graph can grow exponentially with the depth:
+/// three constructor terms per term of an algebraic data type double it at every
+/// generation. So a graph is deepened only for a question that needs it. Small
+/// steps rather than doubling, because where the depth is expensive at all the
+/// last step outweighs all before it, and it should overshoot the proof by little.
+pub(crate) fn depths() -> impl Iterator<Item = u32> {
+    (FIRST_DEPTH..MAX_GENERATION)
+        .step_by(2)
+        .chain([MAX_GENERATION])
+}
+
 /// The primitives and actions the rules call, registered once per database and
 /// shared by its clones.
 pub(crate) struct Prims {

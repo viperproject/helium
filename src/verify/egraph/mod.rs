@@ -88,8 +88,13 @@ pub(crate) enum Phase {
 pub(crate) enum Level {
     /// [`Phase::Fold`] and [`Phase::Reduce`] only.
     Reduced,
-    /// Every phase.
-    Full,
+    /// Every phase, with instances up to this generation. A deeper one waits.
+    Depth(u32),
+}
+
+impl Level {
+    /// As far as any saturation goes.
+    pub(crate) const FULL: Level = Level::Depth(rewrite::MAX_GENERATION);
 }
 
 /// One phase run once.
@@ -651,7 +656,10 @@ impl EGraph {
     ///
     /// There is no limit on iterations or terms: a finite propagation, however
     /// long, is run to its end, so a graph recorded as settled is at a fixpoint.
-    /// Matching loops end at one too, by [`rewrite::MAX_GENERATION`].
+    /// Matching loops end at one too, by the depth of [`Level::Depth`].
+    ///
+    /// A graph can be saturated again at a greater depth, and goes on from where
+    /// it is: the matches that were too deep are kept.
     ///
     /// A graph stopped at its `goal` is not saturated: pass one only for a graph
     /// that is thrown away after the question. Stopping at a contradiction needs
@@ -661,15 +669,25 @@ impl EGraph {
         if self.is_settled(level) {
             return log;
         }
+        if let Level::Depth(depth) = level {
+            self.host.depth = depth;
+        }
         let start = Instant::now();
         self.rebuild();
         log.first_rebuild = start.elapsed();
         self.run_phases(level, goal, &mut log);
         // A run that stopped at its goal is not at a fixpoint.
         if self.is_inconsistent() || !log.stopped_early {
-            self.settled = Some(level);
+            let deepest = level > Level::Reduced && !self.can_deepen();
+            self.settled = Some(if deepest { Level::FULL } else { level });
         }
         log
+    }
+
+    /// Whether a match waits for a greater depth, so that saturating at one may
+    /// derive more. If not, a graph saturated at any depth is at every depth.
+    pub(crate) fn can_deepen(&self) -> bool {
+        !self.is_inconsistent() && self.host.waiting.for_depth(&self.host)
     }
 
     /// Whether [`Self::saturate`] at `level` would change nothing.

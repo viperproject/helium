@@ -217,6 +217,10 @@ pub(crate) struct Host {
     /// Matches found but not instantiated yet. Each copy of a graph has its own:
     /// a branch that assumes a guard wakes the match for itself only.
     pub(crate) waiting: Waiting,
+    /// The deepest generation of instances built now ([`Level::Depth`]).
+    ///
+    /// [`Level::Depth`]: super::Level::Depth
+    pub(crate) depth: u32,
     /// Whether this graph dies with the question it was made for.
     pub(crate) scratch: bool,
 }
@@ -252,6 +256,7 @@ impl Host {
             known_recipes: HashSet::default(),
             done: KeySet::default(),
             waiting: Waiting::default(),
+            depth: 0,
             scratch: false,
         }
     }

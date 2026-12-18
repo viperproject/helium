@@ -113,8 +113,8 @@ pub(in crate::verify::heap) enum Demand {
 /// Every rung that takes goes through [`Shares::take`]; the rungs only differ in
 /// which holders they take from.
 ///
-/// `sat_retry` gates rung 2's re-try under a **full saturation**
-/// ([`VerifyContext::saturate`]): the address of a `&mut` reborrow passed to a call
+/// `pass` gates rung 2's re-try under a **full saturation**
+/// ([`VerifyContext::saturate_to`], only as deep as it takes to find the chunk): the address of a `&mut` reborrow passed to a call
 /// meets the held chunk's address only after the full rule set runs, and
 /// `find_chunk_consolidated`'s own retry runs the terminating reductions only, which
 /// is not enough for it. It sits *after* the provably-zero check, not inside the
@@ -211,7 +211,17 @@ fn heap_subtract_inner(
         }
         if matches!(pass, ConsumePass::First) {
             let settled = ctx.is_saturated();
-            ctx.saturate();
+            // Only as deep as it takes to find the chunk.
+            for depth in crate::verify::rewrite::depths() {
+                ctx.saturate_to(depth);
+                if ctx.is_saturated()
+                    || find_chunk_consolidated(ctx, h1, kind, addr, pc_lits, true)
+                        .1
+                        .is_some()
+                {
+                    break;
+                }
+            }
             return heap_subtract_inner(
                 ctx,
                 h1,

@@ -238,7 +238,7 @@ impl<'a> VerifyContext<'a> {
     /// question after saturating use this to tell "the graph changed, ask again"
     /// from "nothing moved, the answer cannot differ".
     pub(crate) fn is_saturated(&self) -> bool {
-        self.egraph.is_settled(Level::Full)
+        self.egraph.is_settled(Level::FULL)
     }
 
     /// Union two e-classes in the live graph. Callers still `rebuild()` after a
@@ -464,16 +464,23 @@ impl<'a> VerifyContext<'a> {
         self.add_func_app_id(value_id, tys, Box::new([opt]))
     }
 
-    /// Run every rule over the live graph, to a fixpoint.
+    /// Run every rule over the live graph, to a fixpoint at the greatest depth.
+    #[cfg(test)]
     pub(crate) fn saturate(&mut self) {
-        if self.is_saturated() {
+        self.saturate_to(crate::verify::rewrite::MAX_GENERATION);
+    }
+
+    /// Run every rule over the live graph, to a fixpoint with instances up to
+    /// generation `depth`.
+    pub(crate) fn saturate_to(&mut self, depth: u32) {
+        if self.egraph.is_settled(Level::Depth(depth)) {
             return;
         }
         let t = std::time::Instant::now();
         let trace = std::env::var_os("HELIUM_TRACE_SCRATCH").is_some();
         let (n0, c0) = (self.egraph.len(), self.egraph.number_of_classes());
         let it0 = stats::with_stats(|s| s.sat_iterations);
-        graph_utils::run(&mut self.egraph, Level::Full, None);
+        graph_utils::run(&mut self.egraph, Level::Depth(depth), None);
         if trace {
             let (n, c, true_) = graph_sizes(&self.egraph);
             eprintln!(

@@ -150,8 +150,8 @@ impl BlockScratch {
         self.watermark
     }
 
-    pub(super) fn needs_saturate(&self) -> bool {
-        !self.egraph.is_settled(Level::Full)
+    pub(super) fn needs_saturate(&self, depth: u32) -> bool {
+        !self.egraph.is_settled(Level::Depth(depth))
     }
 
     pub(super) fn needs_reduce(&self) -> bool {
@@ -209,12 +209,12 @@ impl BlockScratch {
         self.egraph.union(ta.0, tb.0);
     }
 
-    /// Run every rule over the scratch, recorded in the stats.
-    pub(super) fn saturate(&mut self) {
+    /// Run every rule over the scratch at `depth`, recorded in the stats.
+    pub(super) fn saturate(&mut self, depth: u32) {
         let t = std::time::Instant::now();
         let before = stats::with_stats(|s| s.sat_iterations);
         let (n0, c0) = (self.egraph.len(), self.egraph.number_of_classes());
-        graph_utils::run(&mut self.egraph, Level::Full, None);
+        graph_utils::run(&mut self.egraph, Level::Depth(depth), None);
         if std::env::var_os("HELIUM_TRACE_SCRATCH").is_some() {
             let (n1, c1, t1) = self.sizes();
             eprintln!(

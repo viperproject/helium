@@ -160,11 +160,6 @@ impl Prims {
                 let (seed, generations) = args.split_at(recipe.n_seed);
                 let deepest = generations.iter().map(|g| g.0).max();
                 let generation = deepest.expect("the quantifier's own") + 1;
-                if generation > MAX_GENERATION {
-                    // Found again should one of the terms become shallower.
-                    stats::bump(|s| s.inst_deferred += 1);
-                    return;
-                }
                 // Looked up here, not matched: one table less to join for every
                 // quantifier.
                 let mut quantifier = vec![Id(b.host.symbols().head(Head::Forall(rid)).0), *payload];
@@ -179,8 +174,12 @@ impl Prims {
                     tys: TysId(tys.0),
                     seed,
                 };
-                if let Err(read) = m.instantiate(&mut b, generation) {
-                    b.host.waiting.add(&m, generation, read);
+                match m.instantiate(&mut b, generation) {
+                    Ok(()) => {}
+                    // No saturation goes there. Found again should one of the terms
+                    // become shallower.
+                    Err(Wait::Depth(depth)) if depth > MAX_GENERATION => {}
+                    Err(wait) => b.host.waiting.add(&m, generation, wait),
                 }
             }),
         }
@@ -373,13 +372,16 @@ struct Match<'a> {
 
 impl Match<'_> {
     /// Build the instance and state it behind the quantifier: `quantifier ==>
-    /// body`. So instantiating is sound whether or not the quantifier holds. If
-    /// its guard does not hold yet, what that depended on.
-    fn instantiate<R: Rows>(
-        &self,
-        b: &mut Builder<'_, R>,
-        generation: u32,
-    ) -> Result<(), GuardReads> {
+    /// body`. So instantiating is sound whether or not the quantifier holds. An
+    /// error says what it has to wait for: an instance deeper than the saturation
+    /// goes ([`Level::Depth`]) waits for one that goes deeper.
+    ///
+    /// [`Level::Depth`]: crate::verify::egraph::Level::Depth
+    fn instantiate<R: Rows>(&self, b: &mut Builder<'_, R>, generation: u32) -> Result<(), Wait> {
+        if generation > b.host.depth {
+            stats::bump(|s| s.inst_deferred += 1);
+            return Err(Wait::Depth(generation));
+        }
         let symbols = Arc::clone(b.host.symbols());
         let recipe = symbols.recipe(self.rid);
         let mut vals: Vec<Id> = self.seed.iter().map(|&c| b.host.find(c)).collect();
@@ -398,7 +400,7 @@ impl Match<'_> {
             && let Err(read) = guard_holds(b, steps, conds, &vals, self.tys)
         {
             stats::bump(|s| s.inst_guard_skips += 1);
-            return Err(read);
+            return Err(Wait::Guard(read));
         }
         b.host.first_time(&key);
         let tys = symbols.types(self.tys);
@@ -429,8 +431,16 @@ impl Match<'_> {
     }
 }
 
-/// What the answer of a guard depends on: it may hold once any of it is
-/// different.
+/// What a match whose instance was not built waits for.
+#[derive(Clone, Debug)]
+enum Wait {
+    /// A saturation that goes this deep.
+    Depth(u32),
+    /// Its guard to hold, which it may once something it read is different.
+    Guard(GuardReads),
+}
+
+/// What the answer of a guard depends on.
 #[derive(Clone, Default, Debug)]
 struct GuardReads {
     /// The classes it went through, by their roots then, with their values.
@@ -461,12 +471,22 @@ impl GuardReads {
     }
 }
 
-/// The matches whose guard did not hold, in the order they were found, each with
-/// the generation of its instance. egglog reports a match once, so they are kept
-/// here, and looked at again every round.
+impl Wait {
+    /// Whether trying again may end differently.
+    fn is_over(&self, host: &Host) -> bool {
+        match self {
+            Wait::Depth(depth) => *depth <= host.depth,
+            Wait::Guard(read) => read.changed(host),
+        }
+    }
+}
+
+/// The matches whose instance was not built, in the order they were found, each
+/// with the generation of its instance. egglog reports a match once, so they are
+/// kept here, and looked at again every round.
 #[derive(Clone, Default)]
 pub(crate) struct Waiting {
-    matches: IndexMap<OwnedMatch, (u32, GuardReads), FxBuildHasher>,
+    matches: IndexMap<OwnedMatch, (u32, Wait), FxBuildHasher>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -491,30 +511,38 @@ impl OwnedMatch {
 }
 
 impl Waiting {
-    /// A match found again is as deep as the shallowest time.
-    fn add(&mut self, m: &Match<'_>, generation: u32, read: GuardReads) {
+    /// Whether a match waits that a greater depth would let through.
+    pub(crate) fn for_depth(&self, host: &Host) -> bool {
+        self.matches.values().any(
+            |(_, wait)| matches!(wait, Wait::Depth(depth) if *depth > host.depth && *depth <= MAX_GENERATION),
+        )
+    }
+
+    /// A match found again counts only if it is shallower this time.
+    fn add(&mut self, m: &Match<'_>, generation: u32, wait: Wait) {
         let m = OwnedMatch {
             rid: m.rid,
             quantifier: m.quantifier,
             tys: m.tys,
             seed: m.seed.into(),
         };
-        let waits = self.matches.entry(m).or_insert((generation, read.clone()));
-        *waits = (waits.0.min(generation), read);
+        if (self.matches.get(&m)).is_none_or(|&(known, _)| generation < known) {
+            self.matches.insert(m, (generation, wait));
+        }
     }
 }
 
 /// Build the instances that had to wait and no longer do.
 pub(crate) fn retry_waiting<R: Rows>(b: &mut Builder<'_, R>) {
     let mut matches = std::mem::take(&mut b.host.waiting.matches);
-    matches.retain(|m, (generation, read)| {
-        if !read.changed(b.host) {
+    matches.retain(|m, (generation, wait)| {
+        if !wait.is_over(b.host) {
             return true;
         }
         match m.borrow().instantiate(b, *generation) {
             Ok(()) => false,
             Err(still) => {
-                *read = still;
+                *wait = still;
                 true
             }
         }
