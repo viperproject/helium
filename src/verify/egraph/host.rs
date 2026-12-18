@@ -217,10 +217,13 @@ pub(crate) struct Host {
     /// Matches found but not instantiated yet. Each copy of a graph has its own:
     /// a branch that assumes a guard wakes the match for itself only.
     pub(crate) waiting: Waiting,
-    /// The deepest generation of instances built now ([`Level::Depth`]).
+    /// The deepest generation of instances built now. A saturation raises it step
+    /// by step ([`Level::Within`]).
     ///
-    /// [`Level::Depth`]: super::Level::Depth
+    /// [`Level::Within`]: super::Level::Within
     pub(crate) depth: u32,
+    /// How many terms were built by instances, i.e. at a generation above 0.
+    instance_terms: usize,
     /// Whether this graph dies with the question it was made for.
     pub(crate) scratch: bool,
 }
@@ -257,6 +260,7 @@ impl Host {
             done: KeySet::default(),
             waiting: Waiting::default(),
             depth: 0,
+            instance_terms: 0,
             scratch: false,
         }
     }
@@ -278,6 +282,11 @@ impl Host {
 
     pub(crate) fn symbols(&self) -> &Arc<Symbols> {
         &self.symbols
+    }
+
+    /// How many terms were built by instances.
+    pub(crate) fn instance_terms(&self) -> usize {
+        self.instance_terms
     }
 
     /// How many terms were ever built.
@@ -462,6 +471,7 @@ impl Host {
         self.next.push(id);
         self.value.push(value);
         self.generation.push(depth);
+        self.instance_terms += usize::from(depth > 0);
         self.pending.nodes.push((id, depth));
         if value != ValueId::UNKNOWN {
             self.pending.values.push((id, value));

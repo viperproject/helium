@@ -10,7 +10,7 @@ use crate::dhash::HashMap;
 use crate::verify::lang::RecipeId;
 use crate::verify::quant::{Guard, QuantRecipe, RecipeTable};
 use crate::verify::rewrite::{
-    AxiomInst, AxiomPure, MAX_GENERATION, PreparedTerm, PreparedTrigger, TermHead,
+    AxiomInst, AxiomPure, FIRST_DEPTH, MAX_GENERATION, PreparedTerm, PreparedTrigger, TermHead,
 };
 use crate::vmir::{BinOp, CollKind, MemberId, SeqOp, SetOp, Val};
 
@@ -706,10 +706,11 @@ fn a_union_does_not_make_the_matched_term_shallower() {
     assert_eq!(g.host.generation(ga), 6);
 }
 
-/// A graph saturated at one depth goes on from there at a greater one. Once
-/// nothing waits for a greater depth, it is saturated at every depth.
+/// A graph that outgrew its allowance stops at a fixpoint of some depth, and goes on
+/// from there with a greater one. Asking again within the old one does nothing. Once
+/// nothing waits for a greater depth, it is saturated for good.
 #[test]
-fn saturating_deeper_goes_on_from_a_shallower_fixpoint() {
+fn saturating_further_goes_on_from_a_shallower_fixpoint() {
     let trigger = PreparedTrigger::any(func_term(0, vec![PreparedTerm::Bound(0)]));
     let mut g = quantified(
         Box::new([Type::Int]),
@@ -717,20 +718,22 @@ fn saturating_deeper_goes_on_from_a_shallower_fixpoint() {
         vec![vec![trigger]],
         vec![call(1, &[0]), call(0, &[1])],
     );
-    assert!(!g.can_deepen());
-    g.saturate(Level::Depth(2), None);
+    g.saturate(Level::Within(0), None);
     assert!(g.is_settled(Level::FULL), "nothing to match");
     let [a] = fresh(&mut g);
     g.add(app(0, &[a]));
     let chain = |g: &EGraph| {
         std::iter::successors(Some(a), |&x| g.lookup(&app(1, &[x]))).count() as u32 - 1
     };
-    for depth in [2, 4, 7] {
-        g.saturate(Level::Depth(depth), None);
-        assert_eq!(chain(&g), depth);
-        assert!(g.can_deepen() && g.is_settled(Level::Depth(depth)));
-        assert!(!g.is_settled(Level::Depth(depth + 1)));
-    }
+    g.saturate(Level::Within(0), None);
+    assert_eq!(chain(&g), FIRST_DEPTH);
+    assert!(g.can_deepen() && g.is_settled(Level::Within(0)));
+    assert!(!g.is_settled(Level::FULL));
+    let built = g.host.instance_terms();
+    g.saturate(Level::Within(built - 1), None);
+    assert_eq!(chain(&g), FIRST_DEPTH, "outgrown already");
+    g.saturate(Level::Within(built), None);
+    assert_eq!(chain(&g), FIRST_DEPTH + 1);
     g.saturate(Level::FULL, None);
     assert_eq!(chain(&g), MAX_GENERATION);
     assert!(!g.can_deepen() && g.is_settled(Level::FULL));

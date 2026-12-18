@@ -374,9 +374,7 @@ impl Match<'_> {
     /// Build the instance and state it behind the quantifier: `quantifier ==>
     /// body`. So instantiating is sound whether or not the quantifier holds. An
     /// error says what it has to wait for: an instance deeper than the saturation
-    /// goes ([`Level::Depth`]) waits for one that goes deeper.
-    ///
-    /// [`Level::Depth`]: crate::verify::egraph::Level::Depth
+    /// is ([`Host::depth`]) waits for it to go deeper.
     fn instantiate<R: Rows>(&self, b: &mut Builder<'_, R>, generation: u32) -> Result<(), Wait> {
         if generation > b.host.depth {
             stats::bump(|s| s.inst_deferred += 1);
@@ -434,7 +432,7 @@ impl Match<'_> {
 /// What a match whose instance was not built waits for.
 #[derive(Clone, Debug)]
 enum Wait {
-    /// A saturation that goes this deep.
+    /// The saturation to go this deep.
     Depth(u32),
     /// Its guard to hold, which it may once something it read is different.
     Guard(GuardReads),
@@ -511,11 +509,16 @@ impl OwnedMatch {
 }
 
 impl Waiting {
-    /// Whether a match waits that a greater depth would let through.
-    pub(crate) fn for_depth(&self, host: &Host) -> bool {
-        self.matches.values().any(
-            |(_, wait)| matches!(wait, Wait::Depth(depth) if *depth > host.depth && *depth <= MAX_GENERATION),
-        )
+    /// The least depth that lets a waiting match through, if any does.
+    pub(crate) fn next_depth(&self, host: &Host) -> Option<u32> {
+        self.matches
+            .values()
+            .filter_map(|(_, wait)| match wait {
+                Wait::Depth(depth) => Some(*depth),
+                Wait::Guard(_) => None,
+            })
+            .filter(|&depth| depth > host.depth && depth <= MAX_GENERATION)
+            .min()
     }
 
     /// A match found again counts only if it is shallower this time.

@@ -88,13 +88,16 @@ pub(crate) enum Phase {
 pub(crate) enum Level {
     /// [`Phase::Fold`] and [`Phase::Reduce`] only.
     Reduced,
-    /// Every phase, with instances up to this generation. A deeper one waits.
-    Depth(u32),
+    /// Every phase, with instances one generation deeper after the other for as long
+    /// as no more than this many terms are built by instances. The generation begun
+    /// is finished, so the result is a fixpoint at some depth, and the number of
+    /// terms may end up greater.
+    Within(usize),
 }
 
 impl Level {
     /// As far as any saturation goes.
-    pub(crate) const FULL: Level = Level::Depth(rewrite::MAX_GENERATION);
+    pub(crate) const FULL: Level = Level::Within(usize::MAX);
 }
 
 /// One phase run once.
@@ -656,10 +659,11 @@ impl EGraph {
     ///
     /// There is no limit on iterations or terms: a finite propagation, however
     /// long, is run to its end, so a graph recorded as settled is at a fixpoint.
-    /// Matching loops end at one too, by the depth of [`Level::Depth`].
+    /// Matching loops end at one too, by [`rewrite::MAX_GENERATION`].
     ///
-    /// A graph can be saturated again at a greater depth, and goes on from where
-    /// it is: the matches that were too deep are kept.
+    /// A graph stopped by the size of [`Level::Within`] goes on from where it is
+    /// when saturated again at a greater one: the matches that were too deep are
+    /// kept.
     ///
     /// A graph stopped at its `goal` is not saturated: pass one only for a graph
     /// that is thrown away after the question. Stopping at a contradiction needs
@@ -669,25 +673,51 @@ impl EGraph {
         if self.is_settled(level) {
             return log;
         }
-        if let Level::Depth(depth) = level {
-            self.host.depth = depth;
-        }
         let start = Instant::now();
         self.rebuild();
         log.first_rebuild = start.elapsed();
+        self.host.depth = rewrite::FIRST_DEPTH;
         self.run_phases(level, goal, &mut log);
+        while let Level::Within(size) = level
+            && !log.stopped_early
+            && self.host.instance_terms() <= size
+            && let Some(depth) = self.next_depth()
+        {
+            self.host.depth = depth;
+            self.run_phases(level, goal, &mut log);
+        }
         // A run that stopped at its goal is not at a fixpoint.
         if self.is_inconsistent() || !log.stopped_early {
-            let deepest = level > Level::Reduced && !self.can_deepen();
-            self.settled = Some(if deepest { Level::FULL } else { level });
+            self.settled = Some(match level {
+                Level::Reduced => level,
+                // Any size it has outgrown would stop it here again.
+                Level::Within(_) if self.can_deepen() => {
+                    Level::Within(self.host.instance_terms().saturating_sub(1))
+                }
+                Level::Within(_) => Level::FULL,
+            });
         }
         log
     }
 
-    /// Whether a match waits for a greater depth, so that saturating at one may
-    /// derive more. If not, a graph saturated at any depth is at every depth.
+    /// Whether a match waits for a greater depth, so that saturating further may
+    /// derive more.
     pub(crate) fn can_deepen(&self) -> bool {
-        !self.is_inconsistent() && self.host.waiting.for_depth(&self.host)
+        self.next_depth().is_some()
+    }
+
+    /// The least depth at which a waiting match is built.
+    fn next_depth(&self) -> Option<u32> {
+        if self.is_inconsistent() {
+            return None;
+        }
+        self.host.waiting.next_depth(&self.host)
+    }
+
+    /// How many terms instances may build at the first attempt at a question about
+    /// this graph: in proportion to the terms that are there without them.
+    pub(crate) fn instance_allowance(&self) -> usize {
+        rewrite::instance_allowance(self.len() - self.host.instance_terms())
     }
 
     /// Whether [`Self::saturate`] at `level` would change nothing.

@@ -45,21 +45,31 @@ pub(crate) use structural::{install_arity, install_structural, static_rule_names
 /// ([`EGraph::saturate`](crate::verify::egraph::EGraph::saturate)).
 pub(crate) const MAX_GENERATION: u32 = 16;
 
-/// The depth of the first attempt at a question, and of the axioms every unit
-/// starts with.
-pub(crate) const FIRST_DEPTH: u32 = 2;
-
-/// The depths at which a question is tried, each on the graph the last one left.
+/// The depth a saturation starts with, however large the graph. It goes deeper only
+/// while the graph is small enough ([`Level::Within`]). Most programs have no
+/// deeper instances, and for them this is the fixpoint.
 ///
-/// Most proofs are shallow, while the graph can grow exponentially with the depth:
-/// three constructor terms per term of an algebraic data type double it at every
-/// generation. So a graph is deepened only for a question that needs it. Small
-/// steps rather than doubling, because where the depth is expensive at all the
-/// last step outweighs all before it, and it should overshoot the proof by little.
-pub(crate) fn depths() -> impl Iterator<Item = u32> {
-    (FIRST_DEPTH..MAX_GENERATION)
-        .step_by(2)
-        .chain([MAX_GENERATION])
+/// [`Level::Within`]: crate::verify::egraph::Level::Within
+pub(crate) const FIRST_DEPTH: u32 = 4;
+
+/// How many terms instances may build at the first attempt at a question about a
+/// graph with `others` terms besides: as many again, and some for small graphs.
+pub(crate) fn instance_allowance(others: usize) -> usize {
+    1000 + others
+}
+
+/// How many terms instances may build at each attempt at a question, the first
+/// given. Each attempt goes on from the graph the last one left.
+///
+/// Most proofs are shallow, while a graph can grow exponentially with the depth: an
+/// exhaustiveness axiom over three constructors names two new terms per instance
+/// that it matches again. So a graph is deepened further only for a question that
+/// needs it. The steps are in the size and not in the depth, because an attempt
+/// costs what its graph does: with sizes that multiply, all attempts together cost
+/// little more than the last, and a matching loop that adds a few terms per
+/// generation is run to its end in the first.
+pub(crate) fn allowances(first: usize) -> impl Iterator<Item = usize> {
+    std::iter::successors(Some(first), |&n| Some(n.saturating_mul(4)))
 }
 
 /// The primitives and actions the rules call, registered once per database and

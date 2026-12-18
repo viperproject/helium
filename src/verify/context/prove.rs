@@ -8,7 +8,7 @@
 //! outer type keeps that coordination.
 
 use crate::verify::context::graph_utils::{self, ProbeGraph};
-use crate::verify::rewrite::{MAX_GENERATION, depths};
+use crate::verify::rewrite::allowances;
 use crate::{
     verify::{
         context::{
@@ -69,7 +69,7 @@ pub(crate) enum Effort {
     Obligation,
 }
 
-/// What the e-graph tiers made of a goal at one depth.
+/// What the e-graph tiers made of a goal within one allowance of instance terms.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Attempt {
     Proven,
@@ -135,8 +135,8 @@ impl<'a> VerifyContext<'a> {
     /// assumed by a loop of its own, it is handed to the decomposition *as* the
     /// implication and telescoped there — see [`Self::prove_via_scratch`].
     ///
-    /// Tiers 5 to 7 are tried at one depth of quantifier instances after the other
-    /// ([`depths`]), all of them before the next, because a deeper graph can be
+    /// Tiers 5 to 7 are tried within one allowance of instance terms after the other
+    /// ([`allowances`]), all of them before the next, because a deeper graph can be
     /// exponentially larger and most goals need a shallow one ([`Self::prove_at`]).
     /// A goal that fails everywhere is left with the deepest graph, for Z3 to see.
     ///
@@ -196,8 +196,8 @@ impl<'a> VerifyContext<'a> {
         }
 
         let mut proven = false;
-        for depth in depths() {
-            match self.prove_at(depth, goal, imp, pc_lits) {
+        for size in allowances(self.egraph.instance_allowance()) {
+            match self.prove_at(size, goal, imp, pc_lits) {
                 Attempt::Proven => {
                     proven = true;
                     break;
@@ -245,11 +245,11 @@ impl<'a> VerifyContext<'a> {
     }
 
     /// The e-graph tiers of [`Self::prove_under_pc`] that run rules, with
-    /// instances up to generation `depth`. `imp` is `pc ⇒ goal` as a ground term.
-    fn prove_at(&mut self, depth: u32, goal: Id, imp: Id, pc_lits: &[(Id, Polarity)]) -> Attempt {
+    /// instances building `size` terms ([`Self::saturate_within`]). `imp` is `pc ⇒ goal` as a ground term.
+    fn prove_at(&mut self, size: usize, goal: Id, imp: Id, pc_lits: &[(Id, Polarity)]) -> Attempt {
         // `saturate`: saturate the live graph and re-check (no clone). Saturation
         // can also expose a contradiction, so re-check inconsistency too.
-        self.saturate_to(depth);
+        self.saturate_within(size);
         if self.is_inconsistent() || self.egraph.truth(imp) == Some(true) {
             stats::bump(|s| s.prove_saturate += 1);
             return Attempt::Proven;
@@ -263,9 +263,9 @@ impl<'a> VerifyContext<'a> {
         // Functions/resources have no CFG — a whole-body scratch would just equal
         // ground — so they keep the per-obligation clone path below.
         if self.in_block {
-            return match self.prove_via_scratch(depth, goal, pc_lits) {
+            return match self.prove_via_scratch(size, goal, pc_lits) {
                 Attempt::Stuck => Attempt::unproven(
-                    !self.is_saturated() || self.block_scratch().needs_saturate(MAX_GENERATION),
+                    !self.is_saturated() || self.block_scratch().needs_saturate(usize::MAX),
                 ),
                 attempt => attempt,
             };
@@ -275,13 +275,13 @@ impl<'a> VerifyContext<'a> {
         // in the just-saturated live graph, assuming the PC adds nothing — skip
         // straight to the `ite_decompose` tier. Only functions/resources reach
         // here, and their `saturate` tier always ran the full rule set, so the premise
-        // (the live graph is saturated at this depth) holds.
+        // (the live graph is saturated within `size`) holds.
         if pc_lits
             .iter()
             .all(|(id, pol)| self.egraph.truth(*id) == Some(*pol == Polarity::Positive))
         {
             let probe = ProbeGraph::clone_of(&self.egraph);
-            return self.prove_by_ite_decomposition(depth, probe, goal, Rung::Saturated, false);
+            return self.prove_by_ite_decomposition(size, probe, goal, Rung::Saturated, false);
         }
 
         // Tier 3: clone, assume the path condition, saturate the clone, check.
@@ -296,12 +296,12 @@ impl<'a> VerifyContext<'a> {
             }
             probe.union(*id, if want_true { TRUE } else { FALSE });
         }
-        graph_utils::run_probe(&mut probe, depth, Some(goal));
+        graph_utils::run_probe(&mut probe, size, Some(goal));
         if probe.truth(goal) == Some(true) {
             return Attempt::Proven;
         }
         // Then the non-forking ite-goal decomposition.
-        self.prove_by_ite_decomposition(depth, probe, goal, Rung::Saturated, false)
+        self.prove_by_ite_decomposition(size, probe, goal, Rung::Saturated, false)
     }
 
     /// Whether the block scratch already settles `pc ⇒ goal` negatively: `goal`
@@ -411,11 +411,11 @@ impl<'a> VerifyContext<'a> {
         stats::bump(|s| s.block_scratch_clones += 1);
     }
 
-    /// Saturate the block scratch under the full rule set at `depth`, unless it is.
+    /// Saturate the block scratch under the full rule set within `size`, unless it is.
     /// Counted separately from the live/probe saturations.
-    pub(super) fn saturate_scratch(&mut self, depth: u32) {
-        if let Some(sc) = self.scratch.as_mut().filter(|s| s.needs_saturate(depth)) {
-            sc.saturate(depth);
+    pub(super) fn saturate_scratch(&mut self, size: usize) {
+        if let Some(sc) = self.scratch.as_mut().filter(|s| s.needs_saturate(size)) {
+            sc.saturate(size);
         }
     }
 
@@ -440,7 +440,7 @@ impl<'a> VerifyContext<'a> {
     /// with a full saturation where a reduce per literal does.
     pub(super) fn prove_via_scratch(
         &mut self,
-        depth: u32,
+        size: usize,
         goal: Id,
         pc_lits: &[(Id, Polarity)],
     ) -> Attempt {
@@ -492,7 +492,7 @@ impl<'a> VerifyContext<'a> {
                 return Attempt::Proven;
             }
         }
-        self.saturate_scratch(depth);
+        self.saturate_scratch(size);
         if trace {
             self.trace_probe(g0, fresh, "saturate");
         }
@@ -524,7 +524,7 @@ impl<'a> VerifyContext<'a> {
             stats::bump(|s| s.block_scratch_freehits += 1);
             let probe = sc.detached_clone();
             return self.prove_by_ite_decomposition(
-                depth,
+                size,
                 probe,
                 tg.in_clone(),
                 Rung::Saturated,
@@ -563,7 +563,7 @@ impl<'a> VerifyContext<'a> {
         probe.rebuild();
         // The scratch arrives saturated and the chain assumes nothing until its
         // first pick, so no saturation is owed up front.
-        self.prove_by_ite_decomposition(depth, probe, imp, Rung::Saturated, refuting)
+        self.prove_by_ite_decomposition(size, probe, imp, Rung::Saturated, refuting)
     }
 
     /// Persist a proven obligation so future identical ones hit the `memo` tier.
@@ -638,7 +638,7 @@ impl<'a> VerifyContext<'a> {
     /// condition classes) is a sound progress guard.
     fn prove_by_ite_decomposition(
         &mut self,
-        depth: u32,
+        size: usize,
         mut work: ProbeGraph,
         goal: Id,
         entry: Rung,
@@ -715,7 +715,7 @@ impl<'a> VerifyContext<'a> {
                         rung = Rung::Reduced;
                     }
                     Rung::Reduced => {
-                        graph_utils::run_probe(&mut work, depth, Some(goal));
+                        graph_utils::run_probe(&mut work, size, Some(goal));
                         rung = Rung::Saturated;
                     }
                     Rung::Saturated => return Attempt::unproven_on(&work),
@@ -935,7 +935,7 @@ impl<'a> VerifyContext<'a> {
             .iter()
             .map(|c| sc.import(&self.egraph, *c))
             .collect();
-        self.saturate_scratch(MAX_GENERATION);
+        self.saturate_scratch(usize::MAX);
         let ground = self.egraph.find(addr);
         let sc = self.block_scratch();
         let mut out = Vec::new();
@@ -973,7 +973,7 @@ impl<'a> VerifyContext<'a> {
 
     /// Run every rule over the throwaway graph `probe`.
     pub(crate) fn run_probe(&self, probe: &mut EGraph) {
-        graph_utils::run_probe(probe, MAX_GENERATION, None);
+        graph_utils::run_probe(probe, usize::MAX, None);
     }
 
     /// Run `f` with `self.egraph` swapped for a scratch clone of the live

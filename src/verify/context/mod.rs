@@ -467,20 +467,20 @@ impl<'a> VerifyContext<'a> {
     /// Run every rule over the live graph, to a fixpoint at the greatest depth.
     #[cfg(test)]
     pub(crate) fn saturate(&mut self) {
-        self.saturate_to(crate::verify::rewrite::MAX_GENERATION);
+        self.saturate_within(usize::MAX);
     }
 
-    /// Run every rule over the live graph, to a fixpoint with instances up to
-    /// generation `depth`.
-    pub(crate) fn saturate_to(&mut self, depth: u32) {
-        if self.egraph.is_settled(Level::Depth(depth)) {
+    /// Run every rule over the live graph, to a fixpoint at the depth reached within
+    /// `size` instance terms ([`Level::Within`]).
+    pub(crate) fn saturate_within(&mut self, size: usize) {
+        if self.egraph.is_settled(Level::Within(size)) {
             return;
         }
         let t = std::time::Instant::now();
         let trace = std::env::var_os("HELIUM_TRACE_SCRATCH").is_some();
         let (n0, c0) = (self.egraph.len(), self.egraph.number_of_classes());
         let it0 = stats::with_stats(|s| s.sat_iterations);
-        graph_utils::run(&mut self.egraph, Level::Depth(depth), None);
+        graph_utils::run(&mut self.egraph, Level::Within(size), None);
         if trace {
             let (n, c, true_) = graph_sizes(&self.egraph);
             eprintln!(
