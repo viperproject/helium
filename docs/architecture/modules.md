@@ -1,173 +1,143 @@
-[← Architecture map](README.md) · [Invariant index](invariants.md) · [Where the boundaries leak](#where-the-boundaries-leak)
+[Map](README.md) · [Worked example](walkthrough.md) · **Boundaries** · [Invariants](invariants.md)
 
 # Module boundaries
 
-Use this page to decide where a change belongs. The [pipeline](README.md#the-pipeline)
-shows what runs next. Here the question is **which code needs to know about
-a decision?**
+The [pipeline](README.md#from-source-to-a-proof) shows execution order.
+This page asks **who must change together?** A contract belongs to both
+sides of an interface. For an internal invariant the implementation should
+be able to provide the guarantee on its own. These are logical boundaries.
+Several share a Rust type or reach into one another’s state.
 
-Each module summary separates **contract invariants**, which another module
-must uphold or can rely on, from **internal invariants**, which the implementation
-should be able to preserve on its own. The summaries group related Rust modules
-by the decisions they make together. Signatures omit lifetimes and incidental
-parameters. Follow the linked definitions for exact types.
+[Interfaces](#find-a-boundary) · [Dependencies](#who-calls-whom) · [Leaks](#where-the-boundaries-leak) · [Change guide](#where-to-start-a-change)
 
 ## Find a boundary
 
-| Module | Decision it owns | What crosses the boundary |
+| Owner | Interface and decision | Consumer’s obligation |
 |---|---|---|
-| [Front end](front-end.md#front-end) | Which declarations survive errors? | Typed program and rejected units |
-| [Translation](translate-vmir.md#translation) | How do contracts, loops and branches become instructions? | VMIR declarations, blocks and guards |
-| [VMIR analysis](translate-vmir.md#vmir-analysis) | What can run before what? | Dependency graph and ordered groups |
-| [Driver](driver.md#driver) | Which units run, wait or get skipped? | Results and published definitions |
-| [Unit walker](driver.md#unit-walker) | Which operation or proof does an instruction require? | Heap requests, guarded goals and recipes |
-| [Registry and certificates](driver.md#registry-and-certificates) | What can one unit reuse from another? | Stable function IDs and definitions |
-| [Symbolic heap](heap.md#symbolic-heap) | Which shares and values are available on this path? | Persistent heaps, values and proof obligations |
-| [Prover and scratch](prover.md#prover-and-scratch) | What can be proved under these guards and within this effort? | Conservative answers and guarded facts |
-| [Rewrite rules](rewrite-z3.md#rewrite-rules) | What follows from the graph’s current terms? | Matches, terms and equalities |
-| [Z3 solver](rewrite-z3.md#z3-solver) | Can the live facts and path contradict the negated goal? | Solver results scoped to the query |
+| [Front end](front-end.md#front-end) | Parse, filter and typecheck declarations. Return the typed tree or named errors. | [Pipeline retries](front-end.md#retry-progress) need names that identify removable units. |
+| [Translation](translate-vmir.md#translation) | Emit blocks, instructions, contracts and guards. | The walker supplies the [ambient guards](translate-vmir.md#pc-is-delta) of each phase. |
+| [VMIR analysis](translate-vmir.md#vmir-analysis) | Return dependency groups and check permission temporaries. | The driver must preserve [dependency order](translate-vmir.md#scc-dependency-first). |
+| [Driver](driver.md#driver) | Select groups, skip dependents and publish successful definitions. | Distinguish a [group’s assumptions](driver.md#open-questions) from its published members. |
+| [Unit walker](driver.md#unit-walker) | Turn instructions into bindings, ownership changes and guarded proof requests. | Heap and prover operations must respect the requested scope. |
+| [Registry and certificates](driver.md#registry-and-certificates) | Allocate symbols and describe how to rebuild terms. | Replay in the receiving graph using its own IDs. |
+| [Heap](heap.md#symbolic-heap) | Resolve aliases, account for shares, preserve agreement and join paths. | Establish [region](heap.md#region-relative) and [amount](heap.md#amounts-non-negative) obligations. |
+| [Prover](prover.md#prover-and-scratch) | Decide how far to search for a guarded goal. | A failed probe requires a [safe fallback](prover.md#prover-false-conservative). |
+| [E-graph](egraph.md) | Build and equate terms, maintain tables and run rules. | [Rebuild](egraph.md#rebuild-after-batch) before depending on implied equalities. |
+| [Instance builders](instances.md) | Compile queries and construct conditional facts. | Preserve [function tokens](instances.md#function-axioms-token-gated) and [quantifier gates](instances.md#forall-instances-gated). |
+| [Z3 translator](prover.md#z3) | Translate live facts and check the negated goal under assumptions. | Provide the full guards and [isolate temporary state](prover.md#throwaway-ids-dont-leak). |
 
 ## Who calls whom
 
-These are selected dependencies inside the verifier. An arrow points from
-the user of an interface to its provider. **Dashed arrows** highlight
-dependencies that complicate a split. They include both calls back into the
-walker and access to state outside the normal update path.
+Arrows point from a user to a provider. Dashed edges highlight dependencies
+that make a split harder. For example, a recipe can reach the graph without
+going through the context, while the context owns the block scratch.
 
 ```mermaid
 flowchart TD
-    driver["Driver"] --> walker["Unit walker<br/>declaration + eval"]
-    driver --> reg["Registry and certificates"]
-    walker --> heap["Symbolic heap"]
-    heap -. "evaluate quantified body" .-> walker
-    walker --> ctx["Prover and scratch"]
-    heap --> ctx
-    walker -. "recipe writes" .-> live[("Live graph")]
-    ctx --> live
-    ctx --> rw["Rewrite rules"]
-    ctx --> z["Z3"]
-    z -- "recipe types" --> rw
-    reg -- "ADT rules" --> rw
-    classDef state fill:#dbeafe,stroke:#2563eb,color:#172554
-    class live state
+    d["Driver"] --> w["Unit walker"]
+    w --> reg["Registry and definitions"]
+    w --> h["Heap"]
+    h -. "evaluate and frame" .-> w
+    w --> p["Verification context"]
+    h --> p
+    w -. "recipe replay" .-> g["E-graph"]
+    p --> g
+    p --> z["Z3 translator"]
+    z -. "terms and absorbed IDs" .-> g
+    g --> r["Rules and actions"]
+    r -. "construct terms" .-> host["Host"]
+    g --> host
 ```
-
-### How much code crosses these boundaries?
-
-The source scan at `41d65f22` found dependencies in both directions.
-Even a small reverse dependency can force two modules to change together.
-
-| User → provider | Imported items | References | Example |
-|---|---:|---:|---|
-| Walker → heap | 16 | 114 | [Consume](../../src/verify/declaration.rs#L359) |
-| Heap → walker | 11 | 23 | [Evaluate a quantified body](../../src/verify/heap/quantified_permissions.rs#L41) |
-| Heap → context | 28 | 277 | [Probe for aliases](../../src/verify/heap/algebra/lookup.rs#L147) |
-| Context → heap | 0 | 2 | [Heap-specific fields](../../src/verify/context/mod.rs#L71) |
-| Walker → quantifiers | 4 | 27 | [Install quantifier rules](../../src/verify/declaration.rs#L1988) |
-| Quantifiers → walker | 2 | 2 | [Prepare bodies and triggers](../../src/verify/quant.rs#L27) |
-| Context → Z3 and origin tracking | 2 | 19 | [Submit a query](../../src/verify/context/prove.rs#L738) |
-| Z3 and origin tracking → context | 2 | 44 | [Synchronize live facts](../../src/verify/z3/mod.rs#L378) |
-
-<details>
-<summary>How to interpret the counts</summary>
-
-The scan excluded tests, comments and strings. It expanded grouped imports
-and counted qualified paths and uses of imported names in code. References
-include type names. A fully qualified path needs no import. Glob imports and
-inferred method receivers can be missed. These numbers estimate static
-coupling and say nothing about execution frequency.
-
-The walker combines `declaration.rs` and `eval.rs`. Quantifiers include
-`quant.rs` and `builtin_axioms/`. The Z3 group includes `origin.rs`.
-Heap and context follow their directory boundaries.
-
-</details>
 
 ## Where the boundaries leak
 
-### Graph writes carry hidden obligations
+### Recipe writes and block scratch
 
-A caller adding a term needs to know two things beyond how to add it.
-The [fixpoint cache](prover.md#clean-invalidated-on-change) may now be
-stale, and an existing [block scratch](prover.md#scratch-no-private-facts)
-needs to see the change. The normal [context operations](../../src/verify/context/mod.rs#L290)
-handle both. A [recipe build](../../src/verify/declaration.rs#L763) can
-[write the graph directly](../../src/verify/rewrite/recipe.rs#L338).
-A later reduction may then skip work. The scratch can [import missing
-nodes](../../src/verify/context/scratch.rs#L40) on demand, but that does
-not replay a missed [token union](../../src/verify/rewrite/recipe.rs#L229).
-Either gap can cost a proof.
+[Context additions](../../src/verify/context/mod.rs#L519) and
+[unions](../../src/verify/context/mod.rs#L247) update a live scratch.
+[Resource grafting](../../src/verify/declaration.rs#L741) can instead
+[build directly](../../src/verify/cert.rs#L163) into the live graph.
+Two consequences need separate treatment.
 
-### Temporary graphs share ID-based state
+- **Saturation tracking is local now.** [`EGraph`](egraph.md#settled-only-after-closure)
+  sees pending changes even for a direct write. A caller no longer has
+  to clear a context flag. A goal stop cannot masquerade as saturation.
+- **Scratch propagation still crosses the boundary.** [Import](../../src/verify/context/scratch.rs#L163)
+  can recover a missing term. It does not replay the [token implications](../../src/verify/rewrite/recipe.rs#L376)
+  or [collection equality union](../../src/verify/rewrite/recipe.rs#L307)
+  made during a build. An already active scratch can thus miss facts that
+  a fresh clone would see. The possible consequence is a lost proof.
 
-A clone and the live graph can allocate the same numeric ID for different
-terms. [The temporary graph scope](../../src/verify/context/prove.rs#L990)
-restores several fields, but leaves `proven_imps` outside that restoration.
-With `prover.oob_memo` enabled, a hit could therefore reuse a proof about a
-different term. The option defaults to off. This is a
-[potential soundness issue](prover.md#open-questions).
+A narrow interface for recipe replay could return its new facts or route
+them through the context. Compare a graft before scratch creation with the
+same graft after creation. Both should make the same token usable.
 
-### The heap calls back into the walker
+### Graph lifetime and memo lifetime
 
-The [walker consumes permissions](../../src/verify/declaration.rs#L359),
-but [quantified permissions](../../src/verify/heap/quantified_permissions.rs#L41)
-also need expression evaluation and [snapshot framing](../../src/verify/heap/quantified_permissions.rs#L56).
-Changing how a body gets evaluated can therefore affect a heap operation.
-The cycle also explains why reading just the public heap operations misses
-part of the interface.
+An [instance key](instances.md#exact-instance-keys) travels with its graph.
+The [optional implication memo](prover.md#open-questions) lives in the
+context instead. It can survive a temporary graph switch and encounter a
+reused ID. This is the higher-risk case because a hit supplies a positive
+answer. The [solver failure cache](../../src/verify/context/prove.rs#L727)
+has the opposite effect. Its key omits effort, so a hit may prevent a
+stronger attempt.
 
-### Proof policy extends into heap lookup
+### The heap reaches into evaluation and proof policy
 
-The [alias lookup](../../src/verify/heap/algebra/lookup.rs#L97) can clone
-the graph, assume path literals, rebuild and run a probe. That leaves the
-heap responsible for part of the same protocol as the [prover](prover.md#the-prover-ladder).
-A change to scratch reuse needs to consider [this path](../../src/verify/heap/algebra/lookup.rs#L147)
-as well.
+[Quantified permissions](../../src/verify/heap/quantified_permissions.rs#L40)
+use expression evaluation and snapshot framing. In the other direction,
+the walker uses [exports beyond the heap interface](../../src/verify/heap/mod.rs#L14)
+for snapshots and reads. A change to the shape of a footprint must also
+consider the [checks reused from certificates](heap.md#injectivity-before-inverse).
 
-### The context exposes shared state
+[Alias lookup](../../src/verify/heap/algebra/lookup.rs#L95) can clone a
+graph and assume path literals itself. [Another lookup](../../src/verify/heap/algebra/lookup.rs#L136)
+tests the cube to choose between [scratch](../../src/verify/context/prove.rs#L856)
+and a [separate probe](../../src/verify/heap/algebra/lookup.rs#L143).
+A path-scoped alias query on the prover would put that choice in one place.
 
-The [context](../../src/verify/context/mod.rs#L40) exposes 15 of its 25
-fields to the crate. The scan found 79 direct graph references in heap
-code and 23 in the walker after removing comments. These include reads.
-The risk depends on what each use does.
+### The registry also controls initial proof state
 
-- The [walker installs rules](../../src/verify/declaration.rs#L2120)
-  directly. The [cache check](../../src/verify/context/mod.rs#L280)
-  must therefore account for the rule count.
-- The context stores [`spread_fns` and `call_snaps`](../../src/verify/context/mod.rs#L71)
-  for the heap.
-- The [Z3 translator](../../src/verify/context/mod.rs#L151) also lives
-  on the context. To sync facts it reads [egg’s union log](../../src/verify/z3/mod.rs#L435),
-  so changing the graph representation also affects the backend.
+[`FuncRegistry`](../../src/verify/func_registry.rs#L172) holds the axiom base.
+[Unit setup](../../src/verify/declaration.rs#L1900) chooses when to create
+it and the [context](../../src/verify/context/mod.rs#L229) clones it.
+The first [symbol interner](../../src/verify/func_registry.rs#L627)
+captures roles. Make the end of ADT registration explicit if splitting
+symbol allocation from proof state.
 
-### The registry stores the prover’s starting state
+### Matching depends on more than rows
 
-The registry assigns stable IDs, but it also [holds the axiom base](../../src/verify/func_registry.rs#L179).
-The [walker](../../src/verify/declaration.rs#L1930) manages its lifetime and
-the [context](../../src/verify/context/mod.rs#L245) knows how to clone it.
-Understanding what a new unit inherits requires following all three.
+A Rust action can read host state that is absent from its query. A change
+to that state need not create a new match. [Waiting](instances.md#deferred-matches)
+addresses this for quantifier guards and generation. When adding an action,
+identify the row change that makes it run again or record what it must
+recheck. [Contra-congruence](../../src/verify/rewrite/structural.rs#L573)
+is an example of an argument based on row changes.
 
-### Recursive groups publish individual successes
+[Definition rows](../../src/verify/egraph/tables.rs#L139) keep their old
+output on collision. Should [installation](../../src/verify/rewrite/function.rs#L243)
+assert that a second definition for the same key agrees with the first?
+That would catch a publication error at the boundary.
 
-The driver verifies siblings using each other’s postconditions. If one fails,
-the others can still publish certificates. Callers of those siblings can run
-even though one of the assumptions behind their proofs failed. The overall
-run reports failure. The [open question](driver.md#open-questions) is whether
-the group should also be the unit of publication.
+### The unit of failure varies
 
-## Possible target boundaries
+During [front-end retries](front-end.md#retry-progress) an error with a
+usable name can remove one unit and its dependents. A [mixed cycle](../../src/vmir/analyze.rs#L92)
+instead aborts analysis of the whole file. Inside verification, a
+[recursive group](driver.md#open-questions) shares assumptions but publishes
+successes individually. The observed downstream success after a sibling
+failure makes group publication a separate design decision from scheduling.
 
-These are design proposals. They describe changes to consider.
+## Where to start a change
 
-- **Start with graph writes.** Give one owner control of mutation and
-  cache invalidation. Have recipe replay use the same operations as the
-  walker. Check that adding a term after reduction makes the next reduction
-  see it, both with and without an active scratch.
-- **Tie memo lifetime to graph lifetime.** Give a temporary graph its own
-  ID-keyed state. Test a temporary proof followed by reuse of the same
-  numeric ID for an unrelated live term.
-- **Then separate the engine and block prover.** Let the engine own live
-  facts and the block prover own cube assumptions and scratch reuse. Make
-  the existing [mirror operation](../../src/verify/context/prove.rs#L6)
-  the explicit connection. A change to a proof tier should then leave
-  the rules for mutating the live graph untouched.
+| Change | Check both sides |
+|---|---|
+| Add a term constructor | [Host allocation and canonicalization](egraph.md#what-an-id-means), [row schema](egraph.md#what-a-row-means), [Z3 translation](prover.md#z3) and [scratch import](prover.md#import-raw-ids). |
+| Add a rule | [Phase and termination](egraph.md#which-rules-run), [host reads](#matching-depends-on-more-than-rows) and [rule configuration](../../src/config.rs#L167). |
+| Change trigger inference | [Source coverage](front-end.md#pure-forall-triggers), [compiled joins](instances.md#from-a-trigger-to-a-query) and [deferred matches](instances.md#deferred-matches). |
+| Change block guards | [Join versus body](translate-vmir.md#which-guards-apply-to-an-instruction), [heap regions](heap.md#region-relative) and [exported facts](prover.md#cube-guarded-export). |
+| Change calls | [VMIR resources](translate-vmir.md#the-shape-of-vmir), [old state](walkthrough.md#two-snapshots), [publication](driver.md#scheduling) and [token gating](instances.md#function-applications). |
+
+---
+
+[Front end](front-end.md) · [VMIR](translate-vmir.md) · [Driver](driver.md) · [Heap](heap.md) · [Prover](prover.md) · [E-graph](egraph.md) · [Instances](instances.md)
