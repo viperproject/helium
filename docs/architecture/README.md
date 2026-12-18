@@ -15,26 +15,37 @@ VMIR analysis groups declarations by dependency. The [driver](driver.md)
 schedules those groups and makes verified definitions available to later
 walks. Inside one unit, requests flow from the walker to the heap and prover.
 
+GitHub can't follow links inside a diagram, so open a part from the table
+below it. The numbers match the boxes.
+
 ```mermaid
 flowchart TD
-    walk["Unit walker"] -- "read or transfer shares" --> heap["Symbolic heap"]
-    walk -- "guarded goal" --> prover["Prover"]
-    heap -- "permission and alias queries" --> prover
-    prover -- "derive equalities" --> eg["Helium terms and egglog tables"]
-    prover -- "check remaining goals" --> z3["Z3"]
+    vpr[/".vpr file"/] --> fe["① Front end<br/>parse · resolve · typecheck"]
+    fe -- "typed program" --> tr["② Translation + VMIR<br/>blocks, guards, dependency groups"]
+    tr -- "analyzed program" --> dr["③ Driver<br/>schedules units, publishes certificates"]
+    dr -- "one unit at a time" --> walk
+    dr --> out[/"OK · FAIL · SKIP · UNSUPPORTED"/]
+    subgraph unit["Verifying one unit"]
+        walk["③ Unit walker"] -- "read or transfer shares" --> heap["④ Symbolic heap"]
+        walk -- "guarded goal" --> prover["⑤ Prover"]
+        heap -- "permission and alias queries" --> prover
+        prover -- "derive equalities" --> eg["⑥ E-graph<br/>Helium terms + egglog tables"]
+        prover -- "check remaining goals" --> z3["⑤ Z3"]
+        inst["⑦ Quantifiers + functions"] -- "compiled triggers,<br/>gated facts" --> eg
+    end
     classDef state fill:#dbeafe,stroke:#2563eb,color:#172554
     class heap,eg state
 ```
 
-| Read about | Question to follow |
-|---|---|
-| [Front end](front-end.md) | How can one bad declaration leave another available for verification? |
-| [Translation and VMIR](translate-vmir.md) | Why does the same guard appear on a block but disappear from an instruction? |
-| [Driver and certificates](driver.md) | How can a caller run before its callee? Which facts can cross a unit boundary? |
-| [Symbolic heap](heap.md) | If both arms own the whole field, why does the join still own exactly one share? |
-| [Prover and Z3](prover.md) | How far can a proof search go? Where can its result be reused? |
-| [E-graph](egraph.md) | Why keep a view of the terms alongside egglog’s tables? |
-| [Quantifiers and functions](instances.md) | When does a trigger match or a function application justify a new fact? |
+| # | Read about | Question to follow |
+|---|---|---|
+| ① | [Front end](front-end.md) | How can one bad declaration leave another available for verification? |
+| ② | [Translation and VMIR](translate-vmir.md) | Why does the same guard appear on a block but disappear from an instruction? |
+| ③ | [Driver and certificates](driver.md) | How can a caller run before its callee? Which facts can cross a unit boundary? |
+| ④ | [Symbolic heap](heap.md) | If both arms own the whole field, why does the join still own exactly one share? |
+| ⑤ | [Prover and Z3](prover.md) | How far can a proof search go? Where can its result be reused? |
+| ⑥ | [E-graph](egraph.md) | Why keep a view of the terms alongside egglog’s tables? |
+| ⑦ | [Quantifiers and functions](instances.md) | When does a trigger match or a function application justify a new fact? |
 
 ## Inside the e-graph
 
