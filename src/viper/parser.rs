@@ -299,6 +299,7 @@ peg::parser! {
             / kw(<"quasihavoc">) _ exp() { Statement::Unsupported("quasihavoc") }
             / kw(<"fresh">) _ (ident() ++ comma()) { Statement::Unsupported("fresh") }
             / constraining_block() { Statement::Unsupported("constraining") }
+            / define() { Statement::Unsupported("local define") }
             // `a, b := e1, e2`: Viper binds several targets only from a method
             // call, so this is reported as unsupported rather than as a parse
             // error that names the comma.
@@ -496,7 +497,6 @@ peg::parser! {
 /// Words that are never an identifier. A word only counts as reserved when it
 /// is the whole word: `Integer` or `inhaled` are ordinary identifiers.
 const RESERVED: &[&str] = &[
-    "havoc",
     "true",
     "false",
     "Set",
@@ -518,7 +518,6 @@ const RESERVED: &[&str] = &[
     "do",
     "assert",
     "assume",
-    "return",
     "continue",
     "skip",
     "forall",
@@ -537,6 +536,16 @@ const RESERVED: &[&str] = &[
     "returns",
     "decreases",
     "result",
+    "function",
+    "method",
+    "predicate",
+    "field",
+    "domain",
+    "axiom",
+    "define",
+    "import",
+    "adt",
+    "invariant",
 ];
 
 /// Identifiers that start with a keyword are ordinary identifiers, and a
@@ -574,6 +583,62 @@ fn keyword_prefixed_identifiers() {
     // Reserved words stay reserved whatever follows them.
     assert!(matches!(parse("result"), ExpKind::Result));
     assert!(viper_parser::exp("assert").is_err());
+}
+
+/// A `decreases` without arguments ends before the next declaration or
+/// invariant instead of reading its keyword as the measure.
+#[test]
+fn bare_decreases() {
+    for next in [
+        "function g(): Int",
+        "method m()",
+        "predicate p()",
+        "field f: Int",
+        "domain D {}",
+        "define d 1",
+        "import \"a.vpr\"",
+        "adt A { C() }",
+    ] {
+        let prog = viper_parser::vpr_program(&format!("function h(): Int\n  decreases\n\n{next}"))
+            .unwrap_or_else(|e| panic!("{next}: {e}"));
+        let Declaration::Function(h) = &prog.0[0] else {
+            panic!("expected a function");
+        };
+        assert!(prog.0.len() >= 2, "{next}");
+        assert_eq!(h.contract.decreases.len(), 1, "{next}");
+        let no_measure = match &h.contract.decreases[0].kind {
+            None => true,
+            Some(DecreasesKind::Exp(es)) => es.is_empty(),
+            Some(_) => false,
+        };
+        assert!(no_measure, "{next}");
+    }
+    viper_parser::vpr_program("method m() { while (true) decreases invariant true {} }").unwrap();
+    // `domain(m)` is still the domain of a map.
+    assert!(viper_parser::exp("domain(m)").is_ok());
+}
+
+/// A macro local to a method body is one unsupported statement.
+#[test]
+fn local_define_is_unsupported() {
+    let prog =
+        viper_parser::vpr_program("method m(x: Int) { define A x > 0 && x < 9 assert A }").unwrap();
+    let Declaration::Method(m) = &prog.0[0] else {
+        panic!("expected a method");
+    };
+    let body = format!("{:?}", m.body);
+    assert!(body.contains("Unsupported(\"local define\")"), "{body}");
+}
+
+/// `return` and `havoc` are not Silver keywords (VerCors names a variable
+/// `return`).
+#[test]
+fn return_and_havoc_are_names() {
+    viper_parser::vpr_program(
+        "method havoc() returns (res: Bool)
+         method m() { var return: Bool return := havoc() return := true assert return }",
+    )
+    .unwrap();
 }
 
 #[test]

@@ -1,0 +1,13 @@
+// `return` and `havoc` are ordinary identifiers in Silver.
+
+method havoc() returns (res: Int)
+  ensures res > 0
+
+method client() returns (out: Int)
+  ensures out > 1
+{
+  var return: Int
+  return := havoc()
+  return := return + 1
+  out := return
+}

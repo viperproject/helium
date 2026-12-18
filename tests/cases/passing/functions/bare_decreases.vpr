@@ -1,0 +1,14 @@
+// A `decreases` without arguments is followed directly by the next declaration.
+
+function zero(): Int
+  decreases
+
+function one(): Int
+  decreases
+  ensures result == 1
+{ 1 }
+
+method client()
+{
+  assert one() + zero() == zero() + 1
+}
