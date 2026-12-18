@@ -138,7 +138,10 @@ impl<'a> VerifyContext<'a> {
     /// Tiers 5 to 7 are tried within one allowance of instance terms after the other
     /// ([`allowances`]), all of them before the next, because a deeper graph can be
     /// exponentially larger and most goals need a shallow one ([`Self::prove_at`]).
-    /// A goal that fails everywhere is left with the deepest graph, for Z3 to see.
+    /// Between two attempts Z3 is asked too, on the graph as it is and without the
+    /// program's quantifiers ([`Effort::QuantifierFree`]), unless the goal reaches
+    /// one. A goal that fails everywhere is left with the deepest graph, for Z3 to
+    /// see in full.
     ///
     /// On success the implication is merged with `true` in the live graph so the
     /// next identical obligation hits `memo`. (Tiers 1–5 already have it merged.)
@@ -205,6 +208,18 @@ impl<'a> VerifyContext<'a> {
                 Attempt::Stuck => break,
                 Attempt::Deeper => {
                     if effort != Effort::Obligation && self.refuted_in_block(goal, pc_lits) {
+                        break;
+                    }
+                    // Before paying for a deeper graph: many goals need no more
+                    // instances, only reasoning the rules lack (arithmetic, cases).
+                    // Without the program's quantifiers, whose retry is the query
+                    // that runs to `unknown` at the full rlimit.
+                    if effort != Effort::Probe
+                        && !self.egraph.reaches_forall(goal)
+                        && self.prove_by_z3(goal, pc_lits, Effort::QuantifierFree, obligation)
+                    {
+                        stats::bump(|s| s.prove_z3_early += 1);
+                        proven = true;
                         break;
                     }
                 }

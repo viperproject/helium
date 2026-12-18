@@ -156,3 +156,28 @@ function g(t: E): Int { f(t) }
     assert!(stats.egraph_nodes_peak < 10_000);
     assert_eq!(stats.z3_timing.0.retries, 0);
 }
+
+/// A goal that needs no instance, only arithmetic, beside a quantifier whose
+/// instances double with each generation: Z3 is asked before the graph is
+/// deepened for it.
+#[test]
+fn z3_is_asked_before_the_graph_is_deepened() {
+    let input = r#"
+domain Tree {
+    function f(x: Int): Int
+    function l(x: Int): Int
+    function r(x: Int): Int
+    axiom grows { forall x: Int :: { f(x) } f(x) == f(l(x)) + f(r(x)) }
+}
+
+method m(a: Int, b: Int, c: Int)
+    requires f(a) > 0 && a < b && b < c
+{
+    assert a < c
+}
+"#;
+    let (results, stats) = verify_all(input);
+    assert!(outcome(&results, "m").is_ok());
+    assert_eq!(stats.prove_z3_early, 1);
+    assert!(stats.inst_generation_peak < u64::from(MAX_GENERATION));
+}
