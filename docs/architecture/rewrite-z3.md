@@ -1,11 +1,55 @@
-[← Architecture map](README.md) · [① Front end](front-end.md) · [② Translate + VMIR](translate-vmir.md) · [③ Driver](driver.md) · [④ Heap](heap.md) · [⑤ Prover](prover.md) · **⑥ Rewriting + Z3** · [★ Invariants](invariants.md)
+<sub>[← Map](README.md) · [① Front end](front-end.md) · [② Translate + VMIR](translate-vmir.md) · [③ Driver](driver.md) · [④ Heap](heap.md) · [⑤ Prover](prover.md) · **⑥ Rewriting + Z3** · [★ Index](invariants.md)</sub>
 
 # ⑥ Rewriting and Z3
 
-The e-graph's rule families, how saturation runs them, and the Z3 backend that
-serves as the prover's last rung.
+Helium first tries to prove goals by rewriting terms in the e-graph.
+Z3 is the prover’s last tier.
 
-## Diagram: where the rules come from
+[All modules](modules.md) · [Rewrite rules](#rewrite-rules) · [Z3 solver](#z3-solver) · [Contracts](#contract-invariants) · [Diagrams](#how-it-works) · [Internal rules](#internal-invariants)
+
+## Rewrite rules
+
+Derive equalities from the terms and facts available in the current graph.
+
+| Boundary | What to know |
+|---|---|
+| **Interface** | The context calls [`rules(config)`](../../src/verify/rewrite/mod.rs#L175) and [`reduce_rules`](../../src/verify/rewrite/mod.rs#L206) for rule lists. [`function_rule`](../../src/verify/rewrite/function.rs#L467) takes a definition and token. [`forall_rule`](../../src/verify/rewrite/forall.rs#L868) uses the recipe table. |
+| **Owned state** | Rule definitions, match indexes and memoized applications. The prover selects the graph and drives the run. |
+| **Decisions** | How to queue new terms, select candidate classes and avoid repeated instantiation. |
+| **Contract** | Respect [function tokens](#function-axioms-token-gated), [literal sorts](#sorted-rule-literals) and [recipe assumptions](#assume-steps-unguarded). The last remains unconfirmed. |
+| **Internal rules** | [Gate instances](#forall-instances-gated) and [recheck bucket matches](#bucket-rules-recheck-searcher). |
+| **Dependencies** | [Function definitions](driver.md#registry-and-certificates), quantifier recipes, graph analysis and the rule runner. |
+| **Helpers** | Queue rules match new nodes. Recipe replay constructs instance terms. Memo overlays scope cached results. |
+
+## Z3 solver
+
+Check the remaining goals against an incremental encoding of live facts.
+
+| Boundary | What to know |
+|---|---|
+| **Interface** | The [prover](../../src/verify/context/prove.rs#L738) calls [`sync_facts`](../../src/verify/z3/mod.rs#L378), builds the goal and pc, then checks assumptions. Only `unsat` proves the goal. `fork_solver` isolates the retry. [Scratch scopes](../../src/verify/z3/mod.rs#L206) isolate temporary facts. |
+| **Owned state** | Translator, persistent solver assertions, temporary solver scopes and failed-query memo. |
+| **Decisions** | How to sync new facts, fork for program quantifiers and reuse prior failures. |
+| **Contract** | The prover supplies the live graph and full guards. Respect the [effort limit](prover.md#z3-and-the-effort-limit) and [clone lifetime](prover.md#throwaway-ids-dont-leak). |
+| **Internal rules** | [Reset failed queries](#failed-z3-memo-only-completeness) when facts change or a scratch scope begins. |
+| **Dependencies** | The live e-graph, program and collection axioms, [rewrite recipe types](../../src/verify/z3/mod.rs#L1125) and Z3. |
+| **Helpers** | Fact synchronization translates new nodes and merges. A solver fork isolates the quantified retry. |
+
+## How it works
+
+[Rules](#where-the-rules-come-from) · [Quantifiers](#quantifier-instantiation) · [Z3](#z3-backend) · [Parts](#parts) · [Invariants](#invariants) · [Shortcuts](#shortcuts) · [Open questions](#open-questions)
+
+**Why have two ways to prove a goal?** Rewriting adds equalities to a
+graph that can answer many queries. A cheap reduction runs only a subset
+of the rules. Saturation tries the full set, but even that run has a node
+and iteration budget. A missing equality can simply mean the search stopped.
+
+When [effort permits](prover.md#z3-and-the-effort-limit), Z3 gets the live
+facts and the path condition. The solver can reuse previously translated
+facts across queries. A separate retry brings in program quantifiers, so
+a goal that succeeds on the first attempt avoids that cost.
+
+## Where the rules come from
 
 ```mermaid
 flowchart LR
@@ -29,6 +73,8 @@ flowchart LR
     UNIT --> sat
     red --> reduce["reduce"]
     adt --> reduce
+    classDef fast fill:#fef3c7,stroke:#b45309,color:#451a03
+    class reduce fast
 ```
 
 | Run mode | Rules | Graph | Cached by `clean`? |
@@ -45,10 +91,10 @@ nodes and 100 iterations, with an early stop on inconsistency. Most rules are
 semi-naively against new nodes only. Four are **bucket rules** that see only the
 classes their searcher matches ([`rewrite/mod.rs`](../../src/verify/rewrite/mod.rs#L69)).
 
-## Diagram: quantifier instantiation
+## Quantifier instantiation
 
 ```mermaid
-flowchart LR
+flowchart TD
     q[("Forall node<br/>merged with true")] --> trig{"trigger group<br/>matches in the graph?"}
     trig -- "no" --> wait["wait for new terms"]
     trig -- "yes" --> guard{"antecedent trigger:<br/>guard known true/false?"}
@@ -56,9 +102,15 @@ flowchart LR
     guard -- "yes" --> gen{"generation < 16?"}
     gen -- "no" --> stop["stop (completeness only)"]
     gen -- "yes" --> inst["add ite(forall, body, true) ≡ true<br/>memoized per instance"]
+    classDef state fill:#dbeafe,stroke:#2563eb,color:#172554
+    class q state
+    classDef stop fill:#ffe4e6,stroke:#be123c,color:#4c0519
+    class wait,stop stop
+    classDef out fill:#ccfbf1,stroke:#0f766e,color:#042f2e
+    class inst out
 ```
 
-## Diagram: Z3 backend
+## Z3 backend
 
 ```mermaid
 sequenceDiagram
@@ -100,45 +152,69 @@ off, matching Silicon's settings.
 
 ## Invariants
 
-#### `FORALL-INSTANCES-GATED`
-Each instance is added as `ite(forall_class, body, true) ≡ true`, so a
-quantifier that is present but not yet known to be true releases nothing. Z3
-receives only `class == ∀…`.
-- Established: [`forall.rs`](../../src/verify/rewrite/forall.rs#L843).
+[View all invariants by category and status](invariants.md)
+
+### Contract invariants
 
 #### `FUNCTION-AXIOMS-TOKEN-GATED`
+
 A function's definitional equality and its post are released only behind its
 `f%pre(args)` token. The limited-twin frame is deliberately ungated.
-- Established: [`function.rs`](../../src/verify/rewrite/function.rs#L259).
-- Relies on: `FAILED-MEMBER-NO-FACTS`, `ASSUME-NOT-RECORDED` ([③](driver.md)).
 
-#### `BUCKET-RULES-RECHECK-SEARCHER`
-A bucket rule's applier sees only classes that its searcher matches.
-- Established: [`rewrite/mod.rs`](../../src/verify/rewrite/mod.rs#L57); tested in the same file.
+- **Established** — [`function.rs`](../../src/verify/rewrite/function.rs#L259).
+- **Relies on** — `FAILED-MEMBER-NO-FACTS`, `ASSUME-NOT-RECORDED` ([③](driver.md)).
 
 #### `SORTED-RULE-LITERALS`
+
 Rules that produce literals are written once per sort. Merging literals of two
 sorts into one class is a type error that makes the analysis panic.
-- Established: [`arith.rs`](../../src/verify/rewrite/arith.rs#L135).
+
+- **Established** — [`arith.rs`](../../src/verify/rewrite/arith.rs#L135).
 
 #### `DROP-RULES-MONOTONE`
+
 `drop_rules` removes static rules only. Removing a rule can lose proofs, never
 add wrong ones.
-- Established: [`rewrite/mod.rs`](../../src/verify/rewrite/mod.rs#L183).
 
-#### `FAILED-Z3-MEMO-ONLY-COMPLETENESS`
-A failed-query memo hit can only lose a proof. The memo is reset whenever the
-facts change and on every scratch scope.
-- Established: [`z3/mod.rs`](../../src/verify/z3/mod.rs#L63).
+- **Established** — [`rewrite/mod.rs`](../../src/verify/rewrite/mod.rs#L183).
 
 #### `ASSUME-STEPS-UNGUARDED`
+
 When a recipe is built, its `Assume` steps are merged with `true` without
 guards, including inside quantifier and unfold instances. This is sound only if
 no axiom or quantifier body contains a pc-carrying `Assume`.
-- Established: [`declaration.rs`](../../src/verify/declaration.rs#L2374), [`recipe.rs`](../../src/verify/rewrite/recipe.rs#L338).
-- Confidence: medium. See Open questions.
+
+- **Established** — [`declaration.rs`](../../src/verify/declaration.rs#L2374), [`recipe.rs`](../../src/verify/rewrite/recipe.rs#L338).
+- **Confidence** — medium. See [open questions](#open-questions).
+
+### Internal invariants
+
+#### `FORALL-INSTANCES-GATED`
+
+Each instance is added as `ite(forall_class, body, true) ≡ true`, so a
+quantifier that is present but not yet known to be true releases nothing. Z3
+receives only `class == ∀…`.
+
+- **Established** — [`forall.rs`](../../src/verify/rewrite/forall.rs#L843).
+
+#### `BUCKET-RULES-RECHECK-SEARCHER`
+
+A bucket rule's applier sees only classes that its searcher matches.
+
+- **Established** — [`rewrite/mod.rs`](../../src/verify/rewrite/mod.rs#L57); tested in the same file.
+
+#### `FAILED-Z3-MEMO-ONLY-COMPLETENESS`
+
+A failed-query memo hit can only lose a proof. The memo is reset whenever the
+facts change and on every scratch scope.
+
+- **Established** — [`z3/mod.rs`](../../src/verify/z3/mod.rs#L63).
 
 ## Shortcuts
+
+Queue rules and indexes reduce the cost of finding matches. A generation
+limit changes which instances can be reached at all. That distinction
+explains why a faster run can sometimes lose a proof.
 
 | Shortcut | Where | What it skips | Can change a verdict? | Switch |
 |---|---|---|---|---|
@@ -159,5 +235,6 @@ no axiom or quantifier body contains a pc-carrying `Assume`.
 - **`ASSUME-STEPS-UNGUARDED` is unconfirmed.** The translator emits pc-carrying
   assumes only in function and method bodies, but nobody has checked that none
   can reach a quantifier body. Add an assertion in `build_instance`, or a test.
+
 - **There is no commutativity rule.** The cancellation rules spell out both
   operand orders by hand, so a new rule must do the same.

@@ -1,13 +1,43 @@
-[← Architecture map](README.md) · **① Front end** · [② Translate + VMIR](translate-vmir.md) · [③ Driver](driver.md) · [④ Heap](heap.md) · [⑤ Prover](prover.md) · [⑥ Rewriting + Z3](rewrite-z3.md) · [★ Invariants](invariants.md)
+<sub>[← Map](README.md) · **① Front end** · [② Translate + VMIR](translate-vmir.md) · [③ Driver](driver.md) · [④ Heap](heap.md) · [⑤ Prover](prover.md) · [⑥ Rewriting + Z3](rewrite-z3.md) · [★ Index](invariants.md)</sub>
 
 # ① Front end: parse, resolve, typecheck
 
 Turns source text into a typed AST, one *unit* at a time. The front end is built
-so that one bad declaration costs only that declaration and its dependents. Only
-a parse error, a duplicate global, a macro error or an analysis error fails the
-whole file.
+so that one bad declaration costs only that declaration and its dependents. Parse errors, duplicate globals, macro errors and
+analysis errors fail the whole file. A retry that cannot identify a new unit
+to reject also stops with a file error.
 
-## Diagram: the reject-and-retry loop
+[All modules](modules.md) · [Front end](#front-end) · [Contracts](#contract-invariants) · [Diagrams](#how-it-works) · [Internal rules](#internal-invariants)
+
+## Front end
+
+Turn source into a typed program while isolating errors to the smallest set of units. The pipeline parses once and retries the passes and typechecking together.
+
+| Boundary | What to know |
+|---|---|
+| **Interface** | [`vpr_program(text)`](../../src/viper/parser.rs#L376) returns a parsed tree or syntax error. After the passes, [`typecheck_program_reporting(tree, interner, globals)`](../../src/viper/typecheck/mod.rs#L3236) consumes the interner and returns a typed tree plus named errors. The pipeline retries without failed units. |
+| **Owned state** | Original parsed tree, unit names and dependencies, rejection set, per-round interner and typing environments. |
+| **Decisions** | When to restart from raw identifiers, how to rewrite names and how to infer types before constructing the typed tree. |
+| **Contract** | Keep [unit names stable](#unit-name-agreement), [locals unique](#locals-unique-per-method) and [triggers explicit](#triggers-explicit). Respect the [file-fatal exceptions](#parse-only-fatal). |
+| **Internal rules** | Compute [units before interning](#units-before-interning). Each retry removes a newly rejected unit or ends in a file error. |
+| **Dependencies** | The parser uses `peg` and typechecking uses `rusttyc`. The [pipeline](../../src/pipeline.rs#L181) coordinates retries, including errors returned by [translation](translate-vmir.md). |
+| **Helpers** | The unsupported scan flags individual units. CFG construction rejects irreducible loops. |
+
+## How it works
+
+[Retries](#the-reject-and-retry-loop) · [Two ASTs](#the-two-asts) · [Parts](#parts) · [Invariants](#invariants) · [Shortcuts](#shortcuts) · [Gotchas](#gotchas) · [Open questions](#open-questions)
+
+**Why retry from the original tree?** The passes change the parsed tree in
+place. Once a declaration drops out, the remaining names must be resolved
+again without it. Helium keeps the original input and filters it using unit
+names computed before interning. That costs another pass through translation,
+but an unrelated method can still reach the verifier.
+
+Follow a rejection through [unit naming](#unit-name-agreement) and then
+[dependency ordering](translate-vmir.md#scc-dependency-first). The first
+determines what survives a retry. The second orders the survivors.
+
+## The reject-and-retry loop
 
 Driven by `run_file_timed` in [`pipeline.rs`](../../src/pipeline.rs#L130).
 
@@ -30,6 +60,10 @@ flowchart TD
     tr -- "errors in units" --> reject
     reject --> filter
     tr --> done["AnalyzedProgram → verify"]
+    classDef stop fill:#ffe4e6,stroke:#be123c,color:#4c0519
+    class fatal,reject stop
+    classDef out fill:#ccfbf1,stroke:#0f766e,color:#042f2e
+    class done out
 ```
 
 Each round re-runs steps 3 to 8 from the original parsed AST, without the
@@ -57,6 +91,8 @@ flowchart LR
     p[("parsed AST<br/>viper::Program")] -- "mutated in place by<br/>passes + typecheck" --> p
     p -- "typecheck lowers" --> t[("typed AST<br/>typed::Program")]
     t --> v["→ VMIR"]
+    classDef state fill:#dbeafe,stroke:#2563eb,color:#172554
+    class p,t state
 ```
 
 The parsed AST is rewritten in place: identifiers are interned, macros deleted,
@@ -64,42 +100,60 @@ The parsed AST is rewritten in place: identifiers are interned, macros deleted,
 
 ## Invariants
 
+[View all invariants by category and status](invariants.md)
+
+### Contract invariants
+
 #### `PARSE-ONLY-FATAL`
+
 After parsing, a failure rejects one unit and its dependents, never the file.
 The exceptions are duplicate globals, macro errors and analysis errors.
-- Established: module doc of [`pipeline.rs`](../../src/pipeline.rs#L5).
-- Exceptions: [`pipeline.rs`](../../src/pipeline.rs#L204) (globals), [`#L229`](../../src/pipeline.rs#L229) (macros), [`#L264`](../../src/pipeline.rs#L264) (analyze).
+
+- **Established** — module doc of [`pipeline.rs`](../../src/pipeline.rs#L5).
+- **Exceptions** — [`pipeline.rs`](../../src/pipeline.rs#L204) (globals), [`#L229`](../../src/pipeline.rs#L229) (macros), [`#L264`](../../src/pipeline.rs#L264) (analyze).
 
 #### `UNIT-NAME-AGREEMENT`
+
 Every stage reports an error under the same unit name that `units::unit_name`
 gives. A name the pipeline cannot match is **silently ignored**. If no new unit
 was rejected, the error becomes file-fatal.
-- Established: [`units::unit_name`](../../src/viper/units.rs#L150); the typecheck and translate `decl_name` functions.
-- Relied on: `reject` in [`pipeline.rs`](../../src/pipeline.rs#L343).
 
-#### `UNITS-BEFORE-INTERNING`
-Units are computed once, on raw identifiers, before any pass runs. Every retry
-round filters the *original* parsed AST.
-- Established: [`pipeline.rs`](../../src/pipeline.rs#L169).
+- **Established** — [`units::unit_name`](../../src/viper/units.rs#L150); the typecheck and translate `decl_name` functions.
+- **Relied on** — `reject` in [`pipeline.rs`](../../src/pipeline.rs#L343).
 
 #### `NO-LOCAL-SHADOWS-GLOBAL`
+
 A local, binder or label may not reuse a global or label name. ADT field names
 are the exception.
-- Established: `LocalEnv::declared` / `add_local` in [`typecheck/mod.rs`](../../src/viper/typecheck/mod.rs#L147).
-- Relied on: the name-based dependency over-approximation in `units.rs`, and translation's lookups by interned name.
+
+- **Established** — `LocalEnv::declared` / `add_local` in [`typecheck/mod.rs`](../../src/viper/typecheck/mod.rs#L147).
+- **Relied on** — the name-based dependency over-approximation in `units.rs`, and translation's lookups by interned name.
 
 #### `LOCALS-UNIQUE-PER-METHOD`
+
 Locals with the same name in disjoint blocks are renamed `x#2`, `x#3`, … so
 every local in the typed AST is unique within its method.
-- Established: `MethodNames::collect` in [`typecheck/mod.rs`](../../src/viper/typecheck/mod.rs#L2378).
-- Relied on: translate's per-method name → value map ([`decl/method.rs`](../../src/translate/decl/method.rs#L248)).
+
+- **Established** — `MethodNames::collect` in [`typecheck/mod.rs`](../../src/viper/typecheck/mod.rs#L2378).
+- **Relied on** — translate's per-method name → value map ([`decl/method.rs`](../../src/translate/decl/method.rs#L248)).
 
 #### `TRIGGERS-EXPLICIT`
+
 Every `forall` reaches VMIR with explicit, covering trigger groups. Triggers are
 never inferred or dropped, because the verifier mints one instantiation rule per
 group.
-- Established: `check_triggers` in [`typecheck/mod.rs`](../../src/viper/typecheck/mod.rs#L2960).
-- Relied on: [⑥ quantifier instantiation](rewrite-z3.md).
+
+- **Established** — `check_triggers` in [`typecheck/mod.rs`](../../src/viper/typecheck/mod.rs#L2960).
+- **Relied on** — [⑥ quantifier instantiation](rewrite-z3.md).
+
+### Internal invariants
+
+#### `UNITS-BEFORE-INTERNING`
+
+Units are computed once, on raw identifiers, before any pass runs. Every retry
+round filters the *original* parsed AST.
+
+- **Established** — [`pipeline.rs`](../../src/pipeline.rs#L169).
 
 ## Shortcuts
 
