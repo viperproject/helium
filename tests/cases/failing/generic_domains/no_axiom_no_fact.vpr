@@ -1,4 +1,4 @@
 // No axiom says anything about `v`.
 domain D[T] { function v(x: T): Int }
 
-method m(x: Bool) { assert v(x) == 1 }
+method m(x: Bool) { assert v(x) == 1 } //~ ERROR: assertion failed

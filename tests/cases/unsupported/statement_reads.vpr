@@ -22,7 +22,7 @@ method reads(x: Ref)
   assume t(9)
   assert x.f < 9
 
-  inhale forall i: Int :: { t(i) } t(i) ==> perm(x.f) == write
+  inhale forall i: Int :: { t(i) } t(i) ==> perm(x.f) == write //~ ERROR: unsupported: `perm` inside a quantifier
   assert perm(x.f) == write
 
   inhale forall i: Int :: { t(i) } forall j: Int :: { u(i, j) } u(i, j) ==> x.f + i == j
@@ -33,7 +33,7 @@ method reads(x: Ref)
 method unfolds(x: Ref)
   requires acc(P(x))
 {
-  inhale forall i: Int :: { t(i) } t(i) ==> (unfolding acc(P(x)) in x.f) == i
+  inhale forall i: Int :: { t(i) } t(i) ==> (unfolding acc(P(x)) in x.f) == i //~ ERROR: unsupported: `unfolding` inside a quantifier
   assume t(6)
   unfold acc(P(x))
   assert x.f == 6

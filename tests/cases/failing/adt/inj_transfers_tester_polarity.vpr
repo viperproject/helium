@@ -10,5 +10,5 @@ method transfer_polarity(x: Int, y: Int, xs: Lst, ys: Lst)
 {
     assume Cons(x, xs) == Cons(y, ys)
     assume xs.isNil
-    assert ys.isCons
+    assert ys.isCons //~ ERROR: assertion failed
 }

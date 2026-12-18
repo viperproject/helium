@@ -17,5 +17,5 @@ method fold_wrong(s1: Set[Ref], s2: Set[Ref], x: Ref)
 {
   fold all(s1 union s2)
   unfold all(s1 union s2)
-  assert x.f == 6
+  assert x.f == 6 //~ ERROR: assertion failed
 }

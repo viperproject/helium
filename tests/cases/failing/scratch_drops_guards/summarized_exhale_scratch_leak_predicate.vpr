@@ -12,5 +12,5 @@ method m(c: Bool, a: Ref, b: Ref)
   var x: Ref
   if (c) { x := a } else { x := b }
   exhale acc(P(x), 1/2)
-  assert false
+  assert false //~ ERROR: assertion failed
 }

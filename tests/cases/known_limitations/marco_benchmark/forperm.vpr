@@ -9,5 +9,5 @@ field f: Int
 method m(x: Ref)
   requires acc(x.f)
 {
-  assert forperm r: Ref [r.f] :: r == x
+  assert forperm r: Ref [r.f] :: r == x //~ ERROR: unsupported construct: forperm
 }

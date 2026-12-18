@@ -10,5 +10,5 @@ method loop_head_after_inner_join_in_arm(x: Ref, y: Ref, c: Bool, d: Bool, n: In
     if (d) { } else { }
     while (n > 0) invariant acc(x.f) && acc(y.f) { }
   }
-  if (!c) { assume x == y; assert false }
+  if (!c) { assume x == y; assert false } //~ ERROR: assertion failed
 }

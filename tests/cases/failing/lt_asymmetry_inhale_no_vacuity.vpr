@@ -8,5 +8,5 @@ method m(x: Ref, a: Perm)
     requires none < a
 {
     inhale acc(x.f, a)
-    assert false
+    assert false //~ ERROR: assertion failed
 }

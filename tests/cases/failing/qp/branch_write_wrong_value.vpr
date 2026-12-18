@@ -9,5 +9,5 @@ method branch_write_wrong_value(s: Set[Ref], a: Ref, b: Bool)
   requires a in s
 {
   if (b) { a.f := 1 } else { a.f := 2 }
-  assert a.f == 1
+  assert a.f == 1 //~ ERROR: assertion failed
 }

@@ -2,5 +2,5 @@
 method count_bound_wrong(a: Multiset[Int], x: Int)
   requires |a| == 3
 {
-  assert (x in a) < 3
+  assert (x in a) < 3 //~ ERROR: assertion failed
 }

@@ -18,5 +18,5 @@ method perm_sum_is_consistent(x: Ref, y: Ref)
 {
     inhale acc(x.f, 1/2) && acc(y.f, 1/2)
     inhale perm(x.f) == 1/1
-    assert false
+    assert false //~ ERROR: assertion failed
 }

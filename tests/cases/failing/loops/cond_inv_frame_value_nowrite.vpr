@@ -18,5 +18,5 @@ method cond_inv_frame_value_nowrite(n: Nat, a: Ref, b: Bool)
     {
         k := k.pred
     }
-    assert b ==> a.f == 7
+    assert b ==> a.f == 7 //~ ERROR: assertion failed
 }

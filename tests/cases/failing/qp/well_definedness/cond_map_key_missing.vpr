@@ -6,5 +6,5 @@ field f: Int
 
 method cond_map_key_missing(s: Set[Ref], mp: Map[Ref, Int])
 {
-  inhale forall x: Ref :: x in s && mp[x] > 0 ==> acc(x.f)
+  inhale forall x: Ref :: x in s && mp[x] > 0 ==> acc(x.f) //~ ERROR: side condition may not hold: map may not contain the key
 }

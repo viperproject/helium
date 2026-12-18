@@ -17,5 +17,5 @@ method m(s: Set[Ref], r: Set[Ref], q: Set[Ref])
   exhale forall x: Ref :: x in q ==> acc(x.f, 1/2)
   exhale forall x: Ref :: x in r ==> acc(x.f, 1/2)
   inhale forall x: Ref :: x in r ==> acc(x.f, 1/2)
-  assert v == get(s, r)
+  assert v == get(s, r) //~ ERROR: assertion failed
 }

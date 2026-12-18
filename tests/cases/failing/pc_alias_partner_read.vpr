@@ -10,6 +10,6 @@ method m(x: Ref, y: Ref)
 {
     if (x == y) {
         exhale acc(x.f, 1/1)
-        assert y.f == y.f
+        assert y.f == y.f //~ ERROR: insufficient permission
     }
 }

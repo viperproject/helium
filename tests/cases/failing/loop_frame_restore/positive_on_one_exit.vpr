@@ -16,7 +16,7 @@ method m(x: Ref, b: Bool, c: Bool)
   {
     if (!b) { goto a }
   }
-  assert x.f == 3
+  assert x.f == 3 //~ ERROR: assertion failed
   goto end
   label a
   label end

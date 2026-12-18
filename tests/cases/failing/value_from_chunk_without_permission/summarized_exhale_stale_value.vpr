@@ -24,5 +24,5 @@ method m(c: Bool, d: Bool, a: Ref, b: Ref, e: Ref, p: Perm)
   var x: Ref
   if (c) { x := a } else { x := e }
   exhale acc(x.f, p / 2)
-  if (d) { assert c && a == b ==> old(b.f) == 42 }
+  if (d) { assert c && a == b ==> old(b.f) == 42 } //~ ERROR: assertion failed
 }

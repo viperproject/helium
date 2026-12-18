@@ -9,5 +9,5 @@ method halves_over_different_sets(s: Set[Ref], t: Set[Ref], a: Ref)
   requires forall x: Ref :: x in t ==> acc(x.f, 1/2)
   requires a in s
 {
-  a.f := 1
+  a.f := 1 //~ ERROR: insufficient permission
 }

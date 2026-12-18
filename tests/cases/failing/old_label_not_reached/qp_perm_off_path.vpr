@@ -9,6 +9,6 @@ method m(s: Set[Ref], a: Ref, c: Bool)
     label l
     inhale forall x: Ref :: x in s ==> acc(x.f)
   }
-  assert old[l](perm(a.f)) == none
+  assert old[l](perm(a.f)) == none //~ ERROR: side condition may not hold: label may not have been reached
   assert c
 }

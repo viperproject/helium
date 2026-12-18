@@ -10,5 +10,5 @@ adt Shape {
 method proj_wrong_variant(s: Shape)
 {
     assume s.isSquare
-    assert s.radius == 0
+    assert s.radius == 0 //~ ERROR: assertion failed
 }

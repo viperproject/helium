@@ -12,5 +12,5 @@ method m(x: Ref, y: Ref, p: Perm, a: Bool, b: Bool, c: Bool, d: Bool)
   if (c) { goto L }
   if (d) { inhale acc(x.f) && acc(y.f); goto L }
   label L
-  assert b ==> p <= write
+  assert b ==> p <= write //~ ERROR: assertion failed
 }

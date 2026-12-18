@@ -13,5 +13,5 @@ method m(s: Set[Ref], r: Set[Ref], q: Set[Ref])
   requires q subset s && q subset r
 {
   exhale forall x: Ref :: x in q ==> acc(x.f, 1/2)
-  assert forall x: Ref :: { x.f } x in (s union r) && !(x in q) ==> x.f == 2
+  assert forall x: Ref :: { x.f } x in (s union r) && !(x in q) ==> x.f == 2 //~ ERROR: assertion failed
 }

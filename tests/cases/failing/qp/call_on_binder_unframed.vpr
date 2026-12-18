@@ -9,5 +9,5 @@ function get(x: Ref): Int
 method m(s: Set[Ref], t: Set[Ref])
   requires forall x: Ref :: x in s ==> acc(x.val)
 {
-  inhale forall x: Ref :: { get(x) } x in t ==> get(x) == 0
+  inhale forall x: Ref :: { get(x) } x in t ==> get(x) == 0 //~ ERROR: insufficient permission
 }

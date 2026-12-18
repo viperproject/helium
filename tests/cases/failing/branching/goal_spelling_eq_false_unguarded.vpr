@@ -6,5 +6,5 @@
 
 method eq_false_unguarded(x: Int)
 {
-    assert (x == 0) == false
+    assert (x == 0) == false //~ ERROR: assertion failed
 }

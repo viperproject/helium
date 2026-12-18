@@ -15,5 +15,5 @@ method not_after_both_gone(s: Set[Ref], t: Set[Ref], u: Set[Ref], a: Ref)
   exhale forall x: Ref :: x in t ==> acc(x.f, 1/2)
   inhale forall x: Ref :: x in u ==> acc(x.f)
   inhale a in u
-  assert a.f == 3
+  assert a.f == 3 //~ ERROR: assertion failed
 }

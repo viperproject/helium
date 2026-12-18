@@ -10,5 +10,5 @@ predicate Q(x: Ref, i: Int) { acc(x.f, 1/2) }
 method test(x: Ref, y: Ref, i: Int, j: Int)
   requires acc(Q(x, i), 1/2) && x == y
 {
-  exhale acc(Q(y, j), 1/2)
+  exhale acc(Q(y, j), 1/2) //~ ERROR: insufficient permission
 }

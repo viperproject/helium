@@ -13,5 +13,5 @@ method client(r: Ref, c: Bool)
         fold cell(r)
     }
 
-    unfold cell(r)
+    unfold cell(r) //~ ERROR: insufficient permission
 }

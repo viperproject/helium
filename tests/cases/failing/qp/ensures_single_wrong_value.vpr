@@ -7,7 +7,7 @@ field f: Int
 method ensures_single_wrong_value(s: Set[Ref], a: Ref)
   requires forall x: Ref :: x in s ==> acc(x.f)
   requires a in s
-  ensures acc(a.f) && a.f == 6
+  ensures acc(a.f) && a.f == 6 //~ ERROR: assertion failed
 {
   a.f := 5
 }

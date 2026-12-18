@@ -2,5 +2,5 @@
 method no_vacuous_range(m: Map[Int, Int])
   requires 1 in range(m) && !(0 in m) && |m| == 1
 {
-  assert false
+  assert false //~ ERROR: assertion failed
 }

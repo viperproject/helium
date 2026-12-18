@@ -7,5 +7,5 @@ method m(s: Set[Ref], y: Ref)
   requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && acc(x.g) && (x.f > 0 ==> x.g == 0)
   requires y in s
 {
-  assert y.g == 0
+  assert y.g == 0 //~ ERROR: assertion failed
 }

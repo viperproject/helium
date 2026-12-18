@@ -10,10 +10,10 @@ domain D {
   function p(x: Int): Bool
 
   axiom {
-    forall x: Int :: !p(x)
+    forall x: Int :: !p(x) //~ ERROR: `forall` needs an explicit trigger
   }
 }
 
-method m() {
+method m() { //~ NOTE: depends on `D`, which was not verified
   assert !p(3)
 }

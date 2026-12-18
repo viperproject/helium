@@ -7,5 +7,5 @@ method client(x: Ref)
     inhale acc(x.f, 3/4)
 
     exhale acc(x.f, 1/2)
-    exhale acc(x.f, 1/2)
+    exhale acc(x.f, 1/2) //~ ERROR: insufficient permission
 }

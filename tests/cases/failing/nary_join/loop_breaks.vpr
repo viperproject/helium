@@ -18,5 +18,5 @@ method m(x: Ref, y: Ref, a: Bool, b: Bool, n: Int)
     i := i + 1
   }
   label out
-  assert (!a && b) ==> x != y
+  assert (!a && b) ==> x != y //~ ERROR: assertion failed
 }

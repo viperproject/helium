@@ -9,5 +9,5 @@ method inj_no_vacuity(x: Int, y: Int, xs: Lst, ys: Lst)
 {
     assume Cons(x, xs) == Cons(y, ys)
     assume xs.isNil
-    assert false
+    assert false //~ ERROR: assertion failed
 }

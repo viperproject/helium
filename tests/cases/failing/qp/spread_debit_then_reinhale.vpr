@@ -15,5 +15,5 @@ method debit_then_write(xs: Set[Ref], ys: Set[Ref], z: Ref)
   var v: Int := g(xs union ys, z)
   exhale acc(z.f)
   inhale acc(z.f)
-  assert g(xs union ys, z) == v
+  assert g(xs union ys, z) == v //~ ERROR: assertion failed
 }

@@ -10,5 +10,5 @@ method positive_only_on_one_arm(a: Ref, z: Ref, b: Bool)
   if (b) {
     assert perm(z.f) > none
   }
-  assert perm(z.f) > none
+  assert perm(z.f) > none //~ ERROR: assertion failed
 }

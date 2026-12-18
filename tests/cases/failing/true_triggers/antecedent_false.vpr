@@ -14,5 +14,5 @@ method known_false(x: Int, y: Int, z: Int)
 {
     assume !R(x, y)
     assume R(y, z)
-    assert R(x, z)
+    assert R(x, z) //~ ERROR: assertion failed
 }

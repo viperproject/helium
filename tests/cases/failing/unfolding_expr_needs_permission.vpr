@@ -8,5 +8,5 @@ predicate P(x: Ref) { acc(x.f) }
 method m(x: Ref, b: Bool)
     requires acc(P(x), 1/2)
 {
-    assert b ? (unfolding acc(P(x), 1/1) in true) : true
+    assert b ? (unfolding acc(P(x), 1/1) in true) : true //~ ERROR: insufficient permission
 }

@@ -8,5 +8,5 @@ method inhale_write_with_half(s: Set[Ref], a: Ref)
 {
   inhale forall x: Ref :: x in s ==> acc(x.f, 1/2)
   inhale a in s
-  a.f := 5
+  a.f := 5 //~ ERROR: insufficient permission
 }

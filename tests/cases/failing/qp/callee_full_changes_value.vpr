@@ -13,5 +13,5 @@ method callee_full_changes_value(s: Set[Ref], a: Ref)
 {
   a.f := 5
   callee(a)
-  assert a.f == 5
+  assert a.f == 5 //~ ERROR: assertion failed
 }

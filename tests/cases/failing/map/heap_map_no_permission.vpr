@@ -2,5 +2,5 @@
 field table: Map[Int, Int]
 
 method heap_map_no_permission(o: Ref) {
-  assert |o.table| >= 0
+  assert |o.table| >= 0 //~ ERROR: insufficient permission
 }

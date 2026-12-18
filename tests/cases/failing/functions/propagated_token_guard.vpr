@@ -15,5 +15,5 @@ function f(x: Int): Bool
 method leak(b: Bool)
 {
   var r: Bool := b ? f(1) : true
-  assert false
+  assert false //~ ERROR: assertion failed
 }

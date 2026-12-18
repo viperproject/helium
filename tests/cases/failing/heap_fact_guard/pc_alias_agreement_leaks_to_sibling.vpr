@@ -12,6 +12,6 @@ method pc_alias_agreement_leaks_to_sibling(x: Ref, y: Ref, c: Bool)
     inhale x == y
     exhale acc(y.f, 1/1)
   } else {
-    assert x.f == y.f
+    assert x.f == y.f //~ ERROR: assertion failed
   }
 }

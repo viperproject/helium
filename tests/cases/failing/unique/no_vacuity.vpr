@@ -7,5 +7,5 @@ domain Color {
 }
 
 method m() {
-  assert false
+  assert false //~ ERROR: assertion failed
 }

@@ -11,5 +11,5 @@ method union_overlap_twice(s1: Set[Ref], s2: Set[Ref], a: Ref)
   requires a in s1
 {
   exhale forall x: Ref :: x in (s1 union s2) ==> acc(x.f)
-  var v: Int := a.f
+  var v: Int := a.f //~ ERROR: insufficient permission
 }

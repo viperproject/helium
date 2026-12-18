@@ -11,5 +11,5 @@ method join_guarded_requires_unconditional(s: Set[Ref], a: Ref, c: Bool)
   if (c) {
     a.f := 1
   }
-  a.f := 2
+  a.f := 2 //~ ERROR: insufficient permission
 }

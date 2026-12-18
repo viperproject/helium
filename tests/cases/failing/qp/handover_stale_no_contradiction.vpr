@@ -16,5 +16,5 @@ method stale_no_contradiction(t: Set[Ref], a: Ref)
   inhale acc(a.f, 1/2)
   a.f := 4
   exhale acc(a.f, 1/2)
-  assert false
+  assert false //~ ERROR: assertion failed
 }

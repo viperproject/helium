@@ -1,7 +1,7 @@
 // Multiset: the loop adds one element per iteration, but the postcondition
 // claims one too few.
 method count_elements(xs: Seq[Int]) returns (r: Multiset[Int])
-  ensures |r| == |xs| - 1
+  ensures |r| == |xs| - 1 //~ ERROR: assertion failed
 {
   r := Multiset[Int]()
   var k: Int := 0

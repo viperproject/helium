@@ -2,5 +2,5 @@
 method same_range_not_equal(a: Map[Int, Int], b: Map[Int, Int])
   requires range(a) == range(b)
 {
-  assert a == b
+  assert a == b //~ ERROR: assertion failed
 }

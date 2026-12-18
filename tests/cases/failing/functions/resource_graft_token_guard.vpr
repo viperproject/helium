@@ -16,5 +16,5 @@ method callee(x: Int)
 method leak(b: Bool, x: Int)
 {
   if (b) { callee(x) }
-  assert false
+  assert false //~ ERROR: assertion failed
 }

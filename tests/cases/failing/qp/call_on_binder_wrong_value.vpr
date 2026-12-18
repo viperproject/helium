@@ -11,5 +11,5 @@ method m(s: Set[Ref], a: Ref)
   requires a in s
 {
   inhale forall x: Ref :: { get(x) } x in s ==> get(x) == 7
-  assert get(a) == 8
+  assert get(a) == 8 //~ ERROR: assertion failed
 }

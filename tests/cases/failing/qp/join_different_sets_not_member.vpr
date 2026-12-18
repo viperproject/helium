@@ -12,5 +12,5 @@ method join_different_sets_not_member(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool)
   } else {
     inhale forall x: Ref :: x in t ==> acc(x.f)
   }
-  a.f := 1
+  a.f := 1 //~ ERROR: insufficient permission
 }

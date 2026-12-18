@@ -13,6 +13,6 @@ method inner_join_to_sibling(a: Ref, b: Ref, e: Bool, d: Bool)
       inhale a.f == 2
     }
   } else {
-    assert a != b
+    assert a != b //~ ERROR: assertion failed
   }
 }

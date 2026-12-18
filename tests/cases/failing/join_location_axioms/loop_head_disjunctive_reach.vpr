@@ -10,5 +10,5 @@ method loop_head_disjunctive_reach(x: Ref, y: Ref, c: Bool, d: Bool, e: Bool, n:
   var i: Int := 0
   while (i < n) invariant acc(x.f) && acc(y.f) { i := i + 1 }
   label E
-  assert x != y
+  assert x != y //~ ERROR: assertion failed
 }

@@ -14,5 +14,5 @@ method join_exhale_too_much(s: Set[Ref], a: Ref, c: Bool)
   } else {
     exhale forall x: Ref :: x in s ==> acc(x.f, 1/4)
   }
-  exhale forall x: Ref :: x in s ==> acc(x.f, 3/4)
+  exhale forall x: Ref :: x in s ==> acc(x.f, 3/4) //~ ERROR: insufficient permission
 }

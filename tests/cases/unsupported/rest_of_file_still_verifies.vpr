@@ -3,7 +3,7 @@
 field f: Int
 
 method uses_exists(n: Int)
-  requires exists i: Int :: i == n
+  requires exists i: Int :: i == n //~ ERROR: unsupported construct: exists
 {
   assert true
 }
@@ -16,7 +16,7 @@ method fine(x: Ref)
   assert x.f == 1
 }
 
-method calls_rejected(n: Int)
+method calls_rejected(n: Int) //~ NOTE: depends on `uses_exists`, which was not verified
 {
   uses_exists(n)
 }

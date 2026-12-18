@@ -24,12 +24,12 @@ method overlapping_disjunctions(s: Shape)
 {
     assume s.isCircle || s.isSquare
     assume s.isSquare || s.isTri
-    assert s.isSquare
+    assert s.isSquare //~ ERROR: assertion failed
 }
 
 method overlapping_disjunctions_four(c: Suit)
 {
     assume c.isHearts || c.isClubs
     assume c.isClubs || c.isSpades
-    assert c.isClubs
+    assert c.isClubs //~ ERROR: assertion failed
 }

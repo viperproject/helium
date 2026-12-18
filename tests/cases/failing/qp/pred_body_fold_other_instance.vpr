@@ -17,5 +17,5 @@ method pred_body_fold_other_instance(s: Set[Ref], t: Set[Ref], a: Ref, b: Ref, c
   unfold acc(P(a, b))
   a.f := 5
   fold acc(P(a, b))
-  assert (unfolding acc(P(a, c)) in c.g) == 5
+  assert (unfolding acc(P(a, c)) in c.g) == 5 //~ ERROR: assertion failed
 }

@@ -10,4 +10,4 @@ domain D {
 }
 
 method m(x: Ref)
-  ensures forall i: Int :: { t(i) } t(i) ==> x.f == i
+  ensures forall i: Int :: { t(i) } t(i) ==> x.f == i //~ ERROR: insufficient permission

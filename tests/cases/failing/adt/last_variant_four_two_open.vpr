@@ -11,5 +11,5 @@ method four_two_open(c: Suit)
 {
     assume !c.isHearts
     assume !c.isDiamonds
-    assert c.isSpades
+    assert c.isSpades //~ ERROR: assertion failed
 }

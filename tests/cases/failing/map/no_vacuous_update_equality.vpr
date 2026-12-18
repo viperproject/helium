@@ -2,5 +2,5 @@
 method no_vacuous_update_equality(m: Map[Int, Int], k: Int)
   requires m[k := 0] == m
 {
-  assert false
+  assert false //~ ERROR: assertion failed
 }

@@ -30,32 +30,32 @@ adt Option[T] {
 method eta_unary(s: Shape)
 {
     assume s.isCircle
-    assert s == Circle(s.radius)
+    assert s == Circle(s.radius) //~ ERROR: assertion failed
 }
 
 method eta_binary(s: Shape)
 {
     assume s.isTri
-    assert s == Tri(s.base, s.height)
+    assert s == Tri(s.base, s.height) //~ ERROR: assertion failed
 }
 
 method eta_recursive(l: Lst)
 {
     assume l.isCons
-    assert l == Cons(l.head, l.tail)
+    assert l == Cons(l.head, l.tail) //~ ERROR: assertion failed
 }
 
 method eta_generic(o: Option[Int])
 {
     assume o.isSome
-    assert o == Some(o.value)
+    assert o == Some(o.value) //~ ERROR: assertion failed
 }
 
 method eta_with_known_payload(s: Shape)
 {
     assume s.isCircle
     assume s.radius == 5
-    assert s == Circle(5)
+    assert s == Circle(5) //~ ERROR: assertion failed
 }
 
 // Two values of the same variant and payload are equal.
@@ -63,7 +63,7 @@ method same_variant_same_payload_equal(s: Shape, t: Shape)
 {
     assume s.isSquare && t.isSquare
     assume s.side == t.side
-    assert s == t
+    assert s == t //~ ERROR: assertion failed
 }
 
 // The last variant, then its payload: needs last-variant (works) plus eta.
@@ -71,7 +71,7 @@ method last_variant_then_project(s: Shape)
 {
     assume !s.isCircle && !s.isSquare
     assume s.base == 2 && s.height == 3
-    assert s == Tri(2, 3)
+    assert s == Tri(2, 3) //~ ERROR: assertion failed
 }
 
 // Disequality with the eta terms rules the variants out.
@@ -79,12 +79,12 @@ method last_variant_via_ctor_disequalities(s: Shape)
 {
     assume s != Circle(s.radius)
     assume s != Square(s.side)
-    assert s.isTri
+    assert s.isTri //~ ERROR: assertion failed
 }
 
 // Rebuilding the value in every arm of a cascade gives back the same value.
 method identity(s: Shape) returns (t: Shape)
-    ensures t == s
+    ensures t == s //~ ERROR: assertion failed
 {
     if (s.isCircle) {
         t := Circle(s.radius)

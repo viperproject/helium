@@ -22,5 +22,5 @@ method one_sided(x: Ref, y: Ref, b: Bool)
     if (b) {
         inhale acc(y.f, write)
     }
-    assert x != y
+    assert x != y //~ ERROR: assertion failed
 }

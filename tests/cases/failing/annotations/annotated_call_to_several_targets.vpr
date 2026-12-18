@@ -1,8 +1,6 @@
 // An annotated call is an expression, and Viper has no assignment of one
 // expression to several targets. Each member below is rejected for what is
 // wrong with its own call, as it would be with one target.
-// (`an_annotated_call_to_several_targets_is_an_error` in tests/suite.rs
-// checks each.)
 
 method two() returns (a: Int, b: Int)
 
@@ -11,16 +9,16 @@ function one(x: Int): Int
 method a_method_call() {
   var a: Int
   var b: Int
-  a, b := @tool.note("x") two()
+  a, b := @tool.note("x") two() //~ ERROR: method `two` cannot be called inside an expression
 }
 
 method a_function_call() {
   var a: Int
   var b: Int
-  a, b := @tool.note("x") one(1)
+  a, b := @tool.note("x") one(1) //~ ERROR: expects 1 target(s) on LHS, found 2
 }
 
 method one_target() {
   var a: Int
-  a := @tool.note("x") two()
+  a := @tool.note("x") two() //~ ERROR: method `two` cannot be called inside an expression
 }

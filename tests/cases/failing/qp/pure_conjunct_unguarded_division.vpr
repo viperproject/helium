@@ -2,7 +2,7 @@
 // (Silicon: "Divisor x.f might be zero").
 field f: Int
 
-method m(s: Set[Ref])
-  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && 10 \ x.f >= 0
+method m(s: Set[Ref]) //~ NOTE: depends on `m#requires`, which was not verified
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && 10 \ x.f >= 0 //~ ERROR: side condition may not hold: divisor may be zero
 {
 }

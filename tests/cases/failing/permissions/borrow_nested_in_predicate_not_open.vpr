@@ -20,5 +20,5 @@ method writes_through_one_unfold(h: Ref)
 {
     unfold holder(h)
     // `ref_mut(h.target)` is still folded, so `h.target.val` is not held
-    h.target.val := 7
+    h.target.val := 7 //~ ERROR: insufficient permission
 }

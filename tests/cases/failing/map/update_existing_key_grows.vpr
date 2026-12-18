@@ -2,5 +2,5 @@
 method update_existing_key_grows(m: Map[Int, Int], k: Int, v: Int)
   requires k in m
 {
-  assert |m[k := v]| == |m| + 1
+  assert |m[k := v]| == |m| + 1 //~ ERROR: assertion failed
 }

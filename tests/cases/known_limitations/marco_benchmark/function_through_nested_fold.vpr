@@ -26,5 +26,5 @@ method m(xs: Ref, ys: Ref)
   fold acc(list(ys))
   xs.next := ys
   fold acc(list(xs))
-  assert length(xs) == 2
+  assert length(xs) == 2 //~ ERROR: assertion failed
 }

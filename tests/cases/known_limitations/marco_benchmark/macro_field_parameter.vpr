@@ -7,9 +7,9 @@
 // reachability example that imports it fails on it.
 field next: Ref
 
-define NODE_for($field$, node, p) (acc(node.$field$, p))
+define NODE_for($field$, node, p) (acc(node.$field$, p)) //~ ERROR: unknown field `$field$`
 
-method m(x: Ref)
+method m(x: Ref) //~ NOTE: depends on `NODE_for`, which was not verified
   requires NODE_for(next, x, write)
   ensures NODE_for(next, x, write) && x.next == null
 {

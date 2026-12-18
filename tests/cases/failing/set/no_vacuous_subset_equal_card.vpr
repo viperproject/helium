@@ -3,5 +3,5 @@
 method no_vacuous_subset_equal_card(a: Set[Int], b: Set[Int])
   requires a subset b && |a| == |b|
 {
-  assert false
+  assert false //~ ERROR: assertion failed
 }

@@ -17,5 +17,5 @@ method gated_wildcard_does_not_frame(x: Ref, b: Bool)
   if (b) {
     inhale acc(x.f, wildcard)
   }
-  var v: Int := x.f
+  var v: Int := x.f //~ ERROR: insufficient permission
 }

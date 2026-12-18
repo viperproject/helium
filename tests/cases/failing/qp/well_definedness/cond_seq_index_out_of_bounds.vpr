@@ -6,5 +6,5 @@ field f: Int
 
 method cond_seq_index_out_of_bounds(xs: Seq[Int], s: Set[Ref])
 {
-  inhale forall x: Ref :: x in s && xs[|xs|] > 0 ==> acc(x.f)
+  inhale forall x: Ref :: x in s && xs[|xs|] > 0 ==> acc(x.f) //~ ERROR: side condition may not hold: sequence index may be out of bounds
 }

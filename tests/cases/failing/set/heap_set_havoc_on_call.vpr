@@ -10,5 +10,5 @@ method heap_set_havoc_on_call(o: Ref)
   ensures acc(o.elems)
 {
   callee(o)
-  assert 1 in o.elems
+  assert 1 in o.elems //~ ERROR: assertion failed
 }

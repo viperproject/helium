@@ -2,5 +2,5 @@
 method key_not_in_range(m: Map[Int, Int], k: Int)
   requires k in m
 {
-  assert k in range(m)
+  assert k in range(m) //~ ERROR: assertion failed
 }

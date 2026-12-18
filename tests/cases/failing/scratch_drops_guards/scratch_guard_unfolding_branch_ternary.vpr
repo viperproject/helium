@@ -14,4 +14,4 @@ method scratch_guard_unfolding_branch_ternary(x: Ref, y: Ref, v: Int, b: Bool, c
 { exhale c ==> acc(x.f)
   if (d) {
     var t: Int := b ? (unfolding Q(y, v) in 1) : 0
-    assert v == 5 } }
+    assert v == 5 } } //~ ERROR: assertion failed

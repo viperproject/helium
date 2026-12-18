@@ -12,5 +12,5 @@ method test(x: Ref, y: Ref, i: Int, j: Int)
   requires acc(Q(x, i), 1/2) && acc(Q(y, j), 1/2)
 {
   inhale perm(Q(x, i)) == 1/1
-  assert false
+  assert false //~ ERROR: assertion failed
 }

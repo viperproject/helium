@@ -17,5 +17,5 @@ method m(x: Ref, y: Ref, a: Bool, b: Bool, c: Bool, n: Int)
     i := i + 2
     goto head
   }
-  assert b ==> x != y
+  assert b ==> x != y //~ ERROR: assertion failed
 }

@@ -15,5 +15,5 @@ method m(s: Set[Ref], a: Ref)
   requires forall x: Ref :: x in s ==> acc(x.val)
   requires a in s && a.val == 1
 {
-  assert allz(s)
+  assert allz(s) //~ ERROR: assertion failed
 }

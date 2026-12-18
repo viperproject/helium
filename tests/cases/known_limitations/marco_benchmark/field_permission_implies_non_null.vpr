@@ -13,5 +13,5 @@ field h: Int
 method m(t: Ref)
   requires acc(t.h)
 {
-  assert t != null
+  assert t != null //~ ERROR: assertion failed
 }

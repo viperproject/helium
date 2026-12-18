@@ -20,5 +20,5 @@ method loop_goto_exit_agreement_after_join(s: Set[Ref], a: Ref)
     b := true
   }
   label out
-  assert a.f == 5
+  assert a.f == 5 //~ ERROR: assertion failed
 }

@@ -10,5 +10,5 @@ adt Suit {
 method four_three_open(c: Suit)
 {
     assume !c.isHearts
-    assert c.isDiamonds || c.isClubs
+    assert c.isDiamonds || c.isClubs //~ ERROR: assertion failed
 }

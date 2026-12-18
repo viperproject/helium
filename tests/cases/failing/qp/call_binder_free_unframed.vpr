@@ -12,5 +12,5 @@ domain D { function t(i: Int): Bool }
 
 method unframed(y: Ref)
 {
-  inhale forall i: Int :: { t(i) } t(i) ==> get(y) == i
+  inhale forall i: Int :: { t(i) } t(i) ==> get(y) == i //~ ERROR: insufficient permission
 }

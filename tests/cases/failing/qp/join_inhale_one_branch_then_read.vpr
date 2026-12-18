@@ -10,5 +10,5 @@ method join_inhale_one_branch_then_read(s: Set[Ref], a: Ref, c: Bool) returns (r
   if (c) {
     inhale forall x: Ref :: x in s ==> acc(x.f)
   }
-  r := a.f
+  r := a.f //~ ERROR: insufficient permission
 }

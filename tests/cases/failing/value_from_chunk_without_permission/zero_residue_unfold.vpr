@@ -14,6 +14,6 @@ method zero_residue_unfold(x: Ref, y: Ref, b: Bool)
     assume y == x
     setP5(y)
     unfold P(x)
-    assert x.f == 4
+    assert x.f == 4 //~ ERROR: assertion failed
   }
 }

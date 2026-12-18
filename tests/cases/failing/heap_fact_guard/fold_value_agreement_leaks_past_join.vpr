@@ -17,5 +17,5 @@ method fold_value_agreement_leaks_past_join(x: Ref, y: Int, c: Bool, d: Bool)
     }
   }
   unfold acc(P(x), 1/2)
-  assert x.f == y
+  assert x.f == y //~ ERROR: assertion failed
 }

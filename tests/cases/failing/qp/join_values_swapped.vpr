@@ -14,5 +14,5 @@ method join_values_swapped(s: Set[Ref], a: Ref, c: Bool)
   } else {
     a.f := 2
   }
-  assert a.f == (c ? 2 : 1)
+  assert a.f == (c ? 2 : 1) //~ ERROR: assertion failed
 }

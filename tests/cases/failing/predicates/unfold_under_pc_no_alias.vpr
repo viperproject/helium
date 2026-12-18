@@ -9,6 +9,6 @@ method no_alias(x: Ref, y: Ref)
   requires P(x)
 {
   if (x != y) {
-    unfold P(y)
+    unfold P(y) //~ ERROR: insufficient permission
   }
 }

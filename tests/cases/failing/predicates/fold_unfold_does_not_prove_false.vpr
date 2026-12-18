@@ -23,5 +23,5 @@ method roundtrip_does_not_prove_false(x: Ref)
     x.b := 2
     fold P(x)
     unfold P(x)
-    assert false
+    assert false //~ ERROR: assertion failed
 }

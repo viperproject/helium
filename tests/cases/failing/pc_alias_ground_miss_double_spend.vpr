@@ -15,7 +15,7 @@ method m(x: Ref, y: Ref, z: Ref)
     if (x == y) {
         if (y == z) {
             exhale acc(P(y), 1/1)
-            exhale acc(P(z), 1/1)
+            exhale acc(P(z), 1/1) //~ ERROR: insufficient permission
         }
     }
 }

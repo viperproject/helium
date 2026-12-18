@@ -11,5 +11,5 @@ adt Suit {
 method too_narrow(c: Suit)
 {
     assume !c.isSpades
-    assert c.isHearts || c.isDiamonds
+    assert c.isHearts || c.isDiamonds //~ ERROR: assertion failed
 }

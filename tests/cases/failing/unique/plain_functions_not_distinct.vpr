@@ -7,5 +7,5 @@ domain D {
 }
 
 method m() {
-  assert a() != b()
+  assert a() != b() //~ ERROR: assertion failed
 }

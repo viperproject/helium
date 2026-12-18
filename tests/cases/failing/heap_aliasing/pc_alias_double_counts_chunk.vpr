@@ -12,5 +12,5 @@ method pc_alias_double_counts_chunk(x: Ref, y: Ref, z: Ref)
   requires acc(x.f, 1/2) && acc(y.f, 1/4) && x == y
 {
   assert x == y
-  if (z == x) { exhale acc(z.f, 1/1) }
+  if (z == x) { exhale acc(z.f, 1/1) } //~ ERROR: insufficient permission
 }

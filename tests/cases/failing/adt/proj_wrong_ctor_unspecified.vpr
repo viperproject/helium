@@ -9,5 +9,5 @@ adt Shape {
 
 method proj_wrong_ctor(k: Int)
 {
-    assert Square(k).radius == k
+    assert Square(k).radius == k //~ ERROR: assertion failed
 }

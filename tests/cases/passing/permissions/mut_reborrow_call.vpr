@@ -290,9 +290,9 @@ method m_bump(_0p: Ref, _1p: Ref)
   goto bb_0
   label bb_0
   label _before_0_0
-  // [MIR] bb0[0]: StorageLive(_2)
+  // MIR: bb0[0]: StorageLive(_2)
   label _before_0_1
-  // [MIR] bb0[1]: _2 = copy ((*_1).0: i32)
+  // MIR: bb0[1]: _2 = copy ((*_1).0: i32)
   make_concrete_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0)
   // (PCG) handled edge Add: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> })), label: Some(Location(Before(AnalysisLocation { location: bb0[1], eval_stmt_phase: PreOperands }))) })
@@ -302,7 +302,7 @@ method m_bump(_0p: Ref, _1p: Ref)
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_2), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   p_Int_i32_assign(_2p, p_Int_i32_snap(s_C_field_0(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0)))
   label _before_0_2
-  // [MIR] bb0[2]: _3 = AddWithOverflow(copy _2, const 1_i32)
+  // MIR: bb0[2]: _3 = AddWithOverflow(copy _2, const 1_i32)
   fold acc(p_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0), write)
   // (PCG) handled edge Remove: {*c} -> {(*c).n}
   make_generic_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0)
@@ -315,11 +315,11 @@ method m_bump(_0p: Ref, _1p: Ref)
   p_2_Tuple_assign(_3p, s_Int_i32_type(), s_Bool_type(), mir_binop_AddWithOverflow_Int_i32_Int_i32(p_Int_i32_snap(_2p),
     s_Int_i32_cons(1)))
   label _before_0_3
-  // [MIR] bb0[3]: assert(!move (_3.1: bool), "attempt to compute `{} + {}`, which would overflow", move _2, const 1_i32) -> [success: bb1, unwind: bb2]
+  // MIR: bb0[3]: assert(!move (_3.1: bool), "attempt to compute `{} + {}`, which would overflow", move _2, const 1_i32) -> [success: bb1, unwind: bb2]
   // PCG (T) pre_operands
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
-  // [PCG] Expand(RepackExpand { from: _3, guide: None, capability: E, _marker: PhantomData<&()> })
+  // PCG: Expand(RepackExpand { from: _3, guide: None, capability: E, _marker: PhantomData<&()> })
   unfold acc(p_2_Tuple(_3p, s_Int_i32_type(), s_Bool_type()), write)
   make_concrete_Int_i32(s_2_Tuple_field_0(_3p, s_Int_i32_type(), s_Bool_type()))
   make_concrete_Bool(s_2_Tuple_field_1(_3p, s_Int_i32_type(), s_Bool_type()))
@@ -335,7 +335,7 @@ method m_bump(_0p: Ref, _1p: Ref)
   goto bb_1
   label bb_1
   label _before_1_0
-  // [MIR] bb1[0]: ((*_1).0: i32) = move (_3.0: i32)
+  // MIR: bb1[0]: ((*_1).0: i32) = move (_3.0: i32)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _3.0, location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PostOperands }), reason: MoveOut, _marker: PhantomData<&()> })
   // (ignoring) LabelPlace(LabelPlaceAction { place: (*_1).0, location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals((*_1).0), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
@@ -352,7 +352,7 @@ method m_bump(_0p: Ref, _1p: Ref)
   p_Int_i32_assign(s_C_field_0(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0),
     _tmp1)
   label _before_1_1
-  // [MIR] bb1[1]: StorageDead(_2)
+  // MIR: bb1[1]: StorageDead(_2)
   fold acc(p_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0), write)
   // (PCG) handled edge Remove: {*c} -> {(*c).n}
   // (ignoring) Restore(RestoreCapability { place: (*_1), capability: E, _marker: PhantomData<&()> })
@@ -360,24 +360,24 @@ method m_bump(_0p: Ref, _1p: Ref)
   // (PCG) handled edge Remove: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Location(Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreMain }))), phantom: PhantomData<&()> })), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: (*_1), location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreOperands }), reason: Collapse, _marker: PhantomData<&()> })
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Future), phantom: PhantomData<&()> })), label: None })
   // (ignoring) Remove BorrowFlow(BorrowFlowEdge { source: LifetimeProjection { base: Place(Remote(RemotePlace { local: _1 })), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> }, target: LifetimeProjection { base: Current(_1), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> }, kind: InitialBorrows })
   // (PCG) handled edge Remove: Remote(_1)↓'?3 -> c↓'?3
-  // [PCG] Collapse(RepackCollapse { to: _3, capability: W, guide: None, _marker: PhantomData<&()> })
+  // PCG: Collapse(RepackCollapse { to: _3, capability: W, guide: None, _marker: PhantomData<&()> })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_2), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
-  // [PCG] Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
+  // PCG: Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
   // Weaken(E, W) for _2 (skipped exhale: StorageDead)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_2
-  // [MIR] bb1[2]: _0 = const ()
+  // MIR: bb1[2]: _0 = const ()
   // (ignoring) LabelPlace(LabelPlaceAction { place: _0, location: Before(AnalysisLocation { location: bb1[2], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_0), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   p_0_Tuple_assign(_0p, s_0_Tuple_cons())
   label _before_1_3
-  // [MIR] bb1[3]: return
+  // MIR: bb1[3]: return
   // PCG (T) pre_operands
   // PCG (T) post_operands
   // PCG (T) pre_main
@@ -400,14 +400,14 @@ method m_read(_0p: Ref, _1p: Ref)
   goto bb_0
   label bb_0
   label _before_0_0
-  // [MIR] bb0[0]: _0 = copy ((*_1).0: i32)
+  // MIR: bb0[0]: _0 = copy ((*_1).0: i32)
   // (PCG) handled edge Add: {c} -> {*c}
   // (PCG) handled edge Add: {*c} -> {(*c).n}
   // (ignoring) LabelPlace(LabelPlaceAction { place: _0, location: Before(AnalysisLocation { location: bb0[0], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_0), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   p_Int_i32_assign(_0p, make_concrete_s_C(p_Ref_immutable_snap(_1p, s_C_type()).s_Ref_immutable_2).s_C_0)
   label _before_0_1
-  // [MIR] bb0[1]: return
+  // MIR: bb0[1]: return
   // PCG (T) pre_operands
   // (PCG) handled edge Remove: {*c} -> {(*c).n}
   // (PCG) handled edge Remove: {c} -> {*c}
@@ -443,11 +443,11 @@ method m_once_param(_0p: Ref, _1p: Ref)
   goto bb_0
   label bb_0
   label _before_0_0
-  // [MIR] bb0[0]: StorageLive(_2)
+  // MIR: bb0[0]: StorageLive(_2)
   label _before_0_1
-  // [MIR] bb0[1]: StorageLive(_3)
+  // MIR: bb0[1]: StorageLive(_3)
   label _before_0_2
-  // [MIR] bb0[2]: _3 = &mut (*_1)
+  // MIR: bb0[2]: _3 = &mut (*_1)
   make_concrete_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0)
   // (PCG) handled edge Add: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> })), label: Some(Location(Before(AnalysisLocation { location: bb0[2], eval_stmt_phase: PreOperands }))) })
@@ -458,7 +458,7 @@ method m_once_param(_0p: Ref, _1p: Ref)
     s_C_type()).s_Ref_mutable_1))))
   make_generic_C(p_Ref_mutable_snap(_3p, s_C_type()).s_Ref_mutable_0)
   label _before_0_3
-  // [MIR] bb0[3]: _2 = bump(move _3) -> [return: bb1, unwind: bb2]
+  // MIR: bb0[3]: _2 = bump(move _3) -> [return: bb1, unwind: bb2]
   // PCG (T) pre_operands
   // (ignoring) Weaken(Weaken { place: (*_1), from: R, to: None, for_storage_dead: false, _marker: PhantomData<&()> })
   // (ignoring) Weaken(Weaken { place: _1, from: R, to: Some(W), for_storage_dead: false, _marker: PhantomData<&()> })
@@ -478,7 +478,7 @@ method m_once_param(_0p: Ref, _1p: Ref)
   goto bb_1
   label bb_1
   label _before_1_0
-  // [MIR] bb1[0]: StorageDead(_3)
+  // MIR: bb1[0]: StorageDead(_3)
   make_concrete_C(old[_before_0_3](p_Ref_mutable_snap(old[_before_0_3](_3p),
     s_C_type()).s_Ref_mutable_0))
   // (PCG) handled edge Remove: borrow: _3 before bb0[3] <before bb0[3]> = &mut  *c
@@ -487,7 +487,7 @@ method m_once_param(_0p: Ref, _1p: Ref)
   // (PCG) handled edge Remove: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Location(Before(AnalysisLocation { location: bb0[2], eval_stmt_phase: PreOperands }))), phantom: PhantomData<&()> })), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: (*_1), location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreOperands }), reason: Collapse, _marker: PhantomData<&()> })
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Future), phantom: PhantomData<&()> })), label: None })
   // (ignoring) Remove BorrowFlow(BorrowFlowEdge { source: LifetimeProjection { base: Place(Remote(RemotePlace { local: _1 })), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> }, target: LifetimeProjection { base: Current(_1), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> }, kind: InitialBorrows })
@@ -496,19 +496,19 @@ method m_once_param(_0p: Ref, _1p: Ref)
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_3), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _3, location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_1
-  // [MIR] bb1[1]: StorageDead(_2)
+  // MIR: bb1[1]: StorageDead(_2)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_2), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
-  // [PCG] Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
+  // PCG: Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
   // Weaken(E, W) for _2 (skipped exhale: StorageDead)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_2
-  // [MIR] bb1[2]: _0 = const ()
+  // MIR: bb1[2]: _0 = const ()
   // (ignoring) LabelPlace(LabelPlaceAction { place: _0, location: Before(AnalysisLocation { location: bb1[2], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_0), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   p_0_Tuple_assign(_0p, s_0_Tuple_cons())
   label _before_1_3
-  // [MIR] bb1[3]: return
+  // MIR: bb1[3]: return
   // PCG (T) pre_operands
   // PCG (T) post_operands
   // PCG (T) pre_main
@@ -547,11 +547,11 @@ method m_twice_param(_0p: Ref, _1p: Ref)
   goto bb_0
   label bb_0
   label _before_0_0
-  // [MIR] bb0[0]: StorageLive(_2)
+  // MIR: bb0[0]: StorageLive(_2)
   label _before_0_1
-  // [MIR] bb0[1]: StorageLive(_3)
+  // MIR: bb0[1]: StorageLive(_3)
   label _before_0_2
-  // [MIR] bb0[2]: _3 = &mut (*_1)
+  // MIR: bb0[2]: _3 = &mut (*_1)
   make_concrete_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0)
   // (PCG) handled edge Add: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> })), label: Some(Location(Before(AnalysisLocation { location: bb0[2], eval_stmt_phase: PreOperands }))) })
@@ -562,7 +562,7 @@ method m_twice_param(_0p: Ref, _1p: Ref)
     s_C_type()).s_Ref_mutable_1))))
   make_generic_C(p_Ref_mutable_snap(_3p, s_C_type()).s_Ref_mutable_0)
   label _before_0_3
-  // [MIR] bb0[3]: _2 = bump(move _3) -> [return: bb1, unwind: bb3]
+  // MIR: bb0[3]: _2 = bump(move _3) -> [return: bb1, unwind: bb3]
   // PCG (T) pre_operands
   // (ignoring) Weaken(Weaken { place: (*_1), from: R, to: None, for_storage_dead: false, _marker: PhantomData<&()> })
   // (ignoring) Weaken(Weaken { place: _1, from: R, to: Some(W), for_storage_dead: false, _marker: PhantomData<&()> })
@@ -582,7 +582,7 @@ method m_twice_param(_0p: Ref, _1p: Ref)
   goto bb_1
   label bb_1
   label _before_1_0
-  // [MIR] bb1[0]: StorageDead(_3)
+  // MIR: bb1[0]: StorageDead(_3)
   make_concrete_C(old[_before_0_3](p_Ref_mutable_snap(old[_before_0_3](_3p),
     s_C_type()).s_Ref_mutable_0))
   // (PCG) handled edge Remove: borrow: _3 before bb0[3] <before bb0[3]> = &mut  *c
@@ -591,25 +591,25 @@ method m_twice_param(_0p: Ref, _1p: Ref)
   // (PCG) handled edge Remove: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Location(Before(AnalysisLocation { location: bb0[2], eval_stmt_phase: PreOperands }))), phantom: PhantomData<&()> })), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: (*_1), location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreOperands }), reason: Collapse, _marker: PhantomData<&()> })
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Future), phantom: PhantomData<&()> })), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _3, location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_3), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _3, location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_1
-  // [MIR] bb1[1]: StorageDead(_2)
+  // MIR: bb1[1]: StorageDead(_2)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_2), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
-  // [PCG] Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
+  // PCG: Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
   // Weaken(E, W) for _2 (skipped exhale: StorageDead)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_2
-  // [MIR] bb1[2]: StorageLive(_4)
+  // MIR: bb1[2]: StorageLive(_4)
   label _before_1_3
-  // [MIR] bb1[3]: StorageLive(_5)
+  // MIR: bb1[3]: StorageLive(_5)
   label _before_1_4
-  // [MIR] bb1[4]: _5 = &mut (*_1)
+  // MIR: bb1[4]: _5 = &mut (*_1)
   make_concrete_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0)
   // (PCG) handled edge Add: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> })), label: Some(Location(Before(AnalysisLocation { location: bb1[4], eval_stmt_phase: PreOperands }))) })
@@ -620,7 +620,7 @@ method m_twice_param(_0p: Ref, _1p: Ref)
     s_C_type()).s_Ref_mutable_1))))
   make_generic_C(p_Ref_mutable_snap(_5p, s_C_type()).s_Ref_mutable_0)
   label _before_1_5
-  // [MIR] bb1[5]: _4 = bump(move _5) -> [return: bb2, unwind: bb3]
+  // MIR: bb1[5]: _4 = bump(move _5) -> [return: bb2, unwind: bb3]
   // PCG (T) pre_operands
   // (ignoring) Weaken(Weaken { place: (*_1), from: R, to: None, for_storage_dead: false, _marker: PhantomData<&()> })
   // (ignoring) Weaken(Weaken { place: _1, from: R, to: Some(W), for_storage_dead: false, _marker: PhantomData<&()> })
@@ -644,7 +644,7 @@ method m_twice_param(_0p: Ref, _1p: Ref)
   goto end
   label bb_2
   label _before_2_0
-  // [MIR] bb2[0]: StorageDead(_5)
+  // MIR: bb2[0]: StorageDead(_5)
   make_concrete_C(old[_before_1_5](p_Ref_mutable_snap(old[_before_1_5](_5p),
     s_C_type()).s_Ref_mutable_0))
   // (PCG) handled edge Remove: borrow: _5 before bb1[5] <before bb1[5]> = &mut  *c
@@ -653,7 +653,7 @@ method m_twice_param(_0p: Ref, _1p: Ref)
   // (PCG) handled edge Remove: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Location(Before(AnalysisLocation { location: bb1[4], eval_stmt_phase: PreOperands }))), phantom: PhantomData<&()> })), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: (*_1), location: Before(AnalysisLocation { location: bb2[0], eval_stmt_phase: PreOperands }), reason: Collapse, _marker: PhantomData<&()> })
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Future), phantom: PhantomData<&()> })), label: None })
   // (ignoring) Remove BorrowFlow(BorrowFlowEdge { source: LifetimeProjection { base: Place(Remote(RemotePlace { local: _1 })), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> }, target: LifetimeProjection { base: Current(_1), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> }, kind: InitialBorrows })
@@ -662,19 +662,19 @@ method m_twice_param(_0p: Ref, _1p: Ref)
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_5), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _5, location: Before(AnalysisLocation { location: bb2[0], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_2_1
-  // [MIR] bb2[1]: StorageDead(_4)
+  // MIR: bb2[1]: StorageDead(_4)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _4, location: Before(AnalysisLocation { location: bb2[1], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_4), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
-  // [PCG] Weaken(Weaken { place: _4, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
+  // PCG: Weaken(Weaken { place: _4, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
   // Weaken(E, W) for _4 (skipped exhale: StorageDead)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _4, location: Before(AnalysisLocation { location: bb2[1], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_2_2
-  // [MIR] bb2[2]: _0 = const ()
+  // MIR: bb2[2]: _0 = const ()
   // (ignoring) LabelPlace(LabelPlaceAction { place: _0, location: Before(AnalysisLocation { location: bb2[2], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_0), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   p_0_Tuple_assign(_0p, s_0_Tuple_cons())
   label _before_2_3
-  // [MIR] bb2[3]: return
+  // MIR: bb2[3]: return
   // PCG (T) pre_operands
   // PCG (T) post_operands
   // PCG (T) pre_main
@@ -707,11 +707,11 @@ method m_mut_then_read(_0p: Ref, _1p: Ref)
   goto bb_0
   label bb_0
   label _before_0_0
-  // [MIR] bb0[0]: StorageLive(_2)
+  // MIR: bb0[0]: StorageLive(_2)
   label _before_0_1
-  // [MIR] bb0[1]: StorageLive(_3)
+  // MIR: bb0[1]: StorageLive(_3)
   label _before_0_2
-  // [MIR] bb0[2]: _3 = &mut (*_1)
+  // MIR: bb0[2]: _3 = &mut (*_1)
   make_concrete_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0)
   // (PCG) handled edge Add: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> })), label: Some(Location(Before(AnalysisLocation { location: bb0[2], eval_stmt_phase: PreOperands }))) })
@@ -722,7 +722,7 @@ method m_mut_then_read(_0p: Ref, _1p: Ref)
     s_C_type()).s_Ref_mutable_1))))
   make_generic_C(p_Ref_mutable_snap(_3p, s_C_type()).s_Ref_mutable_0)
   label _before_0_3
-  // [MIR] bb0[3]: _2 = bump(move _3) -> [return: bb1, unwind: bb3]
+  // MIR: bb0[3]: _2 = bump(move _3) -> [return: bb1, unwind: bb3]
   // PCG (T) pre_operands
   // (ignoring) Weaken(Weaken { place: (*_1), from: R, to: None, for_storage_dead: false, _marker: PhantomData<&()> })
   // (ignoring) Weaken(Weaken { place: _1, from: R, to: Some(W), for_storage_dead: false, _marker: PhantomData<&()> })
@@ -742,7 +742,7 @@ method m_mut_then_read(_0p: Ref, _1p: Ref)
   goto bb_1
   label bb_1
   label _before_1_0
-  // [MIR] bb1[0]: StorageDead(_3)
+  // MIR: bb1[0]: StorageDead(_3)
   make_concrete_C(old[_before_0_3](p_Ref_mutable_snap(old[_before_0_3](_3p),
     s_C_type()).s_Ref_mutable_0))
   // (PCG) handled edge Remove: borrow: _3 before bb0[3] <before bb0[3]> = &mut  *c
@@ -751,23 +751,23 @@ method m_mut_then_read(_0p: Ref, _1p: Ref)
   // (PCG) handled edge Remove: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Location(Before(AnalysisLocation { location: bb0[2], eval_stmt_phase: PreOperands }))), phantom: PhantomData<&()> })), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: (*_1), location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreOperands }), reason: Collapse, _marker: PhantomData<&()> })
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Future), phantom: PhantomData<&()> })), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _3, location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_3), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _3, location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_1
-  // [MIR] bb1[1]: StorageDead(_2)
+  // MIR: bb1[1]: StorageDead(_2)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_2), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
-  // [PCG] Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
+  // PCG: Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
   // Weaken(E, W) for _2 (skipped exhale: StorageDead)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_2
-  // [MIR] bb1[2]: StorageLive(_4)
+  // MIR: bb1[2]: StorageLive(_4)
   label _before_1_3
-  // [MIR] bb1[3]: _4 = &(*_1)
+  // MIR: bb1[3]: _4 = &(*_1)
   make_concrete_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0)
   // (PCG) handled edge Add: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> })), label: Some(Location(Before(AnalysisLocation { location: bb1[3], eval_stmt_phase: PreOperands }))) })
@@ -778,7 +778,7 @@ method m_mut_then_read(_0p: Ref, _1p: Ref)
     s_C_type()).s_Ref_mutable_1)), make_generic_s_C(p_C_snap(p_Ref_mutable_snap(_1p,
     s_C_type()).s_Ref_mutable_0))))
   label _before_1_4
-  // [MIR] bb1[4]: _0 = read(move _4) -> [return: bb2, unwind: bb3]
+  // MIR: bb1[4]: _0 = read(move _4) -> [return: bb2, unwind: bb3]
   // PCG (T) pre_operands
   // PCG (T) post_operands
   // (ignoring) LabelPlace(LabelPlaceAction { place: _4, location: Before(AnalysisLocation { location: bb1[4], eval_stmt_phase: PostOperands }), reason: MoveOut, _marker: PhantomData<&()> })
@@ -800,7 +800,7 @@ method m_mut_then_read(_0p: Ref, _1p: Ref)
   goto end
   label bb_2
   label _before_2_0
-  // [MIR] bb2[0]: StorageDead(_4)
+  // MIR: bb2[0]: StorageDead(_4)
   // (ignoring) Remove Borrow(BorrowEdge { blocked_place: Current((*_1)), assigned_ref: Labelled(LabelledPlace { place: _4, at: Before(AnalysisLocation { location: bb1[4], eval_stmt_phase: PostOperands }), _marker: PhantomData<&()> }), kind: Shared, reserve_location: bb1[3], region: '?4, borrow_index: Some(bw1), assigned_lifetime_projection_label: Some(Location(Before(AnalysisLocation { location: bb1[4], eval_stmt_phase: PostMain }))) })
   // (PCG) handled edge Remove: borrow: _4 before bb1[4] <before bb1[4]> = & *c
   make_generic_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0)
@@ -814,9 +814,9 @@ method m_mut_then_read(_0p: Ref, _1p: Ref)
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_4), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _4, location: Before(AnalysisLocation { location: bb2[0], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_2_1
-  // [MIR] bb2[1]: return
+  // MIR: bb2[1]: return
   // PCG (T) pre_operands
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // PCG (T) post_operands
   // PCG (T) pre_main
@@ -852,28 +852,28 @@ method m_twice_local(_0p: Ref)
   goto bb_0
   label bb_0
   label _before_0_0
-  // [MIR] bb0[0]: StorageLive(_1)
+  // MIR: bb0[0]: StorageLive(_1)
   label _before_0_1
-  // [MIR] bb0[1]: _1 = C { n: const 0_i32 }
+  // MIR: bb0[1]: _1 = C { n: const 0_i32 }
   // (ignoring) LabelPlace(LabelPlaceAction { place: _1, location: Before(AnalysisLocation { location: bb0[1], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_1), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   p_C_assign(_1p, s_C_cons(s_Int_i32_cons(0)))
   label _before_0_2
-  // [MIR] bb0[2]: FakeRead(ForLet(None), _1)
+  // MIR: bb0[2]: FakeRead(ForLet(None), _1)
   label _before_0_3
-  // [MIR] bb0[3]: StorageLive(_2)
+  // MIR: bb0[3]: StorageLive(_2)
   label _before_0_4
-  // [MIR] bb0[4]: StorageLive(_3)
+  // MIR: bb0[4]: StorageLive(_3)
   label _before_0_5
-  // [MIR] bb0[5]: StorageLive(_4)
+  // MIR: bb0[5]: StorageLive(_4)
   label _before_0_6
-  // [MIR] bb0[6]: _4 = &mut _1
+  // MIR: bb0[6]: _4 = &mut _1
   // (ignoring) LabelPlace(LabelPlaceAction { place: _4, location: Before(AnalysisLocation { location: bb0[6], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_4), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   p_Ref_mutable_assign(_4p, s_C_type(), p_Ref_mutable_arbitrary_value(_1p, make_generic_s_0_Tuple(s_0_Tuple_cons())))
   make_generic_C(p_Ref_mutable_snap(_4p, s_C_type()).s_Ref_mutable_0)
   label _before_0_7
-  // [MIR] bb0[7]: _3 = &mut (*_4)
+  // MIR: bb0[7]: _3 = &mut (*_4)
   make_concrete_C(p_Ref_mutable_snap(_4p, s_C_type()).s_Ref_mutable_0)
   // (PCG) handled edge Add: {_4} -> {(*_4)}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_4))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> })), label: Some(Location(Before(AnalysisLocation { location: bb0[7], eval_stmt_phase: PreOperands }))) })
@@ -884,7 +884,7 @@ method m_twice_local(_0p: Ref)
     s_C_type()).s_Ref_mutable_1))))
   make_generic_C(p_Ref_mutable_snap(_3p, s_C_type()).s_Ref_mutable_0)
   label _before_0_8
-  // [MIR] bb0[8]: _2 = bump(move _3) -> [return: bb1, unwind: bb3]
+  // MIR: bb0[8]: _2 = bump(move _3) -> [return: bb1, unwind: bb3]
   // PCG (T) pre_operands
   // (ignoring) Weaken(Weaken { place: (*_4), from: R, to: None, for_storage_dead: false, _marker: PhantomData<&()> })
   // (ignoring) Weaken(Weaken { place: _4, from: R, to: Some(W), for_storage_dead: false, _marker: PhantomData<&()> })
@@ -904,7 +904,7 @@ method m_twice_local(_0p: Ref)
   goto bb_1
   label bb_1
   label _before_1_0
-  // [MIR] bb1[0]: StorageDead(_3)
+  // MIR: bb1[0]: StorageDead(_3)
   make_concrete_C(old[_before_0_8](p_Ref_mutable_snap(old[_before_0_8](_3p),
     s_C_type()).s_Ref_mutable_0))
   // (PCG) handled edge Remove: borrow: _3 before bb0[8] <before bb0[8]> = &mut  (*_4)
@@ -913,12 +913,12 @@ method m_twice_local(_0p: Ref)
   // (PCG) handled edge Remove: {_4} -> {(*_4)}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_4))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Location(Before(AnalysisLocation { location: bb0[7], eval_stmt_phase: PreOperands }))), phantom: PhantomData<&()> })), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: (*_4), location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreOperands }), reason: Collapse, _marker: PhantomData<&()> })
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _4, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _4, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _4, capability: E })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_4))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Future), phantom: PhantomData<&()> })), label: None })
   make_concrete_C(p_Ref_mutable_snap(_4p, s_C_type()).s_Ref_mutable_0)
   // (PCG) handled edge Remove: borrow: _4 = &mut  c
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // exhale due to Weaken(E, W)
   exhale acc(p_Ref_mutable(_4p, s_C_type()), write)
@@ -926,31 +926,31 @@ method m_twice_local(_0p: Ref)
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_3), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _3, location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_1
-  // [MIR] bb1[1]: StorageDead(_4)
+  // MIR: bb1[1]: StorageDead(_4)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _4, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_4), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _4, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_2
-  // [MIR] bb1[2]: StorageDead(_2)
+  // MIR: bb1[2]: StorageDead(_2)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[2], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_2), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
-  // [PCG] Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
+  // PCG: Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
   // Weaken(E, W) for _2 (skipped exhale: StorageDead)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[2], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_3
-  // [MIR] bb1[3]: StorageLive(_5)
+  // MIR: bb1[3]: StorageLive(_5)
   label _before_1_4
-  // [MIR] bb1[4]: StorageLive(_6)
+  // MIR: bb1[4]: StorageLive(_6)
   label _before_1_5
-  // [MIR] bb1[5]: StorageLive(_7)
+  // MIR: bb1[5]: StorageLive(_7)
   label _before_1_6
-  // [MIR] bb1[6]: _7 = &mut _1
+  // MIR: bb1[6]: _7 = &mut _1
   // (ignoring) LabelPlace(LabelPlaceAction { place: _7, location: Before(AnalysisLocation { location: bb1[6], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_7), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   p_Ref_mutable_assign(_7p, s_C_type(), p_Ref_mutable_arbitrary_value(_1p, make_generic_s_0_Tuple(s_0_Tuple_cons())))
   make_generic_C(p_Ref_mutable_snap(_7p, s_C_type()).s_Ref_mutable_0)
   label _before_1_7
-  // [MIR] bb1[7]: _6 = &mut (*_7)
+  // MIR: bb1[7]: _6 = &mut (*_7)
   make_concrete_C(p_Ref_mutable_snap(_7p, s_C_type()).s_Ref_mutable_0)
   // (PCG) handled edge Add: {_7} -> {(*_7)}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_7))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> })), label: Some(Location(Before(AnalysisLocation { location: bb1[7], eval_stmt_phase: PreOperands }))) })
@@ -961,7 +961,7 @@ method m_twice_local(_0p: Ref)
     s_C_type()).s_Ref_mutable_1))))
   make_generic_C(p_Ref_mutable_snap(_6p, s_C_type()).s_Ref_mutable_0)
   label _before_1_8
-  // [MIR] bb1[8]: _5 = bump(move _6) -> [return: bb2, unwind: bb3]
+  // MIR: bb1[8]: _5 = bump(move _6) -> [return: bb2, unwind: bb3]
   // PCG (T) pre_operands
   // (ignoring) Weaken(Weaken { place: (*_7), from: R, to: None, for_storage_dead: false, _marker: PhantomData<&()> })
   // (ignoring) Weaken(Weaken { place: _7, from: R, to: Some(W), for_storage_dead: false, _marker: PhantomData<&()> })
@@ -985,7 +985,7 @@ method m_twice_local(_0p: Ref)
   goto end
   label bb_2
   label _before_2_0
-  // [MIR] bb2[0]: StorageDead(_6)
+  // MIR: bb2[0]: StorageDead(_6)
   make_concrete_C(old[_before_1_8](p_Ref_mutable_snap(old[_before_1_8](_6p),
     s_C_type()).s_Ref_mutable_0))
   // (PCG) handled edge Remove: borrow: _6 before bb1[8] <before bb1[8]> = &mut  (*_7)
@@ -994,12 +994,12 @@ method m_twice_local(_0p: Ref)
   // (PCG) handled edge Remove: {_7} -> {(*_7)}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_7))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Location(Before(AnalysisLocation { location: bb1[7], eval_stmt_phase: PreOperands }))), phantom: PhantomData<&()> })), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: (*_7), location: Before(AnalysisLocation { location: bb2[0], eval_stmt_phase: PreOperands }), reason: Collapse, _marker: PhantomData<&()> })
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _7, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _7, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _7, capability: E })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_7))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Future), phantom: PhantomData<&()> })), label: None })
   make_concrete_C(p_Ref_mutable_snap(_7p, s_C_type()).s_Ref_mutable_0)
   // (PCG) handled edge Remove: borrow: _7 = &mut  c
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // exhale due to Weaken(E, W)
   exhale acc(p_Ref_mutable(_7p, s_C_type()), write)
@@ -1007,35 +1007,35 @@ method m_twice_local(_0p: Ref)
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_6), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _6, location: Before(AnalysisLocation { location: bb2[0], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_2_1
-  // [MIR] bb2[1]: StorageDead(_7)
+  // MIR: bb2[1]: StorageDead(_7)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _7, location: Before(AnalysisLocation { location: bb2[1], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_7), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _7, location: Before(AnalysisLocation { location: bb2[1], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_2_2
-  // [MIR] bb2[2]: StorageDead(_5)
+  // MIR: bb2[2]: StorageDead(_5)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _5, location: Before(AnalysisLocation { location: bb2[2], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_5), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
-  // [PCG] Weaken(Weaken { place: _5, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
+  // PCG: Weaken(Weaken { place: _5, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
   // Weaken(E, W) for _5 (skipped exhale: StorageDead)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _5, location: Before(AnalysisLocation { location: bb2[2], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_2_3
-  // [MIR] bb2[3]: _0 = copy (_1.0: i32)
-  // [PCG] Expand(RepackExpand { from: _1, guide: None, capability: R, _marker: PhantomData<&()> })
+  // MIR: bb2[3]: _0 = copy (_1.0: i32)
+  // PCG: Expand(RepackExpand { from: _1, guide: None, capability: R, _marker: PhantomData<&()> })
   unfold acc(p_C(_1p), write)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _0, location: Before(AnalysisLocation { location: bb2[3], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_0), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   p_Int_i32_assign(_0p, p_Int_i32_snap(s_C_field_0(_1p)))
   label _before_2_4
-  // [MIR] bb2[4]: StorageDead(_1)
-  // [PCG] Collapse(RepackCollapse { to: _1, capability: R, guide: None, _marker: PhantomData<&()> })
+  // MIR: bb2[4]: StorageDead(_1)
+  // PCG: Collapse(RepackCollapse { to: _1, capability: R, guide: None, _marker: PhantomData<&()> })
   fold acc(p_C(_1p), write)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _1, location: Before(AnalysisLocation { location: bb2[4], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_1), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
-  // [PCG] Weaken(Weaken { place: _1, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
+  // PCG: Weaken(Weaken { place: _1, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
   // Weaken(E, W) for _1 (skipped exhale: StorageDead)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _1, location: Before(AnalysisLocation { location: bb2[4], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_2_5
-  // [MIR] bb2[5]: return
+  // MIR: bb2[5]: return
   // PCG (T) pre_operands
   // PCG (T) post_operands
   // PCG (T) pre_main
@@ -1064,7 +1064,7 @@ method m_write_then_call(_0p: Ref, _1p: Ref)
   goto bb_0
   label bb_0
   label _before_0_0
-  // [MIR] bb0[0]: ((*_1).0: i32) = const 5_i32
+  // MIR: bb0[0]: ((*_1).0: i32) = const 5_i32
   // (ignoring) LabelPlace(LabelPlaceAction { place: (*_1).0, location: Before(AnalysisLocation { location: bb0[0], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals((*_1).0), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   make_concrete_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0)
@@ -1077,7 +1077,7 @@ method m_write_then_call(_0p: Ref, _1p: Ref)
   p_Int_i32_assign(s_C_field_0(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0),
     s_Int_i32_cons(5))
   label _before_0_1
-  // [MIR] bb0[1]: StorageLive(_2)
+  // MIR: bb0[1]: StorageLive(_2)
   fold acc(p_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0), write)
   // (PCG) handled edge Remove: {*c} -> {(*c).n}
   // (ignoring) Restore(RestoreCapability { place: (*_1), capability: E, _marker: PhantomData<&()> })
@@ -1085,13 +1085,13 @@ method m_write_then_call(_0p: Ref, _1p: Ref)
   // (PCG) handled edge Remove: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Location(Before(AnalysisLocation { location: bb0[0], eval_stmt_phase: PreMain }))), phantom: PhantomData<&()> })), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: (*_1), location: Before(AnalysisLocation { location: bb0[1], eval_stmt_phase: PreOperands }), reason: Collapse, _marker: PhantomData<&()> })
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Future), phantom: PhantomData<&()> })), label: None })
   label _before_0_2
-  // [MIR] bb0[2]: StorageLive(_3)
+  // MIR: bb0[2]: StorageLive(_3)
   label _before_0_3
-  // [MIR] bb0[3]: _3 = &mut (*_1)
+  // MIR: bb0[3]: _3 = &mut (*_1)
   make_concrete_C(p_Ref_mutable_snap(_1p, s_C_type()).s_Ref_mutable_0)
   // (PCG) handled edge Add: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> })), label: Some(Location(Before(AnalysisLocation { location: bb0[3], eval_stmt_phase: PreOperands }))) })
@@ -1102,7 +1102,7 @@ method m_write_then_call(_0p: Ref, _1p: Ref)
     s_C_type()).s_Ref_mutable_1))))
   make_generic_C(p_Ref_mutable_snap(_3p, s_C_type()).s_Ref_mutable_0)
   label _before_0_4
-  // [MIR] bb0[4]: _2 = bump(move _3) -> [return: bb1, unwind: bb2]
+  // MIR: bb0[4]: _2 = bump(move _3) -> [return: bb1, unwind: bb2]
   // PCG (T) pre_operands
   // (ignoring) Weaken(Weaken { place: (*_1), from: R, to: None, for_storage_dead: false, _marker: PhantomData<&()> })
   // (ignoring) Weaken(Weaken { place: _1, from: R, to: Some(W), for_storage_dead: false, _marker: PhantomData<&()> })
@@ -1122,7 +1122,7 @@ method m_write_then_call(_0p: Ref, _1p: Ref)
   goto bb_1
   label bb_1
   label _before_1_0
-  // [MIR] bb1[0]: StorageDead(_3)
+  // MIR: bb1[0]: StorageDead(_3)
   make_concrete_C(old[_before_0_4](p_Ref_mutable_snap(old[_before_0_4](_3p),
     s_C_type()).s_Ref_mutable_0))
   // (PCG) handled edge Remove: borrow: _3 before bb0[4] <before bb0[4]> = &mut  *c
@@ -1131,7 +1131,7 @@ method m_write_then_call(_0p: Ref, _1p: Ref)
   // (PCG) handled edge Remove: {c} -> {*c}
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Location(Before(AnalysisLocation { location: bb0[3], eval_stmt_phase: PreOperands }))), phantom: PhantomData<&()> })), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: (*_1), location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreOperands }), reason: Collapse, _marker: PhantomData<&()> })
-  // [PCG] RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
+  // PCG: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // ignored repack op: RegainLoanedCapability(RegainedCapability { place: _1, capability: E })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: Equals(LifetimeProjection(LifetimeProjection { base: Place(Local(Current(_1))), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: Some(Future), phantom: PhantomData<&()> })), label: None })
   // (ignoring) Remove BorrowFlow(BorrowFlowEdge { source: LifetimeProjection { base: Place(Remote(RemotePlace { local: _1 })), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> }, target: LifetimeProjection { base: Current(_1), region_idx: LifetimeProjectionIdx(0, PhantomData<pcg::borrow_pcg::region_projection::Region>), label: None, phantom: PhantomData<&()> }, kind: InitialBorrows })
@@ -1140,19 +1140,19 @@ method m_write_then_call(_0p: Ref, _1p: Ref)
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_3), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   // (ignoring) LabelPlace(LabelPlaceAction { place: _3, location: Before(AnalysisLocation { location: bb1[0], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_1
-  // [MIR] bb1[1]: StorageDead(_2)
+  // MIR: bb1[1]: StorageDead(_2)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_2), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
-  // [PCG] Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
+  // PCG: Weaken(Weaken { place: _2, from: E, to: W, for_storage_dead: true, _marker: PhantomData<&()> })
   // Weaken(E, W) for _2 (skipped exhale: StorageDead)
   // (ignoring) LabelPlace(LabelPlaceAction { place: _2, location: Before(AnalysisLocation { location: bb1[1], eval_stmt_phase: PreMain }), reason: StorageDead, _marker: PhantomData<&()> })
   label _before_1_2
-  // [MIR] bb1[2]: _0 = const ()
+  // MIR: bb1[2]: _0 = const ()
   // (ignoring) LabelPlace(LabelPlaceAction { place: _0, location: Before(AnalysisLocation { location: bb1[2], eval_stmt_phase: PreMain }), reason: Write, _marker: PhantomData<&()> })
   // (ignoring) LabelLifetimeProjection(LabelLifetimeProjectionAction { predicate: And([PlaceEquals(_0), InSourceNodes, EdgeType(BorrowFlow { future_edge_kind: Some(FromExpansion) })]), label: None })
   p_0_Tuple_assign(_0p, s_0_Tuple_cons())
   label _before_1_3
-  // [MIR] bb1[3]: return
+  // MIR: bb1[3]: return
   // PCG (T) pre_operands
   // PCG (T) post_operands
   // PCG (T) pre_main

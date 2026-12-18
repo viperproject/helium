@@ -14,5 +14,5 @@ method m(x: Ref, y: Ref, a: Bool, b: Bool, c: Bool, d: Bool)
     goto M
   }
   label M
-  assert (!c && d && b) ==> x != y
+  assert (!c && d && b) ==> x != y //~ ERROR: assertion failed
 }

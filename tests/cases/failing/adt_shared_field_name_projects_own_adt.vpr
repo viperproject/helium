@@ -7,5 +7,5 @@ adt B { B1(f: Bool) }
 method projects_b() {
   var a: A := A1(false)
   var b: B := B1(true)
-  assert !b.f
+  assert !b.f //~ ERROR: assertion failed
 }

@@ -2,5 +2,5 @@
 field elems: Set[Int]
 
 method heap_set_no_permission(o: Ref) {
-  assert |o.elems| >= 0
+  assert |o.elems| >= 0 //~ ERROR: insufficient permission
 }

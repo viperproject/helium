@@ -12,4 +12,4 @@ method scratch_guard_unfolding_nested_ternary(x: Ref, y: Ref, v: Int, b: Bool, c
   requires (b && d) ==> Q(y, v)
 { exhale c ==> acc(x.f)
   var t: Int := b ? (d ? (unfolding Q(y, v) in 1) : 0) : 0
-  assert d ==> v == 5 }
+  assert d ==> v == 5 } //~ ERROR: assertion failed

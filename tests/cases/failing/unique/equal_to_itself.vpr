@@ -5,5 +5,5 @@ domain Color {
 }
 
 method m() {
-  assert red() != red()
+  assert red() != red() //~ ERROR: assertion failed
 }

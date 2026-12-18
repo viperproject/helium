@@ -3,5 +3,5 @@
 // different; if they were, `false` would follow.
 method no_vacuous_literal_disequality() {
   assert Seq(1) ++ Seq(2) == Seq(1, 2)
-  assert false
+  assert false //~ ERROR: assertion failed
 }

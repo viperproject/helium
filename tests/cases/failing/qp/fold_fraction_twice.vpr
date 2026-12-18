@@ -10,5 +10,5 @@ method m(xs: Set[Ref], y: Ref)
 {
   unfold acc(P(xs), 1/2)
   fold acc(P(xs), 1/2)
-  fold acc(P(xs), 1/2)
+  fold acc(P(xs), 1/2) //~ ERROR: insufficient permission
 }

@@ -15,5 +15,5 @@ method join_two_fields_wrong(s: Set[Ref], a: Ref, c: Bool)
   } else {
     a.g := 1
   }
-  assert a.f == 1
+  assert a.f == 1 //~ ERROR: assertion failed
 }

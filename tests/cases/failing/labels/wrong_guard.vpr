@@ -9,6 +9,6 @@ method m(x: Ref, c: Bool, d: Bool)
     label l
   }
   if (d) {
-    assert old[l](x.f) == 1
+    assert old[l](x.f) == 1 //~ ERROR: side condition may not hold: label may not have been reached
   }
 }

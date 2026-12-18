@@ -13,6 +13,6 @@ method loop_head_to_sibling(x: Ref, y: Ref, c: Bool, n: Int)
       i := i + 1
     }
   } else {
-    assert x != y
+    assert x != y //~ ERROR: assertion failed
   }
 }

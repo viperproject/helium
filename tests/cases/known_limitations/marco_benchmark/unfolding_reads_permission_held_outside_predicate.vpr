@@ -15,4 +15,4 @@ predicate P(x: Ref) {
 }
 
 method m(x: Ref)
-  requires acc(x.f) && acc(P(x)) && (unfolding acc(P(x)) in x.f == 1)
+  requires acc(x.f) && acc(P(x)) && (unfolding acc(P(x)) in x.f == 1) //~ ERROR: insufficient permission

@@ -13,5 +13,5 @@ domain D {
 method known_true(x: Int, y: Int)
     requires R(x, y)
 {
-    assert C(x, y)
+    assert C(x, y) //~ ERROR: assertion failed
 }

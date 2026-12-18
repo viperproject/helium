@@ -14,5 +14,5 @@ method pred_body_unfolding_value_unknown(s: Set[Ref], t: Set[Ref], a: Ref, b: Re
   requires a in s && b in t
 {
   inhale forall x: Ref, y: Ref :: x in s && y in t ==> acc(P(x, y))
-  assert (unfolding acc(P(a, b)) in a.f) == 5
+  assert (unfolding acc(P(a, b)) in a.f) == 5 //~ ERROR: assertion failed
 }

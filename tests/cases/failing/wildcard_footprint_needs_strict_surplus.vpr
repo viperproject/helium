@@ -15,5 +15,5 @@ predicate p_wild(x: Ref) {
 // Exactly 1/2 leaves remainder 0 for the wildcard slot, and `0 < 0` is false.
 method fail(x: Ref) {
     inhale acc(x.f, 1/2)
-    fold p_wild(x)
+    fold p_wild(x) //~ ERROR: insufficient permission
 }

@@ -10,5 +10,5 @@ method disjoint_sets_no_agreement(s: Set[Ref], t: Set[Ref], a: Ref, b: Ref)
   requires a in s && b in t && a != b
   requires a.f == 3
 {
-  assert b.f == 3
+  assert b.f == 3 //~ ERROR: assertion failed
 }

@@ -2,5 +2,5 @@
 method equal_card_not_equal(a: Multiset[Int], b: Multiset[Int])
   requires |a| == |b|
 {
-  assert a == b
+  assert a == b //~ ERROR: assertion failed
 }

@@ -17,5 +17,5 @@ method m(s: Set[Ref], y: Ref)
     inhale forall i: Int :: {t(i)} t(i) ==> total(s) == 4
     y.f := 3
     inhale t(1)
-    assert total(s) == 4
+    assert total(s) == 4 //~ ERROR: assertion failed
 }

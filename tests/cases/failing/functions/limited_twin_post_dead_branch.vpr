@@ -16,5 +16,5 @@ method m()
 {
   var y: Int
   y := f(true)
-  assert false
+  assert false //~ ERROR: assertion failed
 }

@@ -13,5 +13,5 @@ domain D {
 method unknown(x: Int, y: Int, z: Int)
 {
     assume R(y, z)
-    assert R(x, z)
+    assert R(x, z) //~ ERROR: assertion failed
 }

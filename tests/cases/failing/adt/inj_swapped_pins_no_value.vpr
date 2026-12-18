@@ -9,5 +9,5 @@ adt Shape {
 method swapped_no_value(a: Int, b: Int)
 {
     assume Tri(a, b) == Tri(b, a)
-    assert a == 0
+    assert a == 0 //~ ERROR: assertion failed
 }

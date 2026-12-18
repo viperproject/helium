@@ -36,5 +36,5 @@ method client_wrong_index() {
   var r: Int
   r := binary_search(xs, 7)
   assert xs[3] == 7
-  assert r == 2
+  assert r == 2 //~ ERROR: assertion failed
 }

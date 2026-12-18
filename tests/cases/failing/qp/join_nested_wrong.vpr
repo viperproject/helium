@@ -15,5 +15,5 @@ method join_nested_wrong(s: Set[Ref], a: Ref, b: Ref, c: Bool, d: Bool)
       b.f := 1
     }
   }
-  assert c ==> a.f == 1
+  assert c ==> a.f == 1 //~ ERROR: assertion failed
 }

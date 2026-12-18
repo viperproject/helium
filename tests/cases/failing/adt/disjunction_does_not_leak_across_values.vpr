@@ -10,5 +10,5 @@ adt Suit {
 method no_leak(c: Suit, d: Suit)
 {
     assume !d.isClubs && !d.isSpades
-    assert c.isHearts || c.isDiamonds
+    assert c.isHearts || c.isDiamonds //~ ERROR: assertion failed
 }

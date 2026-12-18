@@ -9,5 +9,5 @@ adt SH { c0() c1(x: Int) }
 method identical_arms_say_nothing(b: Bool)
 {
   assume (b ? c0() : c0()) == c0()
-  assert b
+  assert b //~ ERROR: assertion failed
 }

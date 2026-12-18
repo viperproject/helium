@@ -15,5 +15,5 @@ method m(x: Ref)
   inhale forall i: Int :: { t(i) } t(i) ==> x.f == 1
   x.f := 2
   assume t(0)
-  assert false
+  assert false //~ ERROR: assertion failed
 }

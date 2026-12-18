@@ -10,6 +10,6 @@ method loop_head_full_and_half_in_arm(x: Ref, y: Ref, c: Bool, n: Int)
     while (n > 0) invariant acc(x.f) && acc(y.f, 1/2) { }
   } else {
     assume x == y
-    assert false
+    assert false //~ ERROR: assertion failed
   }
 }

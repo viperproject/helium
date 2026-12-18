@@ -8,7 +8,7 @@ method m(x: Ref, n: Int)
   var i: Int := 0
   label head
     invariant acc(x.f) && 0 <= i && i <= n
-    invariant old[head](perm(x.f)) == write
+    invariant old[head](perm(x.f)) == write //~ ERROR: unknown identifier: head
   if (i >= n) {
     goto out
   }

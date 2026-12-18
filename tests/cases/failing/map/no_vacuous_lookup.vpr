@@ -2,5 +2,5 @@
 method no_vacuous_lookup(m: Map[Int, Int], k: Int)
   requires k in m && m[k] == 3
 {
-  assert false
+  assert false //~ ERROR: assertion failed
 }

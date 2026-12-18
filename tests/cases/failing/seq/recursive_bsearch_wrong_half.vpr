@@ -11,7 +11,7 @@ method bsearch(xs: Seq[Int], key: Int, lo: Int, hi: Int) returns (index: Int)
   requires sorted(xs)
   requires 0 <= lo && lo <= hi && hi <= |xs|
   ensures index == -1 || (lo <= index && index < hi && xs[index] == key)
-  ensures index == -1 ==> forall i: Int :: { xs[i] } lo <= i && i < hi ==> xs[i] != key
+  ensures index == -1 ==> forall i: Int :: { xs[i] } lo <= i && i < hi ==> xs[i] != key //~ ERROR: assertion failed
 {
   if (lo == hi) {
     index := -1

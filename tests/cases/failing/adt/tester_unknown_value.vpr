@@ -8,5 +8,5 @@ adt Shape {
 
 method unknown_value(s: Shape)
 {
-    assert s.isCircle
+    assert s.isCircle //~ ERROR: assertion failed
 }

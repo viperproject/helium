@@ -9,5 +9,5 @@ adt Shape {
 method last_payload_unknown(s: Shape)
 {
     assume !s.isCircle && !s.isSquare
-    assert s.base == 0
+    assert s.base == 0 //~ ERROR: assertion failed
 }

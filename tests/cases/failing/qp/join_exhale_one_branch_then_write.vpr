@@ -11,5 +11,5 @@ method join_exhale_one_branch_then_write(s: Set[Ref], a: Ref, c: Bool)
   if (c) {
     exhale forall x: Ref :: x in s ==> acc(x.f, 1/2)
   }
-  a.f := 1
+  a.f := 1 //~ ERROR: insufficient permission
 }

@@ -6,5 +6,5 @@ domain Two {
 }
 
 method m() {
-  assert false
+  assert false //~ ERROR: assertion failed
 }

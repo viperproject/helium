@@ -15,5 +15,5 @@ method loop_head_in_nested_arm(x: Ref, y: Ref, c: Bool, d: Bool, n: Int)
       }
     }
   }
-  assert x != y
+  assert x != y //~ ERROR: assertion failed
 }

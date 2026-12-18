@@ -10,7 +10,7 @@
 // (`method_Util_isPrefix`, `isInfix` and the lemmas over them).
 function f(n: Int): Bool
   decreases _
-  ensures result && 0 < n ==> f(n - 1)
+  ensures result && 0 < n ==> f(n - 1) //~ ERROR: assertion failed
 {
   n <= 0 ? true : f(n - 1)
 }

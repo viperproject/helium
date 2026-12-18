@@ -16,7 +16,7 @@ method branch_arm_mismatch(x: Ref, n: Int, b: Bool)
   {
     label L
     if (b) { x.f := x.f + 1 } else { x.f := x.f + 2 }
-    assert x.f == old[L](x.f) + 1
+    assert x.f == old[L](x.f) + 1 //~ ERROR: assertion failed
     i := i + 1
   }
 }

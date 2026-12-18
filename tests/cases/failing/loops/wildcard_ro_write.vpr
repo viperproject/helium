@@ -12,5 +12,5 @@ method wildcard_ro_write() returns (i: Int)
     invariant acc(box.f)
     invariant i <= box.f
   { i := i + 1 }
-  assert box.f == 10
+  assert box.f == 10 //~ ERROR: assertion failed
 }

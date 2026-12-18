@@ -8,5 +8,5 @@ adt Option[T] {
 method some_payload_unknown(o: Option[Int])
 {
     assume !o.isNone
-    assert o.value == 0
+    assert o.value == 0 //~ ERROR: assertion failed
 }

@@ -1,7 +1,7 @@
 // Map: the loop fills every key below `n`, but the last one is claimed missing.
 method fill(n: Int) returns (r: Map[Int, Int])
   requires n > 0
-  ensures !(n - 1 in r)
+  ensures !(n - 1 in r) //~ ERROR: assertion failed
 {
   r := Map[Int, Int]()
   var k: Int := 0

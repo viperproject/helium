@@ -3,5 +3,5 @@ field f: Int
 
 method gated_exhale_on_without_perm(x: Ref)
 {
-    exhale true ==> acc(x.f)
+    exhale true ==> acc(x.f) //~ ERROR: insufficient permission
 }

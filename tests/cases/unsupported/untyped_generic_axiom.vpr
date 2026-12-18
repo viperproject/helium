@@ -7,10 +7,10 @@ domain D[T] {
   function g(x: Int): D[T]
   function h(x: Int): Int
 
-  axiom loose { forall x: Int :: { h(x) } g(x) == g(x) }
+  axiom loose { forall x: Int :: { h(x) } g(x) == g(x) } //~ ERROR: axiom `loose` uses a domain type parameter that no trigger fixes
 }
 
-method m() {
+method m() { //~ NOTE: depends on `D`, which was not verified
   assert h(0) == h(0)
   assert (g(0): D[Int]) == g(0)
 }

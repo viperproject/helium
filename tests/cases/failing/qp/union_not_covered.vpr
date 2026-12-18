@@ -8,5 +8,5 @@ method union_not_covered(s1: Set[Ref], s2: Set[Ref], b: Ref)
   requires forall x: Ref :: x in s2 ==> acc(x.f)
   requires (s1 intersection s2) == Set[Ref]()
 {
-  exhale forall x: Ref :: x in (s1 union s2 union Set(b)) ==> acc(x.f)
+  exhale forall x: Ref :: x in (s1 union s2 union Set(b)) ==> acc(x.f) //~ ERROR: insufficient permission
 }

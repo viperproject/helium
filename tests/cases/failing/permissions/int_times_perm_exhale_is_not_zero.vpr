@@ -11,5 +11,5 @@ method caller(x: Ref)
   requires acc(x.f)
 {
   take_half(x, 1)
-  x.f := 2
+  x.f := 2 //~ ERROR: insufficient permission
 }

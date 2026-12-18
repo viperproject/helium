@@ -22,4 +22,4 @@ method other_array(a: Ref, c: Ref, n: Int)
   requires forall j: Int :: 0 <= j && j < n ==> acc(loc(a, j).f, 1/2)
   requires forall j: Int :: 0 <= j && j < n ==> acc(loc(c, j).f, 1/2)
   requires n > 1 && loc(a, 0).f == 5
-{ assert at(c, n, 0) == 5 }
+{ assert at(c, n, 0) == 5 } //~ ERROR: assertion failed

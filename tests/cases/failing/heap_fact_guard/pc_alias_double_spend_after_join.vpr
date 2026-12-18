@@ -9,5 +9,5 @@ method pc_alias_double_spend_after_join(x: Ref, y: Ref, c: Bool)
     inhale x == y
     exhale acc(y.f, 1/1)
   }
-  exhale acc(x.f, 1/2)
+  exhale acc(x.f, 1/2) //~ ERROR: insufficient permission
 }

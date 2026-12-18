@@ -18,7 +18,7 @@ method goto_skip_path_unwritten(x: Ref, n: Int, b: Bool)
     if (b) { goto Skip }
     x.f := x.f + 1
     label Skip
-    assert x.f == old[Top](x.f) + 1
+    assert x.f == old[Top](x.f) + 1 //~ ERROR: assertion failed
     i := i + 1
   }
 }

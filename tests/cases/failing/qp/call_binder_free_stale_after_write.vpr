@@ -16,5 +16,5 @@ method stale(y: Ref)
   inhale forall i: Int :: { t(i) } t(i) ==> get(y) == 1
   y.val := 3
   inhale t(7)
-  assert y.val == 1
+  assert y.val == 1 //~ ERROR: assertion failed
 }

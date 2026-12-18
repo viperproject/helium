@@ -22,7 +22,7 @@ method inner_loop_havocs_outer_label_value(x: Ref, n: Int, m: Int)
       x.g := x.g + 1
       j := j + 1
     }
-    assert x.g == old[Outer](x.g)
+    assert x.g == old[Outer](x.g) //~ ERROR: assertion failed
     i := i + 1
   }
 }

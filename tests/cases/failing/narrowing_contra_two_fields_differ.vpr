@@ -18,5 +18,5 @@ domain D {
 method m2(p: Int, q: Int, s: Int, t: Int)
 {
   inhale mk(p, q) != mk(s, t)
-  assert q != t
+  assert q != t //~ ERROR: assertion failed
 }

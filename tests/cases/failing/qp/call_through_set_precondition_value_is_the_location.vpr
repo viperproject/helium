@@ -19,5 +19,5 @@ method client(s: Set[Ref], x: Ref, z: Ref)
 {
   x.f := 3
   z.f := 4
-  assert at(s, x) == 4
+  assert at(s, x) == 4 //~ ERROR: assertion failed
 }

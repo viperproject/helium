@@ -11,4 +11,4 @@ method scratch_guard_unfolding_ternary_inhale(x: Ref, y: Ref, v: Int, b: Bool, c
   requires b ==> Q(y, v)
 { exhale c ==> acc(x.f)
   inhale (b ? (unfolding Q(y, v) in true) : true)
-  assert v == 5 }
+  assert v == 5 } //~ ERROR: assertion failed

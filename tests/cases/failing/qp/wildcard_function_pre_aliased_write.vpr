@@ -17,5 +17,5 @@ method wildcard_function_pre_aliased_write(s: Set[Ref], a: Ref, b: Ref)
 {
   var v: Int := get(s, a)
   b.f := 7
-  assert get(s, a) == v
+  assert get(s, a) == v //~ ERROR: assertion failed
 }

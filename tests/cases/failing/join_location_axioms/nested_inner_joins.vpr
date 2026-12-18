@@ -15,5 +15,5 @@ method nested_inner_joins(a: Ref, b: Ref, e: Bool, g: Bool, d: Bool)
       }
     }
   }
-  assert a != b
+  assert a != b //~ ERROR: assertion failed
 }

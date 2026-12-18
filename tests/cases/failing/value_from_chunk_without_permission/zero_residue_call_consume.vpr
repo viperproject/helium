@@ -15,6 +15,6 @@ method zero_residue_call_consume(x: Ref, y: Ref, b: Bool)
     assume y == x
     set5(y)
     consume(x)
-    assert false
+    assert false //~ ERROR: assertion failed
   }
 }

@@ -13,6 +13,6 @@ method m(x: Int)
   label fin0
   goto fin
   label tgt
-  assert x == 1
+  assert x == 1 //~ ERROR: assertion failed
   label fin
 }

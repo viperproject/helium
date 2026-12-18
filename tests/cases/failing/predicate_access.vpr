@@ -1,5 +1,6 @@
 field f: Int
 
 predicate pred(x: Ref) {
-    x.f == 42 // Insufficient permission ro read x.f
+    // Insufficient permission ro read x.f
+    x.f == 42 //~ ERROR: insufficient permission
 }

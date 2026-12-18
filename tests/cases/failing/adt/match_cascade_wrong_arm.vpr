@@ -12,6 +12,6 @@ method cascade_wrong_arm(s: Shape)
     if (s.isCircle) {
     } elseif (s.isTri) {
     } else {
-        assert s.isTri
+        assert s.isTri //~ ERROR: assertion failed
     }
 }

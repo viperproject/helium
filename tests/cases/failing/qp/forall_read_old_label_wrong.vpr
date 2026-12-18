@@ -10,5 +10,5 @@ method write_one(s: Set[Ref], a: Ref)
 {
   label L
   a.f := a.f + 1
-  assert forall x: Ref :: { x.f } x in s ==> x.f == old[L](x.f)
+  assert forall x: Ref :: { x.f } x in s ==> x.f == old[L](x.f) //~ ERROR: assertion failed
 }

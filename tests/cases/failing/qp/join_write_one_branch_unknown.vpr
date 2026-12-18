@@ -11,5 +11,5 @@ method join_write_one_branch_unknown(s: Set[Ref], a: Ref, c: Bool)
   if (c) {
     a.f := 1
   }
-  assert a.f == 1
+  assert a.f == 1 //~ ERROR: assertion failed
 }

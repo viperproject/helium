@@ -40,6 +40,6 @@ method m(s: Ref)
   tmp := (unfolding acc(Outer(s), wildcard) in isnap(discr(s)))
   if (value(tmp) == 2) {
     unfold acc(Outer(s), write)
-    unfold acc(Q(s), write)
+    unfold acc(Q(s), write) //~ ERROR: insufficient permission
   }
 }

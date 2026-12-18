@@ -5,5 +5,5 @@ domain K {
 }
 
 method m() {
-  assert k1() < k2()
+  assert k1() < k2() //~ ERROR: assertion failed
 }

@@ -14,5 +14,5 @@ method m(s: Set[Ref], y: Ref, z: Ref)
   requires y in s
 {
   y.r := z
-  assert lookup(y.r, 3) == 0
+  assert lookup(y.r, 3) == 0 //~ ERROR: assertion failed
 }

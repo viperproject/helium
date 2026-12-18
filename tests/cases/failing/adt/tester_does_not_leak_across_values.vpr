@@ -9,5 +9,5 @@ adt Shape {
 method no_leak(s: Shape, t: Shape)
 {
     assume s.isCircle
-    assert !t.isCircle
+    assert !t.isCircle //~ ERROR: assertion failed
 }

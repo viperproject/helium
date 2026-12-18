@@ -16,5 +16,5 @@ method client(this: Ref)
 {
   var before: Int := |this.elems|
   push(this, 1)
-  assert |this.elems| == before
+  assert |this.elems| == before //~ ERROR: assertion failed
 }

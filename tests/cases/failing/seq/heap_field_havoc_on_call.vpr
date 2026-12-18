@@ -11,5 +11,5 @@ method client(this: Ref)
   requires acc(this.elems) && this.elems == Seq(1, 2)
 {
   touch(this)
-  assert this.elems == Seq(1, 2)
+  assert this.elems == Seq(1, 2) //~ ERROR: assertion failed
 }

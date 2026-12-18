@@ -22,7 +22,7 @@ method loop_goto_exit_agreement_other_exit(s: Set[Ref], a: Ref)
     exhale acc(a.f, 1/2)
     b := true
   }
-  assert a.f == 5
+  assert a.f == 5 //~ ERROR: assertion failed
   goto fin
   label out
   var v: Int := a.f

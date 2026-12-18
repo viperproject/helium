@@ -12,4 +12,4 @@ method scratch_guard_unfolding_disjunction(x: Ref, y: Ref, v: Int, b: Bool, c: B
   requires b ==> Q(y, v)
 { exhale c ==> acc(x.f)
   var t: Bool := !b || (unfolding Q(y, v) in true)
-  assert v == 5 }
+  assert v == 5 } //~ ERROR: assertion failed

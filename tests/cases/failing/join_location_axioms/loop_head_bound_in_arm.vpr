@@ -10,5 +10,5 @@ method loop_head_bound_in_arm(x: Ref, p: Perm, c: Bool, n: Int)
     inhale acc(x.f, p)
     while (n > 0) invariant acc(x.f, p) { }
   }
-  assert p <= write
+  assert p <= write //~ ERROR: assertion failed
 }

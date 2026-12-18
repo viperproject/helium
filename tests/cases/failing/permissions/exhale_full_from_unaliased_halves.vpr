@@ -8,5 +8,5 @@ field f: Int
 method exhale_full_from_unaliased_halves(a: Ref, b: Ref)
   requires acc(a.f, 1/2) && acc(b.f, 1/2)
 {
-    exhale acc(a.f, write)
+    exhale acc(a.f, write) //~ ERROR: insufficient permission
 }

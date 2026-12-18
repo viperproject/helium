@@ -7,7 +7,7 @@ adt Nat {
 }
 
 method stays_succ_nohint(n: Nat) returns (s: Nat)
-  ensures !s.isZero
+  ensures !s.isZero //~ ERROR: assertion failed
 {
     s := Succ(n)
     var c: Nat := n

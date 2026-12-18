@@ -10,5 +10,5 @@ domain Succ {
 method m()
   requires f(0)
 {
-  assert !f(30)
+  assert !f(30) //~ ERROR: assertion failed
 }

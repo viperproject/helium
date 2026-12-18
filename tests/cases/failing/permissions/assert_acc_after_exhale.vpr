@@ -14,5 +14,5 @@ method assert_acc_after_exhale(a: Ref, b: Ref)
   requires acc(a.f) && acc(b.f)
 {
     exhale acc(b.f)
-    assert acc(b.f)
+    assert acc(b.f) //~ ERROR: assertion failed
 }

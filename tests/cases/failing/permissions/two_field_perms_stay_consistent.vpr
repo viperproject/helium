@@ -15,5 +15,5 @@ field f: Int
 method two_field_perms_stay_consistent(a: Ref, b: Ref)
   requires acc(a.f) && acc(b.f)
 {
-    assert false
+    assert false //~ ERROR: assertion failed
 }

@@ -19,7 +19,7 @@ method peano_nested_inner_control(n: Nat, m: Nat, a: Ref, b: Ref)
           invariant true
         {
             j := j.pred
-            a.f := 1
+            a.f := 1 //~ ERROR: insufficient permission
         }
         i := i.pred
     }

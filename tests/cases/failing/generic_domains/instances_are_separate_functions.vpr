@@ -3,5 +3,5 @@ domain G[T] { function g(x: T): Int }
 
 method m() {
   assume g(3) == 5
-  assert g(true) == 5
+  assert g(true) == 5 //~ ERROR: assertion failed
 }

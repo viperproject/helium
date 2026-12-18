@@ -6,5 +6,5 @@ field g: Int
 method m(s: Set[Ref])
   requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && acc(x.g)
 {
-  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f > 0 && acc(x.g) && x.g == 10 \ x.f
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f > 0 && acc(x.g) && x.g == 10 \ x.f //~ ERROR: assertion failed
 }

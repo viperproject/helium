@@ -8,5 +8,5 @@ method wildcard_exhale_write(s: Set[Ref], a: Ref)
   requires a in s
 {
   exhale forall x: Ref :: x in s ==> acc(x.f, wildcard)
-  a.f := 1
+  a.f := 1 //~ ERROR: insufficient permission
 }

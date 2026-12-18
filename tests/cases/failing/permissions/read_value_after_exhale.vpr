@@ -11,5 +11,5 @@ method read_value_after_exhale(a: Ref, b: Ref)
   requires acc(a.f) && acc(b.f) && b.f == 42
 {
     exhale acc(b.f)
-    assert b.f == 43
+    assert b.f == 43 //~ ERROR: insufficient permission
 }

@@ -12,5 +12,5 @@ function double(n: Nat): Nat
 { n.isZero ? Zero() : Succ(Succ(double(n.pred))) }
 
 method client() {
-    assert double(Succ(Zero())) == Succ(Succ(Zero()))
+    assert double(Succ(Zero())) == Succ(Succ(Zero())) //~ ERROR: assertion failed
 }

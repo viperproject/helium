@@ -13,5 +13,5 @@ method m(s: Set[Ref], a: Ref)
 {
   inhale forall x: Ref :: { get(x) } x in s ==> get(x) == 7
   a.val := 1
-  assert false
+  assert false //~ ERROR: assertion failed
 }

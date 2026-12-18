@@ -25,5 +25,5 @@ method peano_loop_in_branch_control(c: Bool, n: Nat, a: Ref) returns (r: Nat)
     } else {
         r := Zero()
     }
-    assert !c ==> !r.isZero
+    assert !c ==> !r.isZero //~ ERROR: assertion failed
 }

@@ -1,7 +1,7 @@
 // Map well-definedness inside a contract: the postcondition reads `m[k]`
 // without anything guaranteeing `k in m`.
-method get(m: Map[Int, Int], k: Int) returns (v: Int)
-  ensures v == m[k]
+method get(m: Map[Int, Int], k: Int) returns (v: Int) //~ NOTE: depends on `get#ensures`, which was not verified
+  ensures v == m[k] //~ ERROR: side condition may not hold: map may not contain the key
 {
   v := 0
   assume false

@@ -27,5 +27,5 @@ method m(x: Ref)
   unfold acc(Outer(x))
   assume x.d == 7
   fold acc(Outer(x))
-  assert outer_snap(x) == 8
+  assert outer_snap(x) == 8 //~ ERROR: assertion failed
 }

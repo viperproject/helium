@@ -11,5 +11,5 @@ method join_exhale_single_then_write(s: Set[Ref], a: Ref, c: Bool)
   if (c) {
     exhale acc(a.f)
   }
-  a.f := 1
+  a.f := 1 //~ ERROR: insufficient permission
 }

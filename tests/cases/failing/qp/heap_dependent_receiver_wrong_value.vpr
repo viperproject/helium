@@ -25,5 +25,5 @@ method write_one(s: Set[Int], k: Int)
   requires k in s
 {
   loc(cell(k).arr, k).val := 3
-  assert loc(cell(k).arr, k).val == 4
+  assert loc(cell(k).arr, k).val == 4 //~ ERROR: assertion failed
 }

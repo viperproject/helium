@@ -15,5 +15,5 @@ method pred_body_unfold_other_field(s: Set[Ref], t: Set[Ref], a: Ref, b: Ref)
 {
   inhale forall x: Ref, y: Ref :: x in s && y in t ==> acc(P(x, y))
   unfold acc(P(a, b))
-  b.f := 1
+  b.f := 1 //~ ERROR: insufficient permission
 }

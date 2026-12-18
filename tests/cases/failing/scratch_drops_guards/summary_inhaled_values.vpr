@@ -10,5 +10,5 @@ method summary_inhaled_values(x: Ref, y: Ref, z: Ref)
   inhale acc(x.f, 1/2) && x.f == 5
   inhale z == x || z == y
   exhale acc(z.f, 1/2)
-  assert false
+  assert false //~ ERROR: assertion failed
 }

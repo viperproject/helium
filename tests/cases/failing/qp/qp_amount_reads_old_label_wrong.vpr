@@ -12,5 +12,5 @@ method take_double(s: Set[Ref], a: Ref)
   requires a in s
 {
   label L
-  exhale forall x: Ref :: x in s ==> acc(x.g, old[L](x.p) + old[L](x.p))
+  exhale forall x: Ref :: x in s ==> acc(x.g, old[L](x.p) + old[L](x.p)) //~ ERROR: insufficient permission
 }

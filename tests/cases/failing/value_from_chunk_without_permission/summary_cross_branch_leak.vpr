@@ -12,6 +12,6 @@ method summary_cross_branch_leak(x: Ref, y: Ref, z: Ref, c: Bool)
     exhale acc(z.f, 1/2)
   } else {
     assume z == x && x == y
-    assert false
+    assert false //~ ERROR: assertion failed
   }
 }

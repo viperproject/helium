@@ -3,7 +3,7 @@
 
 method reverse(s: Seq[Int]) returns (r: Seq[Int])
   ensures |r| == |s|
-  ensures r == s
+  ensures r == s //~ ERROR: assertion failed
 {
   r := Seq[Int]()
   var i: Int := 0

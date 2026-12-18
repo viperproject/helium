@@ -22,5 +22,5 @@ method peano_inner_write_havocs_outer(n: Nat, m: Nat)
         }
         i := i.pred
     }
-    assert y == 5
+    assert y == 5 //~ ERROR: assertion failed
 }

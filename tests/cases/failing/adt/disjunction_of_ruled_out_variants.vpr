@@ -11,5 +11,5 @@ adt Suit {
 method only_ruled_out(c: Suit)
 {
     assume !c.isClubs && !c.isSpades
-    assert c.isClubs || c.isSpades
+    assert c.isClubs || c.isSpades //~ ERROR: assertion failed
 }
