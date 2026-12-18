@@ -4,7 +4,7 @@ use std::fmt;
 use lasso::Spur;
 
 use crate::viper::{
-    AssignLhs, AssignRhs, Define, ExpCallKind, ExpKind, ExpOrBlock, Program, Statement,
+    AssignLhs, AssignRhs, Define, Exp, ExpCallKind, ExpKind, ExpOrBlock, Program, Statement,
     StatementKind, StmtCallKind,
     interner::Interner,
     walk::{AstWalkable, AstWalkerMut},
@@ -47,19 +47,26 @@ impl fmt::Display for MacroResolutionError {
 impl std::error::Error for MacroResolutionError {}
 
 struct ParameterSubstitutor<'a> {
-    bindings: &'a HashMap<Spur, ExpKind>,
+    bindings: &'a HashMap<Spur, Exp>,
 }
 
 impl<'a> AstWalkerMut<'_> for ParameterSubstitutor<'a> {
-    fn walk_mut_exp_kind(&mut self, exp: &mut ExpKind) {
-        if let ExpKind::Ident(ident) = exp
-            && let Some(arg_exp) = self.bindings.get(&ident.id())
+    fn walk_mut_exp(&mut self, exp: &mut Exp) {
+        if let ExpKind::Ident(ident) = &*exp.kind
+            && let Some(arg) = self.bindings.get(&ident.id())
         {
-            *exp = arg_exp.clone();
+            replace(exp, arg.clone());
             return;
         }
         exp.walk_mut_children(self);
     }
+}
+
+/// Put `by` where `exp` is: its kind, and its annotations after those written
+/// on `exp` itself.
+fn replace(exp: &mut Exp, by: Exp) {
+    exp.kind = by.kind;
+    exp.annotations.0.extend(by.annotations.0);
 }
 
 pub fn inline_macros(
@@ -172,7 +179,7 @@ impl<'i> MacroInliner<'i> {
 
         let mut bindings = HashMap::default();
         for (param, arg) in macro_def.args.iter().zip(std::mem::take(&mut call.args)) {
-            bindings.insert(param.0.id(), *arg.kind);
+            bindings.insert(param.0.id(), arg);
         }
 
         let mut substitutor = ParameterSubstitutor {
@@ -244,10 +251,10 @@ impl<'i> AstWalkerMut<'_> for MacroInliner<'i> {
         }
     }
 
-    fn walk_mut_exp_kind(&mut self, exp: &mut ExpKind) {
+    fn walk_mut_exp(&mut self, exp: &mut Exp) {
         exp.walk_mut_children(self);
 
-        if let ExpKind::Call(call) = exp
+        if let ExpKind::Call(call) = &mut *exp.kind
             && let Some(ExpCallKind::Macro) = call.kind
         {
             let macro_id = call.name.id();
@@ -270,7 +277,7 @@ impl<'i> AstWalkerMut<'_> for MacroInliner<'i> {
 
             let mut bindings = HashMap::default();
             for (param, arg) in macro_def.args.iter().zip(std::mem::take(&mut call.args)) {
-                bindings.insert(param.0.id(), *arg.kind);
+                bindings.insert(param.0.id(), arg);
             }
 
             let mut substitutor = ParameterSubstitutor {
@@ -285,7 +292,49 @@ impl<'i> AstWalkerMut<'_> for MacroInliner<'i> {
             expanded_exp.walk_mut(self);
             self.exit_expansion();
 
-            *exp = *expanded_exp.kind;
+            replace(exp, expanded_exp);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viper::{Declaration, GlobalsCollector, IdentCollector, disambiguate, viper_parser};
+
+    /// An annotation before a macro's parameter, or before a use of the macro,
+    /// is on what takes its place, ahead of that one's own.
+    #[test]
+    fn expansion_keeps_annotations() {
+        let mut program = viper_parser::vpr_program(
+            r#"
+define positive(a) (@inner("i") a > 0)
+method m(y: Int) { assert @outer("o") positive(@arg("x") y) }
+"#,
+        )
+        .unwrap();
+        let mut idents = IdentCollector::default();
+        program.walk_mut(&mut idents);
+        let interner = idents.finalize();
+        let mut globals = GlobalsCollector::new(&interner);
+        program.walk(&mut globals);
+        let globals = globals.finalize().unwrap();
+        disambiguate(&mut program, &interner, &globals).unwrap();
+        inline_macros(&mut program, &interner).unwrap();
+
+        let body = program.0.iter().find_map(|d| match d {
+            Declaration::Method(m) => m.body.as_ref(),
+            _ => None,
+        });
+        let StatementKind::Assert(condition) = &body.unwrap().0[0].kind else {
+            panic!("expected an assertion");
+        };
+        let keys =
+            |e: &Exp| -> Vec<String> { e.annotations.0.iter().map(|a| a.key.clone()).collect() };
+        assert_eq!(keys(condition), ["outer"]);
+        let ExpKind::BinOp(_, y, _) = &*condition.kind else {
+            panic!("expected a comparison");
+        };
+        assert_eq!(keys(y), ["inner", "arg"]);
     }
 }
