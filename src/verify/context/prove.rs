@@ -221,7 +221,7 @@ impl<'a> VerifyContext<'a> {
             .all(|(id, pol)| self.egraph.truth(*id) == Some(*pol == Polarity::Positive))
         {
             let probe = ProbeGraph::clone_of(&self.egraph);
-            let proven = self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated, false)
+            let proven = self.prove_by_ite_decomposition(probe, goal, Rung::Saturated, false)
                 || self.prove_by_z3(goal, pc_lits, effort, obligation);
             if proven {
                 self.record_proven(imp, true_, pc_lits.is_empty());
@@ -250,7 +250,7 @@ impl<'a> VerifyContext<'a> {
             // Then the non-forking ite-goal decomposition, and finally Z3, which
             // adds arithmetic and real case splits.
             probe.find(goal) == probe.find(TRUE)
-                || self.prove_by_ite_decomposition(&probe, goal, Rung::Saturated, false)
+                || self.prove_by_ite_decomposition(probe, goal, Rung::Saturated, false)
                 || self.prove_by_z3(goal, pc_lits, effort, obligation)
         };
 
@@ -465,21 +465,17 @@ impl<'a> VerifyContext<'a> {
             .all(|(tid, pol)| sc.known(*tid) == Some(Literal::Bool(*pol == Polarity::Positive)));
         // Nothing below can prove a goal that is `false` under a pc the cube
         // implies (see [`Self::refuted_in_block`]), so spare the clones.
-        if all_sat && sc.known(tg) == Some(Literal::Bool(false)) {
+        let refuting = sc.known(tg) == Some(Literal::Bool(false));
+        if all_sat && refuting {
             return false;
         }
-        let probe_base = sc.detached_clone();
 
         // Free hit: the cube already implies the pc — no extra assumption needed,
         // go straight to the goal-structural decomposition on the warm scratch.
         if all_sat {
             stats::bump(|s| s.block_scratch_freehits += 1);
-            return self.prove_by_ite_decomposition(
-                &probe_base,
-                tg.in_clone(),
-                Rung::Saturated,
-                false,
-            );
+            let probe = sc.detached_clone();
+            return self.prove_by_ite_decomposition(probe, tg.in_clone(), Rung::Saturated, false);
         }
 
         // Off-path: a literal that already folds against its required polarity
@@ -501,8 +497,7 @@ impl<'a> VerifyContext<'a> {
         // the ground one, but in a clone of the scratch (same ids, hence `in_clone`), so
         // the nodes die with the clone;
         // `prove_under_pc` still memoizes the ground `imp`.
-        let refuting = sc.known(tg) == Some(Literal::Bool(false));
-        let mut probe = probe_base;
+        let mut probe = sc.detached_clone();
         let mut imp = tg.in_clone();
         for (tid, pol) in tpc.iter().rev() {
             let id = tid.in_clone();
@@ -514,7 +509,7 @@ impl<'a> VerifyContext<'a> {
         probe.rebuild();
         // The scratch arrives saturated and the chain assumes nothing until its
         // first pick, so no saturation is owed up front.
-        self.prove_by_ite_decomposition(&probe, imp, Rung::Saturated, refuting)
+        self.prove_by_ite_decomposition(probe, imp, Rung::Saturated, refuting)
     }
 
     /// Persist a proven obligation so future identical ones hit the `memo` tier.
@@ -582,12 +577,14 @@ impl<'a> VerifyContext<'a> {
     /// bounded by *stalls*, not by picks (one, for a chain that telescopes
     /// cleanly), where the previous shape paid one per pick.
     ///
-    /// `entry` says how hard `probe` has already been run; every assumption drops
-    /// the working graph back to [`Rung::Rebuilt`], since a union invalidates the
-    /// fixpoint.
+    /// `entry` says how hard `work` has already been run; every assumption drops
+    /// it back to [`Rung::Rebuilt`], since a union invalidates the fixpoint. It is
+    /// taken by value because the assumptions stay in it: the one graph is
+    /// threaded across the chain, so its ids stay stable and `assumed` (a set of
+    /// condition classes) is a sound progress guard.
     fn prove_by_ite_decomposition(
         &mut self,
-        probe: &EGraph,
+        mut work: ProbeGraph,
         goal: Id,
         entry: Rung,
         refuting: bool,
@@ -595,9 +592,6 @@ impl<'a> VerifyContext<'a> {
         if !self.config.prover.ite_decompose {
             return false;
         }
-        // One working graph threaded across the chain, so its ids stay stable
-        // and `assumed` (a set of condition classes) is a sound progress guard.
-        let mut work = ProbeGraph::clone_of(probe);
         let mut goal = goal;
         let mut rung = entry;
         let mut assumed: crate::dhash::HashSet<Id> = crate::dhash::HashSet::default();

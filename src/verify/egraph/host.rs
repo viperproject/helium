@@ -131,6 +131,56 @@ impl Pending {
     }
 }
 
+/// A set of id sequences, told apart exactly. Flat, like the terms of [`Host`],
+/// so that copying a graph does not copy its keys one by one.
+#[derive(Clone, Default)]
+struct KeySet {
+    words: Vec<Id>,
+    /// Where key `i` ends in `words`; it starts where the one before ends.
+    ends: Vec<usize>,
+    index: HashTable<u32>,
+}
+
+impl KeySet {
+    fn key<'a>(words: &'a [Id], ends: &[usize], i: u32) -> &'a [Id] {
+        let i = i as usize;
+        let start = if i == 0 { 0 } else { ends[i - 1] };
+        &words[start..ends[i]]
+    }
+
+    fn contains(&self, key: &[Id]) -> bool {
+        self.index
+            .find(hash(key), |&i| Self::key(&self.words, &self.ends, i) == key)
+            .is_some()
+    }
+
+    /// `false` if `key` is in the set already.
+    fn insert(&mut self, key: &[Id]) -> bool {
+        if self.contains(key) {
+            return false;
+        }
+        let i = u32::try_from(self.ends.len()).expect("more than 2^32 keys");
+        self.words.extend_from_slice(key);
+        self.ends.push(self.words.len());
+        let (words, ends) = (&self.words, &self.ends);
+        self.index
+            .insert_unique(hash(key), i, |&i| hash(Self::key(words, ends, i)));
+        true
+    }
+}
+
+/// What a binary operation is spelled as ([`Host::normalize_bin`]).
+enum Binary {
+    /// A class there already is.
+    Class(Id),
+    /// The negation of a class.
+    Not(Id),
+    /// A literal, as deep as this operand.
+    Lit(LitId, Id),
+    /// The operation itself, encoded.
+    Row([Id; 4]),
+}
+
 /// See the module docs.
 #[derive(Clone)]
 pub(crate) struct Host {
@@ -160,7 +210,7 @@ pub(crate) struct Host {
     known_recipes: HashSet<RecipeId>,
     /// Instances already built and other one-time actions (see
     /// [`Self::first_time`]).
-    instances: HashSet<u64>,
+    done: KeySet,
     /// Matches found but not instantiated yet.
     pub(crate) waiting: Waiting,
     /// Whether this graph dies with the question it was made for.
@@ -170,24 +220,8 @@ pub(crate) struct Host {
 impl Host {
     /// A graph of the builtin literals.
     pub(super) fn new(symbols: Arc<Symbols>) -> Self {
-        let mut host = Self {
-            symbols,
-            words: Vec::new(),
-            starts: vec![0],
-            class: Vec::new(),
-            next: Vec::new(),
-            value: Vec::new(),
-            generation: Vec::new(),
-            absorbed: Vec::new(),
-            fresh: Vec::new(),
-            building: 0,
-            pending: Pending::default(),
-            new_recipes: Vec::new(),
-            known_recipes: HashSet::default(),
-            instances: HashSet::default(),
-            waiting: Waiting::default(),
-            scratch: false,
-        };
+        let mut host = Self::vacant(symbols);
+        host.starts.push(0);
         for lit in builtin_literals() {
             let lit = host.symbols.lit(&lit);
             let value = host.symbols.literal_value(lit);
@@ -212,7 +246,7 @@ impl Host {
             pending: Pending::default(),
             new_recipes: Vec::new(),
             known_recipes: HashSet::default(),
-            instances: HashSet::default(),
+            done: KeySet::default(),
             waiting: Waiting::default(),
             scratch: false,
         }
@@ -339,14 +373,13 @@ impl Host {
     }
 
     /// Whether this is the first time `key` is asked about: for actions that need
-    /// not be repeated. Keys are told apart by a 64-bit hash, and a clash would
-    /// skip an action, which is incomplete but never unsound.
+    /// not be repeated.
     pub(crate) fn first_time(&mut self, key: &[Id]) -> bool {
-        self.instances.insert(hash(key))
+        self.done.insert(key)
     }
 
     pub(crate) fn was_done(&self, key: &[Id]) -> bool {
-        self.instances.contains(&hash(key))
+        self.done.contains(key)
     }
 
     // ---- Unions -------------------------------------------------------------
@@ -508,15 +541,25 @@ impl Host {
     }
 
     pub(crate) fn bin(&mut self, rows: &impl Rows, op: BinOp, l: Id, r: Id) -> Id {
+        match self.normalize_bin(op, l, r) {
+            Binary::Class(id) => id,
+            Binary::Not(b) => self.not(rows, b),
+            Binary::Lit(lit, of) => self.lit_of(rows, lit, of),
+            Binary::Row(words) => self.build(rows, &words, ValueId::UNKNOWN),
+        }
+    }
+
+    /// What `op(l, r)` is spelled as, for building it and for looking it up.
+    fn normalize_bin(&self, op: BinOp, l: Id, r: Id) -> Binary {
         let (mut l, mut r) = (self.find(l), self.find(r));
         if op == BinOp::Eq && r < l {
             std::mem::swap(&mut l, &mut r);
         }
         if let Some(id) = bin_identity(op, l, r) {
-            return self.find(id);
+            return Binary::Class(self.find(id));
         }
         if op == BinOp::Eq && l == FALSE {
-            return self.not(rows, r);
+            return Binary::Not(r);
         }
         if let Some(lit) = self.symbols.fold_binary(op, self.value(l), self.value(r)) {
             let deeper = if self.generation(l) < self.generation(r) {
@@ -524,9 +567,9 @@ impl Host {
             } else {
                 l
             };
-            return self.lit_of(rows, lit, deeper);
+            return Binary::Lit(lit, deeper);
         }
-        self.build(rows, &[Id(BIN), Id(op_code(op)), l, r], ValueId::UNKNOWN)
+        Binary::Row([Id(BIN), Id(op_code(op)), l, r])
     }
 
     pub(crate) fn not(&mut self, rows: &impl Rows, b: Id) -> Id {
@@ -553,10 +596,20 @@ impl Host {
         self.build(rows, &[Id(CAST), x], ValueId::UNKNOWN)
     }
 
+    /// A tester its argument decides is a term like any other, merged with its
+    /// verdict right away: a trigger may ask for the application.
     pub(crate) fn app(&mut self, rows: &impl Rows, head: HeadId, tys: TysId, args: &[Id]) -> Id {
-        if let Some(holds) = self.decided_test(head, args) {
-            return self.find(holds);
+        let id = self.build_app(rows, head, tys, args);
+        match self.decided_test(head, args) {
+            Some(holds) => {
+                self.union(id, holds);
+                self.find(id)
+            }
+            None => id,
         }
+    }
+
+    fn build_app(&mut self, rows: &impl Rows, head: HeadId, tys: TysId, args: &[Id]) -> Id {
         let mut words = smallvec::SmallVec::<[Id; 12]>::new();
         words.extend([Id(APP), Id(head.0), Id(tys.0)]);
         words.extend(args.iter().map(|&a| self.find(a)));
@@ -591,22 +644,12 @@ impl Host {
                 return id.map(|id| self.find(id));
             }
             Node::Lit(l) => smallvec::smallvec![Id(LIT), Id(l.0)],
-            Node::Bin(op, [l, r]) => {
-                let (mut l, mut r) = (self.find(l), self.find(r));
-                if op == BinOp::Eq && r < l {
-                    std::mem::swap(&mut l, &mut r);
-                }
-                if let Some(id) = bin_identity(op, l, r) {
-                    return Some(self.find(id));
-                }
-                if op == BinOp::Eq && l == FALSE {
-                    return self.peek(rows, Node::Ite([r, FALSE, TRUE]));
-                }
-                if let Some(lit) = self.symbols.fold_binary(op, self.value(l), self.value(r)) {
-                    return self.peek(rows, Node::Lit(lit));
-                }
-                smallvec::smallvec![Id(BIN), Id(op_code(op)), l, r]
-            }
+            Node::Bin(op, [l, r]) => match self.normalize_bin(op, l, r) {
+                Binary::Class(id) => return Some(id),
+                Binary::Not(b) => return self.peek(rows, Node::Ite([b, FALSE, TRUE])),
+                Binary::Lit(lit, _) => return self.peek(rows, Node::Lit(lit)),
+                Binary::Row(words) => words.into_iter().collect(),
+            },
             Node::Ite([c, t, e]) => {
                 let (c, t, e) = (self.find(c), self.find(t), self.find(e));
                 if let Some(id) = ite_identity(c, t, e) {

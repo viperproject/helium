@@ -98,6 +98,8 @@ pub(crate) struct Prims {
     is_not: ExternalFunctionId,
     /// `(a, b)`: they differ.
     disequal: ExternalFunctionId,
+    /// `(a.., b..)`: some `f(a..)` and `f(b..)` differ.
+    args_differ: ExternalFunctionId,
     /// `(head, l, r, x, a.., b..)`: `x`, which is `l == r`, is also `a == b`.
     inject: ExternalFunctionId,
 }
@@ -205,6 +207,21 @@ impl Prims {
             }),
             disequal: action(db, |act, args| {
                 let &[l, r] = args else { unreachable!() };
+                let b = act.builder();
+                let eq = b.host.bin(&b.rows, BinOp::Eq, l, r);
+                b.host.union(eq, FALSE);
+            }),
+            args_differ: action(db, |act, args| {
+                let (a, b) = args.split_at(args.len() / 2);
+                let host = &*act.host;
+                let mut open = a
+                    .iter()
+                    .zip(b)
+                    .map(|(&a, &b)| (host.find(a), host.find(b)))
+                    .filter(|(a, b)| a != b);
+                let (Some((l, r)), None) = (open.next(), open.next()) else {
+                    return;
+                };
                 let b = act.builder();
                 let eq = b.host.bin(&b.rows, BinOp::Eq, l, r);
                 b.host.union(eq, FALSE);
@@ -552,20 +569,22 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
     //
     // This connects an unboxed comparison with its boxed source: `value(v) !=
     // 0`, with `value(cons(0)) == 0`, refutes `v == cons(0)`.
-    for open in 0..n {
-        g.rule(Phase::Simplify, "contra-congruence", |r| {
-            let mut args: Vec<Term> = (0..n).map(|_| r.class()).collect();
-            let [l, rhs, b] = r.classes();
-            let [head, tys] = r.symbols();
-            let f = r.the(FALSE);
-            eq_row(r, false, &l, &rhs, &f);
-            app(r, &head, &tys, &args, &l);
-            let a = std::mem::replace(&mut args[open], b.clone());
-            app(r, &head, &tys, &args, &rhs);
-            r.check(p.is_func, &[head]);
-            r.run(p.disequal, &[a, b]);
-        });
-    }
+    //
+    // Which pair is open is for the action to find. When a union closes another
+    // pair later, it changes one of the two rows, so the match is found again.
+    g.rule(Phase::Simplify, "contra-congruence", |r| {
+        let mut args: Vec<Term> = (0..n).map(|_| r.class()).collect();
+        let others: Vec<Term> = (0..n).map(|_| r.class()).collect();
+        let [l, rhs] = r.classes();
+        let [head, tys] = r.symbols();
+        let f = r.the(FALSE);
+        eq_row(r, false, &l, &rhs, &f);
+        app(r, &head, &tys, &args, &l);
+        app(r, &head, &tys, &others, &rhs);
+        r.check(p.is_func, &[head]);
+        args.extend(others);
+        r.run(p.args_differ, &args);
+    });
 
     // Field and predicate addresses are equal exactly when their arguments are:
     // `g(a1, a2) == g(b1, b2)` is `a1 == b1 && a2 == b2`.

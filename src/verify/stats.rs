@@ -7,9 +7,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 thread_local! {
-    /// The current run's cost metrics. Thread-local for the same reason the
-    /// per-rule one is (`rewrite::note_rules`): one verification runs on one
-    /// thread, and parallel tests must not bleed into each other.
+    /// The current run's cost metrics. Thread-local because one verification runs
+    /// on one thread, and parallel tests must not bleed into each other.
     ///
     /// A sink rather than a field, so counting needs no `&mut` threaded through
     /// the call graph. It previously lived on `FuncRegistry` purely because the
@@ -34,18 +33,19 @@ pub(crate) fn bump(f: impl FnOnce(&mut VerifyStats)) {
 /// on this thread (or one that panicked mid-way) cannot leak in.
 pub(crate) fn reset_stats() {
     STATS.with(|s| *s.borrow_mut() = VerifyStats::default());
-    crate::verify::rewrite::take_rule_log();
 }
 
-/// Drain the run's stats, folding in the per-rule timing. Resets the sink.
+/// Drain the run's stats. Resets the sink.
 pub(crate) fn take_stats() -> VerifyStats {
-    let mut stats = STATS.with(|s| std::mem::take(&mut *s.borrow_mut()));
-    for (rule, log) in crate::verify::rewrite::take_rule_log() {
-        stats.rule_applications += log.matches;
-        stats.per_rule.insert(rule.clone(), log.matches);
-        stats.rule_timing.0.insert(rule, log.time);
+    STATS.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
+/// The entry of `rule`, allocating its name only the first time.
+fn entry<'m, V: Default>(map: &'m mut BTreeMap<String, V>, rule: &str) -> &'m mut V {
+    if !map.contains_key(rule) {
+        map.insert(rule.to_string(), V::default());
     }
-    stats
+    map.get_mut(rule).expect("just inserted")
 }
 
 /// Wall-clock saturation time. Non-deterministic — reported for trends, never
@@ -104,15 +104,12 @@ pub struct VerifyStats {
     pub block_scratch_inherits: u64,
     /// Iterations, each one phase of the rules run once, across all saturations/reductions/probes.
     pub sat_iterations: u64,
-    /// Rule runs stopped by a termination bound (iteration or growth limit)
-    /// rather than at a fixpoint or at a known answer. Each is a truncation: whatever the
-    /// missing iterations would have derived is absent from the verdict.
-    pub sat_bound_stops: u64,
     /// Quantifier instances found beyond the generation bound and deferred
-    /// (counted each time a match finds one).
+    /// (counted each time one is tried: when its match is found, and when the
+    /// class that made it too deep became shallower).
     pub inst_deferred: u64,
     /// Quantifier instances skipped because the recipe's guard (a collection
-    /// axiom's) was not yet true (counted each time a match finds one).
+    /// axiom's) was not yet true (counted each time one is tried).
     pub inst_guard_skips: u64,
     /// Complete trigger matches the forall rule found within the generation
     /// bound (counted each time a match finds one, so a match re-found on every
@@ -193,7 +190,7 @@ impl Eq for TimingTrend {}
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GraphTiming {
     /// `saturate()` + `reduce()` on the persistent ground graph, and seeding it
-    /// with the axioms (`assume_axioms`) at the start of every unit.
+    /// with the axioms (`unit_context`) at the start of every unit.
     pub ground: f64,
     /// `saturate_scratch()` + `reduce_scratch()` on the per-block scratch.
     pub scratch: f64,
@@ -353,7 +350,20 @@ impl VerifyStats {
         }
         self.timing.0.rebuild += run.first_rebuild.as_secs_f64();
         self.probe_early_stops += u64::from(run.stopped_early);
-        self.sat_bound_stops += u64::from(run.truncated);
+    }
+
+    /// Count what one run of a rule set did, per rule.
+    pub(crate) fn note_rules(&mut self, report: &egglog_reports::IterationReport) {
+        for (rule, runs) in report.rule_reports() {
+            let matches: u64 = runs.iter().map(|run| run.num_matches as u64).sum();
+            let time: f64 = runs
+                .iter()
+                .map(|run| run.search_and_apply_time.as_secs_f64())
+                .sum();
+            self.rule_applications += matches;
+            *entry(&mut self.per_rule, rule) += matches;
+            *entry(&mut self.rule_timing.0, rule) += time;
+        }
     }
 }
 
@@ -376,7 +386,6 @@ impl VerifyStats {
             block_scratch_freehits,
             block_scratch_inherits,
             sat_iterations,
-            sat_bound_stops,
             inst_deferred,
             inst_guard_skips,
             inst_matches,
@@ -418,7 +427,6 @@ impl VerifyStats {
             ("block_scratch_freehits", n(block_scratch_freehits)),
             ("block_scratch_inherits", n(block_scratch_inherits)),
             ("sat_iterations", n(sat_iterations)),
-            ("sat_bound_stops", n(sat_bound_stops)),
             ("inst_deferred", n(inst_deferred)),
             ("inst_guard_skips", n(inst_guard_skips)),
             ("inst_matches", n(inst_matches)),

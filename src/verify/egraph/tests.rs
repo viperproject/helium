@@ -8,7 +8,7 @@ use super::symbols::{Role, Symbols};
 use super::*;
 use crate::dhash::HashMap;
 use crate::verify::lang::RecipeId;
-use crate::verify::quant::{QuantRecipe, RecipeTable};
+use crate::verify::quant::{Guard, QuantRecipe, RecipeTable};
 use crate::verify::rewrite::{
     AxiomInst, AxiomPure, MAX_GENERATION, PreparedTerm, PreparedTrigger, TermHead,
 };
@@ -47,8 +47,7 @@ fn fresh<const N: usize>(g: &mut EGraph) -> [Id; N] {
 }
 
 fn saturate(g: &mut EGraph) {
-    let log = g.saturate(Level::Full, None);
-    assert!(!log.truncated, "the rules reach a fixpoint");
+    g.saturate(Level::Full, None);
 }
 
 /// Adds `node` as if a generation-`at` instance built it.
@@ -141,6 +140,87 @@ fn saturation_is_remembered_until_the_graph_changes() {
     assert!(!g.is_settled(Level::Full));
 }
 
+/// There is no limit on iterations: a chain of 2048 conjunctions, each the first
+/// operand of the next, is taken apart to its seed, one level per iteration.
+#[test]
+fn a_long_reduction_runs_to_its_end() {
+    let mut g = graph();
+    let [seed] = fresh(&mut g);
+    let conds: [Id; 2048] = fresh(&mut g);
+    let all = conds
+        .iter()
+        .fold(seed, |x, &c| g.add(Symbolic::Ite([c, x, FALSE])));
+    g.union(all, TRUE);
+    saturate(&mut g);
+    assert_eq!(g.truth(seed), Some(true));
+}
+
+/// Nor on rounds of instantiation: `forall x, y :: {e(x, y), true: m(x)} m(y)`
+/// walks a path of 128 edges that are all there from the start.
+#[test]
+fn a_long_propagation_runs_to_its_end() {
+    let (edge, mark) = (0, 1);
+    let trigger = |f, args: &[usize], must_be| PreparedTrigger {
+        term: func_term(f, args.iter().map(|&i| PreparedTerm::Bound(i)).collect()),
+        must_be,
+    };
+    let (table, rid) = RecipeTable::of(QuantRecipe {
+        n_caps: 0,
+        bound: Box::new([Type::Int, Type::Int]),
+        n_tys: 0,
+        own_tys: vec![],
+        groups: vec![vec![
+            trigger(edge, &[0, 1], None),
+            trigger(mark, &[0], Some(true)),
+        ]],
+        insts: vec![call(mark, &[1])],
+        res: Val::Temp(2),
+        guard: None,
+    });
+    let mut g = graph_of(HashMap::default(), table);
+    let path: [Id; 129] = fresh(&mut g);
+    let marks = path.map(|x| g.add(app(mark, &[x])));
+    for pair in path.windows(2) {
+        g.add(app(edge, pair));
+    }
+    g.union(marks[0], TRUE);
+    state(&mut g, rid, Box::new([]));
+    saturate(&mut g);
+    assert_eq!(g.truth(marks[128]), Some(true));
+}
+
+/// Nor on terms: unrelated ones do not keep a conditional from reducing.
+#[test]
+fn a_large_graph_is_still_reduced() {
+    let mut g = graph();
+    let [c, x] = fresh(&mut g);
+    for n in 0..100_001 {
+        g.add(Symbolic::Fresh(1_000 + n));
+    }
+    let both = g.add(Symbolic::Ite([c, x, FALSE]));
+    g.union(both, TRUE);
+    saturate(&mut g);
+    assert_eq!(g.truth(x), Some(true));
+}
+
+/// Keys are told apart exactly, leading zeros and lengths included.
+#[test]
+fn one_time_keys_are_exact() {
+    let mut g = graph();
+    let keys: [&[Id]; 4] = [
+        &[Id(0), Id(0), Id(1), Id(0), Id(7)],
+        &[Id(1), Id(0), Id(7)],
+        &[Id(0)],
+        &[],
+    ];
+    for key in keys {
+        assert!(!g.host.was_done(key) && g.host.first_time(key));
+    }
+    for key in keys {
+        assert!(g.host.was_done(key) && !g.host.first_time(key));
+    }
+}
+
 // ---- Values ---------------------------------------------------------------------------
 
 /// `==` between two different unique constants folds to `false`; between a
@@ -224,9 +304,37 @@ fn lt_asymmetry_refutes_only_the_mirror() {
     assert_eq!(g.truth(real), None);
 }
 
+/// From `f(a..) != f(b..)` the one open pair of arguments differs, wherever it is
+/// and also if a second pair is only closed later. Two open pairs say nothing.
+#[test]
+fn contra_congruence_needs_exactly_one_open_pair() {
+    let mut g = graph();
+    let [a, b, c, d, e] = fresh(&mut g);
+    let differ = |g: &mut EGraph, l: &[Id], r: &[Id]| {
+        let [l, r] = [l, r].map(|args| g.add(app(0, args)));
+        let eq = g.add(bin(BinOp::Eq, l, r));
+        g.union(eq, FALSE);
+    };
+    let refuted = |g: &EGraph, l: Id, r: Id| {
+        g.lookup(&bin(BinOp::Eq, l, r)).and_then(|eq| g.truth(eq)) == Some(false)
+    };
+    differ(&mut g, &[a, b, c], &[a, b, d]);
+    differ(&mut g, &[a, b], &[d, e]);
+    saturate(&mut g);
+    assert!(refuted(&g, c, d), "the last argument differs");
+    assert!(
+        !refuted(&g, a, d) && !refuted(&g, b, e),
+        "either may differ"
+    );
+    g.union(a, d);
+    saturate(&mut g);
+    assert!(refuted(&g, b, e), "the first pair is equal now");
+    assert!(!g.is_inconsistent());
+}
+
 /// An `Option`-like ADT: `some(x)` is 0, `none` is 1, their testers 2 and 3, the
 /// projection of `some` 4.
-fn option_graph() -> EGraph {
+fn option_roles() -> HashMap<FuncId, Role> {
     let ctors: Arc<[FuncId]> = Arc::from([FuncId(0), FuncId(1)]);
     let adt = MemberId(0);
     let ctor = |fields: &[usize]| Role::Ctor {
@@ -245,7 +353,11 @@ fn option_graph() -> EGraph {
         (FuncId(3), tester(1)),
         (FuncId(4), Role::Projection),
     ];
-    graph_of(roles.into_iter().collect(), RecipeTable::default())
+    roles.into_iter().collect()
+}
+
+fn option_graph() -> EGraph {
+    graph_of(option_roles(), RecipeTable::default())
 }
 
 /// A value's last remaining variant is decided by refuting the others, both
@@ -592,6 +704,159 @@ fn a_late_quantifier_matches_earlier_terms() {
     saturate(&mut g);
     assert!(!marked(&g, a));
     state(&mut g, rid, Box::new([]));
+    saturate(&mut g);
+    assert!(marked(&g, a));
+}
+
+/// `forall x :: {x.isSome} mark(x)`: a tester its argument decides is there to
+/// match, whatever the verdict; without the tester there is nothing to match.
+#[test]
+fn a_decided_tester_is_matched() {
+    for (variant, args) in [(0, 1), (1, 0)] {
+        let trigger = PreparedTrigger::any(func_term(2, vec![PreparedTerm::Bound(0)]));
+        let (table, rid) = RecipeTable::of(QuantRecipe {
+            n_caps: 0,
+            bound: Box::new([Type::Int]),
+            n_tys: 0,
+            own_tys: vec![],
+            groups: vec![vec![trigger]],
+            insts: vec![call(MARK, &[0])],
+            res: Val::Literal(Literal::Bool(true)),
+            guard: None,
+        });
+        let mut g = graph_of(option_roles(), table);
+        state(&mut g, rid, Box::new([]));
+        let field: [Id; 1] = fresh(&mut g);
+        let x = g.add(app(variant, &field[..args]));
+        saturate(&mut g);
+        assert!(!marked(&g, x));
+        let test = g.add(app(2, &[x]));
+        assert_eq!(g.truth(test), Some(variant == 0));
+        saturate(&mut g);
+        assert!(marked(&g, x));
+    }
+}
+
+/// `forall x :: {f(h(x))} mark(x)` matches once `y` of `f(y)` is merged with
+/// `h(a)`, whichever of the two classes survives.
+#[test]
+fn a_union_completes_a_nested_trigger() {
+    for flip in [false, true] {
+        let inner = func_term(1, vec![PreparedTerm::Bound(0)]);
+        let trigger = PreparedTrigger::any(func_term(0, vec![inner]));
+        let mut g = quantified(
+            Box::new([Type::Int]),
+            Box::new([]),
+            vec![vec![trigger]],
+            vec![call(MARK, &[0])],
+        );
+        let [a] = fresh(&mut g);
+        // The class of the term built first survives.
+        let (y, ha) = if flip {
+            let ha = g.add(app(1, &[a]));
+            let [y] = fresh(&mut g);
+            (y, ha)
+        } else {
+            let [y] = fresh(&mut g);
+            (y, g.add(app(1, &[a])))
+        };
+        g.add(app(0, &[y]));
+        saturate(&mut g);
+        assert!(!marked(&g, a));
+        g.union(y, ha);
+        saturate(&mut g);
+        assert!(marked(&g, a));
+    }
+}
+
+/// `{f(x), h(x)}` matches once the arguments of `f(a)` and `h(b)` are merged.
+#[test]
+fn a_union_joins_a_shared_binder() {
+    let mut g = marking(1, &[(0, &[0], None), (1, &[0], None)]);
+    let [a, b] = fresh(&mut g);
+    g.add(app(0, &[a]));
+    g.add(app(1, &[b]));
+    saturate(&mut g);
+    assert!(!marked(&g, a));
+    g.union(a, b);
+    saturate(&mut g);
+    assert!(marked(&g, a));
+}
+
+/// `{f(c, 0, x)}` with a capture `c` matches `f(d, k, x)` once `c == d` and `k ==
+/// 0`, and not before both.
+#[test]
+fn unions_complete_a_capture_and_a_literal() {
+    let args = vec![
+        PreparedTerm::Capture(0),
+        PreparedTerm::Lit(Literal::Int(BigInt::from(0))),
+        PreparedTerm::Bound(0),
+    ];
+    let (table, rid) = RecipeTable::of(QuantRecipe {
+        n_caps: 1,
+        bound: Box::new([Type::Int]),
+        n_tys: 0,
+        own_tys: vec![],
+        groups: vec![vec![PreparedTrigger::any(func_term(0, args))]],
+        insts: vec![call(MARK, &[1])],
+        res: Val::Literal(Literal::Bool(true)),
+        guard: None,
+    });
+    let mut g = graph_of(HashMap::default(), table);
+    let [c, d, k, x] = fresh(&mut g);
+    g.add(app(0, &[d, k, x]));
+    let q = g.add(Symbolic::Forall(rid, Box::new([]), Box::new([c])));
+    g.union(q, TRUE);
+    saturate(&mut g);
+    assert!(!marked(&g, x));
+    g.union(c, d);
+    saturate(&mut g);
+    assert!(!marked(&g, x));
+    let zero = g.add(int(0));
+    g.union(k, zero);
+    saturate(&mut g);
+    assert!(marked(&g, x));
+}
+
+/// `forall x :: {f(x)} p(x) && x == 0 ==> mark(x)`, waiting for both conjuncts: a
+/// match is tried again when a term its guard missed is built, when one is merged
+/// with `true`, and when a binder only gains a value.
+#[test]
+fn a_waiting_guard_wakes() {
+    let zero = Val::Literal(Literal::Int(BigInt::from(0)));
+    let (table, rid) = RecipeTable::of(QuantRecipe {
+        n_caps: 0,
+        bound: Box::new([Type::Int]),
+        n_tys: 0,
+        own_tys: vec![],
+        groups: vec![vec![PreparedTrigger::any(func_term(
+            0,
+            vec![PreparedTerm::Bound(0)],
+        ))]],
+        insts: vec![call(MARK, &[0])],
+        res: Val::Literal(Literal::Bool(true)),
+        guard: Some(Guard {
+            insts: vec![
+                call(1, &[0]),
+                AxiomInst::Val(AxiomPure::Binary(BinOp::Eq, Val::Temp(0), zero)),
+            ],
+            conds: vec![Val::Temp(1), Val::Temp(2)],
+        }),
+    });
+    let mut g = graph_of(HashMap::default(), table);
+    let [a] = fresh(&mut g);
+    g.add(app(0, &[a]));
+    state(&mut g, rid, Box::new([]));
+    saturate(&mut g);
+    assert!(!marked(&g, a));
+    let pa = g.add(app(1, &[a]));
+    saturate(&mut g);
+    assert!(!marked(&g, a), "`p(a)` is there but not known");
+    g.union(pa, TRUE);
+    saturate(&mut g);
+    assert!(!marked(&g, a), "`a == 0` is not known");
+    let zero = g.add(int(0));
+    g.union(a, zero);
     saturate(&mut g);
     assert!(marked(&g, a));
 }

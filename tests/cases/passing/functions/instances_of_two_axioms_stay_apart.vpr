@@ -1,0 +1,15 @@
+// suite: no-z3
+// Which instances were built is remembered by their exact bindings. Under a hash
+// that ignores leading zeros, the instance of the first axiom at `false, true, x`
+// passed for the one of the second at `x`, which was then never built.
+domain D {
+  function f(b: Bool, c: Bool, x: Int): Int
+  function g(x: Int): Int
+  axiom { forall b: Bool, c: Bool, x: Int :: { f(b, c, x) } f(b, c, x) == 1 }
+  axiom { forall x: Int :: { g(x) } g(x) == 2 }
+}
+
+method m(x: Int) {
+  assert f(false, true, x) == 1
+  assert g(x) == 2
+}

@@ -1,8 +1,6 @@
 //! The egglog database behind an [`EGraph`](super::EGraph): its tables, reads of
 //! them, and a small builder for rules over them.
 
-use std::sync::Arc;
-
 use egglog_bridge::{
     ColumnTy, DefaultVal, EGraph as Db, FunctionConfig, FunctionId, MergeFn, QueryEntry,
     RuleBuilder, RuleId, TableAction,
@@ -221,14 +219,14 @@ pub(crate) type Term = QueryEntry;
 /// run for every match that is new since the rule last ran.
 pub(crate) struct Rule<'a> {
     builder: RuleBuilder<'a>,
-    tables: Arc<Tables>,
+    tables: &'a Tables,
 }
 
 impl<'a> Rule<'a> {
-    pub(super) fn new(db: &'a mut Db, tables: &Arc<Tables>, name: &str) -> Self {
+    pub(super) fn new(db: &'a mut Db, tables: &'a Tables, name: &str) -> Self {
         Self {
             builder: db.new_rule(name, true),
-            tables: Arc::clone(tables),
+            tables,
         }
     }
 

@@ -53,7 +53,11 @@ const VERSION: &str = concat!(
 );
 
 /// Version of the `--json` output layout. Bump on an incompatible change.
-const JSON_SCHEMA: u64 = 1;
+///
+/// 2: matching and applying a rule are one pass. `stats.timing.rules` replaces
+/// `search` and `apply`, and an entry of `stats.rule_timing` is the rule's
+/// seconds, no longer an object of the two. `stats.sat_bound_stops` is gone.
+const JSON_SCHEMA: u64 = 2;
 
 /// What [`pipeline::run_file_timed`] returns.
 type Outcome = Result<

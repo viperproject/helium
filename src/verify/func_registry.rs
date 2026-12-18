@@ -166,7 +166,7 @@ pub struct FuncRegistry {
     /// unit and a call in another must name the slot with the same function.
     restrictions: HashMap<(MemberId, usize), Restriction>,
     /// The program's axioms, assumed and saturated once, that every unit's
-    /// e-graph starts from (`declaration::assume_axioms`). Built by the first
+    /// e-graph starts from (`declaration::unit_context`). Built by the first
     /// unit; here because the registry is the one piece of state per program
     /// that every unit is handed.
     pub(crate) axiom_base: Option<crate::verify::context::AxiomBase>,

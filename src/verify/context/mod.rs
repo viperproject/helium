@@ -11,7 +11,6 @@ use crate::verify::egraph::{EGraph, Id, Level};
 use crate::verify::z3::Z3Translation;
 use crate::{
     verify::{
-        cert::FunctionDefinition,
         func_registry::FuncRegistry,
         lang::{FuncId, Symbolic},
         stats,
@@ -39,7 +38,7 @@ pub(crate) fn member_name_in(
 pub(crate) struct VerifyContext<'a> {
     /// The terms and facts of the unit, with the rules over them: the structural
     /// rules, those of every quantifier that reached it, and those of every
-    /// function that unfolds (`declaration::assume_axioms`).
+    /// function that unfolds (`declaration::unit_context`).
     pub(crate) egraph: EGraph,
     /// Monotonic source of symbolic ids — both `Symbolic::Fresh(n)` and
     /// `Symbolic::Wildcard(n)`. A plain counter now that nothing mints either at
@@ -76,10 +75,10 @@ pub(crate) struct VerifyContext<'a> {
     /// no union upkeep is needed. (A `FuncApp`'s type needs no oracle: it is
     /// its function's signature, [`Self::func_ret_type`].)
     pub(crate) fresh_types: HashMap<u32, Type>,
-    /// Verified non-recursive function bodies, keyed by `MemberId`. `assume_axioms`
+    /// Verified non-recursive function bodies, keyed by `MemberId`. `unit_context`
     /// reads this to let each of them unfold (see `rewrite::install_unfold`). `None` in isolated contexts (unit tests)
     /// that never evaluate a `FunctionCall`.
-    pub(crate) fn_certs: Option<&'a HashMap<MemberId, std::sync::Arc<FunctionDefinition>>>,
+    pub(crate) fn_certs: Option<&'a HashMap<MemberId, crate::verify::rewrite::PublishedDef>>,
     /// Verified resource certificates, keyed by `MemberId`: what a heap-dependent
     /// call in a quantifier body walks to frame its precondition there
     /// (`declaration::frame_snapshot`). `None` in isolated contexts.
@@ -137,6 +136,7 @@ pub(crate) struct VerifyContext<'a> {
 /// evaluation minted. Taken out of the context that built it
 /// ([`VerifyContext::into_axiom_base`]) and cloned into each unit's
 /// ([`VerifyContext::start_from`]); ids carry over, since a clone keeps them.
+#[derive(Clone)]
 pub(crate) struct AxiomBase {
     egraph: EGraph,
     fresh_counter: u32,
@@ -183,9 +183,26 @@ impl<'a> VerifyContext<'a> {
         config: &'a crate::Config,
         alloc: &'a mut FuncRegistry,
     ) -> Self {
-        Self {
+        let empty = AxiomBase {
             egraph: EGraph::new(alloc.symbols(), &config.rewrite.drop_rules),
             fresh_counter: 0,
+            fresh_types: HashMap::default(),
+        };
+        Self::start_from(empty, interner, decls, groups, config, alloc)
+    }
+
+    /// A context that holds `base` and nothing else.
+    pub(crate) fn start_from(
+        base: AxiomBase,
+        interner: &'a Rodeo,
+        decls: &'a TiVec<MemberId, Declaration>,
+        groups: &'a Rodeo<Spur>,
+        config: &'a crate::Config,
+        alloc: &'a mut FuncRegistry,
+    ) -> Self {
+        Self {
+            egraph: base.egraph,
+            fresh_counter: base.fresh_counter,
             heap_id_counter: 0,
             spread_fns: Default::default(),
             call_snaps: Vec::new(),
@@ -193,7 +210,7 @@ impl<'a> VerifyContext<'a> {
             decls,
             groups,
             alloc,
-            fresh_types: HashMap::default(),
+            fresh_types: base.fresh_types,
             fn_certs: None,
             certs: None,
             recipe: None,
@@ -215,14 +232,6 @@ impl<'a> VerifyContext<'a> {
             fresh_counter: self.fresh_counter,
             fresh_types: self.fresh_types,
         }
-    }
-
-    /// Start this (fresh) context from a copy of `base`.
-    pub(crate) fn start_from(&mut self, base: &AxiomBase) {
-        debug_assert_eq!(self.fresh_counter, 0);
-        self.egraph = base.egraph.clone();
-        self.fresh_counter = base.fresh_counter;
-        self.fresh_types = base.fresh_types.clone();
     }
 
     /// Whether a `saturate()` right now would be a no-op. Callers that re-ask a

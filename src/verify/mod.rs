@@ -78,15 +78,13 @@ pub fn verify_with_stats(
     let mut certs: crate::dhash::HashMap<vmir::MemberId, cert::ResourceDefinition> =
         crate::dhash::HashMap::default();
     // Verified function bodies, cached in dependency order (callees before
-    // callers). Each unit's `assume_axioms` installs one lazy unfold rule per
+    // callers). Each unit's `unit_context` installs one lazy unfold rule per
     // entry here (see `rewrite::function_rule`), which installs the
     // definitional equality `f(args) == body` (behind the call's `f%pre(args)`
     // token) once a called `FuncApp(f, ..)` occurrence is seen during that
     // unit's own saturation.
-    let mut fn_certs: crate::dhash::HashMap<
-        vmir::MemberId,
-        std::sync::Arc<cert::FunctionDefinition>,
-    > = crate::dhash::HashMap::default();
+    let mut fn_certs: crate::dhash::HashMap<vmir::MemberId, rewrite::PublishedDef> =
+        crate::dhash::HashMap::default();
     // Shared function-id registry: one per run so ADT/builtin ids stay
     // consistent across certificate grafts. Threaded `&mut` into each unit.
     let mut alloc = func_registry::FuncRegistry::new(program);

@@ -18,8 +18,6 @@
 //! Semi-naive evaluation finds each call once, whichever of the three rows comes
 //! last.
 
-use std::sync::Arc;
-
 use egglog_bridge::EGraph as Db;
 use egglog_core_relations::ExternalFunctionId;
 
@@ -50,7 +48,7 @@ struct CompiledPost {
 }
 
 impl CompiledDef {
-    fn compile(symbols: &Symbols, def: &FunctionDefinition) -> Self {
+    fn compile(symbols: &Symbols, def: FunctionDefinition) -> Self {
         let op = |v: &Val| operand(symbols, v);
         Self {
             n_params: def.n_params,
@@ -108,6 +106,30 @@ impl CompiledDef {
             let fact = b.operand(&vals, fact);
             let fact = b.implies(token, fact);
             b.assume(fact);
+        }
+    }
+}
+
+/// A definition once it is published: compiled into the program's interner, and
+/// named by this handle from then on. Publishing it once and not in every graph
+/// that installs it keeps one copy per program.
+#[derive(Clone, Copy)]
+pub(crate) struct PublishedDef {
+    /// Its [`CompiledDef`], by [`Symbols::def`].
+    compiled: u32,
+    n_params: usize,
+    /// See [`FunctionDefinition::limited`].
+    limited: Option<FuncId>,
+    has_post: bool,
+}
+
+impl PublishedDef {
+    pub(crate) fn publish(symbols: &Symbols, def: FunctionDefinition) -> Self {
+        Self {
+            n_params: def.n_params,
+            limited: def.limited,
+            has_post: def.post.is_some(),
+            compiled: symbols.add_def(CompiledDef::compile(symbols, def)),
         }
     }
 }
@@ -215,28 +237,21 @@ pub(super) fn install_arity(g: &mut EGraph, n: usize) {
     });
 }
 
-fn define(g: &mut EGraph, table: Table, f: FuncId, pre: FuncId, def: &FunctionDefinition) {
-    let symbols = Arc::clone(g.symbols());
-    let compiled = symbols.add_def(CompiledDef::compile(&symbols, def));
+fn define(g: &mut EGraph, table: Table, f: FuncId, pre: FuncId, def: PublishedDef) {
     g.ensure_arity(def.n_params);
-    g.insert(
-        table,
-        &[Id(symbols.func(f).0), Id(symbols.func(pre).0), Id(compiled)],
-    );
+    let [f, pre] = [f, pre].map(|f| Id(g.symbols().func(f).0));
+    g.insert(table, &[f, pre, Id(def.compiled)]);
 }
 
 /// Let calls of `f` unfold to `def` behind their token `pre`. For a recursive
 /// function, also connect `f` with its limited twin, and state the postcondition
 /// at the twin's occurrences, which unfolding a recursive body produces.
-pub(crate) fn install_unfold(g: &mut EGraph, f: FuncId, pre: FuncId, def: &FunctionDefinition) {
+pub(crate) fn install_unfold(g: &mut EGraph, f: FuncId, pre: FuncId, def: PublishedDef) {
     define(g, Table::Unfold, f, pre, def);
     if let Some(twin) = def.limited {
-        let symbols = Arc::clone(g.symbols());
-        g.insert(
-            Table::Twin,
-            &[Id(symbols.func(f).0), Id(symbols.func(twin).0)],
-        );
-        if def.post.is_some() {
+        let row = [f, twin].map(|f| Id(g.symbols().func(f).0));
+        g.insert(Table::Twin, &row);
+        if def.has_post {
             install_post(g, twin, pre, def);
         }
     }
@@ -247,6 +262,6 @@ pub(crate) fn install_unfold(g: &mut EGraph, f: FuncId, pre: FuncId, def: &Funct
 /// others while they are being verified (Silicon's phase-1 `post` axiom). A
 /// recursive call is made under its path condition, so the induction hypothesis
 /// holds only on the path that makes the call.
-pub(crate) fn install_post(g: &mut EGraph, f: FuncId, pre: FuncId, def: &FunctionDefinition) {
+pub(crate) fn install_post(g: &mut EGraph, f: FuncId, pre: FuncId, def: PublishedDef) {
     define(g, Table::Post, f, pre, def);
 }

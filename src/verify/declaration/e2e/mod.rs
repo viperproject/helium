@@ -18,8 +18,6 @@ mod sequences;
 mod sets;
 mod wildcards;
 
-use std::sync::Arc;
-
 use super::*;
 use crate::translate;
 use crate::viper::{
@@ -421,7 +419,7 @@ fn build_fn_certs_except(
     config: &crate::Config,
     skip: Option<MemberId>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-) -> HashMap<MemberId, Arc<FunctionDefinition>> {
+) -> HashMap<MemberId, PublishedDef> {
     let no_certs = HashMap::default();
     let mut fn_certs = HashMap::default();
     loop {
@@ -452,7 +450,7 @@ fn build_fn_certs(
     program: &vmir::Program,
     config: &crate::Config,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-) -> HashMap<MemberId, Arc<FunctionDefinition>> {
+) -> HashMap<MemberId, PublishedDef> {
     build_fn_certs_except(program, config, None, alloc)
 }
 
@@ -514,7 +512,7 @@ fn build_all_certs(
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> (
     HashMap<MemberId, ResourceDefinition>,
-    HashMap<MemberId, Arc<FunctionDefinition>>,
+    HashMap<MemberId, PublishedDef>,
 ) {
     let mut certs = HashMap::default();
     let mut fn_certs = HashMap::default();

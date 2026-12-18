@@ -31,7 +31,7 @@ use egglog_numeric_id::NumericId as _;
 
 use crate::verify::analysis::ClassValue;
 use crate::verify::lang::{FuncId, Symbolic};
-use crate::verify::rewrite;
+use crate::verify::{rewrite, stats};
 use crate::vmir::{Literal, Type};
 
 pub(crate) use host::{FALSE, Host, Node, Rows, TRUE, bin_identity, ite_identity, op_code, op_of};
@@ -108,21 +108,25 @@ pub(crate) struct Saturation {
     pub(crate) iterations: Vec<Iteration>,
     /// It was cut short because its answer was known.
     pub(crate) stopped_early: bool,
-    /// It hit a limit before a fixpoint.
-    pub(crate) truncated: bool,
 }
 
-/// Rounds of instantiation one saturation runs at most. Above the deepest
-/// instance ([`rewrite::MAX_GENERATION`]), so that a matching loop ends at a
-/// fixpoint.
-const MAX_ROUNDS: usize = 100;
-/// Iterations one saturation runs at most. A deep conditional collapses one
-/// level per iteration, so this is large; a clock would make verdicts depend on
-/// the machine, so there is none.
-const MAX_ITERATIONS: usize = 2_000;
-const MAX_NODES: usize = 100_000;
-
 /// What a rule's action can reach: the host, lent to the run.
+///
+/// egglog calls an action through a shared `Fn`, registered once per database
+/// and shared by its clones, and hands it nothing of ours but a shared reference
+/// to this. Hence the lock: it is how an action gets its `&mut Host`. A run has
+/// one thread (`Db::new(1)`), so nobody ever waits for it.
+///
+/// Actions write to the host directly, not to a buffer applied after the run,
+/// because later ones of the same run rely on what earlier ones wrote: the
+/// [`Pending`](host::Pending) terms, so that two matches building one term get
+/// one id; [`Host::first_time`], so that one instance is built once; and the
+/// unions and values, which the constructors fold by. The tables are the other
+/// way around: an action reads them as the run found them ([`StateRows`]).
+///
+/// [`EGraph::run_once`] takes the host back when the run is over. Nothing can
+/// still hold it: `Lent` is a local of that call, lent by reference, and an
+/// action's lock ends with the action.
 struct Lent {
     host: Mutex<Host>,
     tables: Arc<Tables>,
@@ -631,7 +635,7 @@ impl EGraph {
             .run_rules_no_rebuild(&self.rules[phase as usize], Some(&lent))
             .unwrap_or_else(|e| panic!("egglog failed to run the {phase:?} rules: {e:?}"));
         self.host = lent.host.into_inner().expect("an action panicked");
-        rewrite::note_rules(&report);
+        stats::bump(|s| s.note_rules(&report));
         let changed = report.changed() || !self.host.pending().is_empty();
         let took = start.elapsed();
         self.flush();
@@ -639,7 +643,11 @@ impl EGraph {
     }
 
     /// Run the rules up to `level` until nothing changes, `goal` is known to be
-    /// true, the facts contradict each other, or a limit is hit.
+    /// true, or the facts contradict each other.
+    ///
+    /// There is no limit on iterations or terms: a finite propagation, however
+    /// long, is run to its end, so a graph recorded as settled is at a fixpoint.
+    /// Matching loops end at one too, by [`rewrite::MAX_GENERATION`].
     ///
     /// A graph stopped at its `goal` is not saturated: pass one only for a graph
     /// that is thrown away after the question. Stopping at a contradiction needs
@@ -653,8 +661,7 @@ impl EGraph {
         self.rebuild();
         log.first_rebuild = start.elapsed();
         self.run_phases(level, goal, &mut log);
-        // A run that stopped at its goal is not at a fixpoint. One that hit a
-        // limit is not either, but would only hit it again.
+        // A run that stopped at its goal is not at a fixpoint.
         if self.is_inconsistent() || !log.stopped_early {
             self.settled = Some(level);
         }
@@ -667,17 +674,9 @@ impl EGraph {
     }
 
     fn run_phases(&mut self, level: Level, goal: Option<Id>, log: &mut Saturation) {
-        let mut rounds = 0;
         loop {
             if self.is_inconsistent() || goal.is_some_and(|g| self.truth(g) == Some(true)) {
                 log.stopped_early = true;
-                return;
-            }
-            if log.iterations.len() >= MAX_ITERATIONS
-                || rounds >= MAX_ROUNDS
-                || self.len() > MAX_NODES
-            {
-                log.truncated = true;
                 return;
             }
             if self.step(Phase::Reduce, log) {
@@ -689,7 +688,6 @@ impl EGraph {
             if self.step(Phase::Simplify, log) {
                 continue;
             }
-            rounds += 1;
             if !self.step(Phase::Instantiate, log) {
                 return;
             }

@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use crate::verify::cert::{BodyRecipe, PermRecipe, SeedRef, SlotShape};
 use crate::verify::func_registry::FuncPreToken;
+use crate::verify::rewrite::PublishedDef;
 use crate::vmir::CollKind;
 use crate::{
     verify::{
@@ -1863,8 +1864,8 @@ fn decls_use_coll(
     })
 }
 
-/// Axiomatize the state: make every domain axiom's fact available to the unit
-/// about to be verified. An axiom body is evaluated into the e-graph and its
+/// The context a unit is verified in, with every axiom's fact already available
+/// to it. An axiom body is evaluated into the e-graph and its
 /// boolean merged with `true` up front; quantification over *values* is a
 /// `forall` in the body, which becomes its own lazy-instantiation rule below.
 /// A **generic** axiom is evaluated the same way: its body is one root `forall`
@@ -1888,28 +1889,32 @@ fn decls_use_coll(
 /// ([`AxiomBase`](crate::verify::context::AxiomBase)). Sound because each of
 /// its facts follows from the axioms alone, which every unit assumes. The part
 /// that grows as units are verified ([`assume_unit_axioms`]) is added per unit.
-fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result<(), VerifyError> {
-    let base = match ctx.alloc.axiom_base.take() {
+fn unit_context<'a>(
+    program: &'a vmir::Program,
+    config: &'a crate::Config,
+    certs: &'a HashMap<MemberId, ResourceDefinition>,
+    fn_certs: &'a HashMap<MemberId, PublishedDef>,
+    alloc: &'a mut crate::verify::func_registry::FuncRegistry,
+) -> Result<VerifyContext<'a>, VerifyError> {
+    let (interner, decls, groups) = (&program.interner, &program.decls, &program.groups);
+    let base = match alloc.axiom_base.take() {
         Some(base) => base,
         None => {
-            let mut base = VerifyContext::new(
-                ctx.interner,
-                ctx.decls,
-                ctx.groups,
-                ctx.config,
-                &mut *ctx.alloc,
-            );
+            let mut base = VerifyContext::new(interner, decls, groups, config, &mut *alloc);
             ground_timed(|| assume_program_axioms(&mut base, program))?;
             base.saturate();
             base.into_axiom_base()
         }
     };
-    ground_timed(|| {
-        ctx.start_from(&base);
-        ctx.alloc.axiom_base = Some(base);
-        assume_unit_axioms(ctx, program);
-    });
-    Ok(())
+    Ok(ground_timed(|| {
+        let state = base.clone();
+        alloc.axiom_base = Some(base);
+        let mut ctx = VerifyContext::start_from(state, interner, decls, groups, config, alloc);
+        ctx.fn_certs = Some(fn_certs);
+        ctx.certs = Some(certs);
+        assume_unit_axioms(&mut ctx, program);
+        ctx
+    }))
 }
 
 /// Run `f` as ground-graph work. Seeding the ground graph is a large share of
@@ -1925,7 +1930,7 @@ fn ground_timed<T>(f: impl FnOnce() -> T) -> T {
 /// The axioms that hold in every unit of the program: the domain axioms, the
 /// collection and value-map axioms the program's declarations call for, and
 /// which address functions are injective. Nothing here depends on which units were
-/// verified before, so [`assume_axioms`] assumes it once.
+/// verified before, so [`unit_context`] assumes it once.
 ///
 /// An axiom's ground call mints its callee's `f%pre` token whether or not the
 /// callee is verified yet (no `fn_certs` here, see the `FunctionCall` arm of
@@ -2045,7 +2050,7 @@ fn assume_unit_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) {
         // every run.
         let mut certs: Vec<_> = fn_certs.iter().collect();
         certs.sort_unstable_by_key(|&(&id, _)| id);
-        for (&id, def) in certs {
+        for (&id, &def) in certs {
             let name = ctx.member_name(id);
             let func = crate::verify::func_registry::func_id_for_member(id);
             // The uniform `f%pre` presence trigger gates every body-unfold: the
@@ -2486,21 +2491,12 @@ pub(crate) fn verify_method(
     method_name: &str,
     method: &Method,
     certs: &HashMap<MemberId, ResourceDefinition>,
-    fn_certs: &HashMap<MemberId, std::sync::Arc<FunctionDefinition>>,
+    fn_certs: &HashMap<MemberId, PublishedDef>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<(), VerifyError> {
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Method, method_name);
-    let mut ctx = VerifyContext::new(
-        &program.interner,
-        &program.decls,
-        &program.groups,
-        config,
-        alloc,
-    );
-    ctx.fn_certs = Some(fn_certs);
-    ctx.certs = Some(certs);
-    assume_axioms(&mut ctx, program)?;
+    let mut ctx = unit_context(program, config, certs, fn_certs, alloc)?;
     let mut state = EvalState::new();
     crate::verify::qp_trace::begin_unit("method", method_name);
     let mut snap = Snapshotter::from_env(method_name);
@@ -2622,26 +2618,17 @@ pub(crate) fn verify_resource(
     resource_name: &str,
     resource: &Resource,
     certs: &HashMap<MemberId, ResourceDefinition>,
-    fn_certs: &HashMap<MemberId, std::sync::Arc<FunctionDefinition>>,
+    fn_certs: &HashMap<MemberId, PublishedDef>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<ResourceDefinition, VerifyError> {
     let body = &resource.body;
 
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Resource, resource_name);
-    let mut ctx = VerifyContext::new(
-        &program.interner,
-        &program.decls,
-        &program.groups,
-        config,
-        alloc,
-    );
-    ctx.fn_certs = Some(fn_certs);
-    ctx.certs = Some(certs);
-    assume_axioms(&mut ctx, program)?;
+    let mut ctx = unit_context(program, config, certs, fn_certs, alloc)?;
     // The certificate recipe is built by the walk itself: each `acc` records a
     // footprint slot, `Deref`s resolve through chunk provenance. Installed
-    // after `assume_axioms` so axiom bodies don't mirror into the recipe.
+    // after the axioms are in, so axiom bodies don't mirror into the recipe.
     ctx.recipe = Some(crate::verify::cert::RecipeBuilder::new(
         resource.params.len(),
         None,
@@ -2744,14 +2731,14 @@ pub(crate) fn verify_function(
     self_id: MemberId,
     function: &Function,
     certs: &HashMap<MemberId, ResourceDefinition>,
-    fn_certs: &HashMap<MemberId, std::sync::Arc<FunctionDefinition>>,
+    fn_certs: &HashMap<MemberId, PublishedDef>,
     // The members of `self_id`'s SCC iff it is a genuine recursion cycle (else
     // `None`). In-SCC callees are retargeted to their limited twin in the recipe,
     // and this function's own limited twin is recorded so its unfold rule frames
     // `f(x) == f'(x)`.
     recursive_scc: Option<&crate::dhash::HashSet<MemberId>>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-) -> Result<Option<std::sync::Arc<FunctionDefinition>>, VerifyError> {
+) -> Result<Option<PublishedDef>, VerifyError> {
     let Some(body) = function.body.as_ref() else {
         // Abstract/uninterpreted function: no body to verify. Its contract
         // decls are verified as ordinary Functions (spec WF); synthesize the
@@ -2767,16 +2754,7 @@ pub(crate) fn verify_function(
 
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Function, function_name);
-    let mut ctx = VerifyContext::new(
-        &program.interner,
-        &program.decls,
-        &program.groups,
-        config,
-        alloc,
-    );
-    ctx.fn_certs = Some(fn_certs);
-    ctx.certs = Some(certs);
-    assume_axioms(&mut ctx, program)?;
+    let mut ctx = unit_context(program, config, certs, fn_certs, alloc)?;
     // The certificate recipe is built by the walk itself (single pass): only the
     // limited-twin substitution set is fixed up front. The exported post is not
     // recognized out of the walk at all -- it is built from the declaration's
@@ -2812,7 +2790,7 @@ pub(crate) fn verify_function(
                 let name = ctx.member_name(m);
                 let func = crate::verify::func_registry::func_id_for_member(m);
                 if let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(m, &name) {
-                    crate::verify::rewrite::install_post(&mut ctx.egraph, func, pre_token, &post);
+                    crate::verify::rewrite::install_post(&mut ctx.egraph, func, pre_token, post);
                 }
             }
         }
@@ -2873,14 +2851,15 @@ pub(crate) fn verify_function(
         let name = ctx.member_name(self_id);
         ctx.alloc.limited(self_id, &name)
     });
-    Ok(Some(std::sync::Arc::new(FunctionDefinition {
+    let def = FunctionDefinition {
         n_params: function.params.len(),
         steps,
         res: Some(res),
         limited,
         token_steps,
         post,
-    })))
+    };
+    Ok(Some(PublishedDef::publish(&ctx.alloc.symbols(), def)))
 }
 
 /// The **single** fact a function publishes to its callers: `f#ensures(params,
@@ -2991,9 +2970,9 @@ fn contract_post_definition(
     self_id: MemberId,
     function: &Function,
     recursive: bool,
-) -> Option<std::sync::Arc<FunctionDefinition>> {
+) -> Option<PublishedDef> {
     let post = post_fact(alloc, program, self_id, function, recursive)?;
-    Some(std::sync::Arc::new(FunctionDefinition {
+    let def = FunctionDefinition {
         n_params: function.params.len(),
         steps: Vec::new(),
         res: None,
@@ -3001,7 +2980,8 @@ fn contract_post_definition(
         // An abstract function has no body, hence no propagated callee tokens.
         token_steps: Vec::new(),
         post: Some(post),
-    }))
+    };
+    Some(PublishedDef::publish(&alloc.symbols(), def))
 }
 
 /// The [`Obligation`](crate::verify::origin::Obligation) every goal
