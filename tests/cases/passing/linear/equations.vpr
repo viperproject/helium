@@ -1,0 +1,60 @@
+// suite: no-z3
+// Equations between linear terms, by Gaussian elimination in the e-graph.
+
+function f(i: Int): Int
+
+method commutes(a: Int, b: Int, c: Int) {
+  assert a + b + c == c + (b + a)
+  assert 2 * (a + b) - b == b + 2 * a
+}
+
+// The sum is built before its parts are known to be sums themselves.
+method defined_late(x: Int, y: Int, z: Int) {
+  var w: Int := 2 * x
+  inhale x == y + z
+  assert w == y + z + z + y
+}
+
+// Two definitions of one class: what they say about each other is kept.
+method defined_twice(a: Int, b: Int, c: Int, d: Int) {
+  var x: Int := a + b
+  var y: Int := c + d
+  inhale x == y
+  assert a == c + d - b
+  assert f(a) == f(c + d - b)
+}
+
+method system(x: Int, y: Int, z: Int) {
+  inhale x + y == 10
+  inhale x - y == 4
+  assert x == 7
+  assert y == 3
+}
+
+method system_perm(p: Perm, q: Perm) {
+  inhale p + q == write
+  inhale p - q == none
+  assert p == 1/2
+}
+
+// No integer is its own successor, and none is a half.
+method contradictions(x: Int, y: Int, b1: Bool, b2: Bool, b3: Bool) {
+  if (b1) {
+    inhale x == x + 1
+    assert false
+  } elseif (b2) {
+    inhale 2 * x == 1
+    assert false
+  } elseif (b3) {
+    inhale x == y + 1 && y == x + 1
+    assert false
+  }
+}
+
+// `3` and `3/1` have one form each but not one class.
+method sorts(x: Int, p: Perm) {
+  inhale x == 3
+  inhale p == 3/1
+  assert x + 1 == 4
+  assert p - 1/1 == 2/1
+}

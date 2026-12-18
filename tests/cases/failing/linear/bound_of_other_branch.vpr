@@ -1,0 +1,4 @@
+method m(x: Int, b: Bool) {
+  if (b) { inhale x > 5 }
+  assert x > 4
+}

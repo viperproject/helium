@@ -56,7 +56,11 @@ const RULES: [&str; 29] = [
 
 /// The names `rewrite.drop_rules` may use.
 pub(crate) fn static_rule_names() -> Vec<String> {
-    let mut names: Vec<String> = RULES.iter().map(|r| r.to_string()).collect();
+    let mut names: Vec<String> = RULES
+        .iter()
+        .chain(&super::linear::RULES)
+        .map(|r| r.to_string())
+        .collect();
     names.sort();
     names
 }

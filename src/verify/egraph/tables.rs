@@ -39,6 +39,24 @@ pub(crate) enum Table {
     Twin,
     /// `(function) -> 0`: an address function.
     Address,
+    /// `(linear form) -> linear form`: the first is zero, and the second is its
+    /// normal form so far. This and the tables below are those of
+    /// [`rewrite::linear`](crate::verify::rewrite::linear).
+    Zero,
+    /// `(class) -> linear form` it equals, of smaller atoms.
+    Def,
+    /// `(linear form) -> class` that equals it.
+    ClassOf,
+    /// `(linear form, i) -> class`: its `i`-th atom.
+    Atom,
+    /// `(op, l, r) -> linear form`, the normal form so far of `l - r`.
+    Comparison,
+    /// `(linear form) -> interval` its value is in.
+    Range,
+    /// `(linear form) -> linear form`: its direction.
+    Direction,
+    /// `(direction, i) -> linear form`: its `i`-th atom alone, if it has several.
+    Summand,
     /// `(head, types, args..) -> class`, one table per number of arguments.
     App(usize),
     /// `(head, types, args..) -> generation`, for every row of `App`: how many
@@ -49,7 +67,7 @@ pub(crate) enum Table {
 }
 
 /// Every table that is not stated per number of arguments.
-const FIXED: [Table; 11] = [
+const FIXED: [Table; 19] = [
     Table::Bin,
     Table::Ite,
     Table::Cast,
@@ -61,6 +79,14 @@ const FIXED: [Table; 11] = [
     Table::Post,
     Table::Twin,
     Table::Address,
+    Table::Zero,
+    Table::Def,
+    Table::ClassOf,
+    Table::Atom,
+    Table::Comparison,
+    Table::Range,
+    Table::Direction,
+    Table::Summand,
 ];
 
 impl Table {
@@ -77,6 +103,14 @@ impl Table {
             Table::Post => 8,
             Table::Twin => 9,
             Table::Address => 10,
+            Table::Zero => 11,
+            Table::Def => 12,
+            Table::ClassOf => 13,
+            Table::Atom => 14,
+            Table::Comparison => 15,
+            Table::Range => 16,
+            Table::Direction => 17,
+            Table::Summand => 18,
             Table::App(n) => FIXED.len() + 2 * n,
             Table::Depth(n) => FIXED.len() + 2 * n + 1,
         }
@@ -94,7 +128,14 @@ impl Table {
             Table::Field => vec![false, false, true, true],
             Table::Wanted => vec![false, false, true, false],
             Table::Unfold | Table::Post => vec![false; 3],
-            Table::Twin | Table::Address => vec![false; 2],
+            Table::Twin | Table::Address | Table::Zero | Table::Range | Table::Direction => {
+                vec![false; 2]
+            }
+            Table::Summand => vec![false; 3],
+            Table::Def => vec![true, false],
+            Table::ClassOf => vec![false, true],
+            Table::Atom => vec![false, false, true],
+            Table::Comparison => vec![false, true, true, false],
             Table::App(n) => {
                 let mut cols = vec![false; 2];
                 cols.resize(n + 3, true);
@@ -110,28 +151,34 @@ impl Table {
     }
 }
 
+/// The merge functions that are not egglog's own.
+#[derive(Clone, Copy)]
+pub(crate) struct Merges {
+    /// What both of two class values say.
+    pub(crate) values: ExternalFunctionId,
+    /// The smaller of two generations.
+    pub(crate) generations: ExternalFunctionId,
+    /// The smaller of two linear forms.
+    pub(crate) forms: ExternalFunctionId,
+    /// The intersection of two intervals.
+    pub(crate) ranges: ExternalFunctionId,
+}
+
 /// The tables an e-graph has created, with the handles to read and write them.
 #[derive(Clone)]
 pub(super) struct Tables {
     /// The type of a symbol column.
     symbol: ColumnTy,
-    merge_values: ExternalFunctionId,
-    min: ExternalFunctionId,
+    merges: Merges,
     slots: Vec<Option<(FunctionId, TableAction)>>,
 }
 
 impl Tables {
-    /// `merge_values` merges two class values, `min` two generations.
-    pub(super) fn new(
-        db: &mut Db,
-        merge_values: ExternalFunctionId,
-        min: ExternalFunctionId,
-    ) -> Self {
+    pub(super) fn new(db: &mut Db, merges: Merges) -> Self {
         let symbol = ColumnTy::Base(db.base_values_mut().register_type::<u32>());
         let mut tables = Self {
             symbol,
-            merge_values,
-            min,
+            merges,
             slots: Vec::new(),
         };
         for table in FIXED {
@@ -151,9 +198,12 @@ impl Tables {
             .into_iter()
             .map(|class| if class { ColumnTy::Id } else { self.symbol })
             .collect();
+        let by = |f| MergeFn::Primitive(f, vec![MergeFn::Old, MergeFn::New]);
         let merge = match table {
-            Table::Value => MergeFn::Primitive(self.merge_values, vec![MergeFn::Old, MergeFn::New]),
-            Table::Depth(_) => MergeFn::Primitive(self.min, vec![MergeFn::Old, MergeFn::New]),
+            Table::Value => by(self.merges.values),
+            Table::Depth(_) => by(self.merges.generations),
+            Table::Zero | Table::Def | Table::Comparison => by(self.merges.forms),
+            Table::Range => by(self.merges.ranges),
             _ if matches!(schema.last(), Some(ColumnTy::Id)) => MergeFn::UnionId,
             // Facts about the program: stated once.
             _ => MergeFn::Old,

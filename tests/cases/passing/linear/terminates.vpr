@@ -1,0 +1,25 @@
+// Cyclic equations and bounds that would tighten forever if they flowed back
+// into atoms. This file pins that verification ends.
+
+method cycle(x: Int, y: Int, z: Int) {
+  inhale x == y + z
+  inhale y == x - z
+  inhale z == x - y
+  assert x - y - z == 0
+}
+
+method scaled_cycle(x: Perm) {
+  inhale x == x / 2
+  assert x == none
+}
+
+method chasing(x: Int, y: Int, a: Int, b1: Bool, b2: Bool, b3: Bool) {
+  if (b1) {
+    inhale x < y && y < x
+    assert false
+  } elseif (b2) {
+    inhale 0 <= x && x == 2 * x
+    assert x == 0
+  }
+  assert a + 1 > a
+}

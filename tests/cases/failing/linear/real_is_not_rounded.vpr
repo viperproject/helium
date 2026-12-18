@@ -1,0 +1,5 @@
+// `x < y` gives `x + 1 <= y` for integers only.
+method m(x: Perm, y: Perm) {
+  inhale x < y
+  assert x + 1/1 <= y
+}
