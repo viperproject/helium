@@ -49,6 +49,7 @@ pub trait AstWalker<'a>: Sized {
     walk_children!(walk_res_access, 'a, ResAccess);
     walk_children!(walk_block, 'a, StmtBlock);
     walk_children!(walk_statement, 'a, Statement);
+    walk_children!(walk_statement_kind, 'a, StatementKind);
     walk_children!(walk_assign_lhs, 'a, AssignLhs);
     walk_children!(walk_assign_rhs, 'a, AssignRhs);
     walk_children!(walk_star_or_names, 'a, StarOrNames);
@@ -118,6 +119,7 @@ pub trait AstWalkerMut<'a>: Sized {
     walk_mut_children!(walk_mut_res_access, 'a, ResAccess);
     walk_mut_children!(walk_mut_block, 'a, StmtBlock);
     walk_mut_children!(walk_mut_statement, 'a, Statement);
+    walk_mut_children!(walk_mut_statement_kind, 'a, StatementKind);
     walk_mut_children!(walk_mut_assign_lhs, 'a, AssignLhs);
     walk_mut_children!(walk_mut_assign_rhs, 'a, AssignRhs);
     walk_mut_children!(walk_mut_star_or_names, 'a, StarOrNames);
@@ -436,10 +438,17 @@ walk_enum!(
     Exp(e)
 );
 walk_struct!(StmtBlock, walk_block, walk_mut_block, 0);
-walk_enum!(
+walk_struct!(
     Statement,
     walk_statement,
     walk_mut_statement,
+    annotations,
+    kind
+);
+walk_enum!(
+    StatementKind,
+    walk_statement_kind,
+    walk_mut_statement_kind,
     Assume(e),
     Assert(e),
     Refute(e),
@@ -454,7 +463,6 @@ walk_enum!(
     If(e, then, else_),
     Assign(lhs, rhs),
     Block(b),
-    Annotated(annotations, s),
     Unsupported(what)
 );
 walk_enum!(

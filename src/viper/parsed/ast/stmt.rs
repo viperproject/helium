@@ -1,7 +1,14 @@
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Statement {
+pub struct Statement {
+    pub kind: StatementKind,
+    /// The annotations written before it (`@key("value") s`).
+    pub annotations: Annotations,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum StatementKind {
     Assume(Exp),
     Assert(Exp),
     Refute(Exp),
@@ -18,9 +25,6 @@ pub enum Statement {
     // Apply(AccExp),
     Assign(Vec<AssignLhs>, AssignRhs),
     Block(StmtBlock),
-    /// A statement with the annotations written before it (never empty): Viper's
-    /// `PAnnotatedStmt`. Lowering drops the wrapper.
-    Annotated(Annotations, Box<Statement>),
     /// A statement the verifier does not implement (`package`, `apply`,
     /// `quasihavoc`, ...), parsed only so the enclosing declaration can be
     /// reported as unsupported. See [`ExpKind::Unsupported`].

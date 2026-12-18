@@ -5,7 +5,7 @@ use lasso::Spur;
 
 use crate::viper::{
     AssignLhs, AssignRhs, Define, ExpCallKind, ExpKind, ExpOrBlock, Program, Statement,
-    StmtCallKind,
+    StatementKind, StmtCallKind,
     interner::Interner,
     walk::{AstWalkable, AstWalkerMut},
 };
@@ -202,20 +202,9 @@ impl<'i> AstWalkerMut<'_> for MacroInliner<'i> {
     fn walk_mut_block(&mut self, block: &mut crate::viper::StmtBlock) {
         let mut new_stmts = Vec::new();
 
-        for stmt in std::mem::take(&mut block.0) {
-            // A macro call becomes the macro's statements, so annotations on the
-            // call have nothing left to be on.
-            let mut stmt = match stmt {
-                Statement::Annotated(_, inner)
-                    if matches!(&*inner, Statement::Assign(_, AssignRhs::Call(call))
-                        if call.kind == Some(StmtCallKind::Macro)) =>
-                {
-                    *inner
-                }
-                stmt => stmt,
-            };
+        for mut stmt in std::mem::take(&mut block.0) {
             // Check if the statement is a macro call
-            if let Statement::Assign(lhs, AssignRhs::Call(call)) = &mut stmt
+            if let StatementKind::Assign(lhs, AssignRhs::Call(call)) = &mut stmt.kind
                 && call.kind == Some(StmtCallKind::Macro)
             {
                 // Walk the macro's arguments BEFORE expanding (matches the original order)
@@ -225,6 +214,8 @@ impl<'i> AstWalkerMut<'_> for MacroInliner<'i> {
 
                 if let Some(expanded_stmts) = self.expand_stmt_macro(lhs, call) {
                     // INLINE the statements directly into the current block!
+                    // Annotations on the call are dropped with it: they have
+                    // nothing left to be on.
                     new_stmts.extend(expanded_stmts);
                     continue;
                 }
@@ -244,11 +235,11 @@ impl<'i> AstWalkerMut<'_> for MacroInliner<'i> {
         // Fallback: If a statement macro is called in a weird AST position where it
         // wasn't inside a block (e.g. if you allow single-statement `if` branches without `{}`),
         // we wrap it in a block here. Usually, `walk_mut_block` will intercept it first!
-        if let Statement::Assign(lhs, AssignRhs::Call(call)) = stmt
+        if let StatementKind::Assign(lhs, AssignRhs::Call(call)) = &mut stmt.kind
             && call.kind == Some(StmtCallKind::Macro)
         {
             if let Some(expanded_stmts) = self.expand_stmt_macro(lhs, call) {
-                *stmt = Statement::Block(crate::viper::Block(expanded_stmts));
+                stmt.kind = StatementKind::Block(crate::viper::Block(expanded_stmts));
             }
         }
     }

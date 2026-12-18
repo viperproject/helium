@@ -313,41 +313,41 @@ peg::parser! {
 
         rule block() -> StmtBlock = "{" _ s:(s:annotated_statement() opt_semi() { s})* "}" { Block(s) }
 
-        rule annotated_statement() -> Statement = anns:annotations() s:statement() {
-            if anns.is_empty() { s } else { Statement::Annotated(anns, Box::new(s)) }
+        rule annotated_statement() -> Statement = annotations:annotations() kind:statement() {
+            Statement { kind, annotations }
         }
 
         rule block_exp() -> ExpBlock = "{" _ e:exp() _ "}" { Block(e) }
 
-        rule statement() -> Statement
-            = kw(<"assert">) _ e:exp() { Statement::Assert(e)}
-            / kw(<"refute">) _ e:exp() { Statement::Refute(e)}
-            / kw(<"assume">) _ e:exp() { Statement::Assume(e)}
-            / kw(<"inhale">) _ e:exp() { Statement::Inhale(e)}
-            / kw(<"exhale">) _ e:exp() { Statement::Exhale(e)}
-            / kw(<"fold">) _ e:fold_target() { Statement::Fold(e)}
-            / kw(<"unfold">) _ e:fold_target() { Statement::Unfold(e)}
-            / kw(<"goto">) _ id:label() { Statement::Goto(id)}
-            / kw(<"label">) _ id:label() _ invs:(invariant() ** _) { Statement::Label(IdnDecl(id), invs)}
-            / kw(<"var">) _ args:(formal_arg() ** comma()) _ e:(":=" _ e:assign_rhs() {e})? { Statement::Var(args, e)}
+        rule statement() -> StatementKind
+            = kw(<"assert">) _ e:exp() { StatementKind::Assert(e)}
+            / kw(<"refute">) _ e:exp() { StatementKind::Refute(e)}
+            / kw(<"assume">) _ e:exp() { StatementKind::Assume(e)}
+            / kw(<"inhale">) _ e:exp() { StatementKind::Inhale(e)}
+            / kw(<"exhale">) _ e:exp() { StatementKind::Exhale(e)}
+            / kw(<"fold">) _ e:fold_target() { StatementKind::Fold(e)}
+            / kw(<"unfold">) _ e:fold_target() { StatementKind::Unfold(e)}
+            / kw(<"goto">) _ id:label() { StatementKind::Goto(id)}
+            / kw(<"label">) _ id:label() _ invs:(invariant() ** _) { StatementKind::Label(IdnDecl(id), invs)}
+            / kw(<"var">) _ args:(formal_arg() ** comma()) _ e:(":=" _ e:assign_rhs() {e})? { StatementKind::Var(args, e)}
             / while_statement()
             / if_statement()
             // Statements we do not implement. Each is parsed into an
             // `Unsupported` marker so the declaration containing it is reported
             // by name and the rest of the file still verifies.
-            / kw(<"package">) _ exp() _ block()? { Statement::Unsupported("package") }
-            / kw(<"apply">) _ exp() { Statement::Unsupported("apply") }
-            / kw(<"quasihavocall">) _ (formal_arg() ++ comma()) _ "::" _ exp() { Statement::Unsupported("quasihavocall") }
-            / kw(<"quasihavoc">) _ exp() { Statement::Unsupported("quasihavoc") }
-            / kw(<"fresh">) _ (ident() ++ comma()) { Statement::Unsupported("fresh") }
-            / constraining_block() { Statement::Unsupported("constraining") }
-            / define() { Statement::Unsupported("local define") }
+            / kw(<"package">) _ exp() _ block()? { StatementKind::Unsupported("package") }
+            / kw(<"apply">) _ exp() { StatementKind::Unsupported("apply") }
+            / kw(<"quasihavocall">) _ (formal_arg() ++ comma()) _ "::" _ exp() { StatementKind::Unsupported("quasihavocall") }
+            / kw(<"quasihavoc">) _ exp() { StatementKind::Unsupported("quasihavoc") }
+            / kw(<"fresh">) _ (ident() ++ comma()) { StatementKind::Unsupported("fresh") }
+            / constraining_block() { StatementKind::Unsupported("constraining") }
+            / define() { StatementKind::Unsupported("local define") }
             // `a, b := e1, e2`: Viper binds several targets only from a method
             // call, so this is reported as unsupported rather than as a parse
             // error that names the comma.
             / multi_assign_stmt()
             / assign_stmt()
-            / b:block() { Statement::Block(b) }
+            / b:block() { StatementKind::Block(b) }
 
 
         rule semi() = _ ";" _
@@ -358,7 +358,7 @@ peg::parser! {
         rule bracketed<R>(r: rule<R>) -> Vec<R> = "[" _ res:(r() ** comma()) _ "]" { res }
         rule braced<R>(r: rule<R>) -> Vec<R> = "{" _ res:(r() ** comma()) _ "}" { res }
 
-        rule while_statement() -> Statement = kw(<"while">) _ "(" _ cond:exp() _ ")" _ spec:semied(<while_spec_item()>)* _ block:block()
+        rule while_statement() -> StatementKind = kw(<"while">) _ "(" _ cond:exp() _ ")" _ spec:semied(<while_spec_item()>)* _ block:block()
             {
                 let mut invs = Vec::new();
                 let mut decs = Vec::new();
@@ -368,32 +368,35 @@ peg::parser! {
                         Err(dec) => decs.push(dec),
                     }
                 }
-                Statement::While(cond, invs, decs, block)
+                StatementKind::While(cond, invs, decs, block)
             }
 
         rule while_spec_item() -> Result<Invariant, Decreases> = i:invariant() { Ok(i) } / d:decreases_raw() { Err(d) }
 
         rule invariant() -> Invariant = kw(<"invariant">) _ e:exp() { Invariant(e) }
 
-        rule if_statement() -> Statement = kw(<"if">) _ "(" _ cond:exp() _ ")" _ then:block() _ elsifs:(elsif_block()** _) _ else_:(kw(<"else">) _ else_:block() { else_})? {
+        rule if_statement() -> StatementKind = kw(<"if">) _ "(" _ cond:exp() _ ")" _ then:block() _ elsifs:(elsif_block()** _) _ else_:(kw(<"else">) _ else_:block() { else_})? {
             let mut elsifs = [(cond, then)].into_iter().chain(elsifs).rev();
             let (cond, then) = elsifs.next().unwrap();
-            elsifs.fold(Statement::If(cond, then, else_), |acc, (cond, then)| Statement::If(cond, then, Some(Block(vec![acc]))))
+            elsifs.fold(StatementKind::If(cond, then, else_), |kind, (cond, then)| {
+                let nested = Statement { kind, annotations: Default::default() };
+                StatementKind::If(cond, then, Some(Block(vec![nested])))
+            })
         }
 
         rule elsif_block() -> (Exp, StmtBlock) =
             kw(<"elseif">) _ "(" _ exp:exp() _ ")" _ block:block() { (exp, block)}
 
-        rule multi_assign_stmt() -> Statement =
+        rule multi_assign_stmt() -> StatementKind =
             (assign_target() ++ comma()) _ ":=" _ e:(exp() ++ comma())
             {? if e.len() > 1 {
-                Ok(Statement::Unsupported("multi-target assignment from an expression"))
+                Ok(StatementKind::Unsupported("multi-target assignment from an expression"))
             } else {
                 Err("a single right-hand side")
             } }
 
-        rule assign_stmt() -> Statement = tgts:(tgts:(assign_target() ++ comma()) _ ":=" { tgts })? _ rhs:assign_rhs()
-            { Statement::Assign(tgts.unwrap_or_default(), rhs) }
+        rule assign_stmt() -> StatementKind = tgts:(tgts:(assign_target() ++ comma()) _ ":=" { tgts })? _ rhs:assign_rhs()
+            { StatementKind::Assign(tgts.unwrap_or_default(), rhs) }
 
         // An annotation on the target itself has nowhere to go (one on a field
         // target's receiver is kept), and in Viper there cannot be one:
@@ -980,7 +983,7 @@ fn annotations_are_kept_in_locations() {
     let Declaration::Method(m) = &program.0[0] else {
         panic!("expected a method");
     };
-    let Statement::Assign(targets, _) = &m.body.as_ref().unwrap().0[0] else {
+    let StatementKind::Assign(targets, _) = &m.body.as_ref().unwrap().0[0].kind else {
         panic!("expected an assignment");
     };
     assert_eq!(field_of(&targets[0]), [annotation("a", &["x"])]);
@@ -1012,8 +1015,8 @@ fn an_annotated_call_is_an_expression() {
         let Declaration::Method(m) = &program.0[0] else {
             panic!("expected a method");
         };
-        match &m.body.as_ref().unwrap().0[0] {
-            Statement::Assign(_, rhs) => rhs.clone(),
+        match &m.body.as_ref().unwrap().0[0].kind {
+            StatementKind::Assign(_, rhs) => rhs.clone(),
             other => panic!("expected an assignment, got {other:?}"),
         }
     };
@@ -1102,12 +1105,10 @@ fn annotations_are_kept_on_members_and_statements() {
             Declaration::AdtConstructor(c) => values(&c.annotations),
             Declaration::Method(m) => {
                 let body = &m.body.as_ref().unwrap().0;
-                let Statement::Annotated(on_assert, inner) = &body[0] else {
-                    panic!("expected an annotated statement");
-                };
-                assert_eq!(values(on_assert), "statement");
-                assert!(matches!(**inner, Statement::Assert(_)));
-                assert!(matches!(body[1], Statement::Assert(_)));
+                assert_eq!(values(&body[0].annotations), "statement");
+                assert!(matches!(body[0].kind, StatementKind::Assert(_)));
+                assert!(body[1].annotations.is_empty());
+                assert!(matches!(body[1].kind, StatementKind::Assert(_)));
                 values(&m.annotations)
             }
         })

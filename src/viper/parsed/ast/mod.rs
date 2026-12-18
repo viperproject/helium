@@ -24,7 +24,7 @@ pub struct Annotation {
 ///
 /// - any member, a function or axiom of a domain, and a constructor of an
 ///   `adt`;
-/// - a statement ([`Statement::Annotated`]);
+/// - a statement ([`Statement::annotations`]);
 /// - an expression atom: `@a("x") f(y) && g` annotates `f(y)`.
 ///
 /// The parser keeps them all and gives none a meaning; see

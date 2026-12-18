@@ -2366,9 +2366,9 @@ impl MethodNames {
         globals: &Globals,
         interner: &mut Interner,
     ) -> Result<(), TypeError> {
-        use viper::Statement as S;
+        use viper::StatementKind as S;
         for stmt in stmts {
-            match stmt {
+            match &stmt.kind {
                 S::Label(decl, _) => {
                     let id = decl.0.id();
                     if !self.labels.insert(id) || globals.resolve(id).is_some() {
@@ -2397,9 +2397,6 @@ impl MethodNames {
                         self.collect(&b.0, globals, interner)?;
                     }
                 }
-                S::Annotated(_, stmt) => {
-                    self.collect(std::slice::from_ref(&**stmt), globals, interner)?
-                }
                 _ => {}
             }
         }
@@ -2411,14 +2408,12 @@ fn lower_statement(
     stmt: &mut viper::Statement,
     ctx: &mut LocalEnv,
 ) -> Result<typed::Statement, TypeError> {
-    use viper::Statement as S;
-    match stmt {
+    use viper::StatementKind as S;
+    match &mut stmt.kind {
         // Parsed only so the enclosing declaration survives to be reported;
         // `scan_unsupported` normally rejects the declaration before we get
         // here, so this is the backstop.
         S::Unsupported(what) => Err(TypeError::Unsupported(what)),
-        // No annotation means anything to lowering.
-        S::Annotated(_, stmt) => lower_statement(stmt, ctx),
         S::Assume(e) => Ok(typed::Statement::Assume(ctx.typecheck_spatial(e)?)),
         S::Assert(e) => Ok(typed::Statement::Assert(ctx.typecheck_spatial(e)?)),
         S::Refute(e) => Ok(typed::Statement::Refute(ctx.typecheck_spatial(e)?)),
