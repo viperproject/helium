@@ -26,7 +26,7 @@ particular application.
 
 | Boundary | What to know |
 |---|---|
-| **Interface** | Given a declaration, its environment, available definitions and the registry, [`verify_method`](../../src/verify/declaration.rs#L2488) returns success, [`verify_resource`](../../src/verify/declaration.rs#L2615) a resource definition and [`verify_function`](../../src/verify/declaration.rs#L2727) an optional function definition. Each can return `VerifyError`. Result reporting for abstract functions [depends on the group](#open-questions). |
+| **Interface** | Given a declaration, its environment, available definitions and the registry, [`verify_method`](../../src/verify/declaration.rs#L2489) returns success, [`verify_resource`](../../src/verify/declaration.rs#L2616) a resource definition and [`verify_function`](../../src/verify/declaration.rs#L2728) an optional function definition. Each can return `VerifyError`. Result reporting for abstract functions [depends on the group](#open-questions). |
 | **Owned state** | Per-walk bindings for values and heaps, the current block and any recipe under construction. |
 | **Decisions** | Where a VMIR instruction needs a proof, how to retrieve a heap and when to mirror a step into a recipe. |
 | **Contract** | Check [non-negative amounts](heap.md#amounts-non-negative), restore [instruction guards](translate-vmir.md#pc-is-delta), restrict [footprint reads](#footprint-only-reads) and treat [axioms as trusted](#axioms-trusted). |
@@ -76,11 +76,11 @@ of successful definitions until all members have run. See the
 
 ## One unit
 
-[`unit_context`](../../src/verify/declaration.rs#L1892) starts with a clone
+[`unit_context`](../../src/verify/declaration.rs#L1893) starts with a clone
 of the [axiom base](../../src/verify/context/mod.rs#L140) cached on the
-registry. [Program setup](../../src/verify/declaration.rs#L1940) handles
-axioms and [address injectivity](../../src/verify/declaration.rs#L2022).
-[Unit setup](../../src/verify/declaration.rs#L2031) adds the available
+registry. [Program setup](../../src/verify/declaration.rs#L1941) handles
+axioms and [address injectivity](../../src/verify/declaration.rs#L2023).
+[Unit setup](../../src/verify/declaration.rs#L2032) adds the available
 function definitions as rows. Each walk can then assume its own
 preconditions without transferring those assumptions to the next unit.
 
@@ -99,7 +99,7 @@ an alias or permission amount.
 
 The code calls a certificate a [definition](../../src/verify/cert.rs#L1).
 [`certs`](../../src/verify/mod.rs#L78) supplies resource recipes to
-[`walk_footprint`](../../src/verify/declaration.rs#L635). Replaying one
+[`walk_footprint`](../../src/verify/declaration.rs#L636). Replaying one
 substitutes actual arguments and can [release guarded tokens](instances.md#recipe-replay).
 [`fn_certs`](../../src/verify/mod.rs#L86) holds published definitions.
 [Installing them](../../src/verify/rewrite/function.rs#L243) gives the
@@ -112,10 +112,10 @@ Two symbols control different parts of a function call.
 | [Limited twin `f'`](../../src/verify/func_registry.rs#L405) | How far can a recursive definition unfold? | Calls within the recursive group use an uninterpreted twin, which has no unfold rule. The twin rule relates `f(x)` to `f'(x)`. |
 | [Token `f%pre(args)`](../../src/verify/rewrite/function.rs#L80) | Which facts may this call use? | The definition and postcondition hold under this token. Even a [limited call’s postcondition](../../src/verify/rewrite/function.rs#L104) needs the token. |
 
-For the instruction path, start at [`walk_body`](../../src/verify/declaration.rs#L2383),
-then follow [obligations](../../src/verify/declaration.rs#L3009),
+For the instruction path, start at [`walk_body`](../../src/verify/declaration.rs#L2384),
+then follow [obligations](../../src/verify/declaration.rs#L3034),
 [guard collection](../../src/verify/eval.rs#L741) and
-[resource operations](../../src/verify/declaration.rs#L1339).
+[resource operations](../../src/verify/declaration.rs#L1340).
 The [worked example](walkthrough.md) follows a particular contract through
 those steps.
 
@@ -138,14 +138,14 @@ rely on a failed member’s postcondition. See [open questions](#open-questions)
 [Intra-group calls](../../src/verify/eval.rs#L942) use the limited twin.
 [Installation](../../src/verify/rewrite/function.rs#L249) gives that symbol
 no unfolding. This limits expansion during verification. The
-[batch protocol](../../src/verify/declaration.rs#L2777) does not prove
+[batch protocol](../../src/verify/declaration.rs#L2779) does not prove
 termination of the Viper functions.
 
 #### `FUNCTIONS-BEFORE-METHODS`
 
 The [schedule](../../src/verify/mod.rs#L64) puts every non-method group
 before any method group. Method walks therefore see the completed set of
-[published definitions](../../src/verify/declaration.rs#L2041).
+[published definitions](../../src/verify/declaration.rs#L2042).
 
 #### `CERTS-ADD-ONLY`
 
@@ -154,7 +154,7 @@ e-classes, so merges made while verifying the body (including the body's own
 precondition) never reach a caller.
 
 - **Established** — module doc of [`cert.rs`](../../src/verify/cert.rs#L1).
-- **Relied on** — grafting in `walk_footprint` ([`declaration.rs`](../../src/verify/declaration.rs#L635)) and [function actions](instances.md#function-applications).
+- **Relied on** — grafting in `walk_footprint` ([`declaration.rs`](../../src/verify/declaration.rs#L636)) and [function actions](instances.md#function-applications).
 
 #### `ASSUME-NOT-RECORDED`
 
@@ -162,13 +162,13 @@ An `Assume` adds nothing to the recipe, so a function's own `requires` stays out
 of its certificate. At a call site, the facts are gated by the `f%pre` token
 instead.
 
-- **Established** — [`declaration.rs`](../../src/verify/declaration.rs#L497).
+- **Established** — [`declaration.rs`](../../src/verify/declaration.rs#L498).
 
 #### `ENSURES-ONLY-EXPORT`
 
 An `assert` in a body exports nothing. The post fact comes from `ensures`. The body recipe separately supplies the definitional equality.
 
-- **Established** — [`declaration.rs`](../../src/verify/declaration.rs#L535), `post_fact` at [`#L2879`](../../src/verify/declaration.rs#L2879).
+- **Established** — [`declaration.rs`](../../src/verify/declaration.rs#L536), `post_fact` at [`#L2879`](../../src/verify/declaration.rs#L2904).
 
 #### `FOOTPRINT-ONLY-READS`
 
@@ -183,7 +183,7 @@ refers to a value outside its footprint.
 The walker skips assertions in axiom bodies and trusts their
 well-definedness.
 
-- **Established** — [`declaration.rs`](../../src/verify/declaration.rs#L1963).
+- **Established** — [`declaration.rs`](../../src/verify/declaration.rs#L1964).
 
 #### `ONE-REGISTRY-PER-RUN`
 
@@ -219,10 +219,10 @@ checking which assumptions the next user is entitled to keep.
 
 | Reuse | What it saves |
 |---|---|
-| [Collection selection](../../src/verify/declaration.rs#L1976) | Only used collection kinds contribute axioms to the base. |
-| [Keeping scratch](../../src/verify/declaration.rs#L2535) | A suitable successor can reuse a graph with the predecessor’s guards. |
-| [Dead arms](../../src/verify/declaration.rs#L2573) | A join can discard an unreachable predecessor. |
-| [Framed reads](../../src/verify/eval.rs#L851) | A read can reuse the [framing proof](../../src/verify/declaration.rs#L3030) of positivity. |
+| [Collection selection](../../src/verify/declaration.rs#L1977) | Only used collection kinds contribute axioms to the base. |
+| [Keeping scratch](../../src/verify/declaration.rs#L2536) | A suitable successor can reuse a graph with the predecessor’s guards. |
+| [Dead arms](../../src/verify/declaration.rs#L2574) | A join can discard an unreachable predecessor. |
+| [Framed reads](../../src/verify/eval.rs#L851) | A read can reuse the [framing proof](../../src/verify/declaration.rs#L3055) of positivity. |
 
 ## Open questions
 

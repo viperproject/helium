@@ -55,7 +55,7 @@ The contract actually yields `w = 6` there.
 ## Why the caller can run first
 
 The important ordering constraint is [resources before methods](driver.md#functions-before-methods).
-A [resource walk](../../src/verify/declaration.rs#L2615) produces a reusable
+A [resource walk](../../src/verify/declaration.rs#L2616) produces a reusable
 definition. The separate method walk proves that the body satisfies the contract.
 
 ## Translation makes the transfer explicit
@@ -116,7 +116,7 @@ obligation. Its assignment must establish the very relation the caller used.
 
 On `456d46c2` all six units passed. The four contract resources ran first
 (`client#requires`, `client#ensures`, `inc#requires`, `inc#ensures`), then
-`client` and finally `inc`. The [walker](../../src/verify/declaration.rs#L1376)
+`client` and finally `inc`. The [walker](../../src/verify/declaration.rs#L1377)
 assumes the contract Boolean under a positive scale on inhale and checks
 it on exhale. All the scales here are one.
 
@@ -127,7 +127,7 @@ it on exhale. All the scales here are one.
 | 1 contract Boolean, `client#ensures` | In `bb3`, Z3 found the negation of `0 < w` inconsistent with the facts. |
 
 There are two routes to a true reflexive equality, the
-[constructor](../../src/verify/egraph/host.rs#L706) and the
+[constructor](../../src/verify/egraph/host.rs#L710) and the
 [identity rule](../../src/verify/rewrite/structural.rs#L290).
 The counters tell us when the proof succeeded, without distinguishing
 which route established the equality.

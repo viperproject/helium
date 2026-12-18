@@ -55,7 +55,7 @@ flowchart TD
 
 [Context additions](../../src/verify/context/mod.rs#L519) and
 [unions](../../src/verify/context/mod.rs#L247) update a live scratch.
-[Resource grafting](../../src/verify/declaration.rs#L741) can instead
+[Resource grafting](../../src/verify/declaration.rs#L742) can instead
 [build directly](../../src/verify/cert.rs#L163) into the live graph.
 Two consequences need separate treatment.
 
@@ -99,7 +99,7 @@ A path-scoped alias query on the prover would put that choice in one place.
 ### The registry also controls initial proof state
 
 [`FuncRegistry`](../../src/verify/func_registry.rs#L172) holds the axiom base.
-[Unit setup](../../src/verify/declaration.rs#L1900) chooses when to create
+[Unit setup](../../src/verify/declaration.rs#L1901) chooses when to create
 it and the [context](../../src/verify/context/mod.rs#L229) clones it.
 The first [symbol interner](../../src/verify/func_registry.rs#L627)
 captures roles. Make the end of ADT registration explicit if splitting
@@ -114,7 +114,7 @@ identify the row change that makes it run again or record what it must
 recheck. [Contra-congruence](../../src/verify/rewrite/structural.rs#L573)
 is an example of an argument based on row changes.
 
-[Definition rows](../../src/verify/egraph/tables.rs#L139) keep their old
+[Definition rows](../../src/verify/egraph/tables.rs#L158) keep their old
 output on collision. Should [installation](../../src/verify/rewrite/function.rs#L243)
 assert that a second definition for the same key agrees with the first?
 That would catch a publication error at the boundary.

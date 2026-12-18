@@ -27,7 +27,7 @@ and old-state reads.
 
 The intended API for heap operations is [`heap/interface.rs`](../../src/verify/heap/interface.rs).
 [Additional exports](../../src/verify/heap/mod.rs#L14) support snapshots,
-restrictions and read resolution. The [walker](../../src/verify/declaration.rs#L1482)
+restrictions and read resolution. The [walker](../../src/verify/declaration.rs#L1483)
 uses these helpers directly. See [boundary leaks](modules.md#where-the-boundaries-leak).
 
 The heap and [prover](prover.md) divide the work of consumption.
@@ -68,9 +68,9 @@ the region before rebasing the heap. Treating an unreachable heap as empty
 would let a query prove `perm(x.f) == none` just because the label was never
 reached.
 
-[Labels](../../src/verify/declaration.rs#L177) retain the heap in the
+[Labels](../../src/verify/declaration.rs#L178) retain the heap in the
 label’s region. A method contract instead reconstructs the old heap by
-[projecting a snapshot](../../src/verify/declaration.rs#L1380). Compare
+[projecting a snapshot](../../src/verify/declaration.rs#L1381). Compare
 [the two snapshots](walkthrough.md#two-snapshots) in the example.
 
 Keeping [presence separate](../../src/verify/heap/holder.rs#L304) also
@@ -97,7 +97,7 @@ location and a `Share` debit for a demand split across holders.
 
 ## Join at a control-flow merge
 
-The [walker](../../src/verify/declaration.rs#L184) discards a dead arm if it can.
+The [walker](../../src/verify/declaration.rs#L185) discards a dead arm if it can.
 When [merging two live arms](../../src/verify/heap/algebra/combine.rs#L41)
 selected by `b` and `¬b`, consider one location or set at a time.
 
@@ -150,10 +150,10 @@ under the use's pc (a label may not have been reached).
 
 #### `AMOUNTS-NON-NEGATIVE`
 
-The walker checks [non-negative amounts](../../src/verify/declaration.rs#L3071)
+The walker checks [non-negative amounts](../../src/verify/declaration.rs#L3096)
 for addition and subtraction. Resource operations require a
-[positive scale](../../src/verify/declaration.rs#L3061).
-[Wildcards](../../src/verify/declaration.rs#L3050) are handled separately.
+[positive scale](../../src/verify/declaration.rs#L3086).
+[Wildcards](../../src/verify/declaration.rs#L3075) are handled separately.
 [Quantified checks](../../src/verify/heap/quantified_permissions.rs#L117)
 cover each arm. [Monotone sum proofs](../../src/verify/heap/algebra/perm.rs#L218)
 depend on non-negativity.
@@ -171,7 +171,7 @@ unconditional.
 [Check injectivity](../../src/verify/heap/quantified_permissions.rs#L138)
 before [assuming an inverse](../../src/verify/heap/quantified_permissions.rs#L258).
 An inverse for a non-injective receiver could make a proof vacuous.
-A [grafted slot](../../src/verify/declaration.rs#L1026) can instead use
+A [grafted slot](../../src/verify/declaration.rs#L1027) can instead use
 [`QpCheck::Established`](../../src/verify/heap/interface.rs#L198), relying
 on the resource walk for the check.
 

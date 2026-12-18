@@ -147,7 +147,7 @@ edges are cut and contribute no predecessor. This lets positional temps
 (`vals[n] == Temp(n)`) work across blocks.
 
 - **Established** — [`decl/method.rs`](../../src/translate/decl/method.rs#L329) and `Cfg::topo_order` in [`cfg.rs`](../../src/viper/cfg.rs#L164).
-- **Relied on** — `verify_method` in [`declaration.rs`](../../src/verify/declaration.rs#L2514). This is checked by a `debug_assert` only.
+- **Relied on** — `verify_method` in [`declaration.rs`](../../src/verify/declaration.rs#L2515). This is checked by a `debug_assert` only.
 
 #### `PERM-TEMPS-BLOCK-LOCAL`
 
@@ -197,7 +197,7 @@ and [`emit_pure_at`](../../src/translate/sink.rs#L465) bypass this sharing.
 
 Some comments predate block-structured VMIR. For branch heaps follow
 [`Merge` emission](../../src/translate/decl/method.rs#L510) and the
-[walker](../../src/verify/declaration.rs#L2514). For recursion follow
+[walker](../../src/verify/declaration.rs#L2515). For recursion follow
 [the cycle check](../../src/vmir/analyze.rs#L92), which accepts
 function-only cycles and rejects mixed ones.
 

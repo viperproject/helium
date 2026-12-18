@@ -4,7 +4,7 @@
 
 [`prove_under_pc(goal, pc, effort, obligation)`](../../src/verify/context/prove.rs#L117)
 asks whether the goal follows from the live facts and the applicable path
-guards. The [walker](../../src/verify/declaration.rs#L2419) asks about
+guards. The [walker](../../src/verify/declaration.rs#L2420) asks about
 obligations. The [heap](heap.md#consume-cheapest-rung-first) also asks
 speculative questions such as whether one chunk can supply a demand.
 
@@ -82,8 +82,8 @@ and [after scratch reasoning](../../src/verify/context/prove.rs#L186).
 
 ## Block scratch
 
-The [method walk](../../src/verify/declaration.rs#L2534) ends the previous
-block before the join phase. It [begins the new block](../../src/verify/declaration.rs#L2560)
+The [method walk](../../src/verify/declaration.rs#L2535) ends the previous
+block before the join phase. It [begins the new block](../../src/verify/declaration.rs#L2561)
 once the cube is available. The scratch is a working copy for the body.
 
 | Event | Operation |
@@ -208,9 +208,9 @@ supplies a positive answer.
   a later `Obligation` retry while the facts stay unchanged. Test those
   efforts in that order with a goal that needs a program axiom.
 - **Who supplies the cube?** [Instruction obligations](../../src/verify/eval.rs#L741)
-  can include the block cube already, while [assertions](../../src/verify/declaration.rs#L509)
+  can include the block cube already, while [assertions](../../src/verify/declaration.rs#L510)
   can pass just the delta. Exporting the full cube again is logically
-  harmless but can yield a [different term](../../src/verify/egraph/host.rs#L714)
+  harmless but can yield a [different term](../../src/verify/egraph/host.rs#L718)
   from the one used for memo lookup. A single convention would make reuse
   easier to reason about.
 
