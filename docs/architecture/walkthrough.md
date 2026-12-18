@@ -114,7 +114,7 @@ obligation. Its assignment must establish the very relation the caller used.
 
 ## What the verifier did
 
-On `456d46c2` all six units passed. The four contract resources ran first
+On `90b0a7de` all six units passed. The four contract resources ran first
 (`client#requires`, `client#ensures`, `inc#requires`, `inc#ensures`), then
 `client` and finally `inc`. The [walker](../../src/verify/declaration.rs#L1377)
 assumes the contract Boolean under a positive scale on inhale and checks
@@ -146,8 +146,9 @@ HELIUM_Z3_LOG=z3.jsonl ./target/debug/verify tiny.vpr
 
 The plain translator prints the VMIR. On this revision `--derived` also
 reaches a [display panic](../../src/vmir/display.rs#L107).
-The breakdown gives aggregate counters. Logging individual calls in a
-temporary copy supplied the attribution above. The solver log identifies
+The rerun confirmed 14 immediate successes and one solver call. The
+breakdown of those 14 calls by obligation comes from logging individual
+calls in a temporary copy of `456d46c2`. The solver log identifies
 `method_post/resource_bool` on the final exhale, with no path literals.
 The branch decision is already inside `u`.
 

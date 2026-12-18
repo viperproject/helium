@@ -17,7 +17,7 @@ Several share a Rust type or reach into one another’s state.
 | [Front end](front-end.md#front-end) | Parse, filter and typecheck declarations. Return the typed tree or named errors. | [Pipeline retries](front-end.md#retry-progress) need names that identify removable units. |
 | [Translation](translate-vmir.md#translation) | Emit blocks, instructions, contracts and guards. | The walker supplies the [ambient guards](translate-vmir.md#pc-is-delta) of each phase. |
 | [VMIR analysis](translate-vmir.md#vmir-analysis) | Return dependency groups and check permission temporaries. | The driver must preserve [dependency order](translate-vmir.md#scc-dependency-first). |
-| [Driver](driver.md#driver) | Select groups, skip dependents and publish successful definitions. | Distinguish a [group’s assumptions](driver.md#open-questions) from its published members. |
+| [Driver](driver.md#driver) | Select groups, skip dependents and publish successful definitions. | Distinguish [shared postconditions](driver.md#recursive-batches) from the definitions available to later groups. |
 | [Unit walker](driver.md#unit-walker) | Turn instructions into bindings, ownership changes and guarded proof requests. | Heap and prover operations must respect the requested scope. |
 | [Registry and certificates](driver.md#registry-and-certificates) | Allocate symbols and describe how to rebuild terms. | Replay in the receiving graph using its own IDs. |
 | [Heap](heap.md#symbolic-heap) | Resolve aliases, account for shares, preserve agreement and join paths. | Establish [region](heap.md#region-relative) and [amount](heap.md#amounts-non-negative) obligations. |
@@ -107,12 +107,15 @@ symbol allocation from proof state.
 
 ### Matching depends on more than rows
 
-A Rust action can read host state that is absent from its query. A change
-to that state need not create a new match. [Waiting](instances.md#deferred-matches)
-addresses this for quantifier guards and generation. When adding an action,
-identify the row change that makes it run again or record what it must
-recheck. [Contra-congruence](../../src/verify/rewrite/structural.rs#L573)
-is an example of an argument based on row changes.
+When adding a Rust action, ask what could make a rejected match useful
+later. If the change affects a query row, egglog can report the match again.
+That is how [a shallower term](instances.md#generation-follows-terms) can
+bring a match within the generation bound.
+
+A collection guard can also read host state outside the query. The guard probe
+records [which inputs to recheck](instances.md#deferred-matches) when the guard fails.
+For another example of how to decide which mechanism is needed, see the
+[row changes used by contra-congruence](../../src/verify/rewrite/structural.rs#L573).
 
 [Definition rows](../../src/verify/egraph/tables.rs#L158) keep their old
 output on collision. Should [installation](../../src/verify/rewrite/function.rs#L243)
@@ -124,9 +127,11 @@ That would catch a publication error at the boundary.
 During [front-end retries](front-end.md#retry-progress) an error with a
 usable name can remove one unit and its dependents. A [mixed cycle](../../src/vmir/analyze.rs#L92)
 instead aborts analysis of the whole file. Inside verification, a
-[recursive group](driver.md#open-questions) shares assumptions but publishes
-successes individually. The observed downstream success after a sibling
-failure makes group publication a separate design decision from scheduling.
+[recursive group](driver.md#recursive-batches) prepares its postconditions
+once and shares them across all member checks. The driver still exports
+successes individually. As the [partial failure example](driver.md#open-questions)
+shows, a later unit can therefore rely indirectly on a failed member’s
+postcondition.
 
 ## Where to start a change
 
@@ -136,7 +141,7 @@ failure makes group publication a separate design decision from scheduling.
 | Add a rule | [Phase and termination](egraph.md#which-rules-run), [host reads](#matching-depends-on-more-than-rows) and [rule configuration](../../src/config.rs#L167). |
 | Change trigger inference | [Source coverage](front-end.md#pure-forall-triggers), [compiled joins](instances.md#from-a-trigger-to-a-query) and [deferred matches](instances.md#deferred-matches). |
 | Change block guards | [Join versus body](translate-vmir.md#which-guards-apply-to-an-instruction), [heap regions](heap.md#region-relative) and [exported facts](prover.md#cube-guarded-export). |
-| Change calls | [VMIR resources](translate-vmir.md#the-shape-of-vmir), [old state](walkthrough.md#two-snapshots), [publication](driver.md#scheduling) and [token gating](instances.md#function-applications). |
+| Change calls | [VMIR resources](translate-vmir.md#the-shape-of-vmir), [old state](walkthrough.md#two-snapshots), [recursive batches](driver.md#recursive-batches) and [token gating](instances.md#function-applications). |
 
 ---
 

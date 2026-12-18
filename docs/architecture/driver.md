@@ -2,11 +2,10 @@
 
 # Driver, unit walks and certificates
 
-A caller can be checked before its callee’s method body. The caller
-depends on the callee’s contract resources. A function call raises a different question. When may
-the caller use the function’s definition? The driver controls **publication**
-across units. The [function rules](instances.md) control **use** at a
-particular application.
+A method caller depends on the callee’s contract resources, so it can be
+checked before the callee’s body. For a function call, the driver decides
+**which definitions reach later units**. The [function rules](instances.md)
+decide **when a particular call can use them**.
 
 [Schedule](#scheduling) · [Unit walk](#one-unit) · [Definitions](#what-a-caller-gets) · [Contracts](#contract-invariants) · [Internal rules](#internal-invariants)
 
@@ -16,11 +15,11 @@ particular application.
 |---|---|
 | **Interface** | [`verify(program, config)`](../../src/verify/mod.rs#L43) takes analyzed VMIR and returns a name and success or error per result. [`verify_with_stats`](../../src/verify/mod.rs#L51) adds timings and counters. |
 | **Owned state** | Run-wide registry, published definitions, failed-member set and per-unit results. |
-| **Decisions** | How to partition the schedule, propagate skips and delay publication across a recursive batch. |
-| **Contract** | [Functions before methods](#functions-before-methods), [one registry per run](#one-registry-per-run) and [no direct publication on failure](#failed-member-no-facts). See the [batch caveat](#open-questions). |
+| **Decisions** | How to partition the schedule, propagate skips and export definitions after a recursive batch. |
+| **Contract** | [Functions before methods](#functions-before-methods), [one registry per run](#one-registry-per-run) and [no certificate on failure](#failed-member-no-certificate). See the [batch caveat](#open-questions). |
 | **Internal rules** | [Propagate skips transitively](#dependents-skipped) by adding skipped groups to `unproven`. |
 | **Dependencies** | [VMIR order](translate-vmir.md#vmir-analysis), [unit walker](#unit-walker) and [shared definitions](#registry-and-certificates). |
-| **Helpers** | The [dependency check](../../src/verify/mod.rs#L206) tests external dependencies against `unproven`. |
+| **Helpers** | The [dependency check](../../src/verify/mod.rs#L209) tests external dependencies against `unproven`. |
 
 ## Unit walker
 
@@ -67,12 +66,28 @@ flowchart TD
 
 The [driver](../../src/verify/mod.rs#L99) repeats this decision for each
 group, recording failures in `unproven`. A dependency check ignores members
-of the same group. A [recursive batch](../../src/verify/mod.rs#L117)
-contains several functions or one with a self-edge. While checking a member,
-the walker [installs postconditions](../../src/verify/declaration.rs#L2784)
-for every member, including itself. The driver delays [publication](../../src/verify/mod.rs#L154)
-of successful definitions until all members have run. See the
-[partial failure case](#open-questions).
+of the same group.
+
+### Recursive batches
+
+A [recursive batch](../../src/verify/mod.rs#L117) contains several functions
+or one with a self-edge. [Analysis](translate-vmir.md#scc-dependency-first)
+guarantees that every member is a function. [Batch setup](../../src/verify/declaration.rs#L2876)
+relies on that guarantee.
+
+1. **Once per group**, the [driver](../../src/verify/mod.rs#L119) calls
+   [`RecursiveScc::publish`](../../src/verify/declaration.rs#L2866).
+   It builds the group’s postconditions from the members’
+   [`ensures` clauses](../../src/verify/declaration.rs#L2878).
+2. **For each body**, the walker [installs those postconditions](../../src/verify/declaration.rs#L2786)
+   in the member’s graph, including the member’s own postcondition.
+   Calls can use the
+   [token-guarded postconditions](instances.md#function-applications)
+   without [unfolding a sibling’s body](#batch-no-self-unfold).
+3. **After the batch**, the driver [adds successful definitions to `fn_certs`](../../src/verify/mod.rs#L154)
+   for later units. [Failures](../../src/verify/mod.rs#L147) are recorded
+   as each member runs. A sibling’s proof can still rely on a failed
+   member’s postcondition. See the [partial failure example](#open-questions).
 
 ## One unit
 
@@ -125,9 +140,9 @@ those steps.
 
 ### Contract invariants
 
-#### `FAILED-MEMBER-NO-FACTS`
+#### `FAILED-MEMBER-NO-CERTIFICATE`
 
-A failed function gets no published definition of its own
+A failed function gets no entry of its own in `fn_certs`
 ([batch](../../src/verify/mod.rs#L143), [individual](../../src/verify/mod.rs#L185)).
 This guarantee is local. [Token creation](../../src/verify/eval.rs#L916)
 also allows calls inside the current group. A sibling’s proof may therefore
@@ -145,7 +160,7 @@ termination of the Viper functions.
 
 The [schedule](../../src/verify/mod.rs#L64) puts every non-method group
 before any method group. Method walks therefore see the completed set of
-[published definitions](../../src/verify/declaration.rs#L2042).
+[exported definitions](../../src/verify/declaration.rs#L2079).
 
 #### `CERTS-ADD-ONLY`
 
@@ -168,7 +183,7 @@ instead.
 
 An `assert` in a body exports nothing. The post fact comes from `ensures`. The body recipe separately supplies the definitional equality.
 
-- **Established** — [`declaration.rs`](../../src/verify/declaration.rs#L536), `post_fact` at [`#L2879`](../../src/verify/declaration.rs#L2904).
+- **Established** — [assertion handling](../../src/verify/declaration.rs#L536) and [`post_fact`](../../src/verify/declaration.rs#L2904).
 
 #### `FOOTPRINT-ONLY-READS`
 
@@ -200,7 +215,7 @@ local to a graph.
 A group that directly depends on an `unproven` member is skipped and is itself
 added to `unproven`, so skipping propagates transitively.
 
-- **Established** — [`verify/mod.rs`](../../src/verify/mod.rs#L99), `failed_dependency` at [`#L206`](../../src/verify/mod.rs#L206).
+- **Established** — [`verify/mod.rs`](../../src/verify/mod.rs#L99), [`failed_dependency`](../../src/verify/mod.rs#L209).
 
 #### `FORALL-WD-ISOLATED`
 
@@ -226,9 +241,9 @@ checking which assumptions the next user is entitled to keep.
 
 ## Open questions
 
-**Should a recursive batch publish as a whole?** A run on `456d46c2`
-reproduced the consequence of [publishing per member](../../src/verify/mod.rs#L139).
-Mutually recursive `a` and `b` were checked with each other’s postconditions.
+**Should a recursive batch export definitions only if every member passes?**
+On `90b0a7de` the driver still [collects individual successes](../../src/verify/mod.rs#L139).
+In the example below, `a` and `b` were checked with each other’s postconditions.
 `b` failed its claim that the result was at least one. `a` passed, a caller
 `c` of `a` passed, and a method asserting `c(1) ≥ 1` passed even though
 `c(1) = a(1) = b(0) = 0`. The run failed overall. The individual success
@@ -260,7 +275,7 @@ method m()
 ```
 
 The result rows were `FAIL b`, `OK a`, `OK c` and `OK m`.
-The [dependency check](../../src/verify/mod.rs#L206) sees that `a` is
+The [dependency check](../../src/verify/mod.rs#L209) sees that `a` is
 absent from `unproven` when it considers `c`.
 
 </details>
@@ -269,7 +284,7 @@ absent from `unproven` when it considers `c`.
 [batch path](../../src/verify/mod.rs#L139) can report an abstract member
 as successful. The [individual path](../../src/verify/mod.rs#L181) and
 [skip filter](../../src/verify/mod.rs#L226) check for a body. This is
-separate from eligibility for publication.
+separate from eligibility for export.
 
 ---
 

@@ -47,7 +47,8 @@ brings the two views back into agreement.
 
 A trigger illustrates why both views matter. If `f(a)` matches the
 trigger of `Q = ∀x. {f(x)} g(x)`, the query finds the binding `x = a`.
-Helium builds [the conditional fact](instances.md#from-a-trigger-to-a-query)
+Within the [generation bound](instances.md#deferred-matches), Helium builds
+[the conditional fact](instances.md#from-a-trigger-to-a-query)
 `Q ⇒ g(a)`. Only when the graph knows `Q` is true can that implication
 establish `g(a)`.
 
@@ -78,7 +79,7 @@ establish `g(a)`.
 | [Live graph and scratch](prover.md) | The graph shared within a unit and a working copy that may assume additional guards. |
 | [Effort](prover.md#effort) | The caller’s limit on how far to pursue a proof. |
 
-Source references were checked against `456d46c2`. Links follow the
+Source references track `90b0a7de`. Links follow the
 branch, so use the named symbols to find definitions after code moves.
 
 ---

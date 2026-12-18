@@ -34,21 +34,30 @@ and [certificate replay](driver.md#certs-add-only) use different protocols.
 ## What a row means
 
 [The schema](../../src/verify/egraph/tables.rs#L17) distinguishes class
-columns, which track unions, from symbol columns, which retain their
-interned identity. The [merge function](../../src/verify/egraph/tables.rs#L147)
+columns, which track unions, from non-class columns such as symbol IDs
+and generation numbers. The [merge function](../../src/verify/egraph/tables.rs#L154)
 determines what a collision means.
 
 | Table | Example or purpose | On equal keys |
 |---|---|---|
 | `Bin`, `Ite`, `Cast`, `Lit`, `App(n)` | `App(1)(head, types, a) → f(a)` | Union the two output classes. This is congruence. |
+| [`Depth(n)`](../../src/verify/egraph/tables.rs#L44) | Same key as `App(n)` → generation of the application | Keep the [smaller generation](../../src/verify/rewrite/mod.rs#L69). |
 | `Value` | Class → interned class information | Merge the two values, combining information about the same class. |
 | `Field` | Projection result | Union the outputs. |
 | `Wanted` | Projection demand | Keep the existing marker. |
 | `Unfold`, `Post`, `Twin`, `Address` | Program facts for [function rules](instances.md#function-applications) and addresses | Keep the existing output. Conflicting definitions would need to be caught by the producer. |
 
 [Fresh terms](../../src/verify/egraph/host.rs#L81) have no constructor row.
-Their IDs can still occupy class columns. [Application tables](../../src/verify/egraph/mod.rs#L316)
-and their rules are installed by arity as needed.
+Their IDs can still occupy class columns. [`ensure_arity`](../../src/verify/egraph/mod.rs#L318)
+creates `App(n)` and `Depth(n)` together and installs the rules for that arity.
+
+**Two uses of generation.** To [mint a term](../../src/verify/egraph/host.rs#L448),
+the host takes the maximum of the child classes’ generations and the
+generation of the instance being built. A [class union](../../src/verify/egraph/host.rs#L417)
+keeps the smaller class generation for future construction. A
+[trigger match](instances.md#generation-follows-terms) instead reads the
+depths recorded for the applications it used. Equating two results can
+lower the class generation while leaving both application depths intact.
 
 **A class value refines what is known.** A missing [`Value` row](../../src/verify/egraph/symbols.rs#L60)
 means unknown. [Merging](../../src/verify/analysis.rs#L139) two sets of
@@ -67,7 +76,7 @@ sequenceDiagram
     V->>H: Build f(a), f(b) and union a with b
     H->>H: Update roots and record pending changes
     loop Flush until both sides agree
-        H->>E: Stage terms, unions and values
+        H->>E: Stage terms, application depths, unions and values
         E->>E: Rebuild after unions
         E-->>H: Return new unions, including f(a) with f(b)
         H->>H: Merge members and values
@@ -76,18 +85,19 @@ sequenceDiagram
     V->>E: Run Fold to stability, flushing changes
 ```
 
-The diagram shows [`rebuild`](../../src/verify/egraph/mod.rs#L521) on
+The diagram shows [`rebuild`](../../src/verify/egraph/mod.rs#L523) on
 an otherwise unconstrained pair of applications. The host can answer
 `find(a) == find(b)` immediately after the explicit union. The implied
 equality of the applications may require the round trip.
 
-1. [`Pending`](../../src/verify/egraph/host.rs#L109) buffers new terms,
-   unions and values. [`stage_pending`](../../src/verify/egraph/mod.rs#L545)
-   submits rows and unions, then values at their current roots.
-2. [`sync_unions`](../../src/verify/egraph/mod.rs#L588) rebuilds when
+1. [`Pending`](../../src/verify/egraph/host.rs#L115) pairs each new term ID
+   with its generation. [`stage_pending`](../../src/verify/egraph/mod.rs#L545)
+   submits the [application and depth rows together](../../src/verify/egraph/mod.rs#L553),
+   then unions and class values.
+2. [`sync_unions`](../../src/verify/egraph/mod.rs#L590) rebuilds when
    the egglog union log grows. It feeds displaced classes back through
-   [`Host::merge`](../../src/verify/egraph/host.rs#L400). A value conflict
-   can cause another union, so [`flush`](../../src/verify/egraph/mod.rs#L530)
+   [`Host::merge`](../../src/verify/egraph/host.rs#L402). A value conflict
+   can cause another union, so [`flush`](../../src/verify/egraph/mod.rs#L532)
    repeats before installing newly encountered quantifier rules.
 3. Rebuild also runs `Fold`. The [host’s own absorption log](../../src/verify/egraph/host.rs#L419)
    records displaced IDs for [incremental Z3 translation](prover.md#z3).
@@ -110,18 +120,18 @@ priority. A change sends control back to the earlier phases. Each
 | `Fold` | During rebuild | [Literal and identity rules](../../src/verify/rewrite/structural.rs#L272) propagate information learned since construction. |
 | `Reduce` | Both levels | Run reductions to stability. A `Reduced` request stops here. |
 | `Simplify` | Full saturation | Try further structural deductions before spending work on instances. |
-| `Instantiate` | Full saturation | Run instantiation and [retry deferred matches](instances.md#deferred-matches). |
+| `Instantiate` | Full saturation | Run instantiation and [retry blocked collection guards](instances.md#deferred-matches). |
 
 A rule that equates two existing outputs can use the
-[rule builder](../../src/verify/egraph/tables.rs#L237) directly. To build
+[rule builder](../../src/verify/egraph/tables.rs#L239) directly. To build
 terms a rule runs a Rust [action](../../src/verify/rewrite/structural.rs#L155).
 [`run_once`](../../src/verify/egraph/mod.rs#L630) lends the host to egglog
 for the duration of the run. Actions can see earlier host writes in that
-run even though [table reads](../../src/verify/egraph/tables.rs#L208)
+run even though [table reads](../../src/verify/egraph/tables.rs#L214)
 see the state at its start. This distinction matters for
-[deferred matches](instances.md#deferred-matches).
+[guard retries](instances.md#deferred-matches).
 
-[Rule registration](../../src/verify/egraph/mod.rs#L304) checks
+[Rule registration](../../src/verify/egraph/mod.rs#L305) checks
 `rewrite.drop_rules`. [Configuration](../../src/config.rs#L167) validates names
 against the [structural list](../../src/verify/rewrite/structural.rs#L25).
 For equality, [construction](../../src/verify/egraph/host.rs#L559)
@@ -148,9 +158,16 @@ both cursors when switching graphs.
 a batch before depending on congruence or folding. A constructor returns a
 root and may allocate nothing. A raw ID still identifies the original term.
 
+#### `PAIRED-APPLICATION-ROWS`
+
+Every `Depth(n)` row must have an `App(n)` row with the same key.
+[Staging](../../src/verify/egraph/mod.rs#L561) establishes this pairing.
+The [quantifier action](../../src/verify/rewrite/quantifier.rs#L169)
+relies on it to recover the quantifier’s class after matching its depth row.
+
 #### `INCONSISTENT-IS-IN-GRAPH`
 
-[Setting an inconsistent value](../../src/verify/egraph/host.rs#L427)
+[Setting an inconsistent value](../../src/verify/egraph/host.rs#L429)
 unions `TRUE` and `FALSE`. [Check inconsistency](../../src/verify/egraph/host.rs#L291)
 separately. [`truth`](../../src/verify/egraph/mod.rs#L360) returns `None`
 on an inconsistent graph.
@@ -165,11 +182,12 @@ literal available through its class. This supports cheap truth tests.
 
 #### `SAME-ROOTS-AND-VALUES`
 
-[Host merges](../../src/verify/egraph/host.rs#L400) keep the smaller ID,
+[Host merges](../../src/verify/egraph/host.rs#L402) keep the smaller ID,
 matching the backend. [The value primitive](../../src/verify/rewrite/mod.rs#L64)
 and host use the same [merge operation](../../src/verify/egraph/symbols.rs#L347).
 [Table defaults](../../src/verify/egraph/tables.rs#L163) leave term ID
-allocation to the host.
+allocation to the host. Class generations and application depths answer
+[different questions](#what-a-row-means) and can diverge.
 
 #### `SETTLED-ONLY-AFTER-CLOSURE`
 
@@ -183,10 +201,12 @@ does not certify closure. Inconsistency is terminal and can count as settled. Se
 ### What bounds a run?
 
 There is no general iteration or node budget in
-[`saturate`](../../src/verify/egraph/mod.rs#L649). The
-[generation limit](../../src/verify/rewrite/mod.rs#L34) constrains
-quantifier instantiation. When adding a term-producing rule, explain why it
-eventually stops creating terms independently of that limit.
+[`saturate`](../../src/verify/egraph/mod.rs#L659). The
+[generation limit](../../src/verify/rewrite/mod.rs#L46) constrains
+quantifier instantiation. The [measurements behind the limit](../../src/verify/rewrite/mod.rs#L40)
+used class generations. Counting matched terms can give greater depths.
+When adding a term-producing rule, explain why it eventually stops
+creating terms independently of that limit.
 
 ---
 

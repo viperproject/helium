@@ -24,8 +24,8 @@ These are obligations for maintainers. The links explain enforcement and
 | VMIR | [`PERM-TEMPS-BLOCK-LOCAL`](translate-vmir.md#perm-temps-block-local) | Permission temporaries stay in the block that defines them |
 | VMIR | [`SCC-DEPENDENCY-FIRST`](translate-vmir.md#scc-dependency-first) | Dependencies come first and only functions may form cycles |
 | VMIR | [`METHODS-ARE-SINKS`](translate-vmir.md#methods-are-sinks) | Resolve method calls through contract resources |
-| Driver | [`FAILED-MEMBER-NO-FACTS`](driver.md#failed-member-no-facts) | Only successful members publish definitions. [Batch caveat](driver.md#open-questions) |
-| Driver | [`BATCH-NO-SELF-UNFOLD`](driver.md#batch-no-self-unfold) | Use limited twins while checking the batch |
+| Driver | [`FAILED-MEMBER-NO-CERTIFICATE`](driver.md#failed-member-no-certificate) | Only successes enter `fn_certs`. [Batch caveat](driver.md#open-questions) |
+| Driver | [`BATCH-NO-SELF-UNFOLD`](driver.md#batch-no-self-unfold) | Share postconditions while limiting recursive calls to twins |
 | Driver | [`FUNCTIONS-BEFORE-METHODS`](driver.md#functions-before-methods) | Schedule non-method groups first |
 | Driver | [`CERTS-ADD-ONLY`](driver.md#certs-add-only) | Rebuild terms without copying the callee’s equivalence classes |
 | Driver | [`ASSUME-NOT-RECORDED`](driver.md#assume-not-recorded) | Keep the body’s own precondition out of the recipe |
@@ -42,6 +42,7 @@ These are obligations for maintainers. The links explain enforcement and
 | Prover and Z3 | [`THROWAWAY-IDS-DONT-LEAK`](prover.md#throwaway-ids-dont-leak) | Scope ID-based state to the graph that allocated it. [Memo risk](prover.md#open-questions) |
 | E-graph | [`GRAPH-LOCAL-IDS`](egraph.md#graph-local-ids) | Preserve term identity within each graph |
 | E-graph | [`REBUILD-AFTER-BATCH`](egraph.md#rebuild-after-batch) | Synchronize before relying on congruence or folding |
+| E-graph | [`PAIRED-APPLICATION-ROWS`](egraph.md#paired-application-rows) | Provide an application row for every depth row with the same key |
 | E-graph | [`INCONSISTENT-IS-IN-GRAPH`](egraph.md#inconsistent-is-in-graph) | Represent contradiction by equating true and false |
 | E-graph | [`KNOWN-MERGES-LITERAL`](egraph.md#known-merges-literal) | Connect folded values to their literal classes |
 | Instances | [`FUNCTION-AXIOMS-TOKEN-GATED`](instances.md#function-axioms-token-gated) | Guard the definition and postcondition with the call token |
@@ -73,7 +74,7 @@ These are obligations for maintainers. The links explain enforcement and
 | E-graph | [`SETTLED-ONLY-AFTER-CLOSURE`](egraph.md#settled-only-after-closure) | Invalidate on mutation and keep early goal stops out of the cache |
 | Instances | [`FORALL-INSTANCES-GATED`](instances.md#forall-instances-gated) | Assert each body under its quantifier |
 | Instances | [`EXACT-INSTANCE-KEYS`](instances.md#exact-instance-keys) | Compare complete keys for one-time actions |
-| Instances | [`GENERATION-FOLLOWS-CLASSES`](instances.md#generation-follows-classes) | Account for children and keep the shallower generation on union |
+| Instances | [`GENERATION-FOLLOWS-TERMS`](instances.md#generation-follows-terms) | Measure the depth of the terms used by the match |
 
 ---
 

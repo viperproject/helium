@@ -11,15 +11,17 @@ true only on some paths.
 
 ## From a trigger to a query
 
-Take the [unproven quantifier test](../../src/verify/egraph/tests.rs#L586).
+Take the [unproven quantifier test](../../src/verify/egraph/tests.rs#L587).
 Write `Q` for `∀x: Int. {f(x)} g(x)`, with Boolean body `g(x)`.
-Suppose `f(a)` and `Q` are present, but nobody has assumed `Q`.
+Suppose `f(a)` and `Q` are present and the [generation bound](#deferred-matches)
+allows the instance. Nobody has assumed `Q`.
 
 ```mermaid
 flowchart TD
-    q["Quantifier application Q"] --> match["egglog query binds x to the class of a"]
-    f["Trigger application f(a)"] --> match
-    match --> inst["Build g(a) and assert Q ⇒ g(a)"]
+    q["Depth row for Q"] --> match["egglog binds x to the class of a"]
+    f["Depth row for f(a)"] --> match
+    match --> lookup["Check generation and look up Q in App"]
+    lookup --> inst["Build g(a) and assert Q ⇒ g(a)"]
     inst --> wait["g(a) can still be unknown"]
     wait -- "later assume Q" --> fold["Fold ite(true, g(a), true)"]
     fold --> done["g(a) is true"]
@@ -28,19 +30,27 @@ flowchart TD
 ```
 
 1. [Preparation](../../src/verify/quant.rs#L751) turns the body into a
-   recipe. When a [quantifier application](../../src/verify/egraph/host.rs#L623)
-   first identifies a recipe, [flush](../../src/verify/egraph/mod.rs#L540)
+   recipe. When a [quantifier application](../../src/verify/egraph/host.rs#L624)
+   first identifies a recipe, [flush](../../src/verify/egraph/mod.rs#L541)
    installs its query rules.
 2. [Compilation](../../src/verify/rewrite/quantifier.rs#L280) produces a
-   rule for each [covering group](../../src/verify/rewrite/quantifier.rs#L295). Within a group, the quantifier application
-   and the trigger atoms must match together. Repeated variables connect
-   columns of the [application tables](egraph.md#what-a-row-means).
-   A true or false trigger constrains the output class. Generic triggers
-   use [`match_types`](../../src/verify/rewrite/quantifier.rs#L325).
-3. Given a usable binding, [instantiation](../../src/verify/rewrite/quantifier.rs#L418)
-   asserts `ite(Q, g(a), true)`. This implication already holds when
-   `Q` is false. If `Q` later becomes true, [folding](../../src/verify/rewrite/structural.rs#L299)
-   relates the body to the true class without requiring another match.
+   rule for each [covering group](../../src/verify/rewrite/quantifier.rs#L295).
+   The query joins [`Depth` rows](egraph.md#what-a-row-means) for the
+   [quantifier itself](../../src/verify/rewrite/quantifier.rs#L306) and
+   [each trigger application](../../src/verify/rewrite/quantifier.rs#L256).
+   Here the key for `f(a)` already binds `x`. Neither row needs an output
+   class in this query.
+3. The [action](../../src/verify/rewrite/quantifier.rs#L169) looks up the
+   class of `Q` in `App`. [Instantiation](../../src/verify/rewrite/quantifier.rs#L425)
+   asserts `ite(Q, g(a), true)`. If `Q` later becomes true,
+   [folding](../../src/verify/rewrite/structural.rs#L299) relates the body
+   to the true class without requiring another match.
+
+A [nested application](../../src/verify/rewrite/quantifier.rs#L256) also
+needs its `App` row to connect its result class to the parent’s argument.
+A [true or false trigger](../../src/verify/rewrite/quantifier.rs#L315)
+also joins `App` to constrain the result class directly. Generic triggers use
+[`match_types`](../../src/verify/rewrite/quantifier.rs#L330).
 
 The front end’s [coverage check](front-end.md#pure-forall-triggers)
 applies to pure source quantifiers. The same machinery can receive
@@ -48,32 +58,43 @@ triggers generated in translation.
 
 ## Deferred matches
 
-A match may arrive too early. For [built-in collection axioms](../../src/verify/quant.rs#L60),
-a separate [guard probe](../../src/verify/rewrite/quantifier.rs#L528)
-can inspect existing terms without constructing them, and a binding can
-be too deep to instantiate. The proposed generation is one more than
-the deepest matched class. A later union can change either answer
-without creating a new trigger tuple.
+**A match exceeds the generation bound.** Its proposed generation is
+[one plus the largest depth](../../src/verify/rewrite/quantifier.rs#L160)
+among the quantifier application and all matched trigger applications.
+[Literal and wildcard positions](../../src/verify/rewrite/quantifier.rs#L207)
+add no depth of their own. Above the bound the action returns immediately.
+A lower minimum in a [`Depth` row](#generation-follows-terms) lets egglog
+find the match again. [`inst_deferred`](../../src/verify/stats.rs#L107)
+counts each encounter above the bound, so it can count the same match twice.
 
-[`Waiting`](../../src/verify/rewrite/quantifier.rs#L476) keeps those
-matches. [Retry](../../src/verify/egraph/mod.rs#L701) is part of saturation.
-The [dependency check](../../src/verify/rewrite/quantifier.rs#L414) looks for
-changes to roots or values that the probe read, changes to term or union
-counts after a missing lookup, or a decrease in the relevant generation.
+**A collection guard fails.** A [built-in collection axiom](../../src/verify/quant.rs#L60)
+can depend on facts outside the trigger. The [probe](../../src/verify/rewrite/quantifier.rs#L531)
+reads existing terms without building new ones. It records dependencies
+in an explicit [`GuardReads`](../../src/verify/rewrite/quantifier.rs#L432)
+passed through the check. On failure [`guard_holds`](../../src/verify/rewrite/quantifier.rs#L610)
+returns those reads. Only guard failures enter [`Waiting`](../../src/verify/rewrite/quantifier.rs#L468).
+
+After an [instantiation pass](../../src/verify/egraph/mod.rs#L706), Helium
+[checks for changes](../../src/verify/rewrite/quantifier.rs#L455) to the
+roots and values consulted, and to term or union counts after a missing
+lookup. A [repeated guard failure](../../src/verify/rewrite/quantifier.rs#L494)
+keeps the smaller generation and the latest reads. Each [graph copy](../../src/verify/egraph/tests.rs#L891)
+can satisfy the guard independently.
 
 | Shortcut | What it avoids | Consequence |
 |---|---|---|
-| [Generation bound](../../src/verify/rewrite/quantifier.rs#L346) | Building an instance past [generation 16](../../src/verify/rewrite/mod.rs#L46) | A valid proof may remain out of reach. |
-| [Instance key](../../src/verify/rewrite/quantifier.rs#L364) | Replaying a recipe with the same type arguments and root bindings | A later union can change the key and repeat the work. |
-| [Deferred retry](../../src/verify/rewrite/quantifier.rs#L455) | Rechecking every waiting binding after every step | A new kind of guard read needs a matching invalidation condition. |
+| [Generation bound](../../src/verify/rewrite/quantifier.rs#L163) | Building an instance above [generation 16](../../src/verify/rewrite/mod.rs#L46) | The match is discarded before memo lookup. A lower depth row can make it eligible again. |
+| [Instance key](../../src/verify/rewrite/quantifier.rs#L386) | Replaying the same recipe for the same types and roots of captures and binders | A lower depth alone preserves the key. A union that changes a root may cause replay. |
+| [Guard retry](../../src/verify/rewrite/quantifier.rs#L508) | Repeating a probe whose inputs are unchanged | Each new kind of guard read needs a matching change check. |
 
 ## Function applications
 
-The [driver](driver.md#what-a-caller-gets) publishes a definition once.
-[`PublishedDef::publish`](../../src/verify/rewrite/function.rs#L126) compiles
-it into [shared definition storage](../../src/verify/egraph/symbols.rs#L504).
-[Unit setup](../../src/verify/declaration.rs#L2051) installs rows identifying
-which definitions this graph may use. [Rules per arity](../../src/verify/rewrite/function.rs#L197)
+[`PublishedDef::publish`](../../src/verify/rewrite/function.rs#L126)
+compiles a definition into [shared storage](../../src/verify/egraph/symbols.rs#L504).
+[Unit setup](../../src/verify/declaration.rs#L2079) installs rows for
+definitions exported by earlier groups. A [recursive batch](driver.md#recursive-batches)
+also prepares postconditions once for the group and installs them in each
+body’s graph before any results are exported. [Rules per arity](../../src/verify/rewrite/function.rs#L197)
 join those rows with application rows.
 
 | Input | Consequence |
@@ -139,24 +160,33 @@ make the dependency explicit if translation grows new expression forms.
 
 #### `FORALL-INSTANCES-GATED`
 
-[The instance](../../src/verify/rewrite/quantifier.rs#L418) must remain
+[The instance](../../src/verify/rewrite/quantifier.rs#L425) must remain
 conditional on the quantifier even for a perfect trigger match. The
-[unproven quantifier test](../../src/verify/egraph/tests.rs#L586) checks
+[unproven quantifier test](../../src/verify/egraph/tests.rs#L587) checks
 the result before and after assuming the quantifier.
 
 #### `EXACT-INSTANCE-KEYS`
 
 [One-time keys](../../src/verify/egraph/host.rs#L135) compare all words.
 [Function actions](../../src/verify/rewrite/function.rs#L145) distinguish
-unfolding from postconditions. [Quantifier actions](../../src/verify/rewrite/quantifier.rs#L364)
-include the recipe identity. See the [key comparison test](../../src/verify/egraph/tests.rs#L208).
+unfolding from postconditions. The [quantifier key](../../src/verify/rewrite/quantifier.rs#L386)
+contains the recipe ID, matched types and current roots for captures and
+binders. It excludes generation and the quantifier’s class. The action
+[checks the memo](../../src/verify/rewrite/quantifier.rs#L389) before the guard
+and [records the key](../../src/verify/rewrite/quantifier.rs#L403) only
+after the guard passes. See the [key comparison test](../../src/verify/egraph/tests.rs#L208).
 
-#### `GENERATION-FOLLOWS-CLASSES`
+#### `GENERATION-FOLLOWS-TERMS`
 
-[Minting](../../src/verify/egraph/host.rs#L448) takes account of both
-children and the instance being built. A [union](../../src/verify/egraph/host.rs#L417)
-keeps the shallower generation. A binding that was too deep can thus become
-eligible for retry.
+Suppose a deep `f(a)` matches a trigger. Two kinds of equality have
+different effects.
+
+- [Equate `f(a)` with a shallow literal](../../src/verify/egraph/tests.rs#L691).
+  This can lower the result class’s generation while leaving the depth of
+  the matched application unchanged.
+- [Equate `a` and `b` when a shallower `f(b)` exists](../../src/verify/egraph/tests.rs#L656).
+  The application keys now coincide. Their [depth rows merge by minimum](../../src/verify/egraph/tables.rs#L156),
+  so egglog can report the match again at a lower generation.
 
 ---
 
