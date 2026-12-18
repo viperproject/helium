@@ -122,10 +122,10 @@ existing egglog rules data for this unit.
 
 Two symbols control different parts of a function call.
 
-| Symbol | Question | Effect |
+| Symbol | Controls | Effect |
 |---|---|---|
-| [Limited twin `f'`](../../src/verify/func_registry.rs#L405) | How far can a recursive definition unfold? | Calls within the recursive group use an uninterpreted twin, which has no unfold rule. The twin rule relates `f(x)` to `f'(x)`. |
-| [Token `f%pre(args)`](../../src/verify/rewrite/function.rs#L80) | Which facts may this call use? | The definition and postcondition hold under this token. Even a [limited call’s postcondition](../../src/verify/rewrite/function.rs#L104) needs the token. |
+| [Limited twin `f'`](../../src/verify/func_registry.rs#L405) | How far a recursive definition can unfold | Calls within the recursive group use an uninterpreted twin, which has no unfold rule. The twin rule relates `f(x)` to `f'(x)`. |
+| [Token `f%pre(args)`](../../src/verify/rewrite/function.rs#L80) | Which facts a call may use | The definition and postcondition hold under this token. Even a [limited call’s postcondition](../../src/verify/rewrite/function.rs#L104) needs the token. |
 
 For the instruction path, start at [`walk_body`](../../src/verify/declaration.rs#L2384),
 then follow [obligations](../../src/verify/declaration.rs#L3034),

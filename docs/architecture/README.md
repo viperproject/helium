@@ -1,10 +1,10 @@
 # Helium architecture
 
-Helium verifies Viper by symbolic execution. To follow a proof, keep three
-questions separate. **Which paths reach this instruction?** VMIR supplies
-the guards. **Which locations can it use?** The symbolic heap accounts for
-shares and values. **What follows from the facts on those paths?** The
-prover uses an e-graph backed by egglog and can call Z3.
+Helium verifies Viper by symbolic execution. Three things are tracked
+separately for every instruction. **VMIR** supplies the guards that say which
+paths reach it. The **symbolic heap** accounts for the locations it can use,
+as shares and values. The **prover** derives what follows from the facts on
+those paths, using an e-graph backed by egglog, and can call Z3.
 
 **[Walk through a call](walkthrough.md)** · [Module boundaries](modules.md) · [Invariant index](invariants.md)
 
@@ -37,15 +37,15 @@ flowchart TD
     class heap,eg state
 ```
 
-| # | Read about | Question to follow |
+| # | Part | What it does |
 |---|---|---|
-| ① | [Front end](front-end.md) | How can one bad declaration leave another available for verification? |
-| ② | [Translation and VMIR](translate-vmir.md) | Why does the same guard appear on a block but disappear from an instruction? |
-| ③ | [Driver and certificates](driver.md) | How can a caller run before its callee? Which facts can cross a unit boundary? |
-| ④ | [Symbolic heap](heap.md) | If both arms own the whole field, why does the join still own exactly one share? |
-| ⑤ | [Prover and Z3](prover.md) | How far can a proof search go? Where can its result be reused? |
-| ⑥ | [E-graph](egraph.md) | Why keep a view of the terms alongside egglog’s tables? |
-| ⑦ | [Quantifiers and functions](instances.md) | When does a trigger match or a function application justify a new fact? |
+| ① | [Front end](front-end.md) | Parses, resolves and typechecks the file one declaration unit at a time. A bad declaration rejects only itself and its dependents. |
+| ② | [Translation and VMIR](translate-vmir.md) | Lowers the typed tree to blocks with explicit heaps and guards, and orders declarations by dependency. An instruction stores only the guards beyond its block's. |
+| ③ | [Driver and certificates](driver.md) | Verifies units in dependency order, with methods last. A verified function or resource is published as a certificate that later units reuse instead of its body. |
+| ④ | [Symbolic heap](heap.md) | Tracks which locations a path holds, with how much permission and which value, and merges the heaps of two branches at a join. |
+| ⑤ | [Prover and Z3](prover.md) | Answers guarded goals, trying cheap e-graph checks first and Z3 last. The caller's effort level bounds how far it goes. |
+| ⑥ | [E-graph](egraph.md) | Holds a unit's facts in egglog's tables, next to Helium's own view of the terms and their classes. |
+| ⑦ | [Quantifiers and functions](instances.md) | Compiles quantifier triggers to egglog queries. Instances and function facts are released only behind their guards. |
 
 ## Inside the e-graph
 
@@ -85,8 +85,8 @@ establish `g(a)`.
 |---|---|
 | [Unit](driver.md#one-unit) | A method, function or resource walked by the verifier. Method contracts are resources. [Loop invariants](translate-vmir.md#how-a-loop-becomes-acyclic) lower inline. |
 | [Certificate](driver.md#what-a-caller-gets) | A reusable definition. A recipe tells a later unit how to construct terms with its own arguments. |
-| [Cube](translate-vmir.md#which-guards-apply-to-an-instruction) | A conjunction of signed literals. An empty cube is true. A body instruction adds its own guards to the block cube. |
-| [Region and presence](heap.md#when-can-a-heap-be-used) | The region says where the heap applies. Presence narrows that region for one holder. |
+| [Cube](translate-vmir.md#guards-on-an-instruction) | A conjunction of signed literals. An empty cube is true. A body instruction adds its own guards to the block cube. |
+| [Region and presence](heap.md#region-and-presence) | The region says where the heap applies. Presence narrows that region for one holder. |
 | [Live graph and scratch](prover.md) | The graph shared within a unit and a working copy that may assume additional guards. |
 | [Effort](prover.md#effort) | The caller’s limit on how far to pursue a proof. |
 

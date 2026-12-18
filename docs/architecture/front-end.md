@@ -20,7 +20,7 @@ whether the pipeline can identify and remove a failing declaration.
 
 [Retries](#the-reject-and-retry-loop) · [Two ASTs](#the-two-asts) · [Parts](#parts) · [Invariants](#invariants) · [Diagnostics](#reading-diagnostics) · [Open questions](#open-questions)
 
-**Why retry from the original tree?** The passes change the parsed tree in
+**Retries start from the original tree.** The passes change the parsed tree in
 place. Once a declaration drops out, the remaining names must be resolved
 again without it. Helium keeps the original input and filters it using unit
 names computed before interning. That costs another pass through translation,

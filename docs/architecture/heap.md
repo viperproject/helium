@@ -59,7 +59,7 @@ A predicate is just a location kind with no permission bound, so it gets no
 bound or non-aliasing axioms. The walker implements `fold` and `unfold`
 through consumption and production.
 
-### When can a heap be used?
+### Region and presence
 
 The heap’s *region* records where it was built. A holder’s *presence*
 adds a condition inside that region. Together they say when a chunk exists.
@@ -84,13 +84,13 @@ tries progressively more expensive ways to cover one demand. A failed
 attempt leaves the input heap available for the next one. It may already
 have added terms to the graph.
 
-| Decision | What happens |
+| Case | What happens |
 |---|---|
-| Are there quantified holders? | [Relate overlapping values](../../src/verify/heap/interface.rs#L410) before transferring any share. |
-| Can a ground chunk supply the demand? | For a wildcard, prove positivity and take a fresh positive fraction below the amount held. For an exact demand, try [`Probe` then `QuantifierFree`](../../src/verify/heap/algebra/consume.rs#L262). |
-| Is the address missing? | Saturate and retry. On [retry](../../src/verify/heap/algebra/consume.rs#L160), known-positive demands go to summaries before the zero-demand probe. An unchanged saturation lets the heap skip that probe. |
-| Is ownership split across aliases? | Try path-specific aliases and a sum of conditional shares. A final exact take can use [`Obligation`](prover.md#effort). |
-| Can sets contribute? | [`subtract_location`](../../src/verify/heap/algebra/consume.rs#L553) handles quantified sets and combinations of holders. Failure to cover the demand is an insufficient-permission error. |
+| Quantified holders exist | [Relate overlapping values](../../src/verify/heap/interface.rs#L410) before transferring any share. |
+| A ground chunk can supply the demand | For a wildcard, prove positivity and take a fresh positive fraction below the amount held. For an exact demand, try [`Probe` then `QuantifierFree`](../../src/verify/heap/algebra/consume.rs#L262). |
+| The address is missing | Saturate and retry. On [retry](../../src/verify/heap/algebra/consume.rs#L160), known-positive demands go to summaries before the zero-demand probe. An unchanged saturation lets the heap skip that probe. |
+| Ownership is split across aliases | Try path-specific aliases and a sum of conditional shares. A final exact take can use [`Obligation`](prover.md#effort). |
+| Sets can contribute | [`subtract_location`](../../src/verify/heap/algebra/consume.rs#L553) handles quantified sets and combinations of holders. Failure to cover the demand is an insufficient-permission error. |
 
 [`Taken`](../../src/verify/heap/mod.rs#L629) distinguishes a set, a single
 location and a `Share` debit for a demand split across holders.

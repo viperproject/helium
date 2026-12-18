@@ -4,8 +4,8 @@
 
 Consider two applications `f(a)` and `f(b)`. When `a` and `b` become equal,
 egglog can discover that the two application rows now have the same key.
-A heap lookup then wants the reverse direction. Given an address, which
-class does it belong to now? A proof step may also want every term in
+A heap lookup then wants the reverse direction: given an address, the
+class it belongs to now. A proof step may also want every term in
 that class.
 
 Helium keeps both directions in [`EGraph`](../../src/verify/egraph/mod.rs#L205).
@@ -198,7 +198,7 @@ and [row insertion](../../src/verify/egraph/mod.rs#L333) invalidate the
 cached work. [Stopping on a goal](../../src/verify/egraph/mod.rs#L649)
 does not certify closure. Inconsistency is terminal and can count as settled. See the [regression test](../../src/verify/egraph/tests.rs#L121).
 
-### What bounds a run?
+### Bounds on a run
 
 There is no general iteration or node budget in
 [`saturate`](../../src/verify/egraph/mod.rs#L659). The

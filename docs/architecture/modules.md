@@ -3,7 +3,7 @@
 # Module boundaries
 
 The [pipeline](README.md#from-source-to-a-proof) shows execution order.
-This page asks **who must change together?** A contract belongs to both
+This page shows **which code must change together**. A contract belongs to both
 sides of an interface. For an internal invariant the implementation should
 be able to provide the guarantee on its own. These are logical boundaries.
 Several share a Rust type or reach into one another’s state.
@@ -140,7 +140,7 @@ postcondition.
 | Add a term constructor | [Host allocation and canonicalization](egraph.md#what-an-id-means), [row schema](egraph.md#what-a-row-means), [Z3 translation](prover.md#z3) and [scratch import](prover.md#import-raw-ids). |
 | Add a rule | [Phase and termination](egraph.md#which-rules-run), [host reads](#matching-depends-on-more-than-rows) and [rule configuration](../../src/config.rs#L167). |
 | Change trigger inference | [Source coverage](front-end.md#pure-forall-triggers), [compiled joins](instances.md#from-a-trigger-to-a-query) and [deferred matches](instances.md#deferred-matches). |
-| Change block guards | [Join versus body](translate-vmir.md#which-guards-apply-to-an-instruction), [heap regions](heap.md#region-relative) and [exported facts](prover.md#cube-guarded-export). |
+| Change block guards | [Join versus body](translate-vmir.md#guards-on-an-instruction), [heap regions](heap.md#region-relative) and [exported facts](prover.md#cube-guarded-export). |
 | Change calls | [VMIR resources](translate-vmir.md#the-shape-of-vmir), [old state](walkthrough.md#two-snapshots), [recursive batches](driver.md#recursive-batches) and [token gating](instances.md#function-applications). |
 
 ---

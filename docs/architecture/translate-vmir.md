@@ -34,7 +34,7 @@ Give the driver an execution order over declarations and a common representation
 | **Dependencies** | Analysis uses only the VMIR representation here. [Translation](#translation) builds that representation and the [driver](driver.md) consumes the result. |
 | **Helpers** | The instruction representation distinguishes join and body guards. The locality check validates permission temporaries. |
 
-[Lowering](#lowering-phases) · [VMIR](#the-shape-of-vmir) · [Guards](#which-guards-apply-to-an-instruction) · [Parts](#parts) · [Invariants](#invariants) · [Shortcuts](#shortcuts) · [Loops](#how-a-loop-becomes-acyclic)
+[Lowering](#lowering-phases) · [VMIR](#the-shape-of-vmir) · [Guards](#guards-on-an-instruction) · [Parts](#parts) · [Invariants](#invariants) · [Shortcuts](#shortcuts) · [Loops](#how-a-loop-becomes-acyclic)
 
 **There are two orders to keep separate.** Within a method, translation
 cuts loops at their invariants and puts predecessors before successors.
@@ -97,7 +97,7 @@ and rejects irreducible loops. It lowers the [invariant inline](../../src/transl
 VMIR distinguishes `Val::Temp` (pure values), `HeapVal::Temp`
 (heaps) and `PermVal` (permission amounts). Parameters are `Temp(0..n)`.
 
-### Which guards apply to an instruction?
+### Guards on an instruction
 
 For a block reached under `b`, a body instruction guarded by `c` stores
 only `c` in `Inst.pc`. The walker restores `b` to obtain `b ∧ c`. A join
