@@ -4,7 +4,7 @@
 // `perm_add_wildcard` hands back a fresh `s` with `1/2 < s` assumed, and the
 // sufficiency goal is `not (s <r 1/2)` (`prove_sufficient` -> `sufficient_leaf`).
 // Bridging the two needs asymmetry of a strict order, `a < b ==> not (b < a)`,
-// which is now `lt-asymmetry-real` in `verify/rewrite/arith.rs` — the "one generic
+// which is now `lt-asymmetry` in `verify/rewrite/structural.rs` — the "one generic
 // asymmetry rule" this file's earlier header named as the fix and declined.
 //
 // The rule is lookup-only: it pins the mirror class false when that class already

@@ -3,7 +3,7 @@
 //! compare them against a committed baseline under
 //! `benchmarks/baseline/<name>.txt`.
 //!
-//! egg is deterministic for a fixed rule set + input, so the metrics are the same
+//! egglog on one thread is deterministic for a fixed rule set + input, so the metrics are the same
 //! on every machine. The aggregate counters ([`GATED`]) must stay within a band:
 //! growing past [`GROWTH`]× fails as a regression, shrinking past [`SHRINK`]×
 //! fails so the baseline gets refreshed and keeps guarding the new level. Moves

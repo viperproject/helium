@@ -2,7 +2,7 @@
 //! bound, at a fixpoint, with every instance within the bound built.
 
 use super::*;
-use crate::verify::rewrite::forall::MAX_GENERATION;
+use crate::verify::rewrite::MAX_GENERATION;
 
 fn verify_all(input: &str) -> (Vec<crate::verify::VerifyResult>, crate::verify::VerifyStats) {
     let analyzed = crate::vmir::analyze(lower(input)).expect("acyclic");
@@ -40,14 +40,14 @@ method near(a: Int) {
 "#;
     let (results, stats) = verify_all(input);
     assert!(outcome(&results, "near").is_ok());
-    assert_eq!(stats.sat_bound_stops, 0, "the loop must end at a fixpoint");
     assert_eq!(stats.inst_generation_peak, u64::from(MAX_GENERATION));
     assert!(stats.inst_deferred > 0);
 }
 
-/// `f(i) == f(i + 1)` from `f(0)`: reaching `f(d)` takes the instance at
-/// `i = d - 1`, whose binding is the literal a generation-`(d - 1)` instance
-/// folded. Depth `MAX_GENERATION` is derived, one more is not: the e-graph
+/// `f(i) == f(i + 1)` from `f(2)`: reaching `f(2 + d)` takes the instance at
+/// `i = 1 + d`, whose binding is the literal a generation-`(d - 1)` instance
+/// folded. (Not from `f(0)`: `0` and `1` are terms of every graph, so the step to
+/// `1` would be free.) Depth `MAX_GENERATION` is derived, one more is not: the e-graph
 /// leaves that one to Z3, which proves it only when retried with the axiom.
 #[test]
 fn derivations_reach_exactly_the_generation_bound() {
@@ -59,30 +59,29 @@ domain Succ {{
     axiom step {{ forall i: Int :: {{ f(i) }} f(i) == f(i + 1) }}
 }}
 method m()
-    requires f(0)
+    requires f(2)
 {{
-    assert f({d})
+    assert f({})
 }}
-"#
+"#,
+            2 + d
         )
     };
     let (results, stats) = verify_all(&program(MAX_GENERATION));
     assert!(outcome(&results, "m").is_ok());
     assert_eq!(stats.z3_timing.0.retries, 0, "the e-graph derives it");
-    assert_eq!(stats.sat_bound_stops, 0);
     let (results, stats) = verify_all(&program(MAX_GENERATION + 1));
     assert!(outcome(&results, "m").is_ok());
     assert_eq!(stats.z3_timing.0.retries, 1, "only Z3, with the axiom");
-    assert_eq!(stats.sat_bound_stops, 0);
 }
 
-/// An instance deferred at the bound is not forgotten: once a union makes its
-/// binding shallow, it is built. `P(nx(a))` is the program's; the loop then
-/// builds `nx^k(a)` at generation `k - 1`, so the instance at `nx^(B+1)(a)`
-/// (`B = MAX_GENERATION`) is deferred, and naming that term with a program
-/// variable `b` makes it generation 0.
+/// An instance deferred at the bound is not forgotten: once the term it matched
+/// is congruent to a shallow one, it is built. `P(nx(a))` is the program's; the
+/// loop then builds `P(nx^k(a))` at generation `k - 1`, so the instance at
+/// `nx^(B+1)(a)` (`B = MAX_GENERATION`) is deferred. `P(b)` is the program's too,
+/// and `b == nx^(B+1)(a)` makes them one.
 #[test]
-fn deferred_instance_is_built_once_its_binding_becomes_shallow() {
+fn deferred_instance_is_built_once_its_match_becomes_shallow() {
     let nx = |k: u32| (0..k).fold("a".to_string(), |t, _| format!("nx({t})"));
     let program = |last: &str| {
         format!(
@@ -93,8 +92,9 @@ domain Reach {{
     axiom step {{ forall x: Ref :: {{ P(x) }} P(x) ==> P(nx(x)) }}
 }}
 
-method m(a: Ref, b: Ref)
+method m(a: Ref, b: Ref, known: Bool)
     requires P(a)
+    requires known == P(b)
 {{
     assert P(nx(a))
     {last}

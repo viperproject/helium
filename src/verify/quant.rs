@@ -13,12 +13,12 @@
 //! frozen thereafter: instantiation can materialize new forall *nodes* mid-run
 //! (an outer instance builds its inner quantifier with the outer σ as capture
 //! children) but never a new *recipe* — a nested body is interned innermost-first
-//! along with its encloser. That is what lets the single instantiation rule hold a
-//! plain `Arc` snapshot of the table with no staleness risk: egg cannot inject
-//! rules into a running `Runner`, but it does see a new *e-node* on the next
-//! iteration.
+//! along with its encloser. That is what lets a quantifier be compiled to its egglog
+//! rules once, when its first node appears, with no staleness risk
+//! (`rewrite::install_quantifier`).
 
 use crate::dhash::HashMap;
+use crate::verify::egraph::Id;
 use std::sync::Arc;
 
 use typed_index_collections::TiVec;
@@ -378,15 +378,15 @@ pub(crate) struct ResolvedRead {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Stand {
     /// A chunk set's value map: the read is `lookup(map, addr)`.
-    Map(egg::Id),
+    Map(Id),
     /// A single chunk's value, which the read is for every binding: one chunk
     /// frames it, so every address the read names is that chunk's.
-    Value(egg::Id),
+    Value(Id),
 }
 
 impl Stand {
     /// The captured e-class.
-    pub(crate) fn id(self) -> egg::Id {
+    pub(crate) fn id(self) -> Id {
         match self {
             Stand::Map(id) | Stand::Value(id) => id,
         }
@@ -437,7 +437,7 @@ impl Resolved {
     }
 
     /// The captured e-classes, in [`Canonical`]'s slot order.
-    pub(crate) fn cap_ids(&self) -> Vec<egg::Id> {
+    pub(crate) fn cap_ids(&self) -> Vec<Id> {
         let reads = self.reads.iter().map(|r| r.stand.id());
         let calls = self.calls.iter().flat_map(|c| c.slots.iter());
         reads.chain(calls.map(|s| s.stand.id())).collect()

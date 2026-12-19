@@ -1,7 +1,7 @@
 //! This process's peak resident memory, for `verify --json`.
 //!
 //! Read from the OS rather than tracked by an allocator, so it covers
-//! everything (egg's e-graphs, the parser, Z3 if it is ever loaded) and costs
+//! everything (the e-graphs, the parser, Z3 if it is ever loaded) and costs
 //! nothing until asked. No dependency: `/proc` on Linux, one `kernel32` call on
 //! Windows, `None` elsewhere. The `bench` runner measures child processes from
 //! the outside as well, which works on any platform and for any build.

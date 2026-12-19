@@ -1,5 +1,5 @@
 // suite: no-z3
-// Last-variant reasoning on an opaque value (`variant-narrow-*` and `is-*`): when
+// Last-variant reasoning on an opaque value (`variant-narrow-*` and `is`): when
 // every tester but one is false, the remaining one is true, and the testers are
 // exhaustive. All-false and single-variant ADTs are in `all_testers_false.vpr`
 // and `single_variant_tester.vpr`.

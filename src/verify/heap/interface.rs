@@ -37,6 +37,7 @@
 //! | `algebra`                | amounts (`perm`), the consume ladder, produce, join and sum of heaps, location axioms |
 //! | `quantified_permissions` | chunk sets: injectivity, inverses, a set's amount at an address, containment |
 
+use crate::verify::egraph::Id;
 use std::rc::Rc;
 
 use crate::verify::context::{Effort, VerifyContext};
@@ -62,20 +63,20 @@ use crate::vmir::{self, Polarity, Type, Val};
 #[derive(Clone, Debug)]
 pub(crate) struct Loc {
     pub(crate) kind: LocationKind,
-    pub(crate) addr: egg::Id,
+    pub(crate) addr: Id,
 }
 
 /// A value in the heap together with its certificate provenance: the recipe
 /// a resource or function body walk names it by (`None` outside one).
 #[derive(Clone, Debug)]
 pub(crate) struct Value {
-    pub(crate) id: egg::Id,
+    pub(crate) id: Id,
     pub(crate) recipe: Option<Val>,
 }
 
 impl Value {
     /// A value without provenance (a method body, or a fresh value).
-    pub(crate) fn plain(id: egg::Id) -> Self {
+    pub(crate) fn plain(id: Id) -> Self {
         Value { id, recipe: None }
     }
 }
@@ -110,7 +111,7 @@ pub(crate) enum Access {
 /// the set is stated, so a later lookup re-evaluates the body exactly as then.
 #[derive(Debug, Clone)]
 pub(crate) struct Captures {
-    pub(crate) temps: Rc<[(usize, egg::Id)]>,
+    pub(crate) temps: Rc<[(usize, Id)]>,
     /// In a certificate walk, the recipe of each of `temps`, in order: what
     /// names the set's captures in the certificate, so a term built over them
     /// can be stated there too ([`Self::cap_recipes`]). `None` outside a
@@ -130,9 +131,9 @@ pub(crate) struct Captures {
     pub(crate) scale: Option<Scale>,
 }
 
-impl FromIterator<(usize, egg::Id)> for Captures {
+impl FromIterator<(usize, Id)> for Captures {
     /// The captured temps of a body whose heap reads are not resolved (yet).
-    fn from_iter<I: IntoIterator<Item = (usize, egg::Id)>>(temps: I) -> Self {
+    fn from_iter<I: IntoIterator<Item = (usize, Id)>>(temps: I) -> Self {
         Captures {
             temps: temps.into_iter().collect(),
             temp_recipes: None,
@@ -146,7 +147,7 @@ impl FromIterator<(usize, egg::Id)> for Captures {
 impl Captures {
     /// Every captured e-class, in [`crate::verify::quant::Canonical`]'s slot
     /// order: the temps, then the read and call stand-ins.
-    pub(crate) fn cap_ids(&self) -> Vec<egg::Id> {
+    pub(crate) fn cap_ids(&self) -> Vec<Id> {
         let temps = self.temps.iter().map(|&(_, id)| id);
         temps.chain(self.reads.cap_ids()).collect()
     }
@@ -226,7 +227,7 @@ struct SetDemand {
 /// The holders of one read's location, decided once under its pc: whether
 /// they frame the read and the value it reads come from the same decision, so
 /// the framing check and the read do not each prove positivity again.
-pub(crate) struct Framing(Shares, Heap, egg::Id);
+pub(crate) struct Framing(Shares, Heap, Id);
 
 impl Framing {
     /// Whether the holders together hold a positive share (the read is framed).
@@ -252,7 +253,7 @@ impl Heap {
         &self,
         ctx: &mut VerifyContext<'_>,
         loc: &Loc,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
     ) -> Result<Framing, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
         let shares = self.view(pc).shares(ctx, &loc.kind, loc.addr)?;
@@ -268,7 +269,7 @@ impl Heap {
         &self,
         ctx: &mut VerifyContext<'_>,
         loc: &Loc,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
         read_recipe: Option<&ReadRecipe>,
     ) -> Result<Option<Value>, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
@@ -284,7 +285,7 @@ impl Heap {
         &self,
         ctx: &mut VerifyContext<'_>,
         shares: &Shares,
-        addr: egg::Id,
+        addr: Id,
         read_recipe: Option<&ReadRecipe>,
     ) -> Result<Option<Value>, VerifyError> {
         if let Some(v) = shares.value(ctx, read_recipe) {
@@ -317,8 +318,8 @@ impl Heap {
         &self,
         ctx: &mut VerifyContext<'_>,
         loc: &Loc,
-        pc: &[(egg::Id, Polarity)],
-    ) -> Result<Option<(HolderAt, egg::Id)>, VerifyError> {
+        pc: &[(Id, Polarity)],
+    ) -> Result<Option<(HolderAt, Id)>, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
         let shares = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
         // A probe per share: all but the covering one are expected to fail,
@@ -352,8 +353,8 @@ impl Heap {
         &self,
         ctx: &mut VerifyContext<'_>,
         loc: &Loc,
-        pc: &[(egg::Id, Polarity)],
-    ) -> Result<egg::Id, VerifyError> {
+        pc: &[(Id, Polarity)],
+    ) -> Result<Id, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
         let total = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?.total();
         Ok(perm_value(ctx, &total))
@@ -366,7 +367,7 @@ impl Heap {
         ctx: &mut VerifyContext<'_>,
         access: Access,
         value: Value,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
     ) -> Result<Heap, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
         match access {
@@ -401,7 +402,7 @@ impl Heap {
         ctx: &mut VerifyContext<'_>,
         access: Access,
         mode: ConsumeMode,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
     ) -> Result<(Heap, Value), VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
         match access {
@@ -436,7 +437,7 @@ impl Heap {
         &self,
         ctx: &mut VerifyContext<'_>,
         spec: QuantSpec,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
     ) -> Result<(SetCover, Value), VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
         let d = self.demand(ctx, spec, ConsumeMode::Frame, pc)?;
@@ -453,7 +454,7 @@ impl Heap {
         &self,
         ctx: &mut VerifyContext<'_>,
         spec: QuantSpec,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
     ) -> Result<(Heap, Value), VerifyError> {
         let SetDemand {
             kind,
@@ -492,7 +493,7 @@ impl Heap {
         ctx: &mut VerifyContext<'_>,
         spec: QuantSpec,
         mode: ConsumeMode,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
     ) -> Result<SetDemand, VerifyError> {
         assert_ne!(
             spec.check,
@@ -576,7 +577,7 @@ impl Heap {
         &self,
         ctx: &mut VerifyContext<'_>,
         kind: &LocationKind,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
     ) -> Result<Value, VerifyError> {
         let value = crate::verify::heap::spread::spread_value(ctx, self, kind, pc)?;
         crate::verify::qp_trace::note(|| {
@@ -599,8 +600,8 @@ impl Heap {
         &self,
         ctx: &mut VerifyContext<'_>,
         loc: &Loc,
-        value: egg::Id,
-        pc: &[(egg::Id, Polarity)],
+        value: Id,
+        pc: &[(Id, Polarity)],
     ) -> Result<Heap, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
         // The common case: one chunk sits exactly at `loc` with write permission.
@@ -652,10 +653,10 @@ impl Heap {
     /// rehomed: appending each arm's literal is the rehoming.
     pub(crate) fn merge(
         ctx: &mut VerifyContext<'_>,
-        cond: egg::Id,
+        cond: Id,
         then: &Heap,
         els: &Heap,
-        region: &[(egg::Id, Polarity)],
+        region: &[(Id, Polarity)],
     ) -> Heap {
         merge_heaps(ctx, cond, then, els, region)
     }
@@ -668,7 +669,7 @@ impl Heap {
         &self,
         ctx: &mut VerifyContext<'_>,
         other: &Heap,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
     ) -> Heap {
         let pc = &self.effective_pc(ctx, pc)[..];
         union_heaps(ctx, self, other, pc)
@@ -690,7 +691,7 @@ impl Heap {
         ctx: &mut VerifyContext<'_>,
         kind: &LocationKind,
         givers: std::ops::Range<usize>,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
     ) -> Result<(), VerifyError> {
         for c in self.chunks_of(kind) {
             self.view(pc)
@@ -719,7 +720,7 @@ impl Heap {
         ctx: &mut VerifyContext<'_>,
         loc: &Loc,
         perm: ChunkPerm,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
     ) -> Result<(Heap, Value), VerifyError> {
         let demand = if perm.has_wild() {
             Demand::Wildcard
@@ -737,7 +738,7 @@ impl Heap {
         ctx: &mut VerifyContext<'_>,
         loc: &Loc,
         presence: ChunkPerm,
-        pc: &[(egg::Id, Polarity)],
+        pc: &[(Id, Polarity)],
     ) -> Result<(Heap, Value), VerifyError> {
         let pp = presence.to_id(ctx);
         let guard = expr!(ctx, (0 / 1) < r { pp });

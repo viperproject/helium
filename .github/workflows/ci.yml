@@ -39,8 +39,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - run: rustup toolchain install && rustc -V
       - uses: Swatinem/rust-cache@v2
         with:
@@ -53,8 +51,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - run: rustup toolchain install && rustc -V
       - uses: Swatinem/rust-cache@v2
         with:
@@ -69,7 +65,7 @@ jobs:
       # Each suite gets its own step so one regression does not hide another.
       - name: Unit and end-to-end tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo test --locked --lib --bins
+        run: cargo test --locked --lib --bins --test json_report
 
       - name: Case corpus (tests/cases)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -89,8 +85,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - run: rustup toolchain install && rustc -V
       - uses: Swatinem/rust-cache@v2
         with:

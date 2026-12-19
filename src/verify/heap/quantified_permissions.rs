@@ -29,14 +29,13 @@
 //! and the binder equalities are the goals.
 //!
 //! The injectivity antecedent compares the **addresses**, as Viper does.
-//! Address functions are injective (`rewrite::address_injectivity_rule`), so
+//! Address functions are injective (`address-injectivity`), so
 //! the prover gets the arguments' equality (`e(xs)`, the receiver of a field,
 //! the argument tuple of a predicate) from it.
 
+use crate::verify::egraph::Id;
 use std::rc::Rc;
 use std::sync::Arc;
-
-use egg::Id;
 
 use crate::verify::eval::{
     BodyReads, EvalState, body_call_snapshot, eval_body_checked, eval_perm_inst,
@@ -137,7 +136,7 @@ fn check_well_formed_in_scratch(
     let i2 = eval_qp_instance(ctx, caps, q, &x2, pc)?;
 
     // Same location: the address functions are injective
-    // (`rewrite::address_injectivity_rule`), so this gives the arguments' equality.
+    // (`address-injectivity`), so this gives the arguments' equality.
     let same = expr!(ctx, { i1.addr } == { i2.addr });
     // `0 < p'(xs)` can hold only on an arm with a non-zero leaf, so the
     // antecedent is split into one case per pair of arms. pc ++ antecedents:
@@ -461,8 +460,8 @@ pub(super) fn eval_qp_instance(
     ctx: &mut VerifyContext<'_>,
     caps: &Captures,
     q: &vmir::QuantChunks,
-    binders: &[egg::Id],
-    host_pc: &[(egg::Id, Polarity)],
+    binders: &[Id],
+    host_pc: &[(Id, Polarity)],
 ) -> Result<QpInstance, VerifyError> {
     // The instance only feeds proofs (well-formedness, containment, a lookup's
     // permission); its terms never enter a certificate, and its temps carry no
@@ -481,8 +480,8 @@ fn eval_body_at(
     ctx: &mut VerifyContext<'_>,
     caps: &Captures,
     q: &vmir::QuantChunks,
-    binders: &[egg::Id],
-    host_pc: &[(egg::Id, Polarity)],
+    binders: &[Id],
+    host_pc: &[(Id, Polarity)],
     mut hook: Option<&mut dyn BodyReads>,
 ) -> Result<EvalState, VerifyError> {
     let mut state = instance_frame(caps, q, binders);
@@ -793,8 +792,8 @@ fn eval_qp_instance_checked(
     ctx: &mut VerifyContext<'_>,
     caps: &Captures,
     q: &vmir::QuantChunks,
-    binders: &[egg::Id],
-    host_pc: &[(egg::Id, Polarity)],
+    binders: &[Id],
+    host_pc: &[(Id, Polarity)],
 ) -> Result<QpInstance, VerifyError> {
     let mut state = instance_frame(caps, q, binders);
     let mut pc_of = |ctx: &mut VerifyContext<'_>, state: &EvalState, inst: &vmir::Inst| {
@@ -805,7 +804,7 @@ fn eval_qp_instance_checked(
 }
 
 /// The body's frame at `binders`: the captures, then the binders.
-fn instance_frame(caps: &Captures, q: &vmir::QuantChunks, binders: &[egg::Id]) -> EvalState {
+fn instance_frame(caps: &Captures, q: &vmir::QuantChunks, binders: &[Id]) -> EvalState {
     debug_assert_eq!(binders.len(), q.bound.len());
     let mut state = EvalState::frame_from_caps(q.binder_base, &caps.temps);
     state.read_maps = caps.reads.clone();
@@ -845,8 +844,8 @@ fn body_inst_pc(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
     inst: &vmir::Inst,
-    host_pc: &[(egg::Id, Polarity)],
-) -> Vec<(egg::Id, Polarity)> {
+    host_pc: &[(Id, Polarity)],
+) -> Vec<(Id, Polarity)> {
     let mut pc = host_pc.to_vec();
     pc.extend(pc_lits_raw(ctx, state, &inst.pc));
     pc
@@ -865,11 +864,11 @@ fn body_inst_pc(
 pub(super) fn qp_perm_at(
     ctx: &mut VerifyContext<'_>,
     chunk: &QuantChunk,
-    addr: egg::Id,
+    addr: Id,
 ) -> Result<ChunkPerm, VerifyError> {
     let mut args = chunk.caps.cap_ids();
     args.push(addr);
-    let binders: Vec<egg::Id> = chunk
+    let binders: Vec<Id> = chunk
         .inv
         .iter()
         .map(|&inv| ctx.add(Symbolic::FuncApp(inv, Box::new([]), args.clone().into())))
@@ -938,7 +937,7 @@ fn bound_wildcard_take(
 
 /// `perm` where the address `at` is `addr`, `0` elsewhere; no gate when they are
 /// one e-class. Address functions are injective
-/// (`rewrite::address_injectivity_rule`), so the gate reduces to the arguments.
+/// (`address-injectivity`), so the gate reduces to the arguments.
 fn gate_at(ctx: &mut VerifyContext<'_>, perm: ChunkPerm, at: Id, addr: Id) -> ChunkPerm {
     if ctx.egraph.find(at) == ctx.egraph.find(addr) {
         return perm;
@@ -1186,7 +1185,7 @@ pub(super) fn quant_chunk_from_caps(
     ctx: &mut VerifyContext<'_>,
     q: &Rc<vmir::QuantChunks>,
     caps: Captures,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
     value_map: Value,
     check: QpCheck,
 ) -> Result<QuantChunk, VerifyError> {

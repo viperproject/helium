@@ -10,12 +10,12 @@ mod builtin_axioms;
 mod cert;
 mod context;
 mod declaration;
+mod egraph;
 mod error;
 mod eval;
 mod func_registry;
 mod heap;
 pub mod lang;
-mod node_queue;
 mod origin;
 mod qp_trace;
 mod quant;
@@ -78,15 +78,13 @@ pub fn verify_with_stats(
     let mut certs: crate::dhash::HashMap<vmir::MemberId, cert::ResourceDefinition> =
         crate::dhash::HashMap::default();
     // Verified function bodies, cached in dependency order (callees before
-    // callers). Each unit's `assume_axioms` installs one lazy unfold rule per
+    // callers). Each unit's `unit_context` installs one lazy unfold rule per
     // entry here (see `rewrite::function_rule`), which installs the
     // definitional equality `f(args) == body` (behind the call's `f%pre(args)`
     // token) once a called `FuncApp(f, ..)` occurrence is seen during that
     // unit's own saturation.
-    let mut fn_certs: crate::dhash::HashMap<
-        vmir::MemberId,
-        std::sync::Arc<cert::FunctionDefinition>,
-    > = crate::dhash::HashMap::default();
+    let mut fn_certs: crate::dhash::HashMap<vmir::MemberId, rewrite::PublishedDef> =
+        crate::dhash::HashMap::default();
     // Shared function-id registry: one per run so ADT/builtin ids stay
     // consistent across certificate grafts. Threaded `&mut` into each unit.
     let mut alloc = func_registry::FuncRegistry::new(program);
@@ -118,7 +116,7 @@ pub fn verify_with_stats(
         // being verified, which is what makes recursion terminate.
         let recursive = group.len() > 1 || analyzed.dep_graph.contains_edge(group[0], group[0]);
         if recursive {
-            let scc: crate::dhash::HashSet<vmir::MemberId> = group.iter().copied().collect();
+            let scc = declaration::RecursiveScc::publish(program, &group, &mut alloc);
             let mut batch_defs = Vec::new();
             for &id in &group {
                 let name = program.name(id).to_string();

@@ -43,7 +43,7 @@
 //! [`STerm::OpOn`] is about another kind: the map axioms test and count the
 //! sets `domain(m)` and `range(m)`, whose element types are the map's key and
 //! value types. That is why a program with a map also gets the set axioms
-//! (`declaration::assume_axioms`).
+//! (`declaration::unit_context`).
 
 pub(crate) mod map;
 pub(crate) mod multiset;

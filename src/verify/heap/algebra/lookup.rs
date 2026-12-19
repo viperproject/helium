@@ -1,5 +1,6 @@
 //! Who sits at an address: a chunk's share there, the summary over a group, and the chunks a path condition makes alias it.
 
+use crate::verify::egraph::{FALSE, Id, TRUE};
 use crate::verify::{
     context::{Effort, VerifyContext},
     heap::{Chunk, ChunkPerm, Cube},
@@ -16,8 +17,8 @@ use crate::vmir::{Literal, Polarity};
 pub(in crate::verify::heap) fn chunk_share_at(
     ctx: &mut VerifyContext<'_>,
     c: &Chunk,
-    addr: egg::Id,
-    pc_lits: &[(egg::Id, Polarity)],
+    addr: Id,
+    pc_lits: &[(Id, Polarity)],
 ) -> Option<(ChunkPerm, Cube)> {
     let canon = ctx.egraph.find(addr);
     let held = c.gated_perm(ctx);
@@ -27,10 +28,7 @@ pub(in crate::verify::heap) fn chunk_share_at(
     } else {
         let eq = expr!(ctx, { c.addr } == { addr });
         // Disproven aliasing contributes nothing — skip before minting the gate.
-        if matches!(
-            ctx.egraph[ctx.egraph.find(eq)].data.known(),
-            Some(Literal::Bool(false))
-        ) {
+        if ctx.egraph.truth(eq) == Some(false) {
             return None;
         }
         // Equal wherever this chunk is held: no address gate, and the
@@ -82,8 +80,8 @@ pub(in crate::verify::heap) fn chunk_share_at(
 pub(in crate::verify::heap) fn chunk_under_pc<'c>(
     ctx: &mut VerifyContext<'_>,
     chunks: &'c [Chunk],
-    addr: egg::Id,
-    pc_lits: &[(egg::Id, Polarity)],
+    addr: Id,
+    pc_lits: &[(Id, Polarity)],
 ) -> Option<&'c Chunk> {
     let canon = ctx.egraph.find(addr);
     if let Some(c) = chunks.iter().find(|c| ctx.egraph.find(c.addr) == canon) {
@@ -94,20 +92,18 @@ pub(in crate::verify::heap) fn chunk_under_pc<'c>(
     if pc_lits.is_empty() {
         return None;
     }
-    let mut probe = ctx.egraph.clone();
+    let mut probe = ctx.egraph.scratch_clone();
     for (id, pol) in pc_lits {
         let want_true = matches!(pol, Polarity::Positive);
         // An unsatisfiable path condition makes every read vacuous — leave
         // the resolution to the (vacuous-pc) obligation check, don't invent
         // a chunk here.
-        if matches!(probe[*id].data.known(), Some(Literal::Bool(b)) if *b != want_true) {
+        if probe.truth(*id) == Some(!want_true) {
             return None;
         }
-        let lit = probe.add(Symbolic::Lit(Literal::Bool(want_true)));
-        probe.union(*id, lit);
+        probe.union(*id, if want_true { TRUE } else { FALSE });
     }
-    probe.rebuild();
-    let probe = ctx.run_probe(probe);
+    ctx.run_probe(&mut probe);
     let canon = probe.find(addr);
     chunks.iter().find(move |c| probe.find(c.addr) == canon)
 }
@@ -121,9 +117,9 @@ pub(in crate::verify::heap) fn chunk_under_pc<'c>(
 pub(super) fn pc_alias_partners(
     ctx: &mut VerifyContext<'_>,
     chunks: &[Chunk],
-    addr: egg::Id,
-    pc_lits: &[(egg::Id, Polarity)],
-) -> Vec<egg::Id> {
+    addr: Id,
+    pc_lits: &[(Id, Polarity)],
+) -> Vec<Id> {
     if pc_lits.is_empty() {
         return Vec::new();
     }
@@ -144,19 +140,17 @@ pub(super) fn pc_alias_partners(
         return partners;
     }
     let ground = ctx.egraph.find(addr);
-    let mut probe = ctx.egraph.clone();
+    let mut probe = ctx.egraph.scratch_clone();
     for (id, pol) in pc_lits {
         let want_true = matches!(pol, Polarity::Positive);
         // Unsatisfiable pc: the consume is vacuous, so inventing partners would
         // only mask that — leave it to the (vacuous-pc) obligation check.
-        if matches!(probe[*id].data.known(), Some(Literal::Bool(b)) if *b != want_true) {
+        if probe.truth(*id) == Some(!want_true) {
             return Vec::new();
         }
-        let lit = probe.add(Symbolic::Lit(Literal::Bool(want_true)));
-        probe.union(*id, lit);
+        probe.union(*id, if want_true { TRUE } else { FALSE });
     }
-    probe.rebuild();
-    let probe = ctx.run_probe(probe);
+    ctx.run_probe(&mut probe);
     let canon = probe.find(addr);
     chunks
         .iter()
@@ -171,9 +165,9 @@ pub(super) fn pc_alias_partners(
 /// off where it does not (there the chunks are distinct and nothing was given up).
 pub(in crate::verify::heap) fn gate_amount_by_pc(
     ctx: &mut VerifyContext<'_>,
-    amount: egg::Id,
-    pc_lits: &[(egg::Id, Polarity)],
-) -> egg::Id {
+    amount: Id,
+    pc_lits: &[(Id, Polarity)],
+) -> Id {
     let zero = ctx.add(Symbolic::Lit(Literal::Real(num::BigInt::from(0).into())));
     pc_lits.iter().fold(amount, |acc, (lit, pol)| {
         let arms = if matches!(pol, Polarity::Positive) {

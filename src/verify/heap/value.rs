@@ -28,6 +28,7 @@
 //! of naming a value wrongly.
 
 use crate::verify::context::VerifyContext;
+use crate::verify::egraph::Id;
 use crate::verify::heap::LocationKind;
 use crate::verify::heap::agree::joint_value;
 use crate::verify::heap::cond::Lit;
@@ -39,38 +40,26 @@ use crate::vmir::{self, Val};
 /// How a holder's value term stands for the values of the locations it holds.
 pub(super) trait Repr {
     /// The value term holding `a` where `cond` holds and `b` elsewhere.
-    fn join(&self, ctx: &mut VerifyContext<'_>, cond: egg::Id, a: egg::Id, b: egg::Id) -> egg::Id;
+    fn join(&self, ctx: &mut VerifyContext<'_>, cond: Id, a: Id, b: Id) -> Id;
 
     /// The value term `v` after `new` is written at the location `at`.
-    fn store_at(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        v: egg::Id,
-        at: egg::Id,
-        new: egg::Id,
-    ) -> egg::Id;
+    fn store_at(&self, ctx: &mut VerifyContext<'_>, v: Id, at: Id, new: Id) -> Id;
 }
 
 /// A single chunk's value: the value of the one location it holds.
 pub(super) struct Scalar {
     /// The chunk's address.
-    pub(super) addr: egg::Id,
+    pub(super) addr: Id,
 }
 
 impl Repr for Scalar {
-    fn join(&self, ctx: &mut VerifyContext<'_>, cond: egg::Id, a: egg::Id, b: egg::Id) -> egg::Id {
+    fn join(&self, ctx: &mut VerifyContext<'_>, cond: Id, a: Id, b: Id) -> Id {
         expr!(ctx, if {cond} then {a} else {b})
     }
 
     /// `new` when `at` is the chunk's own address, else `ite(addr == at, new,
     /// v)`: a write through a possibly aliasing address.
-    fn store_at(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        v: egg::Id,
-        at: egg::Id,
-        new: egg::Id,
-    ) -> egg::Id {
+    fn store_at(&self, ctx: &mut VerifyContext<'_>, v: Id, at: Id, new: Id) -> Id {
         if ctx.egraph.find(self.addr) == ctx.egraph.find(at) {
             return new;
         }
@@ -84,12 +73,7 @@ pub(super) struct Map<'k>(pub(super) &'k LocationKind);
 
 impl Map<'_> {
     /// `lookup(map, at)`: the value the map gives the location `at`.
-    pub(super) fn read_at(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        map: egg::Id,
-        at: egg::Id,
-    ) -> egg::Id {
+    pub(super) fn read_at(&self, ctx: &mut VerifyContext<'_>, map: Id, at: Id) -> Id {
         let lookup = ctx.alloc.value_map(self.0).lookup;
         ctx.add(Symbolic::FuncApp(lookup, Box::new([]), Box::new([map, at])))
     }
@@ -112,7 +96,7 @@ impl Map<'_> {
 impl Repr for Map<'_> {
     /// `join(cond, a, b)`, read through the read-over-join axiom
     /// (`builtin_axioms::value_map`).
-    fn join(&self, ctx: &mut VerifyContext<'_>, cond: egg::Id, a: egg::Id, b: egg::Id) -> egg::Id {
+    fn join(&self, ctx: &mut VerifyContext<'_>, cond: Id, a: Id, b: Id) -> Id {
         let join = ctx.alloc.value_map(self.0).join;
         ctx.add(Symbolic::FuncApp(
             join,
@@ -123,13 +107,7 @@ impl Repr for Map<'_> {
 
     /// `store(map, at, new)`. Outside the set's domain its map is never read,
     /// so the store is unconditional.
-    fn store_at(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        v: egg::Id,
-        at: egg::Id,
-        new: egg::Id,
-    ) -> egg::Id {
+    fn store_at(&self, ctx: &mut VerifyContext<'_>, v: Id, at: Id, new: Id) -> Id {
         let store = ctx.alloc.value_map(self.0).store;
         ctx.add(Symbolic::FuncApp(
             store,
@@ -155,7 +133,7 @@ impl Value {
     pub(super) fn join(
         ctx: &mut VerifyContext<'_>,
         repr: &impl Repr,
-        cond: egg::Id,
+        cond: Id,
         a: &Value,
         b: &Value,
     ) -> Value {
@@ -173,8 +151,8 @@ impl Value {
         &self,
         ctx: &mut VerifyContext<'_>,
         repr: &impl Repr,
-        at: egg::Id,
-        new: egg::Id,
+        at: Id,
+        new: Id,
     ) -> Value {
         assert_no_recipe_walk(ctx, "a field write");
         Value::plain(repr.store_at(ctx, self.id, at, new))
@@ -215,7 +193,7 @@ impl Value {
 /// One operand of [`Value::sum`]: a holder's amount as an e-class, the recipe
 /// of its being positive, and its value.
 pub(super) struct Sum<'a> {
-    pub(super) perm: egg::Id,
+    pub(super) perm: Id,
     pub(super) held: Option<&'a Val>,
     pub(super) value: &'a Value,
 }

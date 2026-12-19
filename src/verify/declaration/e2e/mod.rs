@@ -18,8 +18,6 @@ mod sequences;
 mod sets;
 mod wildcards;
 
-use std::sync::Arc;
-
 use super::*;
 use crate::translate;
 use crate::viper::{
@@ -421,7 +419,7 @@ fn build_fn_certs_except(
     config: &crate::Config,
     skip: Option<MemberId>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-) -> HashMap<MemberId, Arc<FunctionDefinition>> {
+) -> HashMap<MemberId, PublishedDef> {
     let no_certs = HashMap::default();
     let mut fn_certs = HashMap::default();
     loop {
@@ -452,7 +450,7 @@ fn build_fn_certs(
     program: &vmir::Program,
     config: &crate::Config,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-) -> HashMap<MemberId, Arc<FunctionDefinition>> {
+) -> HashMap<MemberId, PublishedDef> {
     build_fn_certs_except(program, config, None, alloc)
 }
 
@@ -514,7 +512,7 @@ fn build_all_certs(
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> (
     HashMap<MemberId, ResourceDefinition>,
-    HashMap<MemberId, Arc<FunctionDefinition>>,
+    HashMap<MemberId, PublishedDef>,
 ) {
     let mut certs = HashMap::default();
     let mut fn_certs = HashMap::default();
@@ -2640,9 +2638,8 @@ fn forall_in_a_function_body_instantiates_at_a_call_site() {
     // A quantifier inside a *function* body reaches a caller through the function's
     // certificate: the purified recipe carries a `Forall` step, so unfolding `q(3)`
     // at the call site rebuilds the quantifier e-node with the caller's argument as
-    // its capture — and the single generic rule instantiates it in that unit, mid-run.
-    // Impossible while quantifiers were rewrite rules: a rule cannot be injected into
-    // a running egg `Runner`.
+    // its capture — and the recipe's rules, installed when the node appears, instantiate
+    // it in that unit, mid-run.
     let input = r#"
 domain D { function g(a: Int, i: Int): Bool }
 
@@ -3641,7 +3638,7 @@ method components(p: Pair)
 
 #[test]
 fn distinct_adt_constructors_are_disequal() {
-    // Constructor distinctness with no tester term anywhere: the `ConstFold`
+    // Constructor distinctness with no tester term anywhere: the class value
     // lattice reads the constructor identity straight off the operand's e-class,
     // so `Nil() == Cons(..)` folds to `false`. In an SMT encoding this needs an
     // O(variants) family of distinctness axioms plus a term to trigger them.
@@ -4215,7 +4212,7 @@ method exhaustive(v: TwoCase) {
 #[test]
 fn enum_exhaustiveness_three_variants_via_boxed_discriminator() {
     // Nested-`ite` discriminator (3+ variants): the unit propagation must chain —
-    // pinning the outer condition lets `ite-reduce` collapse `d` onto the inner
+    // pinning the outer condition lets `ite-identity` collapse `d` onto the inner
     // `ite`, whose node then sits in `d`'s e-class for the next exclusion.
     let input = r#"
 domain BoxedInt {

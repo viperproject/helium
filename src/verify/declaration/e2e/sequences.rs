@@ -216,7 +216,7 @@ method m(t: Seq[Int])
 #[test]
 fn wrong_element_type_instance_does_not_reach_the_ite() {
     // Instantiating at `t` would make `3` the condition of an `ite`, which
-    // `ConstFold` treats as a broken invariant.
+    // the e-graph treats as a broken invariant.
     let input = r#"
 method m(t: Seq[Int])
     requires |t| > 0
@@ -393,5 +393,39 @@ method insert_sorted(s: Seq[Int], x: Int) returns (r: Seq[Int])
 }
 "#;
     let result = verify_named_method(&lower(input), "insert_sorted");
+    assert!(result.is_ok(), "expected Ok, got {result:?}");
+}
+
+/// Equality propagation merges the guard's argument before the range axiom runs.
+#[test]
+fn range_length_uses_aliased_lower_bound() {
+    let program = lower(
+        r#"
+method m(a: Int, b: Int, c: Int) {
+    assume a == c
+    assume c < b
+    assert |[a..b)| == b - a
+}
+"#,
+    );
+    let result = verify_named_method_with(&program, "m", &crate::Config::without_z3());
+    assert!(result.is_ok(), "expected Ok, got {result:?}");
+}
+
+/// The guard of the drop axiom becomes known when `k` merges with `0` after the
+/// first assertion. No new comparison is built.
+#[test]
+fn drop_guard_wakes_when_zero_gains_an_alias() {
+    let program = lower(
+        r#"
+method m(s: Seq[Int], n: Int, k: Int) {
+    assume n <= k
+    assert |s[n..]| >= 0
+    assume k == 0
+    assert s[n..] == s
+}
+"#,
+    );
+    let result = verify_named_method_with(&program, "m", &crate::Config::without_z3());
     assert!(result.is_ok(), "expected Ok, got {result:?}");
 }

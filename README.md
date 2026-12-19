@@ -25,7 +25,9 @@ Helium was initially developed by Jakub Adam Trzykowski.
 - `src/viper/` – parser, AST, typechecker, and Viper-specific logic
 - `src/translate/` – lowering from typed Viper to VMIR
 - `src/vmir/` – intermediate representation used by the verifier
-- `src/verify/` – verification engine and rule logic
+- `src/verify/` – verification engine
+    - `egraph/` – the e-graph: egglog's tables and the verifier's own view of their terms and classes
+    - `rewrite/` – the rules over it: structural rules, function definitions and quantifiers
 - `src/bin/` – command-line tools:
     - `parse.rs` – parse a file and dump the AST
     - `typecheck.rs` – run the preprocessing/typechecking pipeline
@@ -39,8 +41,7 @@ Helium was initially developed by Jakub Adam Trzykowski.
 - `benchmarks/` – benchmark suites and baseline snapshots (see `benchmarks/README.md`)
 - `bench/` – the benchmark runner (a separate workspace member): times rustc, Helium and Silicon per file, extracts Rust and Viper shape metrics, writes one JSON per run
 - `tools/bench/` – `run.py` / `backfill.py` record runs on the `benchmarks` branch; `site/` is the GitHub Pages site that plots them
-- `vendor/egg/` – the `egg` e-graph library, as a submodule of the fork [JonasAlaif/egg](https://github.com/JonasAlaif/egg) (branch `main`), patched in through `[patch.crates-io]`
-- `Cargo.toml` – Rust project configuration
+- `Cargo.toml` – Rust project configuration; pins the [egglog](https://github.com/egraphs-good/egglog) commit that `src/verify/egraph/` is built on (`egglog-bridge`, the layer below its language)
 - `rust-toolchain.toml` – pins the nightly toolchain
 
 ## Getting started
@@ -57,10 +58,7 @@ The repository pins that toolchain in `rust-toolchain.toml`.
 
 ### Build the project
 
-`egg` is a git submodule, so fetch it before the first build (or clone with `--recursive`):
-
 ```bash
-git submodule update --init
 cargo build
 ```
 

@@ -1,0 +1,28 @@
+// suite: no-z3
+// A tester its argument decides is still an application a trigger can match, in
+// both polarities and as one term of several.
+adt Nat { Zero() Succ(pred: Nat) }
+
+domain Fact {
+  function mark(x: Nat): Bool
+  function both(x: Nat, y: Int): Bool
+  function seen(y: Int): Bool
+  axiom { forall x: Nat :: { x.isZero } mark(x) }
+  axiom { forall x: Nat, y: Int :: { x.isZero, seen(y) } both(x, y) }
+}
+
+method holds() {
+  assert Zero().isZero
+  assert mark(Zero())
+}
+
+method fails(n: Nat) {
+  assert !Succ(n).isZero
+  assert mark(Succ(n))
+}
+
+method multi_pattern(y: Int) {
+  assert Zero().isZero
+  assume seen(y)
+  assert both(Zero(), y)
+}

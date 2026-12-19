@@ -5,6 +5,7 @@
 //! isolated context and the same literal builders.
 
 use crate::verify::context::VerifyContext;
+use crate::verify::egraph::Id;
 use crate::verify::heap::LocationKind;
 use crate::verify::lang::Symbolic;
 use crate::vmir::{self, Bound, Literal, Type};
@@ -27,7 +28,7 @@ pub(crate) fn fresh_ctx(interner: &lasso::Rodeo) -> VerifyContext<'_> {
 }
 
 /// The rational literal `n/d`.
-pub(crate) fn real(ctx: &mut VerifyContext<'_>, n: i64, d: i64) -> egg::Id {
+pub(crate) fn real(ctx: &mut VerifyContext<'_>, n: i64, d: i64) -> Id {
     ctx.add(Symbolic::Lit(Literal::Real(num::BigRational::new(
         num::BigInt::from(n),
         num::BigInt::from(d),

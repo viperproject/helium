@@ -1,4 +1,5 @@
 use crate::dhash::HashMap;
+use crate::verify::egraph::Id;
 use crate::verify::eval::{
     EvalState, OPERAND_RECIPE, check_forall_wd, collect_pc_lits, display_heaps, eval_perm,
     eval_perm_inst, eval_perm_structural, eval_pure_inst, format_inst, get_heap,
@@ -11,6 +12,8 @@ use std::rc::Rc;
 
 use crate::verify::cert::{BodyRecipe, PermRecipe, SeedRef, SlotShape};
 use crate::verify::func_registry::FuncPreToken;
+use crate::verify::lang::FuncId;
+use crate::verify::rewrite::PublishedDef;
 use crate::vmir::CollKind;
 use crate::{
     verify::{
@@ -37,7 +40,7 @@ enum WildcardAs {
     /// indicator `ite(guard, 1, 0)` whose `0 < …` folds to `guard`. Used by a
     /// frame-only exhale, which needs presence but no amount: building the wildcard
     /// would leave un-collapsible `ite` residue in the persistent graph for
-    /// `ite-reduce` to churn on.
+    /// `ite-identity` to churn on.
     One,
 }
 
@@ -62,24 +65,20 @@ enum WildcardAs {
 fn build_perm(
     ctx: &mut VerifyContext<'_>,
     perm: &PermRecipe,
-    resolve: &impl Fn(&crate::verify::cert::SeedRef) -> egg::Id,
-    pc: &[(egg::Id, Polarity)],
-    changed: &mut Vec<egg::Id>,
+    resolve: &impl Fn(&crate::verify::cert::SeedRef) -> Id,
+    pc: &[(Id, Polarity)],
     wildcard_as: WildcardAs,
 ) -> ChunkPerm {
     fn leaf(
         ctx: &mut VerifyContext<'_>,
         pv: &vmir::PermVal<crate::verify::cert::BodyRecipe>,
         built: &[ChunkPerm],
-        resolve: &impl Fn(&crate::verify::cert::SeedRef) -> egg::Id,
-        pc: &[(egg::Id, Polarity)],
-        changed: &mut Vec<egg::Id>,
+        resolve: &impl Fn(&crate::verify::cert::SeedRef) -> Id,
+        pc: &[(Id, Polarity)],
         wildcard_as: WildcardAs,
     ) -> ChunkPerm {
         match pv {
-            vmir::PermVal::Amount(r) => {
-                ChunkPerm::leaf(r.build(&mut ctx.egraph, resolve, pc, changed))
-            }
+            vmir::PermVal::Amount(r) => ChunkPerm::leaf(r.build(&mut ctx.egraph, resolve, pc)),
             // `WildcardAs::One` builds a **presence** indicator, not a share: it is
             // the literal `1`, with no wildcard left in it, so the leaf is concrete.
             vmir::PermVal::Wildcard => match wildcard_as {
@@ -95,12 +94,12 @@ fn build_perm(
     let mut built: Vec<ChunkPerm> = Vec::with_capacity(perm.steps.len());
     for step in &perm.steps {
         let vmir::PermInst::Ite(c, t, e) = step;
-        let c = c.build(&mut ctx.egraph, resolve, pc, changed);
-        let t = leaf(ctx, t, &built, resolve, pc, changed, wildcard_as);
-        let e = leaf(ctx, e, &built, resolve, pc, changed, wildcard_as);
+        let c = c.build(&mut ctx.egraph, resolve, pc);
+        let t = leaf(ctx, t, &built, resolve, pc, wildcard_as);
+        let e = leaf(ctx, e, &built, resolve, pc, wildcard_as);
         built.push(ChunkPerm::select(ctx, c, t, e));
     }
-    leaf(ctx, &perm.res, &built, resolve, pc, changed, wildcard_as)
+    leaf(ctx, &perm.res, &built, resolve, pc, wildcard_as)
 }
 
 /// Invariant 6 of the two-egraph block model (`design/block-vmir/82-*.md`):
@@ -166,7 +165,7 @@ fn eval_heap_inst(
             // The block cube is load-bearing here, not decorative: a loop exit's
             // union runs under `<!guard>`, and both the positivity decision and the
             // guarded value equality have to be relative to it.
-            let pc_lits: Vec<(egg::Id, Polarity)> = pc
+            let pc_lits: Vec<(Id, Polarity)> = pc
                 .conds
                 .iter()
                 .map(|(v, p)| (state.get_val(ctx, v), *p))
@@ -429,7 +428,7 @@ fn eval_resource_body_inst(
         }
         InstKind::Assert(val) => {
             let id = state.get_val(ctx, val);
-            let pc_lits: Vec<(egg::Id, Polarity)> = inst
+            let pc_lits: Vec<(Id, Polarity)> = inst
                 .pc
                 .conds
                 .iter()
@@ -508,7 +507,7 @@ fn eval_method_inst(
             // is checked in — once wired, consolidate it (materialise aliasing/
             // perm-sum facts into the e-graph) before `prove_under_pc`. Unused today.
             let id = state.get_val(ctx, val);
-            let pc_lits: Vec<(egg::Id, Polarity)> = inst
+            let pc_lits: Vec<(Id, Polarity)> = inst
                 .pc
                 .conds
                 .iter()
@@ -543,7 +542,7 @@ fn eval_method_inst(
         InstKind::Refute(val) => {
             // `refute A` succeeds iff `A` is NOT provable in this state.
             let id = state.get_val(ctx, val);
-            let pc_lits: Vec<(egg::Id, Polarity)> = inst
+            let pc_lits: Vec<(Id, Polarity)> = inst
                 .pc
                 .conds
                 .iter()
@@ -572,7 +571,7 @@ enum ValueSource {
     /// `unfold`/`from_snap`, which reconstruct the footprint from a snapshot.
     /// The second field is `s`'s recipe term (certificate walks only) — each
     /// slot's recipe mirrors the projection: `unwrap(proj_i(s_recipe))`.
-    ProjectSnap(egg::Id, Option<Val>),
+    ProjectSnap(Id, Option<Val>),
     /// A fresh unconstrained value per slot. Used by `inhale`, which produces a
     /// resource's footprint with unknown location values.
     Fresh,
@@ -599,7 +598,7 @@ enum Direction {
 /// a `Produce` walk conses a snapshot exactly as a `Consume` walk does.
 struct FootprintResult {
     heap: Heap,
-    members: Vec<egg::Id>,
+    members: Vec<Id>,
     /// Recipe provenance of each slot value, in slot order (certificate walks
     /// only; all `None` otherwise).
     slot_recipes: Vec<Option<Val>>,
@@ -638,23 +637,23 @@ fn walk_footprint(
     ctx: &mut VerifyContext<'_>,
     certs: &HashMap<MemberId, ResourceDefinition>,
     resource: MemberId,
-    args: &[egg::Id],
+    args: &[Id],
     // `args` in recipe space (see `SlotWalk::arg_recipes`).
     arg_recipes: Option<&[Val]>,
     base: Heap,
     source: ValueSource,
     direction: Direction,
     scale: Option<Scale>,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
     // The guard under which the body boolean is discharged (asserted for
     // `Consume`, assumed for `Produce`). Usually `pc_lits`; an `inhale` passes
     // `[0 < scale]` since it carries no path condition.
-    bool_guard: &[(egg::Id, Polarity)],
+    bool_guard: &[(Id, Polarity)],
     // A **frame-only** exhale (a heap-dependent function call's implicit
     // precondition check): a bare-wildcard footprint slot skips building the
     // wildcard perm and subtracting — sufficiency becomes a "holds a positive
     // share" prove, presence is unconditional. Keeps the wildcard `ite` residue
-    // (which `ite-reduce` churns on) out of the persistent e-graph. `false` for
+    // (which `ite-identity` churns on) out of the persistent e-graph. `false` for
     // the consuming/producing walks.
     //
     // This was `is_snap` while `PureInst::Snap` existed. Stage 3b turned that
@@ -666,12 +665,11 @@ fn walk_footprint(
 
     let before = base.clone();
     let mut heap = base;
-    let mut values: Vec<egg::Id> = Vec::with_capacity(def.footprint.len());
+    let mut values: Vec<Id> = Vec::with_capacity(def.footprint.len());
     let mut recipes: Vec<Option<Val>> = Vec::with_capacity(def.footprint.len());
     let mut frames: Vec<Option<SlotFrame>> = Vec::with_capacity(def.footprint.len());
     let mut snaps: Vec<SnapSlot> = Vec::with_capacity(def.footprint.len());
     let mut members = Vec::with_capacity(def.footprint.len());
-    let mut changed = Vec::new();
     let walk = SlotWalk {
         resource,
         args,
@@ -692,17 +690,7 @@ fn walk_footprint(
             snap,
         } = match &slot.shape {
             SlotShape::Single { addr, perm } => walk_single_slot(
-                ctx,
-                &walk,
-                i,
-                &slot.kind,
-                &slot.elem,
-                addr,
-                perm,
-                &values,
-                &recipes,
-                &mut heap,
-                &mut changed,
+                ctx, &walk, i, &slot.kind, &slot.elem, addr, perm, &values, &recipes, &mut heap,
             )?,
             SlotShape::Quant { q, caps } => {
                 // The amount the set holds (produce: `unfold acc(P(..), s)`,
@@ -717,7 +705,7 @@ fn walk_footprint(
                         return true;
                     }
                     let pm = s.amount();
-                    match ctx.egraph[pm].data.known() {
+                    match ctx.egraph.known(pm).as_ref() {
                         Some(Literal::Real(r)) => !num::One::is_one(r),
                         Some(Literal::Int(i)) => !num::One::is_one(i),
                         Some(lit @ (Literal::Null | Literal::Bool(_))) => {
@@ -735,17 +723,7 @@ fn walk_footprint(
                     }
                 });
                 walk_qp_slot(
-                    ctx,
-                    &walk,
-                    i,
-                    &slot.elem,
-                    q,
-                    caps,
-                    qp_scale,
-                    &values,
-                    &recipes,
-                    &mut heap,
-                    &mut changed,
+                    ctx, &walk, i, &slot.elem, q, caps, qp_scale, &values, &recipes, &mut heap,
                 )?
             }
         };
@@ -759,12 +737,9 @@ fn walk_footprint(
     // `bool_guard`, not `pc_lits`: it is the path condition at every call site
     // (an `inhale` extends it with `0 < scale`, the others pass `pc_lits`
     // itself), so it is the tighter of the two and always a superset.
-    let bool_id = def.bool.build(
-        &mut ctx.egraph,
-        |r| r.resolve(args, &values),
-        pc_lits,
-        &mut changed,
-    );
+    let bool_id = def
+        .bool
+        .build(&mut ctx.egraph, |r| r.resolve(args, &values), pc_lits);
     match direction {
         // The precondition/predicate body must hold over the consumed values.
         Direction::Consume => {
@@ -806,14 +781,14 @@ fn walk_footprint(
 /// its parameters).
 struct SlotWalk<'a> {
     resource: MemberId,
-    args: &'a [egg::Id],
+    args: &'a [Id],
     /// `args` in recipe space: in a certificate walk where every argument has
     /// a recipe, else `None`.
     arg_recipes: Option<&'a [Val]>,
     source: &'a ValueSource,
     direction: &'a Direction,
     scale: Option<Scale>,
-    pc_lits: &'a [(egg::Id, Polarity)],
+    pc_lits: &'a [(Id, Polarity)],
     frame_only: bool,
     /// The heap the walk started from.
     before: &'a Heap,
@@ -823,9 +798,9 @@ struct SlotWalk<'a> {
 /// and the body boolean), that value's recipe (certificate walks only), and its
 /// snapshot member `present ? Some(value) : None`.
 struct SlotOut {
-    value: egg::Id,
+    value: Id,
     recipe: Option<Val>,
-    member: egg::Id,
+    member: Id,
     /// How a frame-only walk framed the slot; always the location of a single
     /// slot (see [`FootprintResult::slot_frames`]).
     frame: Option<SlotFrame>,
@@ -846,10 +821,9 @@ fn walk_single_slot(
     elem: &Type,
     addr_r: &BodyRecipe,
     perm_r: &PermRecipe,
-    values: &[egg::Id],
+    values: &[Id],
     recipes: &[Option<Val>],
     heap: &mut Heap,
-    changed: &mut Vec<egg::Id>,
 ) -> Result<SlotOut, VerifyError> {
     // Rebuild the slot's address and permission from their recipes, resolving
     // params to `args` and any earlier-slot value refs to `values` (so a
@@ -870,15 +844,15 @@ fn walk_single_slot(
     // whose `0 < …` folds to the gating guard (see [`frame_wildcard_slot`]).
     let resolve = |r: &SeedRef| r.resolve(w.args, values);
     let wc_slot = w.frame_only && perm_r.has_wildcard();
-    let before = ctx.egraph.total_number_of_nodes();
-    let addr = addr_r.build(&mut ctx.egraph, resolve, w.pc_lits, changed);
+    let before = ctx.egraph.len();
+    let addr = addr_r.build(&mut ctx.egraph, resolve, w.pc_lits);
     let wildcard_as = if wc_slot {
         WildcardAs::One
     } else {
         WildcardAs::Fresh
     };
-    let perm = build_perm(ctx, perm_r, &resolve, w.pc_lits, changed, wildcard_as);
-    if ctx.egraph.total_number_of_nodes() != before {
+    let perm = build_perm(ctx, perm_r, &resolve, w.pc_lits, wildcard_as);
+    if ctx.egraph.len() != before {
         ctx.reduce();
     }
     let addr = ctx.egraph.find(addr);
@@ -904,7 +878,7 @@ fn walk_single_slot(
         let pp = perm.to_id(ctx);
         expr!(ctx, (0 / 1) < r { pp })
     });
-    let read_pc: Vec<(egg::Id, Polarity)> = match presence {
+    let read_pc: Vec<(Id, Polarity)> = match presence {
         Some(g) => w
             .pc_lits
             .iter()
@@ -974,31 +948,25 @@ fn walk_qp_slot(
     caps_r: &[(usize, BodyRecipe)],
     // The set's `Captures::scale`.
     scale: Option<Scale>,
-    values: &[egg::Id],
+    values: &[Id],
     recipes: &[Option<Val>],
     heap: &mut Heap,
-    changed: &mut Vec<egg::Id>,
 ) -> Result<SlotOut, VerifyError> {
     debug_assert!(
         matches!(elem, Type::ValueMap(..)),
         "element type of a qp must be a value map"
     );
     let resolve = |r: &SeedRef| r.resolve(w.args, values);
-    let before = ctx.egraph.total_number_of_nodes();
+    let before = ctx.egraph.len();
     let caps = caps_r
         .iter()
-        .map(|(k, recipe)| {
-            (
-                *k,
-                recipe.build(&mut ctx.egraph, resolve, w.pc_lits, changed),
-            )
-        })
+        .map(|(k, recipe)| (*k, recipe.build(&mut ctx.egraph, resolve, w.pc_lits)))
         .collect::<Rc<_>>();
 
-    if ctx.egraph.total_number_of_nodes() != before {
+    if ctx.egraph.len() != before {
         ctx.reduce()
     }
-    let caps: Rc<[(usize, egg::Id)]> = caps
+    let caps: Rc<[(usize, Id)]> = caps
         .iter()
         .map(|&(k, id)| (k, ctx.egraph.find(id)))
         .collect();
@@ -1013,7 +981,7 @@ fn walk_qp_slot(
         let crate::verify::quant::Stand::Map(map) = slots[i].stand else {
             panic!("a quantified footprint slot is stood for by a value map")
         };
-        let cap_ids: Vec<egg::Id> = caps.iter().map(|&(_, id)| id).collect();
+        let cap_ids: Vec<Id> = caps.iter().map(|&(_, id)| id).collect();
         let restriction =
             crate::verify::heap::restriction(ctx, w.resource, i, q, caps_r, &cap_ids)?;
         let member_map = crate::verify::heap::member_map(ctx, restriction, &cap_ids, map);
@@ -1126,8 +1094,8 @@ fn slot_value(
     w: &SlotWalk<'_>,
     i: usize,
     elem: &Type,
-    read_heap: impl FnOnce(&mut VerifyContext<'_>, &Heap) -> (egg::Id, Option<Val>),
-) -> (egg::Id, Option<Val>) {
+    read_heap: impl FnOnce(&mut VerifyContext<'_>, &Heap) -> (Id, Option<Val>),
+) -> (Id, Option<Val>) {
     match w.source {
         ValueSource::ReadHeap(h) => read_heap(ctx, h),
         // `proj_i(s)` recovers the optional member (collapsing to the `cons`
@@ -1194,7 +1162,7 @@ fn slot_held_recipe(
     let scale_positive = w.scale.is_none_or(|s| match s {
         Scale::Wildcard(_) => true,
         Scale::Amount(pm) => matches!(
-            ctx.egraph[ctx.egraph.find(pm)].data.known(),
+            ctx.egraph.known(pm).as_ref(),
             Some(vmir::Literal::Real(r)) if *r > num::BigRational::from(num::BigInt::from(0))
         ),
     });
@@ -1248,7 +1216,7 @@ fn apply_slot_perm(
     held: Option<Val>,
     value: Value,
     heap: &mut Heap,
-) -> Result<egg::Id, VerifyError> {
+) -> Result<Id, VerifyError> {
     let scaled = match w.scale {
         Some(s) => perm.clone().scaled(ctx, s),
         None => perm.clone(),
@@ -1279,11 +1247,7 @@ fn apply_slot_perm(
 /// The `cons` of a resource's snapshot from its per-slot `members`
 /// (`present ? Some(v) : None`). Predicate snapshots are single-variant,
 /// non-generic ADTs headed by the resource id.
-fn build_snapshot(
-    ctx: &mut VerifyContext<'_>,
-    resource: MemberId,
-    members: Vec<egg::Id>,
-) -> egg::Id {
+fn build_snapshot(ctx: &mut VerifyContext<'_>, resource: MemberId, members: Vec<Id>) -> Id {
     let cons = ctx.alloc.cons(resource, 0);
     ctx.add_func_app_id(cons, Box::new([]), members.into())
 }
@@ -1408,7 +1372,7 @@ fn eval_resource_op(
     let pc_lits = collect_pc_lits(ctx, state, &inst.pc);
     let region = state.region(ctx);
     let base_h = get_heap(ctx, state, base, &region)?;
-    let args: Vec<egg::Id> = call.args.iter().map(|v| state.get_val(ctx, v)).collect();
+    let args: Vec<Id> = call.args.iter().map(|v| state.get_val(ctx, v)).collect();
     let scale = eval_perm(ctx, state, perm);
     // Inhale: produce fresh chunks, assume the bool guarded by `0 < scale`
     // (it carries no path condition — the branch lives in the perm scale).
@@ -1508,7 +1472,7 @@ fn eval_resource_op(
         // A call's snapshot shares an earlier call's where they agree on every
         // footprint (`heap::restrict`). Method walks only: a certificate walk
         // makes one call per position, and a scratch graph's terms die with it.
-        if frame_only && ctx.recipe.is_none() && !crate::verify::rewrite::memo::in_scratch_scope() {
+        if frame_only && ctx.recipe.is_none() && !ctx.egraph.is_scratch() {
             let call = crate::verify::heap::CallSnap {
                 resource: res_id,
                 args: args.clone(),
@@ -1540,7 +1504,7 @@ fn snapshot_recipe(
     arg_recipes: &[Option<Val>],
     slot_recipes: &[Option<Val>],
     slot_snaps: &[SnapSlot],
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
 ) -> Result<Option<Val>, VerifyError> {
     use crate::verify::rewrite::{AxiomInst, AxiomPure};
     if ctx.recipe.is_none() {
@@ -1659,7 +1623,7 @@ pub(crate) enum SnapshotFrom {
 
 /// A frame-only exhale's snapshot (see [`frame_snapshot`]).
 pub(crate) struct FrameSnapshot {
-    pub(crate) snap: egg::Id,
+    pub(crate) snap: Id,
     /// How each footprint slot was framed (a check only; see
     /// [`SlotFrame`]).
     pub(crate) frames: Vec<Option<SlotFrame>>,
@@ -1672,9 +1636,9 @@ pub(crate) struct FrameSnapshot {
 pub(crate) fn frame_snapshot(
     ctx: &mut VerifyContext<'_>,
     resource: MemberId,
-    args: &[egg::Id],
+    args: &[Id],
     from: SnapshotFrom,
-    pc: &[(egg::Id, Polarity)],
+    pc: &[(Id, Polarity)],
 ) -> Result<FrameSnapshot, VerifyError> {
     let certs = ctx
         .certs
@@ -1703,8 +1667,8 @@ pub(crate) fn frame_snapshot(
 fn stand_value(
     ctx: &mut VerifyContext<'_>,
     slot: &crate::verify::quant::ResolvedSlot,
-    addr: egg::Id,
-) -> egg::Id {
+    addr: Id,
+) -> Id {
     use crate::verify::quant::Stand;
     match slot.stand {
         Stand::Value(v) => v,
@@ -1736,7 +1700,7 @@ fn eval_from_snap(
         unreachable!("eval_from_snap called on a non-bound-inhale instruction");
     };
     let (resource, args) = (&call.resource, &call.args);
-    let arg_ids: Vec<egg::Id> = args.iter().map(|v| state.get_val(ctx, v)).collect();
+    let arg_ids: Vec<Id> = args.iter().map(|v| state.get_val(ctx, v)).collect();
     let s = state.get_val(ctx, snap);
     // The snapshot parameter's recipe — each reconstructed slot's provenance
     // becomes `unwrap(proj_i(s))` over it (certificate walks only).
@@ -1901,15 +1865,15 @@ fn decls_use_coll(
     })
 }
 
-/// Axiomatize the state: make every domain axiom's fact available to the unit
-/// about to be verified. An axiom body is evaluated into the e-graph and its
+/// The context a unit is verified in, with every axiom's fact already available
+/// to it. An axiom body is evaluated into the e-graph and its
 /// boolean merged with `true` up front; quantification over *values* is a
 /// `forall` in the body, which becomes its own lazy-instantiation rule below.
 /// A **generic** axiom is evaluated the same way: its body is one root `forall`
 /// binding its types ([`vmir::Forall::ty_binders`]; a wrapper binding only types
 /// when translation inferred its triggers), stated with them open in the node's
 /// payload and fixed per instance by the trigger terms it matches
-/// (`rewrite::forall_rule`) — there is no up-front type instantiation.
+/// (`rewrite::quantifier`) — there is no up-front type instantiation.
 /// Axiom bodies are trusted — no obligations (div-by-zero, deref permission) are
 /// checked on them.
 ///
@@ -1917,7 +1881,7 @@ fn decls_use_coll(
 /// quantifier occurrences — axioms are closed and `let` is rejected in pure
 /// lowering, so an axiom's top-level `forall`s capture nothing. Occurrences with
 /// captures enter the e-graph when an outer instance's body is built
-/// (`rewrite::build_instance`) or while evaluating a hosting method/resource body,
+/// (`rewrite::recipe`) or while evaluating a hosting method/resource body,
 /// never eagerly here.
 ///
 /// The part that is the same for every unit ([`assume_program_axioms`]) is
@@ -1926,28 +1890,32 @@ fn decls_use_coll(
 /// ([`AxiomBase`](crate::verify::context::AxiomBase)). Sound because each of
 /// its facts follows from the axioms alone, which every unit assumes. The part
 /// that grows as units are verified ([`assume_unit_axioms`]) is added per unit.
-fn assume_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) -> Result<(), VerifyError> {
-    let base = match ctx.alloc.axiom_base.take() {
+fn unit_context<'a>(
+    program: &'a vmir::Program,
+    config: &'a crate::Config,
+    certs: &'a HashMap<MemberId, ResourceDefinition>,
+    fn_certs: &'a HashMap<MemberId, PublishedDef>,
+    alloc: &'a mut crate::verify::func_registry::FuncRegistry,
+) -> Result<VerifyContext<'a>, VerifyError> {
+    let (interner, decls, groups) = (&program.interner, &program.decls, &program.groups);
+    let base = match alloc.axiom_base.take() {
         Some(base) => base,
         None => {
-            let mut base = VerifyContext::new(
-                ctx.interner,
-                ctx.decls,
-                ctx.groups,
-                ctx.config,
-                &mut *ctx.alloc,
-            );
+            let mut base = VerifyContext::new(interner, decls, groups, config, &mut *alloc);
             ground_timed(|| assume_program_axioms(&mut base, program))?;
             base.saturate();
             base.into_axiom_base()
         }
     };
-    ground_timed(|| {
-        ctx.start_from(&base);
-        ctx.alloc.axiom_base = Some(base);
-        assume_unit_axioms(ctx, program);
-    });
-    Ok(())
+    Ok(ground_timed(|| {
+        let state = base.clone();
+        alloc.axiom_base = Some(base);
+        let mut ctx = VerifyContext::start_from(state, interner, decls, groups, config, alloc);
+        ctx.fn_certs = Some(fn_certs);
+        ctx.certs = Some(certs);
+        assume_unit_axioms(&mut ctx, program);
+        ctx
+    }))
 }
 
 /// Run `f` as ground-graph work. Seeding the ground graph is a large share of
@@ -1962,8 +1930,8 @@ fn ground_timed<T>(f: impl FnOnce() -> T) -> T {
 
 /// The axioms that hold in every unit of the program: the domain axioms, the
 /// collection and value-map axioms the program's declarations call for, and
-/// the rules that instantiate them. Nothing here depends on which units were
-/// verified before, so [`assume_axioms`] assumes it once.
+/// which address functions are injective. Nothing here depends on which units were
+/// verified before, so [`unit_context`] assumes it once.
 ///
 /// An axiom's ground call mints its callee's `f%pre` token whether or not the
 /// callee is verified yet (no `fn_certs` here, see the `FunctionCall` arm of
@@ -1974,18 +1942,6 @@ fn assume_program_axioms(
     ctx: &mut VerifyContext<'_>,
     program: &vmir::Program,
 ) -> Result<(), VerifyError> {
-    // One rule instantiates every `forall` in the program: quantifiers are
-    // e-nodes (data), not rules, so one generic rule suffices — and a `forall`
-    // materialized *during* saturation (by an outer instantiation, or by a
-    // certificate graft) is picked up on the next iteration, which per-quantifier
-    // rules structurally could not do (egg forbids mid-run rule injection).
-    // Registered unconditionally: the table is filled lazily, so "empty right now"
-    // says nothing about whether this unit will state a quantifier. The rule costs
-    // nothing until a `Forall` node exists — its searcher scans one
-    // `classes_by_op` bucket.
-    let table = std::sync::Arc::clone(ctx.alloc.quant_table());
-    ctx.axiom_rules
-        .push(crate::verify::rewrite::forall_rule(table));
     for decl in program.decls.iter() {
         let vmir::Declaration::Axiom(ax) = decl else {
             continue;
@@ -2061,14 +2017,11 @@ fn assume_program_axioms(
         ctx.egraph.rebuild();
     }
     // Field and predicate addresses are injective
-    // (`rewrite::address_injectivity_rule`): `a != b` decides `f(a) != f(b)`,
+    // (`address-injectivity`): `a != b` decides `f(a) != f(b)`,
     // which value maps (a read after a write), single takes from a chunk set
     // and the aliasing gates of single chunks compare.
     let addr_funcs = decls_addr_funcs(&program.decls);
-    if !addr_funcs.is_empty() {
-        ctx.axiom_rules
-            .push(crate::verify::rewrite::address_injectivity_rule(addr_funcs));
-    }
+    ctx.egraph.mark_injective(addr_funcs);
     Ok(())
 }
 
@@ -2084,20 +2037,21 @@ fn assume_unit_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) {
     if !decls_qp_kinds(&program.decls).is_empty() {
         ctx.egraph.rebuild();
     }
-    // One lazy unfold rule per already-verified function certificate. `analyze`
-    // guarantees a function only calls functions verified earlier, so every
-    // function this unit could reference already has a cert in `fn_certs`. Each
-    // rule rebuilds the recipe's body lazily (add-only) when a `FuncApp(f, ..)`
-    // occurrence is seen during saturation (see `rewrite::function_rule`).
+    // Every already-verified function certificate unfolds. `analyze` guarantees a
+    // function only calls functions verified earlier, so every function this unit
+    // could reference already has a cert in `fn_certs`. A definition is a row the
+    // unfold rule joins with: the rule rebuilds the recipe's body lazily (add-only)
+    // when a `FuncApp(f, ..)` occurrence is seen during saturation (see
+    // `rewrite::function`).
     if let Some(fn_certs) = ctx.fn_certs {
         // Sorted: `fn_certs` is a `HashMap`, whose iteration order varies per
-        // process, and rule order decides which of several equivalent unfoldings
+        // process, and their order decides which of several equivalent unfoldings
         // saturation reaches first — hence the peak-node count. Without this the
         // `verification_cost_matches_baseline` gate reads a different number on
         // every run.
         let mut certs: Vec<_> = fn_certs.iter().collect();
         certs.sort_unstable_by_key(|&(&id, _)| id);
-        for (&id, def) in certs {
+        for (&id, &def) in certs {
             let name = ctx.member_name(id);
             let func = crate::verify::func_registry::func_id_for_member(id);
             // The uniform `f%pre` presence trigger gates every body-unfold: the
@@ -2117,25 +2071,12 @@ fn assume_unit_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) {
             let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(id, &name) else {
                 unreachable!("function `{name}` has a cert, so it is not opaque")
             };
-            ctx.axiom_rules.push(crate::verify::rewrite::function_rule(
-                &name,
-                func,
-                std::sync::Arc::clone(def),
-                pre_token,
-            ));
             // A recursive function's post fact also triggers on its limited
             // twin `f'` — that is what delivers the postcondition at a
             // recursive unroll (the twin has no unfold rule by design). Behind
             // the same `f%pre` token, which the unrolled body propagates for its
             // recursive call.
-            if def.limited.is_some() && def.post.is_some() {
-                ctx.axiom_rules
-                    .push(crate::verify::rewrite::function_post_rule(
-                        &name,
-                        std::sync::Arc::clone(def),
-                        pre_token,
-                    ));
-            }
+            crate::verify::rewrite::install_unfold(&mut ctx.egraph, func, pre_token, def);
         }
     }
 }
@@ -2269,7 +2210,7 @@ pub(crate) fn prepare_body(
         }
         // A call is two steps, exactly as on the eval walk (`eval_pure_inst`'s
         // `FunctionCall` arm): the application, plus the callee's `f%pre(args)`
-        // presence token that lets `rewrite::function_rule` unfold its body *here*.
+        // presence token that lets `rewrite::function` unfold its body *here*.
         // Without the token an instance materializes `f(σ)` opaquely and the callee
         // never unfolds under the quantifier. The token step occupies no temp slot,
         // so the application keeps this inst's slot.
@@ -2551,21 +2492,12 @@ pub(crate) fn verify_method(
     method_name: &str,
     method: &Method,
     certs: &HashMap<MemberId, ResourceDefinition>,
-    fn_certs: &HashMap<MemberId, std::sync::Arc<FunctionDefinition>>,
+    fn_certs: &HashMap<MemberId, PublishedDef>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<(), VerifyError> {
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Method, method_name);
-    let mut ctx = VerifyContext::new(
-        &program.interner,
-        &program.decls,
-        &program.groups,
-        config,
-        alloc,
-    );
-    ctx.fn_certs = Some(fn_certs);
-    ctx.certs = Some(certs);
-    assume_axioms(&mut ctx, program)?;
+    let mut ctx = unit_context(program, config, certs, fn_certs, alloc)?;
     let mut state = EvalState::new();
     crate::verify::qp_trace::begin_unit("method", method_name);
     let mut snap = Snapshotter::from_env(method_name);
@@ -2657,7 +2589,7 @@ pub(crate) fn verify_method(
         let refuted = unreached
             || lits.iter().any(|(id, pol)| {
                 matches!(
-                    ctx.egraph[ctx.egraph.find(*id)].data.known(),
+                    ctx.egraph.known(*id).as_ref(),
                     Some(Literal::Bool(b)) if *b != matches!(pol, Polarity::Positive)
                 )
             });
@@ -2687,31 +2619,22 @@ pub(crate) fn verify_resource(
     resource_name: &str,
     resource: &Resource,
     certs: &HashMap<MemberId, ResourceDefinition>,
-    fn_certs: &HashMap<MemberId, std::sync::Arc<FunctionDefinition>>,
+    fn_certs: &HashMap<MemberId, PublishedDef>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<ResourceDefinition, VerifyError> {
     let body = &resource.body;
 
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Resource, resource_name);
-    let mut ctx = VerifyContext::new(
-        &program.interner,
-        &program.decls,
-        &program.groups,
-        config,
-        alloc,
-    );
-    ctx.fn_certs = Some(fn_certs);
-    ctx.certs = Some(certs);
-    assume_axioms(&mut ctx, program)?;
+    let mut ctx = unit_context(program, config, certs, fn_certs, alloc)?;
     // The certificate recipe is built by the walk itself: each `acc` records a
     // footprint slot, `Deref`s resolve through chunk provenance. Installed
-    // after `assume_axioms` so axiom bodies don't mirror into the recipe.
+    // after the axioms are in, so axiom bodies don't mirror into the recipe.
     ctx.recipe = Some(crate::verify::cert::RecipeBuilder::new(
         resource.params.len(),
         None,
     ));
-    let params: Vec<egg::Id> = resource
+    let params: Vec<Id> = resource
         .params
         .iter()
         .map(|ty| ctx.fresh_symbolic_value(ty.clone()))
@@ -2785,7 +2708,7 @@ pub(crate) fn verify_resource(
 
 /// Verify a non-recursive function and capture its body as a **pure term
 /// recipe** ([`FunctionDefinition`]) for other units to unfold lazily at call
-/// sites (`rewrite::function_rule`). Abstract functions (no body) have nothing
+/// sites (`rewrite::function`). Abstract functions (no body) have nothing
 /// to verify.
 ///
 /// The walk runs the ordinary live eval (obligations, a bound `inhale`/`Unfold` heap
@@ -2809,14 +2732,13 @@ pub(crate) fn verify_function(
     self_id: MemberId,
     function: &Function,
     certs: &HashMap<MemberId, ResourceDefinition>,
-    fn_certs: &HashMap<MemberId, std::sync::Arc<FunctionDefinition>>,
-    // The members of `self_id`'s SCC iff it is a genuine recursion cycle (else
-    // `None`). In-SCC callees are retargeted to their limited twin in the recipe,
-    // and this function's own limited twin is recorded so its unfold rule frames
-    // `f(x) == f'(x)`.
-    recursive_scc: Option<&crate::dhash::HashSet<MemberId>>,
+    fn_certs: &HashMap<MemberId, PublishedDef>,
+    // `self_id`'s SCC iff it is a genuine recursion cycle. In-SCC callees are
+    // retargeted to their limited twin in the recipe, and this function's own
+    // limited twin is recorded so its unfold rule frames `f(x) == f'(x)`.
+    recursive_scc: Option<&RecursiveScc>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-) -> Result<Option<std::sync::Arc<FunctionDefinition>>, VerifyError> {
+) -> Result<Option<PublishedDef>, VerifyError> {
     let Some(body) = function.body.as_ref() else {
         // Abstract/uninterpreted function: no body to verify. Its contract
         // decls are verified as ordinary Functions (spec WF); synthesize the
@@ -2832,24 +2754,17 @@ pub(crate) fn verify_function(
 
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Function, function_name);
-    let mut ctx = VerifyContext::new(
-        &program.interner,
-        &program.decls,
-        &program.groups,
-        config,
-        alloc,
-    );
-    ctx.fn_certs = Some(fn_certs);
-    ctx.certs = Some(certs);
-    assume_axioms(&mut ctx, program)?;
+    let mut ctx = unit_context(program, config, certs, fn_certs, alloc)?;
     // The certificate recipe is built by the walk itself (single pass): only the
     // limited-twin substitution set is fixed up front. The exported post is not
     // recognized out of the walk at all -- it is built from the declaration's
     // `ensures` link once the walk is done (`post_fact`). No precondition guard
     // is prepared: a function's facts are gated by its `f%pre` token, released
     // at the call.
-    let recipe =
-        crate::verify::cert::RecipeBuilder::new(function.params.len(), recursive_scc.cloned());
+    let recipe = crate::verify::cert::RecipeBuilder::new(
+        function.params.len(),
+        recursive_scc.map(|scc| scc.members.clone()),
+    );
     // A postcondition is the `ensures` link of some function. Only matters for
     // recursive calls, so only looked for in a recursion cycle.
     let is_post_contract = recursive_scc.is_some()
@@ -2868,24 +2783,11 @@ pub(crate) fn verify_function(
     // Silicon without `decreases`). Like any post, it is gated by the call's
     // `f%pre` token, which the `FunctionCall` arm mints under the call's path
     // condition.
-    if let Some(scc) = recursive_scc {
-        for &m in scc {
-            let vmir::Declaration::Function(mf) = &program.decls[m] else {
-                continue;
-            };
-            if let Some(post) = contract_post_definition(ctx.alloc, program, m, mf, false) {
-                let name = ctx.member_name(m);
-                let func = crate::verify::func_registry::func_id_for_member(m);
-                if let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(m, &name) {
-                    ctx.axiom_rules.push(crate::verify::rewrite::post_rule(
-                        &name, func, post, pre_token,
-                    ));
-                }
-            }
-        }
+    for &(func, pre_token, post) in recursive_scc.iter().flat_map(|scc| &scc.posts) {
+        crate::verify::rewrite::install_post(&mut ctx.egraph, func, pre_token, post);
     }
     // Params seed the initial `Val::Temp(0..n_params)` slots (heap-free: no ctx heap).
-    let params: Vec<egg::Id> = function
+    let params: Vec<Id> = function
         .params
         .iter()
         .map(|ty| ctx.fresh_symbolic_value(ty.clone()))
@@ -2940,14 +2842,49 @@ pub(crate) fn verify_function(
         let name = ctx.member_name(self_id);
         ctx.alloc.limited(self_id, &name)
     });
-    Ok(Some(std::sync::Arc::new(FunctionDefinition {
+    let def = FunctionDefinition {
         n_params: function.params.len(),
         steps,
         res: Some(res),
         limited,
         token_steps,
         post,
-    })))
+    };
+    Ok(Some(PublishedDef::publish(&ctx.alloc.symbols(), def)))
+}
+
+/// A recursion cycle of functions, which are verified as one batch.
+pub(crate) struct RecursiveScc {
+    members: crate::dhash::HashSet<MemberId>,
+    /// What each body may assume about the calls it makes inside the cycle: the
+    /// function, its `f%pre` token and its postcondition. Published once, and
+    /// installed in the graph of every member that is verified.
+    posts: Vec<(FuncId, FuncId, PublishedDef)>,
+}
+
+impl RecursiveScc {
+    pub(crate) fn publish(
+        program: &vmir::Program,
+        members: &[MemberId],
+        alloc: &mut crate::verify::func_registry::FuncRegistry,
+    ) -> Self {
+        let mut posts = Vec::new();
+        for &m in members {
+            let vmir::Declaration::Function(f) = &program.decls[m] else {
+                unreachable!("analyze guarantees a recursive SCC contains only functions");
+            };
+            if let Some(post) = contract_post_definition(alloc, program, m, f, false)
+                && let FuncPreToken::PreToken(pre_token) = alloc.fn_pre_token(m, program.name(m))
+            {
+                let func = crate::verify::func_registry::func_id_for_member(m);
+                posts.push((func, pre_token, post));
+            }
+        }
+        Self {
+            members: members.iter().copied().collect(),
+            posts,
+        }
+    }
 }
 
 /// The **single** fact a function publishes to its callers: `f#ensures(params,
@@ -3058,9 +2995,9 @@ fn contract_post_definition(
     self_id: MemberId,
     function: &Function,
     recursive: bool,
-) -> Option<std::sync::Arc<FunctionDefinition>> {
+) -> Option<PublishedDef> {
     let post = post_fact(alloc, program, self_id, function, recursive)?;
-    Some(std::sync::Arc::new(FunctionDefinition {
+    let def = FunctionDefinition {
         n_params: function.params.len(),
         steps: Vec::new(),
         res: None,
@@ -3068,7 +3005,8 @@ fn contract_post_definition(
         // An abstract function has no body, hence no propagated callee tokens.
         token_steps: Vec::new(),
         post: Some(post),
-    }))
+    };
+    Some(PublishedDef::publish(&alloc.symbols(), def))
 }
 
 /// The [`Obligation`](crate::verify::origin::Obligation) every goal
@@ -3097,8 +3035,8 @@ fn inst_obligations(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
     kind: &InstKind,
-    pc_lits: &[(egg::Id, Polarity)],
-) -> Vec<(egg::Id, VerifyError)> {
+    pc_lits: &[(Id, Polarity)],
+) -> Vec<(Id, VerifyError)> {
     match kind {
         // `0 < perm(heap, loc)` — the location must be framed by the heap being
         // read. In a function body that heap is the one the entry bound `inhale`

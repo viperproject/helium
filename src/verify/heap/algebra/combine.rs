@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::dhash::HashSet;
+use crate::verify::egraph::Id;
 use crate::verify::heap::QuantChunk;
 use crate::verify::heap::holder::Cell;
 use crate::verify::heap::holder::Debit;
@@ -39,10 +40,10 @@ use std::rc::Rc;
 /// both arms are live, so an absent side is a genuine conditional footprint.
 pub(in crate::verify::heap) fn merge_heaps(
     ctx: &mut VerifyContext<'_>,
-    cond: egg::Id,
+    cond: Id,
     h_then: &Heap,
     h_els: &Heap,
-    region: &[(egg::Id, Polarity)],
+    region: &[(Id, Polarity)],
 ) -> Heap {
     assert_no_recipe_walk(ctx, "a heap join");
     // Chunks are paired across the arms by address class, so each arm must hold
@@ -64,7 +65,7 @@ pub(in crate::verify::heap) fn merge_heaps(
         // Pair every class up front: joining two chunks adds terms, and a class
         // must not change between pairing one address and the next.
         let mut pairs: Vec<(Option<Chunk>, Option<Chunk>)> = Vec::new();
-        let mut addrs: Vec<egg::Id> = Vec::new();
+        let mut addrs: Vec<Id> = Vec::new();
         for c in h_then.chunks_of(kind).iter().chain(h_els.chunks_of(kind)) {
             let canon = ctx.egraph.find(c.addr);
             if !addrs.contains(&canon) {
@@ -125,7 +126,7 @@ pub(in crate::verify::heap) fn merge_heaps(
 fn merge_sets(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
-    cond: egg::Id,
+    cond: Id,
     then: &[QuantChunk],
     els: &[QuantChunk],
 ) -> Vec<QuantChunk> {
@@ -158,7 +159,7 @@ fn merge_sets(
 fn merge_set(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
-    cond: egg::Id,
+    cond: Id,
     t: &QuantChunk,
     e: &QuantChunk,
 ) -> QuantChunk {
@@ -246,7 +247,7 @@ pub(in crate::verify::heap) fn union_heaps(
     ctx: &mut VerifyContext<'_>,
     a: &Heap,
     b: &Heap,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
 ) -> Heap {
     assert_no_recipe_walk(ctx, "a heap sum");
     // Chunks of `b` are paired with `a`'s by address class, so both must hold one
@@ -255,7 +256,7 @@ pub(in crate::verify::heap) fn union_heaps(
     // an earlier sum) both add to it: it is read back from `out`, by key.
     let a = &consolidate(ctx, a, pc_lits);
     let b = &consolidate(ctx, b, pc_lits);
-    let pairs: Vec<(LocationKind, Chunk, Option<egg::Id>)> = b
+    let pairs: Vec<(LocationKind, Chunk, Option<Id>)> = b
         .entries()
         .map(|(kind, cb)| {
             let at = a.chunk_canon(ctx, kind, cb.addr).map(|ca| ca.addr);
@@ -324,7 +325,7 @@ fn give_back(
     kind: &LocationKind,
     x: &QuantChunk,
     y: &QuantChunk,
-    pc: &[(egg::Id, Polarity)],
+    pc: &[(Id, Polarity)],
 ) -> Option<QuantChunk> {
     // Probes: asked of every pair of sets in both directions, and a `false`
     // only keeps `y` beside `x` instead of cancelling the take.

@@ -26,6 +26,7 @@
 //!
 //! [`covered_by_sum`]: super::quantified_permissions::covered_by_sum
 
+use crate::verify::egraph::Id;
 use std::rc::Rc;
 
 use crate::dhash::HashMap;
@@ -94,7 +95,7 @@ pub(super) fn spread_value(
     let params = types_of(ctx, &args).expect("a spread map's arguments have inferable types");
     let (map_fn, map_def) = map_function(ctx, kind, &b, &chosen, params);
     for (def, idx) in b.defs() {
-        let caps: Vec<egg::Id> = idx.iter().map(|&i| args[i]).collect();
+        let caps: Vec<Id> = idx.iter().map(|&i| args[i]).collect();
         crate::verify::heap::amount::assume_definition(ctx, *def, &caps);
     }
     crate::verify::heap::amount::assume_definition(ctx, map_def, &args);

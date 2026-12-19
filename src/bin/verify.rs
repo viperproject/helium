@@ -53,7 +53,11 @@ const VERSION: &str = concat!(
 );
 
 /// Version of the `--json` output layout. Bump on an incompatible change.
-const JSON_SCHEMA: u64 = 1;
+///
+/// 2: matching and applying a rule are one pass. `stats.timing.rules` replaces
+/// `search` and `apply`, and an entry of `stats.rule_timing` is the rule's
+/// seconds, no longer an object of the two. `stats.sat_bound_stops` is gone.
+const JSON_SCHEMA: u64 = 2;
 
 /// What [`pipeline::run_file_timed`] returns.
 type Outcome = Result<
@@ -291,14 +295,10 @@ fn print_breakdown(member_times: &[(String, Duration)], stats: &VerifyStats) {
         eprintln!("  {name:<24} {dur:>10.3?}");
     }
     let mut rules: Vec<_> = stats.rule_timing.0.iter().collect();
-    rules.sort_by(|a, b| (b.1.search + b.1.apply).total_cmp(&(a.1.search + a.1.apply)));
-    eprintln!("[RULE-TIMING] (search+apply, slowest first)");
+    rules.sort_by(|a, b| b.1.total_cmp(a.1));
+    eprintln!("[RULE-TIMING] (slowest first)");
     for (name, t) in rules.iter().take(20) {
-        eprintln!(
-            "  {name:<40} search {:>8.1}ms  apply {:>8.1}ms",
-            t.search * 1e3,
-            t.apply * 1e3
-        );
+        eprintln!("  {name:<40} {:>8.1}ms", *t * 1e3);
     }
     let z3 = stats.z3_timing.0;
     eprintln!(

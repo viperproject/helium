@@ -27,6 +27,7 @@
 //! descendants*, so the private fields are private to everything else in the
 //! heap too.
 
+use crate::verify::egraph::Id;
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
@@ -151,8 +152,8 @@ impl Cell {
     /// recipe.
     pub(super) fn join(
         ctx: &mut VerifyContext<'_>,
-        addr: egg::Id,
-        cond: egg::Id,
+        addr: Id,
+        cond: Id,
         a: &Cell,
         b: &Cell,
     ) -> Cell {
@@ -239,7 +240,7 @@ impl Cell {
 #[derive(Debug, Clone)]
 pub(crate) struct Point {
     /// The address e-class this chunk sits at (its identity within a group).
-    pub(crate) addr: egg::Id,
+    pub(crate) addr: Id,
     /// What it holds there. Private: see the module docs.
     cell: Cell,
 }
@@ -253,14 +254,14 @@ impl Chunk {
     /// [`ChunkPerm`] first, so that a wildcard's origin and a gate's branch
     /// structure are not lost on the way in.
     #[cfg(test)]
-    pub fn new(addr: egg::Id, perm: egg::Id, value: egg::Id) -> Self {
+    pub fn new(addr: Id, perm: Id, value: Id) -> Self {
         Self::new_perm(addr, ChunkPerm::leaf(perm), None, Value::plain(value))
     }
 
     /// An unconditional chunk holding `perm`: an inhaled `acc`, or a demand.
     /// `held` is the recipe of `0 < perm` (see [`Cell`]).
     pub(super) fn new_perm(
-        addr: egg::Id,
+        addr: Id,
         perm: ChunkPerm,
         held: Option<vmir::Val>,
         value: Value,
@@ -277,7 +278,7 @@ impl Chunk {
     /// the location — a share being built, a join's value phi, a heap sum whose
     /// agreement is gated on both amounts, a write's `ite`, a debug dump. To
     /// *use* the location's value, ask `view::Shares::value`.
-    pub(crate) fn stored_value(&self) -> egg::Id {
+    pub(crate) fn stored_value(&self) -> Id {
         self.body.cell.value.id
     }
 
@@ -400,7 +401,7 @@ impl Chunk {
 
     /// A representative e-class id for this chunk's amount, WITHOUT mutating the
     /// graph. Debug/tests only — not a real permission id.
-    pub(crate) fn perm_repr_id(&self) -> Option<egg::Id> {
+    pub(crate) fn perm_repr_id(&self) -> Option<Id> {
         self.body.cell.perm.repr_id()
     }
 }

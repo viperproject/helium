@@ -1,6 +1,6 @@
 // A negation proven FALSE must yield its operand: `!x ≡ false ⟹ x ≡ true`.
 //
-// `ite-reduce` already had the `Some(true)` half (`!x` proven true ⟹ x false) and not
+// `ite-arm-excluded` already had the `Some(true)` half (`!x` proven true ⟹ x false) and not
 // its mirror. That mirror is not a corner case: it is how Prusti spells *every* taken
 // branch. `switchInt` lowers to
 //

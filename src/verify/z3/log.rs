@@ -27,16 +27,15 @@
 //! Lines are appended with one `write` each and the file is opened in append
 //! mode, so concurrent `verify` processes may share one log.
 
+use crate::verify::egraph::{EGraph, Id};
 use std::fs::File;
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 
-use egg::Language;
 use z3::SatResult;
 
 use crate::dhash::{HashMap, HashSet};
 use crate::json::Json;
-use crate::verify::analysis::ConstFold;
 use crate::verify::context::VerifyContext;
 use crate::verify::func_registry::{BUILTIN_OPTION_HEAD, FuncKind};
 use crate::verify::lang::{FuncId, Symbolic};
@@ -110,12 +109,7 @@ pub(crate) struct Outcome {
 }
 
 /// Append one line for a query `pc |- goal` (`pc` including the block cube).
-pub(crate) fn log_query(
-    ctx: &VerifyContext<'_>,
-    goal: egg::Id,
-    pc: &[(egg::Id, Polarity)],
-    out: Outcome,
-) {
+pub(crate) fn log_query(ctx: &VerifyContext<'_>, goal: Id, pc: &[(Id, Polarity)], out: Outcome) {
     let Some(sink) = sink() else {
         return;
     };
@@ -198,21 +192,16 @@ struct Shapes {
 }
 
 /// The query at every level (see the module doc).
-fn shapes(ctx: &VerifyContext<'_>, goal: egg::Id, pc: &[(egg::Id, Polarity)]) -> Shapes {
+fn shapes(ctx: &VerifyContext<'_>, goal: Id, pc: &[(Id, Polarity)]) -> Shapes {
     let eg = &ctx.egraph;
     // A literal already folded to its required polarity assumes nothing. Decided
     // on the e-graph, before the literals are abstracted away.
-    let pc: Vec<(egg::Id, Polarity)> = pc
+    let pc: Vec<(Id, Polarity)> = pc
         .iter()
         .copied()
-        .filter(|(id, pol)| {
-            !matches!(
-                eg[eg.find(*id)].data.known(),
-                Some(Literal::Bool(b)) if *b == matches!(pol, Polarity::Positive)
-            )
-        })
+        .filter(|(id, pol)| eg.truth(*id) != Some(*pol == Polarity::Positive))
         .collect();
-    let roots: Vec<egg::Id> = std::iter::once(goal)
+    let roots: Vec<Id> = std::iter::once(goal)
         .chain(pc.iter().map(|(id, _)| *id))
         .collect();
     let best = smallest_terms(eg, &roots);
@@ -249,40 +238,37 @@ fn shapes(ctx: &VerifyContext<'_>, goal: egg::Id, pc: &[(egg::Id, Polarity)]) ->
     }
 }
 
-/// The smallest node (by term size) of every class reachable from `roots`. A
-/// local version of egg's `Extractor`, which would cost the whole graph per
-/// query; this costs the roots' cone. A fresh value costs more than a literal
+/// The smallest node (by term size) of every class reachable from `roots`. It
+/// costs the roots' cone only, not the whole graph. A fresh value costs more than a literal
 /// so a class known to be constant prints as the constant.
-fn smallest_terms(
-    eg: &egg::EGraph<Symbolic, ConstFold>,
-    roots: &[egg::Id],
-) -> HashMap<egg::Id, (usize, Symbolic)> {
-    let mut reach: Vec<egg::Id> = Vec::new();
-    let mut seen: HashSet<egg::Id> = HashSet::default();
-    let mut stack: Vec<egg::Id> = roots.iter().map(|r| eg.find(*r)).collect();
+fn smallest_terms(eg: &EGraph, roots: &[Id]) -> HashMap<Id, (usize, Symbolic)> {
+    let mut reach: Vec<Id> = Vec::new();
+    let mut seen: HashSet<Id> = HashSet::default();
+    let mut terms: HashMap<Id, Vec<Symbolic>> = HashMap::default();
+    let mut stack: Vec<Id> = roots.iter().map(|r| eg.find(*r)).collect();
     while let Some(c) = stack.pop() {
         if !seen.insert(c) {
             continue;
         }
         reach.push(c);
-        for node in &eg[c].nodes {
-            stack.extend(node.children().iter().map(|ch| eg.find(*ch)));
-        }
+        let nodes = eg.class_terms(c);
+        stack.extend(nodes.iter().flat_map(|n| n.children()));
+        terms.insert(c, nodes);
     }
-    // Fixpoint as in egg's extractor: a cyclic class gets its cost through the
+    // To a fixpoint: a cyclic class gets its cost through the
     // first node all of whose children are already costed.
-    let mut best: HashMap<egg::Id, (usize, Symbolic)> = HashMap::default();
+    let mut best: HashMap<Id, (usize, Symbolic)> = HashMap::default();
     loop {
         let mut changed = false;
         for &c in &reach {
-            for node in &eg[c].nodes {
+            for node in &terms[&c] {
                 let leaf = if matches!(node, Symbolic::Fresh(_)) {
                     2
                 } else {
                     1
                 };
                 let cost = node.children().iter().try_fold(leaf, |acc: usize, ch| {
-                    best.get(&eg.find(*ch)).map(|(k, _)| acc.saturating_add(*k))
+                    best.get(ch).map(|(k, _)| acc.saturating_add(*k))
                 });
                 if let Some(cost) = cost
                     && best.get(&c).is_none_or(|(k, _)| cost < *k)
@@ -300,14 +286,14 @@ fn smallest_terms(
 
 struct Renderer<'r, 'c> {
     ctx: &'r VerifyContext<'c>,
-    best: &'r HashMap<egg::Id, (usize, Symbolic)>,
+    best: &'r HashMap<Id, (usize, Symbolic)>,
     level: Level,
     /// Fresh value → its `?n`, numbered by first occurrence.
     vars: HashMap<u32, usize>,
 }
 
 impl Renderer<'_, '_> {
-    fn render(&mut self, id: egg::Id, depth: usize, out: &mut String) {
+    fn render(&mut self, id: Id, depth: usize, out: &mut String) {
         let eg = &self.ctx.egraph;
         let id = eg.find(id);
         if depth > self.level.depth() {

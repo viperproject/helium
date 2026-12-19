@@ -1,6 +1,6 @@
 // Enum snapshot tower inversion at the tower's *outermost* arm.
 //
-// `ite-reduce`'s arm-differs pinning telescopes a tower from the outside in: each
+// `ite-arm-excluded`'s pinning telescopes a tower from the outside in: each
 // non-matching arm is a ground constructor whose fingerprint separates it from
 // the class, so its guard pins false and `ite(false, _, e) => e` exposes the next
 // level. That never reaches the outermost arm's own condition:
@@ -9,7 +9,7 @@
 //
 // with the class pinned to `Ctor(c4)`, the then-arm has the *same* constructor
 // (no pin, correctly — it could be the taken one) and the else-arm `T3` is an
-// undecided `ite`, whose `ConstFold` data is `Unknown`. No fingerprint, no pin.
+// undecided `ite`, of whose value nothing is known. No fingerprint, no pin.
 //
 // What closes it is not a stronger fingerprint but a case split in the right
 // place: `sufficient_leaf` splits the *gate* amount `ite(d == cons(4), 1/1, 0)`

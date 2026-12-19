@@ -1,5 +1,6 @@
 //! Producing: adding a chunk to a heap, merging it with one already at its address, value agreement and the location axioms.
 
+use crate::verify::egraph::Id;
 use crate::verify::heap::cond::gate_bool_by_cube;
 use crate::verify::heap::holder::Cell;
 use crate::verify::{
@@ -52,10 +53,10 @@ use crate::vmir::{Bound, Literal, Polarity};
 /// fresh share carrying facts — see [`perm_add_wildcard`].
 fn merge_chunks(
     ctx: &mut VerifyContext<'_>,
-    addr: egg::Id,
+    addr: Id,
     a: &Chunk,
     b: &Chunk,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
 ) -> Chunk {
     // In a certificate walk no holder is conditional (only a join makes one),
     // so the two amounts are summed bare and their positivity recipes apply.
@@ -101,7 +102,7 @@ struct LocationChunk {
     group: lasso::Spur,
     /// The canonical address e-class. Non-aliasing is stated over *locations*,
     /// never over decomposed address arguments — see [`assume_location_axioms`].
-    addr: egg::Id,
+    addr: Id,
     bound: Bound,
     /// The chunk's presence verbatim: the flat cube under which this chunk is present
     /// at all. `perm` is the **ungated** amount, so every axiom stated about it
@@ -183,7 +184,7 @@ pub(super) fn assume_location_axioms(ctx: &mut VerifyContext<'_>, h: &Heap) {
     // which is empty in a join phase, where a merge and a loop head's invariant
     // inhale build their heaps. A contradiction means the chunk is unreachable
     // here, so it states nothing.
-    let cubes: Vec<Option<Vec<(egg::Id, Polarity)>>> = chunks
+    let cubes: Vec<Option<Vec<(Id, Polarity)>>> = chunks
         .iter()
         .map(|c| c.guard.within(ctx, &h.region))
         .collect();
@@ -204,7 +205,7 @@ pub(super) fn assume_location_axioms(ctx: &mut VerifyContext<'_>, h: &Heap) {
         // sum sites (`merge_chunks`, `union_heaps`) preserve by flattening a total
         // into one opaque `AddR`, and which arm-gating here is what would let them
         // stop doing.
-        let mut leaves: Vec<(egg::Id, Vec<(egg::Id, Polarity)>)> = Vec::new();
+        let mut leaves: Vec<(Id, Vec<(Id, Polarity)>)> = Vec::new();
         c.perm
             .for_each_leaf_under(&mut |l, arm| leaves.push((l, arm.to_vec())));
         for (leaf, arm) in leaves {
@@ -306,8 +307,8 @@ pub(in crate::verify::heap) fn find_chunk_consolidated(
     ctx: &mut VerifyContext<'_>,
     h: &Heap,
     kind: &LocationKind,
-    addr: egg::Id,
-    pc_lits: &[(egg::Id, Polarity)],
+    addr: Id,
+    pc_lits: &[(Id, Polarity)],
     retry_on_miss: bool,
 ) -> (Heap, Option<Chunk>) {
     // The whole group, not just the chunks at `addr`: the caller goes on to pair
@@ -347,12 +348,12 @@ pub(in crate::verify::heap) fn consolidate_kind(
     ctx: &mut VerifyContext<'_>,
     h: &Heap,
     kind: &LocationKind,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
 ) -> Heap {
     let chunks: Vec<Chunk> = h.chunks_of(kind).to_vec();
     // Snapshot the classes before folding: `merge_chunks` adds terms, and the
     // grouping must be the one the heap is consolidated against.
-    let canons: Vec<egg::Id> = chunks.iter().map(|c| ctx.egraph.find(c.addr)).collect();
+    let canons: Vec<Id> = chunks.iter().map(|c| ctx.egraph.find(c.addr)).collect();
     let mut folded = vec![false; chunks.len()];
     let mut out = h.clone();
     for i in 0..chunks.len() {
@@ -382,7 +383,7 @@ pub(in crate::verify::heap) fn consolidate_kind(
 pub(in crate::verify::heap) fn consolidate(
     ctx: &mut VerifyContext<'_>,
     h: &Heap,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
 ) -> Heap {
     let kinds: Vec<LocationKind> = h.kinds().cloned().collect();
     kinds.iter().fold(h.clone(), |h, kind| {
@@ -396,7 +397,7 @@ pub(in crate::verify::heap) fn heap_union(
     h1: &Heap,
     kind: &LocationKind,
     chunk2: Chunk,
-    pc_lits: &[(egg::Id, Polarity)],
+    pc_lits: &[(Id, Polarity)],
 ) -> Heap {
     let (mut out, existing) = find_chunk_consolidated(ctx, h1, kind, chunk2.addr, pc_lits, false);
     if let Some(existing) = existing {
