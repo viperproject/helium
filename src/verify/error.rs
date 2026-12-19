@@ -18,8 +18,8 @@ pub enum VerifyError {
     /// A call/fold/unfold targets a resource that produced no certificate —
     /// i.e. the resource itself failed its well-formedness verification.
     DependencyFailed,
-    /// Not verified: it depends on `on`, which failed (or was itself skipped
-    /// for depending on a failure). Reported as skipped, not as a failure.
+    /// Not verified: it depends, possibly through others, on the resource or
+    /// contract `on`, which failed. Reported as skipped, not as a failure.
     DependsOnFailed {
         on: String,
     },
