@@ -8,5 +8,5 @@ method inhale_exhale_twice(s: Set[Ref])
 {
   inhale forall x: Ref :: x in s ==> acc(x.f)
   exhale forall x: Ref :: x in s ==> acc(x.f)
-  exhale forall x: Ref :: x in s ==> acc(x.f)
+  exhale forall x: Ref :: x in s ==> acc(x.f) //~ ERROR: insufficient permission
 }

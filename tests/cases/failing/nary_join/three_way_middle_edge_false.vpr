@@ -10,5 +10,5 @@ method m(x: Ref, y: Ref, a: Bool, b: Bool)
   if (a) { goto L }
   if (b) { inhale acc(x.f) && acc(y.f); goto L }
   label L
-  if (a && b) { assume x == y; assert false }
+  if (a && b) { assume x == y; assert false } //~ ERROR: assertion failed
 }

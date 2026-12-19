@@ -31,7 +31,7 @@ method bsearch_read_out_of_bounds(a: IArray, key: Int) returns (res: Int)
     invariant forall k: Int :: 0 <= k && k < len(a) ==> acc(slot(a, k).val, 1/2)
   {
     var mid: Int := lo + (hi - lo) / 2
-    if (slot(a, mid).val == key) {
+    if (slot(a, mid).val == key) { //~ ERROR: insufficient permission
       res := mid
     } elseif (slot(a, mid).val < key) {
       lo := mid + 1

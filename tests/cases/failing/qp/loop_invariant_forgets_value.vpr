@@ -16,5 +16,5 @@ method loop_invariant_forgets_value(s: Set[Ref], a: Ref, n: Int)
   {
     i := i + 1
   }
-  assert a.f == 3
+  assert a.f == 3 //~ ERROR: assertion failed
 }

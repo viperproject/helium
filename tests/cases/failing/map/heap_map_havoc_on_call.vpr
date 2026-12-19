@@ -10,5 +10,5 @@ method heap_map_havoc_on_call(o: Ref)
   ensures acc(o.table)
 {
   callee(o)
-  assert 1 in o.table
+  assert 1 in o.table //~ ERROR: assertion failed
 }

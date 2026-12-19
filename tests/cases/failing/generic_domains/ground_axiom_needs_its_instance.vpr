@@ -10,5 +10,5 @@ domain G[T] {
 method m(s: Seq[Int]) {
   var e: Seq[Int] := empty()
   assert |e| == 0
-  assert |s| == 0
+  assert |s| == 0 //~ ERROR: assertion failed
 }

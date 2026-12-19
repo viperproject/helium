@@ -5,11 +5,11 @@
 // The dynamic-programming examples under `Vi/viper/dp` (`coins_rec`,
 // `frog_rec`, `allElemsLTSum`, ...) write their bounds this way.
 function f(a: Int, b: Int): Int
-  requires 0 <= a <= b
+  requires 0 <= a <= b //~ ERROR: type mismatch: cannot unify `Bool` and a number (`Int` or `Perm`)
 {
   b - a
 }
 
-method m() {
+method m() { //~ NOTE: depends on `f`, which was not verified
   assert f(1, 3) == 2
 }

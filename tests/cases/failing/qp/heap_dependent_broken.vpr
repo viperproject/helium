@@ -9,7 +9,7 @@ method heap_dependent_broken(s: Set[Ref], a: Ref)
   requires forall x: Ref :: { x.f } x in s ==> x.f > 0
   requires a in s
   ensures forall x: Ref :: x in s ==> acc(x.f)
-  ensures forall x: Ref :: { x.f } x in s ==> x.f > 0
+  ensures forall x: Ref :: { x.f } x in s ==> x.f > 0 //~ ERROR: assertion failed
 {
   a.f := 0
 }

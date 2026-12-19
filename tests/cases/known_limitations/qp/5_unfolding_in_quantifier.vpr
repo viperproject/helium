@@ -15,5 +15,5 @@ predicate P(x: Ref) {
 method m(x: Ref)
   requires acc(P(x))
 {
-  assert forall i: Int :: { h(i) } h(i) ==> (unfolding acc(P(x)) in true)
+  assert forall i: Int :: { h(i) } h(i) ==> (unfolding acc(P(x)) in true) //~ ERROR: unsupported: `unfolding` inside a quantifier
 }

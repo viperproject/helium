@@ -2,5 +2,5 @@
 method member_of_difference(a: Set[Int], b: Set[Int], x: Int)
   requires x in a
 {
-  assert x in (a setminus b)
+  assert x in (a setminus b) //~ ERROR: assertion failed
 }

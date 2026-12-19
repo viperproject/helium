@@ -32,6 +32,14 @@ z3 = { version = "0.21.1", features = ["gh-release", "num"] }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 
+[dev-dependencies]
+# Runs the corpus under tests/cases and checks its `//~` annotations.
+ui_test = { version = "0.30.7", default-features = false }
+
+[[test]]
+name = "suite"
+harness = false
+
 [lints.clippy]
 # Style lints the existing code trips; the CI clippy gate runs with `-D warnings`.
 collapsible_if = "allow"

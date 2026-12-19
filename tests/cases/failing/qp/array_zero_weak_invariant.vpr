@@ -1,6 +1,6 @@
 // QP hard: the postcondition claims the whole array is zero, but the loop
-// invariant only tracks the prefix below `k - 1`, so the last element written
-// is forgotten.
+// invariant covers the processed prefix and never the last element. Every
+// iteration preserves it, yet it cannot establish the postcondition.
 //
 // Must FAIL (postcondition).
 field val: Int
@@ -22,13 +22,13 @@ domain IArray {
 method zero(a: IArray)
   requires forall i: Int :: 0 <= i && i < len(a) ==> acc(slot(a, i).val)
   ensures forall i: Int :: 0 <= i && i < len(a) ==> acc(slot(a, i).val)
-  ensures forall i: Int :: { slot(a, i).val } 0 <= i && i < len(a) ==> slot(a, i).val == 0
+  ensures forall i: Int :: { slot(a, i).val } 0 <= i && i < len(a) ==> slot(a, i).val == 0 //~ ERROR: assertion failed
 {
   var k: Int := 0
   while (k < len(a))
     invariant 0 <= k && k <= len(a)
     invariant forall i: Int :: 0 <= i && i < len(a) ==> acc(slot(a, i).val)
-    invariant forall i: Int :: { slot(a, i).val } 0 <= i && i < k - 1 ==> slot(a, i).val == 0
+    invariant forall i: Int :: { slot(a, i).val } 0 <= i && i < k && i < len(a) - 1 ==> slot(a, i).val == 0
   {
     slot(a, k).val := 0
     k := k + 1

@@ -13,7 +13,7 @@ method fold_onto_existing_half_is_consistent(x: Ref)
     requires acc(P(x), 1/2) && acc(x.f, 1/2)
 {
     fold acc(P(x), 1/2)
-    assert false
+    assert false //~ ERROR: assertion failed
 }
 
 // The same shape via `inhale`, whose bind is `fresh`.
@@ -22,5 +22,5 @@ method inhale_onto_existing(x: Ref)
 {
     inhale acc(P(x), 1/2)
     unfold acc(P(x), write)
-    assert false
+    assert false //~ ERROR: assertion failed
 }

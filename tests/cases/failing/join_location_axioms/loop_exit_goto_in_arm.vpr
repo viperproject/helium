@@ -14,5 +14,5 @@ method loop_exit_goto_in_arm(x: Ref, y: Ref, c: Bool, n: Int)
     }
     label out
   }
-  assert x != y
+  assert x != y //~ ERROR: assertion failed
 }

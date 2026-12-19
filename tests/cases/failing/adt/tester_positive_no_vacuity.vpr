@@ -10,5 +10,5 @@ method positive_no_vacuity(s: Shape)
 {
     assume s.isCircle
     assume s.radius == 3
-    assert false
+    assert false //~ ERROR: assertion failed
 }

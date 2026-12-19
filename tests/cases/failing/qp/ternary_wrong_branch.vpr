@@ -7,5 +7,5 @@ method ternary_wrong_branch(s: Set[Ref], a: Ref, b: Ref)
   requires forall x: Ref :: x in s ==> (x == a ? acc(x.f) : acc(x.f, 1/2))
   requires a in s && b in s && b != a
 {
-  b.f := 1
+  b.f := 1 //~ ERROR: insufficient permission
 }

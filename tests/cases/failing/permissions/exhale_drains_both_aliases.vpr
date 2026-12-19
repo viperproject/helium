@@ -11,5 +11,5 @@ method exhale_drains_both_aliases(a: Ref, b: Ref)
   requires a == b
 {
     exhale acc(a.f, write)
-    exhale acc(b.f, 1/2)
+    exhale acc(b.f, 1/2) //~ ERROR: insufficient permission
 }

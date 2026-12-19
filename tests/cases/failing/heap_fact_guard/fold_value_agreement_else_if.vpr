@@ -16,6 +16,6 @@ method fold_value_agreement_else_if(x: Ref, y: Int, k: Int)
     fold acc(P(x), 1/2)
   } else {
     unfold acc(P(x), 1/2)
-    assert x.f == y
+    assert x.f == y //~ ERROR: assertion failed
   }
 }

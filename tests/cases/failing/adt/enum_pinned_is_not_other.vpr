@@ -9,5 +9,5 @@ adt Color {
 method enum_pinned(c: Color)
 {
     assume c == Red()
-    assert c == Blue()
+    assert c == Blue() //~ ERROR: assertion failed
 }

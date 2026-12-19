@@ -5,6 +5,6 @@ field f: Int
 
 method exhale_superset(s: Set[Ref], t: Set[Ref])
   requires forall x: Ref :: x in s ==> acc(x.f)
-  ensures forall x: Ref :: x in (s union t) ==> acc(x.f)
+  ensures forall x: Ref :: x in (s union t) ==> acc(x.f) //~ ERROR: insufficient permission
 {
 }

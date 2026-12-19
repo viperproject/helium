@@ -21,7 +21,7 @@ The 82 files that now verify were fixed after the export was taken.
 
 Each program fails in Helium with the error named in its header, and the
 program is valid Viper that should verify. When one starts verifying,
-`known_limitations_still_fail` fails: move it to `tests/cases/passing/`.
+the suite fails: move it to `tests/cases/passing/`.
 Silicon was not run on the new cases. They follow Viper semantics: chained
 comparisons, `Int * Perm`, macros that take a field name and macro-bound
 variables are part of Silver.

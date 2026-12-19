@@ -9,7 +9,7 @@ function sorted(s: Seq[Int]): Bool
 
 method insert_sorted(s: Seq[Int], x: Int) returns (r: Seq[Int])
   requires sorted(s)
-  ensures sorted(r)
+  ensures sorted(r) //~ ERROR: assertion failed
   ensures |r| == |s| + 1
 {
   r := s ++ Seq(x)

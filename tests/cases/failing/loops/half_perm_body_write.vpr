@@ -17,6 +17,6 @@ method half_perm_body_write(n: Nat, a: Ref)
       invariant acc(a.f, 1/2)
     {
         k := k.pred
-        a.f := 1
+        a.f := 1 //~ ERROR: insufficient permission
     }
 }

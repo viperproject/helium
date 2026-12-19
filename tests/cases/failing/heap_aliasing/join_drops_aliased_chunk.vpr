@@ -12,5 +12,5 @@ method join_drops_aliased_chunk(x: Ref, y: Ref, b: Bool)
 {
   assert x == y
   if (b) { } else { }
-  assert perm(x.f) == 1/2
+  assert perm(x.f) == 1/2 //~ ERROR: assertion failed
 }

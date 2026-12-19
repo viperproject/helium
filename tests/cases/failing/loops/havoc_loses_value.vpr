@@ -6,5 +6,5 @@ method havoc_loses_value() returns (i: Int)
     while (i < 0)
         invariant i >= 0
     { i := i - 1 }
-    assert i == 5
+    assert i == 5 //~ ERROR: assertion failed
 }

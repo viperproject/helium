@@ -17,5 +17,5 @@ method function_stale_value(s: Set[Ref], a: Ref)
 {
   var v: Int := get(s, a)
   a.f := v + 1
-  assert get(s, a) == v
+  assert get(s, a) == v //~ ERROR: assertion failed
 }

@@ -2,5 +2,5 @@
 method index_may_be_negative(s: Seq[Int], i: Int)
   requires i < |s|
 {
-  var x: Int := s[i]
+  var x: Int := s[i] //~ ERROR: side condition may not hold: sequence index may be negative
 }

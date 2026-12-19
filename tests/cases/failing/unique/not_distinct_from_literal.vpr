@@ -2,5 +2,5 @@
 domain K { unique function k(): Int }
 
 method m() {
-  assert k() != 5
+  assert k() != 5 //~ ERROR: assertion failed
 }

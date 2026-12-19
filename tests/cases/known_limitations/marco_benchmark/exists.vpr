@@ -5,5 +5,5 @@
 method m(s: Seq[Int])
   requires 0 < |s|
 {
-  assert exists i: Int :: { s[i] } 0 <= i && i < |s| && s[i] == s[0]
+  assert exists i: Int :: { s[i] } 0 <= i && i < |s| && s[i] == s[0] //~ ERROR: unsupported construct: exists
 }

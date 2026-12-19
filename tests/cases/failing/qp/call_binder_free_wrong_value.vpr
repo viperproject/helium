@@ -13,5 +13,5 @@ method wrong_value(y: Ref)
   requires acc(y.val) && y.val == 5
 {
   assert get(y) == 5
-  assert forall i: Int :: { t(i) } t(i) ==> get(y) == 6
+  assert forall i: Int :: { t(i) } t(i) ==> get(y) == 6 //~ ERROR: assertion failed
 }

@@ -2,5 +2,5 @@
 method equal_length_not_equal(s: Seq[Int], t: Seq[Int])
   requires |s| == |t|
 {
-  assert s == t
+  assert s == t //~ ERROR: assertion failed
 }

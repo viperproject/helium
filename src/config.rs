@@ -193,6 +193,21 @@ impl Config {
             ..Config::default()
         }
     }
+
+    /// The settings the case suite verifies the file at `path` with: the
+    /// defaults, with the Z3 rung off if the case has a `// suite: no-z3`
+    /// line. Such a case records what the e-graph tiers decide on their own,
+    /// so Z3 cannot mask a change to them. A file that cannot be read gets
+    /// the defaults, and verifying it reports the error.
+    pub fn for_suite(path: &Path) -> Config {
+        let no_z3 = std::fs::read_to_string(path)
+            .is_ok_and(|source| source.lines().any(|line| line.trim() == "// suite: no-z3"));
+        if no_z3 {
+            Config::without_z3()
+        } else {
+            Config::default()
+        }
+    }
 }
 
 #[cfg(test)]

@@ -19,5 +19,5 @@ method m(x: Ref)
   inhale forall i: Int :: { t(i) } gb(x)
   x.f := 0
   assume t(0)
-  assert gb(x)
+  assert gb(x) //~ ERROR: assertion failed
 }

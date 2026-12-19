@@ -11,5 +11,5 @@ method join_heap_dependent_cond_wrong(s: Set[Ref], a: Ref)
   if (a.f > 0) {
     a.f := 0
   }
-  assert a.f == 0
+  assert a.f == 0 //~ ERROR: assertion failed
 }

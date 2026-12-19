@@ -26,7 +26,7 @@ method retarget(s: Set[Int], k: Int, r: Ref)
   requires forall i: Int :: i in s ==> acc(loc(cell(i).arr, i).val)
   requires k in s
   ensures forall i: Int :: { cell(i) } i in s ==> acc(cell(i).arr)
-  ensures forall i: Int :: i in s ==> acc(loc(cell(i).arr, i).val)
+  ensures forall i: Int :: i in s ==> acc(loc(cell(i).arr, i).val) //~ ERROR: insufficient permission
 {
   cell(k).arr := r
 }

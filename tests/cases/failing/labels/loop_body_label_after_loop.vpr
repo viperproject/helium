@@ -17,5 +17,5 @@ method m(x: Ref, n: Int)
   i := i + 1
   goto head
   label out
-  assert old[body](x.f) == old[body](x.f)
+  assert old[body](x.f) == old[body](x.f) //~ ERROR: unknown identifier: body
 }

@@ -15,5 +15,5 @@ method presence_wrong(xs: Set[Ref], ys: Set[Ref], y: Ref, b: Bool)
     inhale forall a: Ref :: { a.f } a in ys ==> acc(a.f)
     inhale y.f == 3
   }
-  assert b ==> g(xs union (b ? ys : Set[Ref]()), y) == 4
+  assert b ==> g(xs union (b ? ys : Set[Ref]()), y) == 4 //~ ERROR: assertion failed
 }

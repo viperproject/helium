@@ -28,6 +28,6 @@ method guarded_partner(c: Bool, b: Bool, x: Ref, y: Ref, z: Ref)
     assume z == x
     to_gen(y)
     if (b) { to_conc(z) }
-    to_gen(y)
+    to_gen(y) //~ ERROR: insufficient permission
   }
 }

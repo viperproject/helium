@@ -8,5 +8,5 @@ adt Option[T] {
 method last_no_vacuity_two(o: Option[Int])
 {
     assume !o.isNone
-    assert false
+    assert false //~ ERROR: assertion failed
 }

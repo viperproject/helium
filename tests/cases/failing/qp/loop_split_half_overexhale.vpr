@@ -17,5 +17,5 @@ method loop_split_half_overexhale(s: Set[Ref], a: Ref, n: Int)
     i := i + 1
   }
   exhale forall x: Ref :: x in s ==> acc(x.f)
-  exhale acc(a.f, 1/2)
+  exhale acc(a.f, 1/2) //~ ERROR: insufficient permission
 }

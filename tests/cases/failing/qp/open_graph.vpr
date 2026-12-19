@@ -10,6 +10,6 @@ method open_graph(nodes: Set[Ref], a: Ref) returns (r: Ref)
 {
   r := a.next
   if (r != null) {
-    r := r.next
+    r := r.next //~ ERROR: insufficient permission
   }
 }

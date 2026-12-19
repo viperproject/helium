@@ -6,5 +6,5 @@ field f: Int
 
 method set_of_indices_into_seq(xs: Seq[Ref], is: Set[Int])
 {
-  inhale forall i: Int :: i in is ==> acc(xs[i].f)
+  inhale forall i: Int :: i in is && 0 <= i && i < |xs| ==> acc(xs[i].f) //~ ERROR: side condition may not hold: quantified permission might not be injective
 }

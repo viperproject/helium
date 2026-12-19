@@ -7,5 +7,5 @@ field f: Int
 method inhale_exhale_superset(s: Set[Ref], t: Set[Ref])
 {
   inhale forall x: Ref :: x in s ==> acc(x.f)
-  exhale forall y: Ref :: y in t ==> acc(y.f)
+  exhale forall y: Ref :: y in t ==> acc(y.f) //~ ERROR: insufficient permission
 }

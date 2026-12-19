@@ -13,5 +13,5 @@ method wildcard_remainder_else_chain(x: Ref, p: Perm, k: Int, v: Int)
   } else {
     inhale v == 2
   }
-  assert p > none
+  assert p > none //~ ERROR: assertion failed
 }

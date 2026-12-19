@@ -6,5 +6,6 @@ method needs_full(x: Ref)
 method client(x: Ref)
     requires acc(x.f, 1/2)
 {
-    needs_full(x) // exhales 1/1 but only 1/2 held -> fails
+    // exhales 1/1 but only 1/2 held -> fails
+    needs_full(x) //~ ERROR: insufficient permission
 }

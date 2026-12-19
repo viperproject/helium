@@ -14,5 +14,5 @@ method client(x: Ref, b: Bool)
   requires acc(x.f)
 {
   x.f := 5
-  assert either_arm(x, b) == 6
+  assert either_arm(x, b) == 6 //~ ERROR: assertion failed
 }

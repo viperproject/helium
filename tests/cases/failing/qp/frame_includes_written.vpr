@@ -10,5 +10,5 @@ method frame_includes_written(s: Set[Ref], a: Ref, b: Ref)
 {
   var v: Int := b.f
   a.f := v + 1
-  assert b.f == v
+  assert b.f == v //~ ERROR: assertion failed
 }

@@ -13,5 +13,5 @@ method shared_temp(c: Bool, x: Ref, y: Ref)
   if (false) { } else {
     if (c) { } else { inhale acc(y.f) }
   }
-  y.f := 1
+  y.f := 1 //~ ERROR: insufficient permission
 }

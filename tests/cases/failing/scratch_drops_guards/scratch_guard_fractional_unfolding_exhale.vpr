@@ -12,4 +12,4 @@ method scratch_guard_fractional_unfolding_exhale(x: Ref, y: Ref, v: Int, b: Bool
   requires b ==> Q(y, v)
 { exhale c ==> acc(x.f)
   exhale b ==> (acc(Q(y, v), 1/2) && unfolding acc(Q(y, v), 1/2) in true)
-  assert v == 5 }
+  assert v == 5 } //~ ERROR: assertion failed

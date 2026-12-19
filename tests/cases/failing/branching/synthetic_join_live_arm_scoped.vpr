@@ -15,5 +15,5 @@ method three_way(k: Int, x: Int)
   assert false
   goto l
   label l
-  assert x == 2
+  assert x == 2 //~ ERROR: assertion failed
 }

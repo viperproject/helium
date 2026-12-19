@@ -9,5 +9,5 @@ adt Option[T] {
 method instances_independent(o: Option[Int], p: Option[Bool])
 {
     assume o.isSome
-    assert p.isSome
+    assert p.isSome //~ ERROR: assertion failed
 }

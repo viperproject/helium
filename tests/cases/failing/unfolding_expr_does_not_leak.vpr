@@ -9,5 +9,5 @@ method m(x: Ref)
     requires acc(P(x), 1/1)
 {
     assert (unfolding acc(P(x), 1/1) in x.f == x.f)
-    assert x.f == x.f
+    assert x.f == x.f //~ ERROR: insufficient permission
 }

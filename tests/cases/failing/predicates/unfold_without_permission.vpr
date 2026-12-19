@@ -7,5 +7,5 @@ predicate cell(r: Ref)
 
 method client(r: Ref)
 {
-    unfold cell(r)
+    unfold cell(r) //~ ERROR: insufficient permission
 }

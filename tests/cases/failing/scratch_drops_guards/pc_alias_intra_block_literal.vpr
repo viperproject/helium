@@ -10,5 +10,5 @@ method pc_alias_intra_block_literal(x: Ref, y: Ref, b: Bool)
   requires b ==> x == y
 {
   exhale b ==> acc(x.f)
-  assert !b ==> x.f == y.f
+  assert !b ==> x.f == y.f //~ ERROR: assertion failed
 }

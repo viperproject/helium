@@ -20,6 +20,6 @@ method split_stale_chunk_value(x: Ref, c: Bool, s1: Set[Ref], s2: Set[Ref])
     inhale x in s1 && x in s2
     inhale x.f == 7
     exhale acc(x.f)
-    assert false
+    assert false //~ ERROR: assertion failed
   }
 }

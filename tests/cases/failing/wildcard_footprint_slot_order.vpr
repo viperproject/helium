@@ -21,10 +21,10 @@ predicate p_wild_rev(x: Ref) {
 // Identical to the verifying `pass` except for the conjunct order.
 method rev_pass(x: Ref) {
     inhale acc(x.f, 2/3)
-    fold p_wild_rev(x)
+    fold p_wild_rev(x) //~ ERROR: insufficient permission
 }
 
 method rev_fail(x: Ref) {
     inhale acc(x.f, 1/2)
-    fold p_wild_rev(x)
+    fold p_wild_rev(x) //~ ERROR: insufficient permission
 }

@@ -4,7 +4,7 @@
 // Must FAIL (divisor may be zero). Silicon: "Contract might not be well-formed".
 field f: Int
 
-method requires_cond_div_zero(s: Set[Ref], n: Int)
-  requires forall x: Ref :: x in s && 10 / n > 0 ==> acc(x.f)
+method requires_cond_div_zero(s: Set[Ref], n: Int) //~ NOTE: depends on `requires_cond_div_zero#requires`, which was not verified
+  requires forall x: Ref :: x in s && 10 / n > 0 ==> acc(x.f) //~ ERROR: side condition may not hold: divisor may be zero
 {
 }

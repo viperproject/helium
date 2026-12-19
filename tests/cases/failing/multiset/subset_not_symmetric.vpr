@@ -2,5 +2,5 @@
 method subset_not_symmetric(a: Multiset[Int], b: Multiset[Int])
   requires a subset b
 {
-  assert b subset a
+  assert b subset a //~ ERROR: assertion failed
 }

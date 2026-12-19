@@ -9,5 +9,5 @@ method summary_address_disjunction(x: Ref, y: Ref, z: Ref)
   requires z == x || z == y
 {
   exhale acc(z.f, 1/2)
-  assert false
+  assert false //~ ERROR: assertion failed
 }

@@ -6,11 +6,11 @@
 field f: Int
 
 function cond(x: Ref, b: Bool): Int
-  requires acc(x.f, b ? wildcard : none)
+  requires acc(x.f, b ? wildcard : none) //~ ERROR: unsupported: wildcard literal
 { 0 }
 
 function sum(x: Ref): Int
-  requires acc(x.f, wildcard + 1/2)
+  requires acc(x.f, wildcard + 1/2) //~ ERROR: unsupported: wildcard literal
 { x.f }
 
 method still_verified(x: Ref)

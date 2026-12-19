@@ -12,5 +12,5 @@ method summary_written_value(x: Ref, y: Ref, z: Ref)
   exhale acc(x.f, 1/2)
   inhale z == x || z == y
   exhale acc(z.f, 1/2)
-  assert false
+  assert false //~ ERROR: assertion failed
 }

@@ -9,6 +9,6 @@
 field f: Int
 
 method m(x: Ref) {
-  inhale (let y == (x) in acc(y.f))
+  inhale (let y == (x) in acc(y.f)) //~ ERROR: unsupported pure expression: Acc
   x.f := 1
 }

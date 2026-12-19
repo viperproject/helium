@@ -9,8 +9,8 @@
 field f: Int
 
 method m(x: Ref)
-  requires [true, perm(x.f) == none]
+  requires [true, perm(x.f) == none] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]`
 
-method client(x: Ref) {
+method client(x: Ref) { //~ NOTE: depends on `m`, which was not verified
   m(x)
 }

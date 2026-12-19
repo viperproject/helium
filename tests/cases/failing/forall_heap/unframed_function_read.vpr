@@ -16,5 +16,5 @@ method m(x: Ref)
   requires acc(x.f)
 {
   exhale acc(x.f)
-  inhale forall i: Int :: { t(i) } t(i) ==> get(x) == i
+  inhale forall i: Int :: { t(i) } t(i) ==> get(x) == i //~ ERROR: insufficient permission
 }

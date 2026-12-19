@@ -14,5 +14,5 @@ method join_dead_branch_live_exhale(s: Set[Ref], a: Ref)
   } else {
     a.f := 1
   }
-  a.f := 2
+  a.f := 2 //~ ERROR: insufficient permission
 }

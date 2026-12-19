@@ -18,5 +18,5 @@ method caller(s1: Set[Ref], s2: Set[Ref], x: Ref)
   requires x.f == 7
 {
   callee(s1 union s2, x)
-  assert x.f == 7
+  assert x.f == 7 //~ ERROR: assertion failed
 }

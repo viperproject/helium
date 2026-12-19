@@ -13,7 +13,7 @@ domain D {
 define Q(x) (forall z: Int :: { g(x, z) } g(x, z))
 
 method m()
-  requires forall z: Int :: { g(z, 0) } Q(z)
+  requires forall z: Int :: { g(z, 0) } Q(z) //~ ERROR: name `z` already declared in this scope
 {
   assert g(1, 0)
 }

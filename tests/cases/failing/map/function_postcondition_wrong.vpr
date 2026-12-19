@@ -1,7 +1,7 @@
 // Map: a function's postcondition claims the old value survives the update.
 function put(m: Map[Int, Int], k: Int, v: Int): Map[Int, Int]
   requires k in m
-  ensures result[k] == m[k]
+  ensures k in result && result[k] == m[k] //~ ERROR: assertion failed
 {
   m[k := v]
 }

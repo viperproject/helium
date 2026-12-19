@@ -13,5 +13,5 @@ method wildcard_exhale_bound_symbolic(s: Set[Ref], a: Ref, p: Perm) {
     exhale forall x: Ref :: { x.f } x in s ==> acc(x.f, wildcard)
     var v: Int := a.f
   }
-  if (p == none) { assert false }
+  if (p == none) { assert false } //~ ERROR: assertion failed
 }

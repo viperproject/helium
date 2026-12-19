@@ -12,5 +12,5 @@ method qp_predicate_no_unfold(s: Set[Ref], a: Ref)
   requires forall x: Ref :: x in s ==> P(x)
   requires a in s
 {
-  a.f := 1
+  a.f := 1 //~ ERROR: insufficient permission
 }

@@ -14,5 +14,5 @@ method wildcard_exhale_across_holders_bound_off_path(s: Set[Ref], a: Ref, b: Ref
     exhale forall x: Ref :: { x.f } x in s || x == b ==> acc(x.f, wildcard)
     var v: Int := a.f
   }
-  if (!c) { assert false }
+  if (!c) { assert false } //~ ERROR: assertion failed
 }

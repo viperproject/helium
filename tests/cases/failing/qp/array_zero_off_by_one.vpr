@@ -26,7 +26,7 @@ method zero(a: IArray)
     invariant 0 <= k && k <= len(a) + 1
     invariant forall i: Int :: 0 <= i && i < len(a) ==> acc(slot(a, i).val)
   {
-    slot(a, k).val := 0
+    slot(a, k).val := 0 //~ ERROR: insufficient permission
     k := k + 1
   }
 }

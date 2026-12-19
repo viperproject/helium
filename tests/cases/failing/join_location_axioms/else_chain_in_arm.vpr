@@ -15,5 +15,5 @@ method else_chain_in_arm(a: Ref, b: Ref, e: Bool, k: Int)
       inhale a.f == 2
     }
   }
-  assert a != b
+  assert a != b //~ ERROR: assertion failed
 }

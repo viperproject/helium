@@ -23,5 +23,5 @@ method two_arms(x: Ref, y: Ref, b: Bool)
     } else {
         inhale acc(y.f, write)
     }
-    assert x != y
+    assert x != y //~ ERROR: assertion failed
 }

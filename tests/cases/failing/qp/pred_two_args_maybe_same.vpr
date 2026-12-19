@@ -9,5 +9,5 @@ method pred_two_args_maybe_same(s: Set[Ref], t: Set[Ref], a: Ref, b: Ref, c: Ref
 {
   inhale forall x: Ref, y: Ref :: x in s && y in t ==> acc(P(x, y))
   exhale acc(P(a, b))
-  exhale acc(P(a, c))
+  exhale acc(P(a, c)) //~ ERROR: insufficient permission
 }

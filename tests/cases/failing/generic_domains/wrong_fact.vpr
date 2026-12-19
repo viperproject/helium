@@ -6,4 +6,4 @@ domain Box[T] {
   axiom inverse { forall x: T :: { box(x) } unbox(box(x)) == x }
 }
 
-method m() { assert unbox(box(3)) == 4 }
+method m() { assert unbox(box(3)) == 4 } //~ ERROR: assertion failed

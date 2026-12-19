@@ -9,5 +9,5 @@ method m(xs: Set[Ref], y: Ref)
   requires (forall x: Ref :: x in xs ==> acc(x.f)) && y in xs
 {
   exhale acc(y.f)
-  fold acc(P(xs), wildcard)
+  fold acc(P(xs), wildcard) //~ ERROR: insufficient permission
 }

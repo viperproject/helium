@@ -6,5 +6,5 @@ domain Opt[T] {
 }
 
 method m(x: Int) {
-  assert (empty(): Opt[Int]) != some(x)
+  assert (empty(): Opt[Int]) != some(x) //~ ERROR: assertion failed
 }

@@ -15,5 +15,5 @@ method pred_body_unfold_twice(s: Set[Ref], t: Set[Ref], a: Ref, b: Ref)
 {
   inhale forall x: Ref, y: Ref :: x in s && y in t ==> acc(P(x, y))
   unfold acc(P(a, b))
-  unfold acc(P(a, b))
+  unfold acc(P(a, b)) //~ ERROR: insufficient permission
 }

@@ -2,5 +2,5 @@
 method slice_off_by_one(s: Seq[Int], i: Int, j: Int)
   requires 0 <= i && i <= j && j <= |s|
 {
-  assert |s[i..j]| == j - i + 1
+  assert |s[i..j]| == j - i + 1 //~ ERROR: assertion failed
 }

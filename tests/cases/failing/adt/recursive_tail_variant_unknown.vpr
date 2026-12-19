@@ -8,5 +8,5 @@ adt Lst {
 method tail_unknown(l: Lst)
 {
     assume l.isCons
-    assert l.tail.isCons
+    assert l.tail.isCons //~ ERROR: assertion failed
 }

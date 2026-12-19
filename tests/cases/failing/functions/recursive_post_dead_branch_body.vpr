@@ -10,5 +10,5 @@
 // gated by the call's `g%pre` token, which holds only on the path making the call.
 function g(b: Bool): Int
   requires b
-  ensures b && result == 1
+  ensures b && result == 1 //~ ERROR: assertion failed
 { b ? 0 : g(!b) }

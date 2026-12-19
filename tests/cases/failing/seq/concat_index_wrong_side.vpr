@@ -2,5 +2,5 @@
 method concat_index_wrong_side(s: Seq[Int], t: Seq[Int], i: Int)
   requires 0 <= i && i < |t| && i < |s|
 {
-  assert (s ++ t)[|s| + i] == s[i]
+  assert (s ++ t)[|s| + i] == s[i] //~ ERROR: assertion failed
 }

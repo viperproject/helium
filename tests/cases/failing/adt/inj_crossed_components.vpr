@@ -10,5 +10,5 @@ adt Shape {
 method inj_crossed(a: Int, b: Int, c: Int, d: Int)
 {
     assume Tri(a, b) == Tri(c, d)
-    assert a == d
+    assert a == d //~ ERROR: assertion failed
 }

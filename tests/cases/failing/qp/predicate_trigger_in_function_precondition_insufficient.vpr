@@ -10,5 +10,5 @@ function f(n: Int): Int
 method client()
   requires acc(P(0))
 {
-  var r: Int := f(2)
+  var r: Int := f(2) //~ ERROR: insufficient permission
 }

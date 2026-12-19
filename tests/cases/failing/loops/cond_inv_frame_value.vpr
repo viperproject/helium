@@ -23,5 +23,5 @@ method cond_inv_frame_value(n: Nat, a: Ref, b: Bool)
         k := k.pred
         if (b) { a.f := 1 }
     }
-    assert b ==> a.f == 7
+    assert b ==> a.f == 7 //~ ERROR: assertion failed
 }

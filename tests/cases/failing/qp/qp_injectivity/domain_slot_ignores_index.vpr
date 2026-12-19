@@ -10,5 +10,5 @@ domain Array {
 
 method domain_slot_ignores_index(a: Array, n: Int)
 {
-  inhale forall i: Int :: 0 <= i && i < n ==> acc(slot(a, i).f)
+  inhale forall i: Int :: 0 <= i && i < n ==> acc(slot(a, i).f) //~ ERROR: side condition may not hold: quantified permission might not be injective
 }

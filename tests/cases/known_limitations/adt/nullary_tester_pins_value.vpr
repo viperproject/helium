@@ -15,24 +15,24 @@ adt Color {
 method nullary_tester_pins_value(c: Color)
 {
     assume c.isGreen
-    assert c == Green()
+    assert c == Green() //~ ERROR: assertion failed
 }
 
 method nullary_two_values_equal(c: Color, d: Color)
 {
     assume c.isRed && d.isRed
-    assert c == d
+    assert c == d //~ ERROR: assertion failed
 }
 
 method nullary_last_variant_pins_value(c: Color)
 {
     assume !c.isRed && !c.isGreen
-    assert c == Blue()
+    assert c == Blue() //~ ERROR: assertion failed
 }
 
 method nullary_disequalities_pin_value(c: Color)
 {
     assume c != Red()
     assume c != Green()
-    assert c == Blue()
+    assert c == Blue() //~ ERROR: assertion failed
 }

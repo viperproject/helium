@@ -9,5 +9,5 @@ adt Shape {
 method two_open_variants(s: Shape)
 {
     assume !s.isCircle
-    assert s.isTri
+    assert s.isTri //~ ERROR: assertion failed
 }

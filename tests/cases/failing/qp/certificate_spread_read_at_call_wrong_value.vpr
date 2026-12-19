@@ -17,5 +17,5 @@ method wrong(s: Set[Ref], y: Ref, b: Bool)
   requires y in s
 {
   inhale y.f == 3
-  assert get(s, y, b) == 4
+  assert get(s, y, b) == 4 //~ ERROR: assertion failed
 }

@@ -9,5 +9,5 @@ method inhale_exhale_then_read(s: Set[Ref], a: Ref)
   inhale forall x: Ref :: x in s ==> acc(x.f)
   inhale a in s
   exhale forall x: Ref :: x in s ==> acc(x.f)
-  var v: Int := a.f
+  var v: Int := a.f //~ ERROR: insufficient permission
 }

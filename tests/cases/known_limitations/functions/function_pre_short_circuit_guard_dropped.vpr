@@ -12,6 +12,6 @@ function empty(x: Int): Bool
   requires valid(x)
 { x == 0 }
 
-function rm(x: Int): Int
-  requires valid(x) && !empty(x)
+function rm(x: Int): Int //~ NOTE: depends on `rm#requires`, which was not verified
+  requires valid(x) && !empty(x) //~ ERROR: assertion failed
 { x - 1 }

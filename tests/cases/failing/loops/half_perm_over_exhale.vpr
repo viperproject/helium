@@ -8,7 +8,7 @@ field f: Int
 
 method half_perm_over_exhale(n: Nat, a: Ref)
   requires acc(a.f)
-  ensures acc(a.f) && acc(a.f, 1/2)
+  ensures acc(a.f) && acc(a.f, 1/2) //~ ERROR: insufficient permission
 {
     var k: Nat := n
     while (!k.isZero)

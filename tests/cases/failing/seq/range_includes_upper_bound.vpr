@@ -2,5 +2,5 @@
 method range_includes_upper_bound(a: Int, b: Int)
   requires a < b
 {
-  assert b in [a..b)
+  assert b in [a..b) //~ ERROR: assertion failed
 }

@@ -1,6 +1,6 @@
 //! Parse + typecheck + translate + verify.
 //!
-//! Usage: `cargo run --bin verify -- [--config <helium.toml>] [--breakdown] [--json]
+//! Usage: `cargo run --bin verify -- [--suite | --config <helium.toml>] [--breakdown] [--json]
 //! [--viper-metrics] cases/foo.vpr`
 //!
 //! `--config` names the config file ([`silver_oxide::config`]); without it,
@@ -8,6 +8,9 @@
 //! defaults. A file that was used is named on stderr, or as `config` in the
 //! `--json` output. A config that cannot be read or has a mistake in it is an
 //! error, reported before anything is verified.
+//!
+//! `--suite` verifies the file as the case suite does ([`Config::for_suite`]),
+//! whatever `helium.toml` says.
 //!
 //! `--version` (`-V`) prints the crate version and the git commit the binary
 //! was built from (with `-dirty` if tracked files had uncommitted changes).
@@ -73,6 +76,7 @@ type Outcome = Result<
 struct Args {
     file: String,
     config: Option<PathBuf>,
+    suite: bool,
     breakdown: bool,
     json: bool,
     metrics: bool,
@@ -81,9 +85,11 @@ struct Args {
 fn parse_args() -> Option<Args> {
     let (mut file, mut breakdown, mut json, mut metrics) = (None, false, false, false);
     let mut config = None;
+    let mut suite = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--suite" => suite = true,
             "--config" => config = Some(PathBuf::from(args.next()?)),
             "--breakdown" | "-b" => breakdown = true,
             "--json" => json = true,
@@ -91,9 +97,13 @@ fn parse_args() -> Option<Args> {
             _ => file = Some(arg),
         }
     }
+    if suite && config.is_some() {
+        return None;
+    }
     Some(Args {
         file: file?,
         config,
+        suite,
         breakdown,
         json,
         metrics,
@@ -110,7 +120,7 @@ fn main() -> ExitCode {
     }
     let Some(args) = parse_args() else {
         eprintln!(
-            "usage: verify [--config <helium.toml>] [--breakdown] [--json] [--viper-metrics] \
+            "usage: verify [--suite | --config <helium.toml>] [--breakdown] [--json] [--viper-metrics] \
              <file.vpr> | --version"
         );
         return ExitCode::FAILURE;
@@ -118,11 +128,15 @@ fn main() -> ExitCode {
     if args.metrics && !args.json {
         return report_metrics(&args.file);
     }
-    let (config, config_path) = match Config::load(args.config.as_deref()) {
-        Ok(loaded) => loaded,
-        Err(e) => {
-            eprintln!("[CONFIG-ERROR] {e}");
-            return ExitCode::FAILURE;
+    let (config, config_path) = if args.suite {
+        (Config::for_suite(Path::new(&args.file)), None)
+    } else {
+        match Config::load(args.config.as_deref()) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                eprintln!("[CONFIG-ERROR] {e}");
+                return ExitCode::FAILURE;
+            }
         }
     };
     let outcome = pipeline::run_file_timed(Path::new(&args.file), &config);

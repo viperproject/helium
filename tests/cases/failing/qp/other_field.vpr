@@ -8,5 +8,5 @@ method other_field(s: Set[Ref], a: Ref)
   requires forall x: Ref :: x in s ==> acc(x.f)
   requires a in s
 {
-  a.g := 1
+  a.g := 1 //~ ERROR: insufficient permission
 }

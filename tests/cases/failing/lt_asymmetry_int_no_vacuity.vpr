@@ -5,5 +5,5 @@ method h(x: Int)
     requires 0 < x
 {
     assert !(x < 0)
-    assert false
+    assert false //~ ERROR: assertion failed
 }

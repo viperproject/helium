@@ -9,5 +9,5 @@ method branch_exhale_one_arm(s: Set[Ref], a: Ref, b: Bool)
   requires a in s
 {
   if (b) { exhale forall x: Ref :: x in s ==> acc(x.f) }
-  var v: Int := a.f
+  var v: Int := a.f //~ ERROR: insufficient permission
 }

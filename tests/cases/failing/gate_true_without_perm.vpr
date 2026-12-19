@@ -8,5 +8,5 @@ predicate q(b: Bool, x: Ref) {
 
 method gate_true_without_perm(x: Ref)
 {
-    fold q(true, x)
+    fold q(true, x) //~ ERROR: insufficient permission
 }

@@ -25,7 +25,7 @@ method zero(a: IArray)
   while (k < len(a))
     invariant 0 <= k && k <= len(a)
   {
-    slot(a, k).val := 0
+    slot(a, k).val := 0 //~ ERROR: insufficient permission
     k := k + 1
   }
 }

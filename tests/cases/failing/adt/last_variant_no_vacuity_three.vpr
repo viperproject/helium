@@ -11,5 +11,5 @@ method last_no_vacuity(s: Shape)
 {
     assume !s.isCircle
     assume !s.isSquare
-    assert false
+    assert false //~ ERROR: assertion failed
 }

@@ -1,327 +1,236 @@
-use silver_oxide::{Config, pipeline};
-use std::path::{Path, PathBuf};
+//! Runs the corpus under `tests/cases/` with [`ui_test`].
+//!
+//! Every case in `passing/` must verify. A case in any other directory must
+//! not, and it marks each member that does not verify where the problem is:
+//!
+//! ```text
+//! assert x == 1        //~ ERROR: assertion failed
+//! method caller()      //~ NOTE: depends on `callee`, which was not verified
+//! ```
+//!
+//! `ERROR` is a member that failed, was rejected or uses an unsupported
+//! construct. `NOTE` is a member skipped because of another one. The text
+//! after the colon must occur in the reported message. Every report needs an
+//! annotation of its own. `//~^` annotates the line above.
+//!
+//! `ui_test` rejects any other comment whose text begins with `@`, `~`, `[`,
+//! `]`, `^` or `|`, such as `// [MIR] ...`. Its `//@` directives are rejected
+//! here, because they would replace the checks of the case's directory.
+//!
+//! `ui_test` runs a command per case, so this binary runs itself with
+//! [`CASE`] to verify a single file.
 
-fn cases_dir() -> PathBuf {
-    // Env var override for CI / unusual layouts.
-    if let Ok(dir) = std::env::var("HELIUM_CASES_DIR") {
-        return PathBuf::from(dir);
-    }
-    // The corpus is version-controlled with this crate under `tests/cases/`.
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases")
-}
+use silver_oxide::pipeline::{self, MemberStatus};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+use ui_test::{
+    Args, CommandBuilder, Config,
+    diagnostics::{Diagnostics, Level, Message},
+    spanned::Spanned,
+    status_emitter::StatusEmitter,
+};
 
-fn vpr_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    collect_vpr_files(dir, &mut files);
-    files.sort();
-    files
-}
+/// The argument that makes this binary verify the case named after it.
+const CASE: &str = "--case";
 
-fn collect_vpr_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let entries =
-        std::fs::read_dir(dir).unwrap_or_else(|_| panic!("cannot read dir {}", dir.display()));
-    for entry in entries.filter_map(|e| e.ok()) {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_vpr_files(&path, out);
-        } else if path.extension().and_then(|s| s.to_str()) == Some("vpr") {
-            out.push(path);
-        }
-    }
-}
-
-/// Run one corpus case. A case whose source has a `// suite: no-z3` line is
-/// verified with the Z3 rung off, so its expected outcome is what the e-graph
-/// tiers decide on their own and Z3 cannot mask a change to them.
-fn run_case(path: &Path) -> Result<Vec<pipeline::MemberResult>, pipeline::PipelineError> {
-    let no_z3 = std::fs::read_to_string(path)
-        .is_ok_and(|src| src.lines().any(|l| l.trim() == "// suite: no-z3"));
-    let config = if no_z3 {
-        Config::without_z3()
-    } else {
-        Config::default()
-    };
-    pipeline::run_file(path, &config)
-}
-
-fn file_name(p: &Path) -> &str {
-    p.file_name().and_then(|s| s.to_str()).unwrap_or("?")
-}
-
-/// Passing cases: the full pipeline must succeed and every method must verify.
-#[test]
-fn passing_cases_all_verify() {
-    let dir = cases_dir().join("passing");
-    let files = vpr_files(&dir);
-    assert!(!files.is_empty(), "no .vpr files found in cases/passing/");
-
-    let mut ok = 0usize;
-    let mut total = 0usize;
-    let mut failures: Vec<String> = Vec::new();
-
-    for path in &files {
-        let name = file_name(path);
-        total += 1;
-        match run_case(path) {
-            Err(e) => {
-                failures.push(format!("  [PIPELINE-ERROR] {name}: {e}"));
-            }
-            Ok(results) if results.is_empty() => {
-                failures.push(format!("  [NO-METHODS] {name}: no method bodies found"));
-            }
-            Ok(results) => {
-                let mut file_ok = true;
-                for (method, outcome) in &results {
-                    if !outcome.is_ok() {
-                        failures.push(format!("  [{}] {name}::{method}: {outcome}", outcome.tag()));
-                        file_ok = false;
-                    }
-                }
-                if file_ok {
-                    ok += 1;
-                }
-            }
-        }
+fn main() -> ui_test::Result<ExitCode> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == CASE) {
+        let path = args.next().expect("a path follows --case");
+        return Ok(run_case(Path::new(&path)));
     }
 
-    println!("=== passing/ ({ok}/{total} OK) ===");
-    for path in &files {
-        let name = file_name(path);
-        let msg = failures.iter().find(|f| f.contains(name));
-        match msg {
-            Some(f) => println!("{f}"),
-            None => println!("  [OK] {name}"),
-        }
-    }
-
-    assert!(
-        failures.is_empty(),
-        "{} passing case(s) not verified",
-        failures.len()
-    );
-}
-
-/// Failing cases: the pipeline must either error or at least one method must
-/// fail verification. A case that unexpectedly fully verifies is a test failure.
-#[test]
-fn failing_cases_are_rejected() {
-    let dir = cases_dir().join("failing");
-    let files = vpr_files(&dir);
-    assert!(!files.is_empty(), "no .vpr files found in cases/failing/");
-
-    let mut ok = 0usize;
-    let mut total = 0usize;
-    let mut surprises: Vec<String> = Vec::new();
-
-    for path in &files {
-        let name = file_name(path);
-        total += 1;
-        let rejected = match run_case(path) {
-            Err(e) => {
-                println!("  [PIPELINE-ERROR-OK] {name}: {e}");
-                true
-            }
-            Ok(results) => results.iter().any(|(_, r)| !r.is_ok()),
-        };
-        if rejected {
-            ok += 1;
-        } else {
-            surprises.push(format!(
-                "  [UNEXPECTED-OK] {name}: verified but expected rejection"
-            ));
-        }
-    }
-
-    println!("\n=== failing/ ({ok}/{total} correctly rejected) ===");
-    for s in &surprises {
-        println!("{s}");
-    }
-
-    assert!(
-        surprises.is_empty(),
-        "{} failing case(s) unexpectedly verified:\n{}",
-        surprises.len(),
-        surprises.join("\n")
-    );
-}
-
-/// Known-limitation canaries: cases that *should* verify but currently don't,
-/// due to a characterized incompleteness (not a soundness rejection — those
-/// belong in `failing/`). Each file documents its root cause in a header
-/// comment. This test asserts the CURRENT (undesired) failure so a fix that
-/// makes one start passing breaks the build here, prompting a promotion into
-/// `passing/` and an update to whatever doc the file's header points at,
-/// rather than silently going stale.
-#[test]
-fn known_limitations_still_fail() {
-    let dir = cases_dir().join("known_limitations");
-    if !dir.exists() {
-        return;
-    }
-    let files = vpr_files(&dir);
-
-    let mut newly_passing: Vec<String> = Vec::new();
-
-    for path in &files {
-        let name = file_name(path);
-        let still_fails = match run_case(path) {
-            Err(_) => true,
-            Ok(results) => results.iter().any(|(_, r)| !r.is_ok()),
-        };
-        if still_fails {
-            println!("  [STILL-FAILING-OK] {name}");
-        } else {
-            newly_passing.push(name.to_string());
-        }
-    }
-
-    assert!(
-        newly_passing.is_empty(),
-        "{} known-limitation case(s) now verify — promote to tests/cases/passing/ \
-         and update the tracking doc referenced in the file's header:\n{}",
-        newly_passing.len(),
-        newly_passing.join("\n")
-    );
-}
-
-/// Unsupported-construct cases: each file uses at least one construct this
-/// verifier does not implement. The pipeline must survive it — the file still
-/// parses and lowers, and its other members are still verified — and the
-/// offending declaration must be reported as `Unsupported`, naming the
-/// construct, never as a verified member and never as a parse error.
-#[test]
-fn unsupported_cases_are_named_and_survived() {
-    let dir = cases_dir().join("unsupported");
-    if !dir.exists() {
-        return;
-    }
-    let files = vpr_files(&dir);
-    assert!(
-        !files.is_empty(),
-        "no .vpr files found in cases/unsupported/"
-    );
-
-    let mut failures: Vec<String> = Vec::new();
-    for path in &files {
-        let name = file_name(path);
-        match run_case(path) {
-            Err(e) => failures.push(format!(
-                "  [PIPELINE-ERROR] {name}: {e} (an unsupported construct must not \
-                 take the file down)"
-            )),
-            Ok(results) => {
-                if !results
-                    .iter()
-                    .any(|(_, s)| matches!(s, pipeline::MemberStatus::Unsupported(_)))
-                {
-                    failures.push(format!(
-                        "  [NOT-REPORTED] {name}: no member was reported as unsupported"
-                    ));
-                }
-                for (member, status) in &results {
-                    println!("  [{}] {name}::{member}: {status}", status.tag());
-                }
-            }
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "{} unsupported case(s) mishandled:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
-}
-
-/// An annotated call assigned to several targets is rejected for its own
-/// mistake, not reported as a construct Helium lacks.
-#[test]
-fn an_annotated_call_to_several_targets_is_an_error() {
-    let path = cases_dir().join("failing/annotations/annotated_call_to_several_targets.vpr");
-    let results = pipeline::run_file(&path, &Config::default()).expect("file must still lower");
-    let not_in_an_expression = "method `two` cannot be called inside an expression";
-    for (name, problem) in [
-        ("a_method_call", not_in_an_expression),
-        ("a_function_call", "expects 1 target(s) on LHS, found 2"),
-        ("one_target", not_in_an_expression),
-    ] {
-        let status = results.iter().find(|(n, _)| n == name).map(|(_, s)| s);
-        assert!(
-            matches!(status, Some(pipeline::MemberStatus::Rejected(msg)) if msg.contains(problem)),
-            "`{name}`: {status:?}"
-        );
-    }
-}
-
-/// A key in Helium's own namespace that Helium does not know is an error on the
-/// member it is written in, wherever in that member; the rest of the file is
-/// still verified.
-#[test]
-fn unknown_helium_annotation_is_an_error() {
-    let path = cases_dir().join("failing/annotations/unknown_helium_key.vpr");
-    let results = pipeline::run_file(&path, &Config::default()).expect("file must still lower");
-    let rejected = [
-        "on_field",
-        "OnDomain",
-        "OnDomainFunction",
-        "OnAxiom",
-        "on_function",
-        "on_predicate",
-        "on_method",
-        "on_statement",
-        "on_atom",
-        "in_contract",
-        "on_assigned_call",
-        "on_location",
-        "on_define",
-        "in_define",
-        "OnAdt",
-        "OnConstructor",
-        "on_macro_call",
+    // Case paths are relative to the package root. Cargo starts this binary
+    // there, but someone running it by hand might not.
+    std::env::set_current_dir(env!("CARGO_MANIFEST_DIR"))?;
+    let args = Args::test()?;
+    let mut configs = vec![
+        config("passing", true),
+        config("failing", false),
+        // Promote a case that starts to verify to `passing/`, and update the
+        // tracking doc named in its header.
+        config("known_limitations", false),
+        config("unsupported", false),
     ];
-    for name in rejected {
-        let status = results.iter().find(|(n, _)| n == name).map(|(_, s)| s);
-        assert!(
-            matches!(status, Some(pipeline::MemberStatus::Rejected(msg))
-                if msg.contains("unknown annotation `@helium.unknown`")),
-            "`{name}` must be rejected for its annotation, got {status:?}"
-        );
+    for config in &mut configs {
+        config.with_args(&args);
+        // The annotations are the whole expectation: there are no `.stderr` files.
+        config.output_conflict_handling = ui_test::ignore_output_conflict;
     }
-    assert_eq!(
-        results.iter().filter(|(_, s)| s.is_ok()).count(),
-        results.len() - rejected.len(),
-        "only the annotated members may be rejected: {results:?}"
-    );
-    assert!(results.iter().any(|(n, s)| n == "fine" && s.is_ok()));
+    ui_test::run_tests_generic(
+        configs,
+        |path, config| {
+            path.extension().filter(|&ext| ext == "vpr")?;
+            // A `ui_test` directive could replace the checks of the case's directory.
+            let source = std::fs::read_to_string(path).unwrap();
+            assert!(
+                !source.lines().any(|line| line.starts_with("//@")),
+                "{}: a case must not use `//@` directives",
+                path.display()
+            );
+            Some(ui_test::default_any_file_filter(path, config))
+        },
+        |_, _| {},
+        Box::<dyn StatusEmitter>::from(args.format),
+    )?;
+    Ok(ExitCode::SUCCESS)
 }
 
-/// The two properties the reporting exists for, on one file: a rejected
-/// declaration does not stop its neighbours from being verified, and a
-/// declaration that depends on a rejected one is reported as skipped rather
-/// than verified.
-#[test]
-fn rejection_is_local_but_infects_dependents() {
-    let path = cases_dir().join("unsupported/dependent_is_skipped.vpr");
-    let results = pipeline::run_file(&path, &Config::default()).expect("file must still lower");
-    let status = |name: &str| {
-        results
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, s)| s)
-            .unwrap_or_else(|| panic!("no row for `{name}` in {results:?}"))
-    };
-    assert!(
-        matches!(status("p"), pipeline::MemberStatus::Unsupported(_)),
-        "the predicate using a magic wand must be reported unsupported"
-    );
-    assert!(
-        matches!(status("use_p"), pipeline::MemberStatus::Skipped { .. }),
-        "a method whose precondition names a rejected predicate must not verify"
-    );
+fn config(category: &str, verifies: bool) -> Config {
+    let mut config = Config::dummy();
+    config.root_dir = Path::new("tests/cases").join(category);
+    assert!(config.root_dir.is_dir(), "no cases in {category}/");
+    config.program = CommandBuilder::cmd(std::env::current_exe().unwrap());
+    config.program.args.push(CASE.into());
+    // `ui_test` would otherwise ask the program for its host, as it does rustc.
+    config.host = Some(String::new());
+    config.out_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    config.diagnostic_extractor = diagnostics;
+    let defaults = config.comment_defaults.base();
+    defaults.exit_status = Spanned::dummy(if verifies { 0 } else { 1 }).into();
+    defaults.require_annotations = Spanned::dummy(!verifies).into();
+    defaults.require_annotations_for_level = Spanned::dummy(Level::Note).into();
+    config
+}
 
-    let path = cases_dir().join("unsupported/rest_of_file_still_verifies.vpr");
-    let results = pipeline::run_file(&path, &Config::default()).expect("file must still lower");
-    assert!(
-        results.iter().any(|(n, s)| n == "fine" && s.is_ok()),
-        "the untouched method must still verify: {results:?}"
-    );
+/// Verify one case with the suite's settings and report each member that did
+/// not verify on stderr, in the form [`diagnostics`] reads back. A case that
+/// could not be run is reported in a form no annotation matches.
+fn run_case(path: &Path) -> ExitCode {
+    let results = match pipeline::run_file(path, &silver_oxide::Config::for_suite(path)) {
+        Ok(results) => results,
+        Err(e) => {
+            eprintln!("pipeline error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if results.is_empty() {
+        eprintln!("pipeline error: no members to verify");
+        return ExitCode::FAILURE;
+    }
+    for (member, status) in &results {
+        match status {
+            MemberStatus::Verified => {}
+            MemberStatus::Skipped { .. } => eprintln!("note: {member}: {status}"),
+            // A failure continues on a second line with the instruction it
+            // occurred at, which `diagnostics` skips.
+            _ => eprintln!("error: {member}: {status}"),
+        }
+    }
+    if results.iter().all(|(_, status)| status.is_ok()) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Read back what [`run_case`] reported.
+///
+/// TODO: Helium does not carry source positions through lowering, so a
+/// diagnostic has no line of its own. Each one is put on an annotation it
+/// satisfies, which leaves the annotation's line and enclosing declaration
+/// unchecked. Once `VerifyError` records a position, report that line and
+/// drop this pairing.
+///
+/// The pairing reads `//~ LEVEL: text` and `//~^ LEVEL: text` only. An
+/// annotation in another form that `ui_test` accepts stays unmatched.
+fn diagnostics(path: &Path, stderr: &[u8]) -> Diagnostics {
+    let source = std::fs::read_to_string(path).unwrap_or_default();
+    // The target line, level and text of each annotation. Each `^` after the
+    // `~` moves the target up a line.
+    let annotations: Vec<(usize, Level, &str)> = source
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let (_, annotation) = line.split_once("//~")?;
+            let up = annotation.bytes().take_while(|&b| b == b'^').count();
+            let (level, text) = annotation[up..].split_once(':')?;
+            let target = (index + 1).checked_sub(up)?;
+            Some((target, level.trim().parse().ok()?, text.trim()))
+        })
+        .collect();
+    let stderr_text = String::from_utf8_lossy(stderr);
+    let reports: Vec<(Level, &str)> = stderr_text
+        .lines()
+        .filter_map(|line| {
+            let (level, message) = line.split_once(": ")?;
+            Some((level.parse().ok()?, message))
+        })
+        .collect();
+
+    // Pair as many reports with annotations as possible, so that a case
+    // passes whenever some pairing satisfies every annotation.
+    let fits: Vec<Vec<usize>> = reports
+        .iter()
+        .map(|&(level, message)| {
+            (0..annotations.len())
+                .filter(|&index| {
+                    let (_, expected, text) = annotations[index];
+                    expected == level && message.contains(text)
+                })
+                .collect()
+        })
+        .collect();
+    let mut claimed_by = vec![None; annotations.len()];
+    for report in 0..reports.len() {
+        claim(
+            report,
+            &fits,
+            &mut claimed_by,
+            &mut vec![false; annotations.len()],
+        );
+    }
+
+    // `ui_test` gives each annotation, in source order, the first message on
+    // its line that fits. Placing the messages in that order keeps the pairing.
+    let mut diagnostics = Diagnostics {
+        rendered: stderr.to_vec(),
+        ..Diagnostics::default()
+    };
+    let message = |report: usize, line| {
+        let (level, message) = reports[report];
+        Message {
+            level,
+            message: message.to_owned(),
+            line,
+            span: None,
+            code: None,
+        }
+    };
+    for (&(line, ..), &report) in annotations.iter().zip(&claimed_by) {
+        let Some(report) = report else { continue };
+        if diagnostics.messages.len() <= line {
+            diagnostics.messages.resize_with(line + 1, Vec::new);
+        }
+        diagnostics.messages[line].push(message(report, Some(line)));
+    }
+    diagnostics.messages_from_unknown_file_or_line = (0..reports.len())
+        .filter(|report| !claimed_by.contains(&Some(*report)))
+        .map(|report| message(report, None))
+        .collect();
+    diagnostics
+}
+
+/// Give `report` an annotation it fits, moving earlier reports to other
+/// annotations where that frees one up (an augmenting path in the bipartite
+/// graph of reports and annotations). `tried` holds the annotations already
+/// visited for this report.
+fn claim(
+    report: usize,
+    fits: &[Vec<usize>],
+    claimed_by: &mut [Option<usize>],
+    tried: &mut [bool],
+) -> bool {
+    for &annotation in &fits[report] {
+        if std::mem::replace(&mut tried[annotation], true) {
+            continue;
+        }
+        if claimed_by[annotation].is_none_or(|other| claim(other, fits, claimed_by, tried)) {
+            claimed_by[annotation] = Some(report);
+            return true;
+        }
+    }
+    false
 }

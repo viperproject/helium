@@ -11,5 +11,5 @@ method overlapping_exclude(s: Shape)
 {
     assume s.isCircle || s.isSquare
     assume s.isSquare || s.isTri
-    assert s.isCircle
+    assert s.isCircle //~ ERROR: assertion failed
 }

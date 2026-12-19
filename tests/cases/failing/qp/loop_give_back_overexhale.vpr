@@ -16,5 +16,5 @@ method loop_give_back_overexhale(s: Set[Ref], n: Int)
     invariant forall x: Ref :: x in s ==> acc(x.f)
   { i := i + 1 }
   exhale forall x: Ref :: x in s ==> acc(x.f)
-  exhale forall x: Ref :: x in s ==> acc(x.f, 1/2)
+  exhale forall x: Ref :: x in s ==> acc(x.f, 1/2) //~ ERROR: insufficient permission
 }

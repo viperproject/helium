@@ -16,5 +16,5 @@ method m(x: Ref, q: Perm, c: Bool)
     d := x.f == 4
   }
   label out
-  assert !d
+  assert !d //~ ERROR: assertion failed
 }

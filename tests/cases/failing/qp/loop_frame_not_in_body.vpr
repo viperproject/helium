@@ -12,7 +12,7 @@ method loop_frame_not_in_body(s: Set[Ref], a: Ref, n: Int)
   while (i < n)
     invariant 0 <= i && i <= n
   {
-    a.f := i
+    a.f := i //~ ERROR: insufficient permission
     i := i + 1
   }
   a.f := 0

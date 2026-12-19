@@ -18,5 +18,5 @@ method client(x: Ref)
 {
   x.f := 3
   fold P(x)
-  assert val(x) == 4
+  assert val(x) == 4 //~ ERROR: assertion failed
 }

@@ -7,5 +7,5 @@ method m(x: Ref, c: Bool)
   if (c) {
     label l
   }
-  exhale acc(x.f, old[l](perm(x.f)))
+  exhale acc(x.f, old[l](perm(x.f))) //~ ERROR: side condition may not hold: label may not have been reached
 }

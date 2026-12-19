@@ -18,5 +18,5 @@ method client(x: Ref)
   requires acc(x.val) && h(5)
 {
   m(x)
-  assert x.val > 6
+  assert x.val > 6 //~ ERROR: assertion failed
 }

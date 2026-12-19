@@ -13,5 +13,5 @@ method wildcard_call_then_write(s: Set[Ref], a: Ref)
   requires a in s
 {
   callee(s, a)
-  a.f := 1
+  a.f := 1 //~ ERROR: insufficient permission
 }

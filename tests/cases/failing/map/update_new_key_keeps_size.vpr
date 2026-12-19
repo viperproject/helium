@@ -2,5 +2,5 @@
 method update_new_key_keeps_size(m: Map[Int, Int], k: Int, v: Int)
   requires !(k in m)
 {
-  assert |m[k := v]| == |m|
+  assert |m[k := v]| == |m| //~ ERROR: assertion failed
 }

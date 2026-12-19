@@ -1,7 +1,7 @@
 // Conjuncts keep their order: the read comes before the `acc` that frames it.
 field f: Int
 
-method m(s: Set[Ref])
-  requires forall x: Ref :: { x in s } x in s ==> x.f == 1 && acc(x.f)
+method m(s: Set[Ref]) //~ NOTE: depends on `m#requires`, which was not verified
+  requires forall x: Ref :: { x in s } x in s ==> x.f == 1 && acc(x.f) //~ ERROR: insufficient permission
 {
 }

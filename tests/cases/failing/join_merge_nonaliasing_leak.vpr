@@ -16,6 +16,6 @@ method m(a: Ref, b: Ref, c: Bool, d: Bool)
     if (c) {}
   } else {
     assume a == b
-    assert false
+    assert false //~ ERROR: assertion failed
   }
 }

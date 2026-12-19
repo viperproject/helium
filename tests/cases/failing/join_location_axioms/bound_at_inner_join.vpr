@@ -14,5 +14,5 @@ method bound_at_inner_join(a: Ref, e: Bool, d: Bool)
       inhale a.f == 2
     }
   }
-  assert false
+  assert false //~ ERROR: assertion failed
 }

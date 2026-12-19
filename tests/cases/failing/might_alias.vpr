@@ -4,12 +4,12 @@ method might_alias_different_loc(x: Ref, y: Ref)
 {
     inhale acc(x.f, 3/4) && acc(y.g, 1/2)
 
-    assert x != y
+    assert x != y //~ ERROR: assertion failed
 }
 
 method might_alias_need_more(x: Ref, y: Ref)
 {
     inhale acc(x.f, 1/2) && acc(y.g, 1/2)
 
-    assert x != y
+    assert x != y //~ ERROR: assertion failed
 }

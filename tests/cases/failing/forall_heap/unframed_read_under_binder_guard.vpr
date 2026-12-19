@@ -10,5 +10,5 @@ domain D {
 
 method m(x: Ref)
 {
-  inhale forall i: Int :: { t(i) } i == 0 ==> x.f > 0
+  inhale forall i: Int :: { t(i) } i == 0 ==> x.f > 0 //~ ERROR: insufficient permission
 }

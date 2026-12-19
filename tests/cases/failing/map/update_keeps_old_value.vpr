@@ -2,5 +2,5 @@
 method update_keeps_old_value(m: Map[Int, Int], k: Int)
   requires k in m
 {
-  assert m[k := m[k] + 1][k] == m[k]
+  assert m[k := m[k] + 1][k] == m[k] //~ ERROR: assertion failed
 }

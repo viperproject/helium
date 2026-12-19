@@ -14,5 +14,5 @@ function get(s: Set[Ref], a: Ref): Int
 method wildcard_function_pre_partial(a: Ref, b: Ref)
   requires acc(a.f)
 {
-  var v: Int := get(Set(a, b), a)
+  var v: Int := get(Set(a, b), a) //~ ERROR: insufficient permission
 }

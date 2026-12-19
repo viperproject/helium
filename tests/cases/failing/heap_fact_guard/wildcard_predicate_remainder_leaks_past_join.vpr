@@ -12,5 +12,5 @@ method wildcard_predicate_remainder_leaks_past_join(y: Ref, p: Perm, c: Bool)
     inhale p > none
     exhale acc(P(y), wildcard)
   }
-  assert p > none
+  assert p > none //~ ERROR: assertion failed
 }

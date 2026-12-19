@@ -13,5 +13,5 @@ domain D {
 method unknown(x: Int, y: Int, r: Bool)
     requires r == R(x, y)
 {
-    assert C(x, y)
+    assert C(x, y) //~ ERROR: assertion failed
 }

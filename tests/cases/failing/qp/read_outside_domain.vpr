@@ -6,5 +6,5 @@ field f: Int
 method read_outside_domain(s: Set[Ref], b: Ref) returns (v: Int)
   requires forall x: Ref :: x in s ==> acc(x.f)
 {
-  v := b.f
+  v := b.f //~ ERROR: insufficient permission
 }

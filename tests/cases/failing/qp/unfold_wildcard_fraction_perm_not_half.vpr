@@ -12,5 +12,5 @@ method m(xs: Set[Ref], y: Ref)
   requires acc(P(xs), 1/2) && y in xs
 {
   unfold acc(P(xs), 1/2)
-  assert perm(y.f) >= 1/2
+  assert perm(y.f) >= 1/2 //~ ERROR: assertion failed
 }

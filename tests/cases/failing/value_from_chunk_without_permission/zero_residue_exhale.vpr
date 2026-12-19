@@ -9,6 +9,6 @@ method zero_residue_exhale(x: Ref, y: Ref, b: Bool)
     exhale acc(y.f)
     inhale acc(y.f) && y.f == 5
     exhale acc(x.f)
-    assert false
+    assert false //~ ERROR: assertion failed
   }
 }

@@ -24,12 +24,12 @@ function restates(x: Int): Int
 // passes and the method fails only if the postcondition escapes the arm.
 method ternary_sibling(x: Int) {
     var v: Int := (x > 0) ? restates(x) : 0
-    assert x > 0
+    assert x > 0 //~ ERROR: assertion failed
 }
 
 // The same, under an if-statement rather than a ternary.
 method branch_sibling(x: Int) {
     var v: Int := 0
     if (x > 0) { v := restates(x) }
-    assert x > 0
+    assert x > 0 //~ ERROR: assertion failed
 }

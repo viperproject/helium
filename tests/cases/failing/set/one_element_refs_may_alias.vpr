@@ -2,5 +2,5 @@
 method one_element_refs_may_alias(x: Ref, y: Ref)
   requires |Set(x, y)| == 1
 {
-  assert x != y
+  assert x != y //~ ERROR: assertion failed
 }

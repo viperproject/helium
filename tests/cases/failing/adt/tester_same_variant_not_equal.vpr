@@ -9,5 +9,5 @@ adt Shape {
 method same_variant_not_equal(s: Shape, t: Shape)
 {
     assume s.isCircle && t.isCircle
-    assert s == t
+    assert s == t //~ ERROR: assertion failed
 }

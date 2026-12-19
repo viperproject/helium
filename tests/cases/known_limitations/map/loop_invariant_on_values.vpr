@@ -10,7 +10,7 @@ method squares(n: Int) returns (r: Map[Int, Int])
   var k: Int := 0
   while (k < n)
     invariant 0 <= k && k <= n
-    invariant forall i: Int :: { r[i] } 0 <= i && i < k ==> i in r && r[i] == i * i
+    invariant forall i: Int :: { r[i] } 0 <= i && i < k ==> i in r && r[i] == i * i //~ ERROR: assertion failed
   {
     r := r[k := k * k]
     k := k + 1

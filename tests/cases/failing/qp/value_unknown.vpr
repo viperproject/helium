@@ -7,5 +7,5 @@ method value_unknown(s: Set[Ref], a: Ref)
   requires forall x: Ref :: x in s ==> acc(x.f)
   requires a in s
 {
-  assert a.f == 0
+  assert a.f == 0 //~ ERROR: assertion failed
 }

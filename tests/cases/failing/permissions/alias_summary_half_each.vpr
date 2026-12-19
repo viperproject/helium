@@ -7,5 +7,5 @@ field f: Int
 method half_each(x: Ref, y: Ref, z: Ref)
   requires acc(x.f, 1/2) && acc(y.f, 1/2) && (z == x || z == y)
 {
-  exhale acc(z.f)
+  exhale acc(z.f) //~ ERROR: insufficient permission
 }

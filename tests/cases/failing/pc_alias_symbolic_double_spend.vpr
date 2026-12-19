@@ -9,6 +9,6 @@ method m(x: Ref, y: Ref, p: Perm)
     assume p == 1/2
     if (x == y) {
         exhale acc(x.f, p + p)
-        exhale acc(x.f, p)
+        exhale acc(x.f, p) //~ ERROR: insufficient permission
     }
 }

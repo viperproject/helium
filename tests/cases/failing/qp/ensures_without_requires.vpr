@@ -5,6 +5,6 @@ field f: Int
 
 method ensures_without_requires(s: Set[Ref], a: Ref)
   requires a in s
-  ensures forall x: Ref :: x in s ==> acc(x.f)
+  ensures forall x: Ref :: x in s ==> acc(x.f) //~ ERROR: insufficient permission
 {
 }

@@ -9,6 +9,6 @@ method pc_alias_double_spend_in_arm(x: Ref, y: Ref, c: Bool)
   if (c) {
     inhale x == y
     exhale acc(y.f, 1/1)
-    exhale acc(x.f, 1/2)
+    exhale acc(x.f, 1/2) //~ ERROR: insufficient permission
   }
 }

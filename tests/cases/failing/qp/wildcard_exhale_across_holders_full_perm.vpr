@@ -8,5 +8,5 @@ method wildcard_exhale_across_holders_full_perm(a: Ref, b: Ref)
   requires acc(a.f) && acc(b.f)
 {
   exhale forall x: Ref :: x in Set(a, b) ==> acc(x.f, wildcard)
-  assert perm(a.f) == write
+  assert perm(a.f) == write //~ ERROR: assertion failed
 }

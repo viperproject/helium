@@ -8,5 +8,5 @@ method wildcard_inhale_same_amount(s: Set[Ref], a: Ref, b: Ref)
   requires a in s && b in s
 {
   inhale forall x: Ref :: x in s ==> acc(x.f, wildcard)
-  assert perm(a.f) == perm(b.f)
+  assert perm(a.f) == perm(b.f) //~ ERROR: assertion failed
 }

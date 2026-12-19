@@ -26,7 +26,7 @@ method inconsistent_from_dropped_guard(x: Ref, b: Bool)
         inhale acc(x.f, write)
     }
     inhale acc(x.f, 1/2)
-    assert false
+    assert false //~ ERROR: assertion failed
 }
 
 // The same state proves a plain falsehood, not just `false`: `b` does not follow
@@ -37,7 +37,7 @@ method concludes_b(x: Ref, b: Bool)
         inhale acc(x.f, write)
     }
     inhale acc(x.f, 1/2)
-    assert b
+    assert b //~ ERROR: assertion failed
 }
 
 // Two arms, then an inhale at one of them: the join files complementary guards
@@ -50,7 +50,7 @@ method two_arms_then_inhale(x: Ref, y: Ref, b: Bool)
         inhale acc(y.f, write)
     }
     inhale acc(x.f, 1/2)
-    assert false
+    assert false //~ ERROR: assertion failed
 }
 
 // The consolidating flavour: `inhale x == y` merges the two address classes, so
@@ -64,5 +64,5 @@ method consolidated_aliases(x: Ref, y: Ref, b: Bool)
     }
     inhale x == y
     inhale acc(x.f, 1/2)
-    assert false
+    assert false //~ ERROR: assertion failed
 }

@@ -4,5 +4,5 @@ method no_vacuous_subset_equal_card(a: Multiset[Int], b: Multiset[Int])
   requires a subset b
   requires |a| == |b|
 {
-  assert a != b
+  assert a != b //~ ERROR: assertion failed
 }

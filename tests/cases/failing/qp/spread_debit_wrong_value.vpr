@@ -14,5 +14,5 @@ method debit_drains_wrong(xs: Set[Ref], ys: Set[Ref], z: Ref)
   requires z in xs && z in ys
 {
   exhale acc(z.f, 1/2)
-  assert g(xs union ys, z) == 0
+  assert g(xs union ys, z) == 0 //~ ERROR: assertion failed
 }

@@ -6,9 +6,14 @@
 // unsupported instead of rewriting the wildcard.
 field f: Int
 
-method m(s: Set[Ref], b: Bool)
+method cond(s: Set[Ref], b: Bool)
   requires forall x: Ref :: x in s ==> acc(x.f)
 {
-  exhale forall x: Ref :: x in s ==> acc(x.f, b ? wildcard : none)
-  exhale forall x: Ref :: x in s ==> acc(x.f, wildcard + 1/2)
+  exhale forall x: Ref :: x in s ==> acc(x.f, b ? wildcard : none) //~ ERROR: `wildcard` occurs inside a compound expression
+}
+
+method sum(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.f)
+{
+  exhale forall x: Ref :: x in s ==> acc(x.f, wildcard + 1/2) //~ ERROR: `wildcard` occurs inside a compound expression
 }

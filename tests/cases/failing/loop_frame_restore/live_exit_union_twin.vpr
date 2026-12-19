@@ -15,5 +15,5 @@ method m(x: Ref, q: Perm, b: Bool, c: Bool)
     if (b) { goto out }
   }
   label out
-  assert x.f == 3
+  assert x.f == 3 //~ ERROR: assertion failed
 }

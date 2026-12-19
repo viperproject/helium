@@ -14,5 +14,5 @@ method m(xs: Set[Ref], y: Ref)
   unfold acc(P(xs), 1/2)
   unfold acc(P(xs), 1/2)
   exhale forall x: Ref :: x in xs ==> acc(x.f, wildcard)
-  assert false
+  assert false //~ ERROR: assertion failed
 }

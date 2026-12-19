@@ -10,5 +10,5 @@ method summary_join_exhale(x: Ref, y: Ref, b: Bool)
   var z: Ref := x
   if (b) { z := y }
   exhale acc(z.f)
-  assert false
+  assert false //~ ERROR: assertion failed
 }

@@ -9,5 +9,5 @@ adt Shape {
 
 method different_args(a: Int)
 {
-    assert Circle(a) == Circle(a + 1)
+    assert Circle(a) == Circle(a + 1) //~ ERROR: assertion failed
 }

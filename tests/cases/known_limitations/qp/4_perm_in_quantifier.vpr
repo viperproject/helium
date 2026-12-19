@@ -12,5 +12,5 @@ field f: Int
 method m(s: Set[Ref])
   requires forall x: Ref :: x in s ==> acc(x.f)
 {
-  assert forall x: Ref :: { x in s } x in s ==> perm(x.f) == write
+  assert forall x: Ref :: { x in s } x in s ==> perm(x.f) == write //~ ERROR: unsupported: `perm` inside a quantifier
 }

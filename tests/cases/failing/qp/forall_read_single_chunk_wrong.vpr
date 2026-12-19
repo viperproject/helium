@@ -11,5 +11,5 @@ field val: Int
 method m(x: Ref)
 {
   inhale acc(x.val) && x.val > 5
-  assert forall i: Int :: { h(i) } h(i) && i < 7 ==> x.val > i
+  assert forall i: Int :: { h(i) } h(i) && i < 7 ==> x.val > i //~ ERROR: assertion failed
 }

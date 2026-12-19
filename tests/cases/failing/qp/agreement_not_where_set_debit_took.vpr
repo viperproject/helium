@@ -14,5 +14,5 @@ method m(s: Set[Ref], t: Set[Ref], q: Set[Ref], u: Set[Ref], a: Ref)
   inhale forall x: Ref :: x in u ==> acc(x.f, 1/2)
   inhale a in u
   exhale forall x: Ref :: x in s && !(x in q) ==> acc(x.f, 1/2)
-  assert a.f == 3
+  assert a.f == 3 //~ ERROR: assertion failed
 }

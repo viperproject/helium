@@ -2,5 +2,5 @@
 method difference_not_negative(a: Multiset[Int], b: Multiset[Int], x: Int)
   requires (x in a) == 1 && (x in b) == 3
 {
-  assert (x in (a setminus b)) == -2
+  assert (x in (a setminus b)) == -2 //~ ERROR: assertion failed
 }

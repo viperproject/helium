@@ -10,5 +10,5 @@ adt Shape {
 method diseq_not_per_component(a: Int, b: Int, c: Int, d: Int)
 {
     assume Tri(a, b) != Tri(c, d)
-    assert a != c
+    assert a != c //~ ERROR: assertion failed
 }

@@ -10,5 +10,5 @@ adt Shape {
 method ite_no_vacuity(b: Bool, r: Int, k: Int)
 {
     assume (b ? Circle(r) : Square(k)) == Square(k)
-    assert false
+    assert false //~ ERROR: assertion failed
 }

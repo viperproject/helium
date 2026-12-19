@@ -12,5 +12,5 @@ method wildcard_exhale_bound_sibling(s: Set[Ref], a: Ref, c: Bool) {
     exhale forall x: Ref :: { x.f } x in s ==> acc(x.f, wildcard)
     var v: Int := a.f
   }
-  if (!c) { assert false }
+  if (!c) { assert false } //~ ERROR: assertion failed
 }

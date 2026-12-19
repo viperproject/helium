@@ -9,6 +9,6 @@ method m(x: Ref, y: Ref)
 {
     if (x == y) {
         exhale acc(P(x), 1/1)
-        exhale acc(P(y), 1/2)
+        exhale acc(P(y), 1/2) //~ ERROR: insufficient permission
     }
 }

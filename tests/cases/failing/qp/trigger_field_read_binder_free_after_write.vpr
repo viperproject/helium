@@ -12,5 +12,5 @@ method m(x: Ref, y: Ref)
   requires forall i: Int :: { lookup(x.r, i) } 0 <= i ==> lookup(x.r, i) == 0
 {
   x.r := y
-  assert lookup(x.r, 3) == 0
+  assert lookup(x.r, 3) == 0 //~ ERROR: assertion failed
 }

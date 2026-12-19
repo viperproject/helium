@@ -8,5 +8,5 @@ domain Color {
 method m(c: Color)
   requires c != red()
 {
-  assert c == green()
+  assert c == green() //~ ERROR: assertion failed
 }

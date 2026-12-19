@@ -6,5 +6,5 @@ field f: Int
 
 method seq_concat_self_by_index(xs: Seq[Ref])
 {
-  inhale forall i: Int :: 0 <= i && i < |xs ++ xs| ==> acc((xs ++ xs)[i].f)
+  inhale forall i: Int :: 0 <= i && i < |xs ++ xs| ==> acc((xs ++ xs)[i].f) //~ ERROR: side condition may not hold: quantified permission might not be injective
 }

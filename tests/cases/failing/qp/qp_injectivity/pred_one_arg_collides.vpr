@@ -8,5 +8,5 @@ function g(i: Int): Ref
 
 method pred_one_arg_collides(a: Ref, n: Int)
 {
-  inhale forall i: Int :: 0 <= i && i < n ==> acc(P(a, g(i)))
+  inhale forall i: Int :: 0 <= i && i < n ==> acc(P(a, g(i))) //~ ERROR: side condition may not hold: quantified permission might not be injective
 }

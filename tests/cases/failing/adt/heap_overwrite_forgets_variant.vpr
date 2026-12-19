@@ -11,5 +11,5 @@ method overwrite_forgets(x: Ref, r: Int)
     requires acc(x.shape) && x.shape.isSquare
 {
     x.shape := Circle(r)
-    assert x.shape.isSquare
+    assert x.shape.isSquare //~ ERROR: assertion failed
 }

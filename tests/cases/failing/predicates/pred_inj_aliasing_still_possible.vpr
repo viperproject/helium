@@ -11,5 +11,5 @@ predicate P(x: Ref) { acc(x.f) }
 method test(x: Ref, y: Ref)
   requires acc(P(x), 1/2) && acc(P(y), 1/2)
 {
-  assert x != y
+  assert x != y //~ ERROR: assertion failed
 }

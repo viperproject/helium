@@ -14,5 +14,5 @@ method m(s: Set[Ref], y: Ref)
 {
   var v: Int := get(s)
   y.f := y.f + 1
-  assert v == get(s union Set(y))
+  assert v == get(s union Set(y)) //~ ERROR: assertion failed
 }

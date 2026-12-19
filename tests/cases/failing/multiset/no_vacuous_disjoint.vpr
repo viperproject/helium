@@ -4,5 +4,5 @@ method no_vacuous_disjoint(a: Multiset[Int], b: Multiset[Int], x: Int)
   requires a intersection b == Multiset[Int]()
   requires (x in a) > 0
 {
-  assert (x in b) > 0
+  assert (x in b) > 0 //~ ERROR: assertion failed
 }

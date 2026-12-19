@@ -9,5 +9,5 @@ adt SH { c0() c1(x: Int) }
 method matching_arm_pins_only_one_polarity(b: Bool)
 {
   assume (b ? c1(1) : c0()) == c1(1)
-  assert !b
+  assert !b //~ ERROR: assertion failed
 }

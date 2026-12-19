@@ -19,8 +19,8 @@ domain Cells {
 field arr: Ref
 field val: Int
 
-method partly_framed(s: Set[Int], t: Set[Int])
+method partly_framed(s: Set[Int], t: Set[Int]) //~ NOTE: depends on `partly_framed#requires`, which was not verified
   requires forall i: Int :: { cell(i) } i in t ==> acc(cell(i).arr)
-  requires forall i: Int :: i in s ==> acc(loc(cell(i).arr, i).val)
+  requires forall i: Int :: i in s ==> acc(loc(cell(i).arr, i).val) //~ ERROR: insufficient permission
 {
 }

@@ -15,5 +15,5 @@ method wildcard_remainder_loop_body(x: Ref, p: Perm, n: Int)
     exhale acc(x.f, wildcard)
     inhale false
   }
-  assert p > none
+  assert p > none //~ ERROR: assertion failed
 }

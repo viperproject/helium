@@ -13,5 +13,5 @@ function get(x: Ref): Int
 
 method m(x: Ref)
 {
-  inhale forall i: Int :: { s(get(x), i) } s(get(x), i)
+  inhale forall i: Int :: { s(get(x), i) } s(get(x), i) //~ ERROR: insufficient permission
 }

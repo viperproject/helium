@@ -9,5 +9,5 @@ method exhale_single_aliased_other(s: Set[Ref], a: Ref, b: Ref)
   requires a in s && b in s
 {
   exhale acc(a.f)
-  var v: Int := b.f
+  var v: Int := b.f //~ ERROR: insufficient permission
 }

@@ -20,5 +20,5 @@ method m(x: Ref, a: Bool, b: Bool)
   label lc
   goto done
   label done
-  assert old[l](x.f) == 1
+  assert old[l](x.f) == 1 //~ ERROR: side condition may not hold: label may not have been reached
 }

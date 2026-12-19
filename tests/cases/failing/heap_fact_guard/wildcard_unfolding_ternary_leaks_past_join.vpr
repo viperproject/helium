@@ -14,5 +14,5 @@ method wildcard_unfolding_ternary_leaks_past_join(y: Ref, p: Perm, c: Bool, d: B
     inhale d ==> p > none
     v := d ? (unfolding acc(P(y), wildcard) in y.f) : 0
   }
-  assert d ==> p > none
+  assert d ==> p > none //~ ERROR: assertion failed
 }

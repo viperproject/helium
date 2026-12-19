@@ -36,5 +36,5 @@ method m(s: Ty)
 {
   var y: Int
   y := f(a(s), true)   // evaluates to 0; unreachable(..) is never evaluated
-  assert false         // must fail
+  assert false //~ ERROR: assertion failed
 }

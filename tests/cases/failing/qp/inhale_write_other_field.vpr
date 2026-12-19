@@ -9,5 +9,5 @@ method inhale_write_other_field(s: Set[Ref], a: Ref)
 {
   inhale forall x: Ref :: x in s ==> acc(x.f)
   inhale a in s
-  a.g := 5
+  a.g := 5 //~ ERROR: insufficient permission
 }

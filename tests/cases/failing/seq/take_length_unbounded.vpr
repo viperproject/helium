@@ -2,5 +2,5 @@
 method take_length_unbounded(s: Seq[Int], n: Int)
   requires 0 <= n
 {
-  assert |s[..n]| == n
+  assert |s[..n]| == n //~ ERROR: assertion failed
 }

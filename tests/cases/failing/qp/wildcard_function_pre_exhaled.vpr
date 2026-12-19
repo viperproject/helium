@@ -15,5 +15,5 @@ method wildcard_function_pre_exhaled(s: Set[Ref], a: Ref)
   requires a in s
 {
   exhale forall x: Ref :: x in s ==> acc(x.f)
-  var v: Int := get(s, a)
+  var v: Int := get(s, a) //~ ERROR: insufficient permission
 }

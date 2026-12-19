@@ -22,5 +22,5 @@ method cond_inv_havoc_control(n: Nat, a: Ref, b: Bool)
         k := k.pred
         if (b) { a.f := 1 }
     }
-    assert b ==> a.f == 999
+    assert b ==> a.f == 999 //~ ERROR: assertion failed
 }

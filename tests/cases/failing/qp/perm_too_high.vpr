@@ -7,5 +7,5 @@ method perm_too_high(s: Set[Ref], a: Ref)
   requires forall x: Ref :: x in s ==> acc(x.f, 1/2)
   requires a in s
 {
-  assert perm(a.f) == write
+  assert perm(a.f) == write //~ ERROR: assertion failed
 }

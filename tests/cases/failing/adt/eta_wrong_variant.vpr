@@ -9,5 +9,5 @@ adt Shape {
 method eta_wrong_variant(s: Shape)
 {
     assume s.isSquare
-    assert s == Circle(s.radius)
+    assert s == Circle(s.radius) //~ ERROR: assertion failed
 }

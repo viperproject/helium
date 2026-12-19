@@ -9,5 +9,5 @@ adt Shape {
 method disjunction_does_not_pick_other(s: Shape)
 {
     assume s.isCircle || s.isSquare
-    assert s.isSquare
+    assert s.isSquare //~ ERROR: assertion failed
 }

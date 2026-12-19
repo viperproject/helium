@@ -8,5 +8,5 @@ method m(xs: Set[Ref], y: Ref, z: Ref)
   requires acc(P(xs), 1/2) && y in xs
 {
   unfold acc(P(xs), 1/2)
-  y.f := 0
+  y.f := 0 //~ ERROR: insufficient permission
 }

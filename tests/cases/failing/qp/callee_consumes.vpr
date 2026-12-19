@@ -12,5 +12,5 @@ method caller(s: Set[Ref], a: Ref) returns (v: Int)
   requires a in s
 {
   callee(s)
-  v := a.f
+  v := a.f //~ ERROR: insufficient permission
 }

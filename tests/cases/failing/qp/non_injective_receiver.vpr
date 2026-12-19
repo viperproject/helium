@@ -4,7 +4,7 @@
 // Must FAIL (receiver might not be injective).
 field f: Int
 
-method non_injective_receiver(xs: Seq[Ref])
-  requires forall i: Int :: 0 <= i && i < |xs| ==> acc(xs[i].f)
+method non_injective_receiver(xs: Seq[Ref]) //~ NOTE: depends on `non_injective_receiver#requires`, which was not verified
+  requires forall i: Int :: 0 <= i && i < |xs| ==> acc(xs[i].f) //~ ERROR: side condition may not hold: quantified permission might not be injective
 {
 }

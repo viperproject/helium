@@ -8,5 +8,5 @@ method h(amt: Perm)
     requires none < amt
 {
     assert !(amt < none)
-    assert false
+    assert false //~ ERROR: assertion failed
 }

@@ -16,5 +16,5 @@ method loop_give_back_stale_value(s: Set[Ref], a: Ref, n: Int)
     a.f := 1
     i := i + 1
   }
-  assert a.f == 0
+  assert a.f == 0 //~ ERROR: assertion failed
 }

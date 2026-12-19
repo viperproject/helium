@@ -11,5 +11,5 @@ method m(a: Ref, b: Ref, c: Bool, d: Bool)
     inhale acc(a.f, 1/2)
     if (c) {}
   }
-  assert !d ==> a != b
+  assert !d ==> a != b //~ ERROR: assertion failed
 }

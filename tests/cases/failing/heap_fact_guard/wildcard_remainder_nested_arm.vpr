@@ -11,5 +11,5 @@ method wildcard_remainder_nested_arm(x: Ref, p: Perm, c: Bool, d: Bool)
       exhale acc(x.f, wildcard)
     }
   }
-  assert p > none
+  assert p > none //~ ERROR: assertion failed
 }

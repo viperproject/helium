@@ -9,7 +9,7 @@ domain Array {
 field arr: Ref
 field val: Int
 
-method unframed(x: Ref)
-  requires forall i: Int :: 0 <= i && i < len(x.arr) ==> acc(loc(x.arr, i).val)
+method unframed(x: Ref) //~ NOTE: depends on `unframed#requires`, which was not verified
+  requires forall i: Int :: 0 <= i && i < len(x.arr) ==> acc(loc(x.arr, i).val) //~ ERROR: insufficient permission
 {
 }
