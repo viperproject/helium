@@ -1,7 +1,14 @@
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Statement {
+pub struct Statement {
+    pub kind: StatementKind,
+    /// The annotations written before it (`@key("value") s`).
+    pub annotations: Annotations,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum StatementKind {
     Assume(Exp),
     Assert(Exp),
     Refute(Exp),

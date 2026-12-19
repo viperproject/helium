@@ -8,8 +8,9 @@
 //! `import`, as split by [`viper::units`].
 //!
 //! A unit is rejected when it mentions a construct this verifier does not
-//! implement ([`viper::unsupported::scan_declaration`]), or when typechecking or
-//! translation refuses it. Every unit that uses a name the rejected unit
+//! implement ([`viper::unsupported::scan_declaration`]), when it misuses an
+//! annotation ([`viper::annotations::check_declaration`]), or when typechecking
+//! or translation refuses it. Every unit that uses a name the rejected unit
 //! provided is then reported as skipped, transitively: a method calling a
 //! rejected method cannot be said to verify, and claiming otherwise is the
 //! failure mode this design exists to rule out.
@@ -25,7 +26,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::viper::{
-    GlobalsCollector, IdentCollector, disambiguate_reporting, inline_macros,
+    GlobalsCollector, IdentCollector, annotations, disambiguate_reporting, inline_macros,
     typecheck_program_reporting, units::Units, unsupported::scan_declaration, walk::AstWalkable,
 };
 use crate::{translate, verify, viper_parser, vmir};
@@ -61,8 +62,8 @@ pub enum MemberStatus {
     /// It uses a Viper construct this verifier does not implement, named here
     /// as it is written in the source. Never verified.
     Unsupported(String),
-    /// Typecheck or translation refused it — an error in the program, not a
-    /// missing feature.
+    /// The annotation check, typecheck or translation refused it — an error in
+    /// the program, not a missing feature.
     Rejected(String),
     /// Not verified because the named unit it depends on was not.
     Skipped { on: String },
@@ -178,6 +179,12 @@ pub fn run_file_timed(
                 idx,
                 MemberStatus::Unsupported(format!("unsupported construct: {what}")),
             ));
+        } else if let Some(err) = unit
+            .decls
+            .iter()
+            .find_map(|&d| annotations::check_declaration(&parsed.0[d]).err())
+        {
+            rejected.push((idx, MemberStatus::Rejected(err.to_string())));
         }
     }
 

@@ -40,14 +40,24 @@ peg::parser! {
 
         rule comma() = _ "," _
 
-        rule annotation() = quiet! { "@" annotation_ident() annotation_args() }  / expected!("annotation")
+        /// `@key("value", ..)`, Viper's syntax: the key directly follows the `@`
+        /// and may contain `.`; the values are strings without escapes, non-empty
+        /// after the whitespace Viper skips after the opening quote.
+        rule annotation() -> Annotation
+            = quiet! { "@" key:$(annotation_ident()) _ "(" _ values:(annotation_value() ** comma()) _ ")"
+                { Annotation { key: key.to_string(), values } } }
+            / expected!("annotation")
 
-        rule annotation_ident() = ident() ++ "."
+        rule annotation_ident()
+            = ['A'..='Z' | 'a'..='z' | '$' | '_'] ['0'..='9' | 'A'..='Z' | 'a'..='z' | '$' | '_' | '.']*
 
-        rule annotation_args() = "(" _ string_lit() ** comma() _ ")"
+        rule annotation_value() -> String = "\"" _ s:$((!"\"" [_])+) "\"" { s.to_string() }
 
-        // TODO: insert annotations
-        rule annotated<R>(r: rule<R>) -> R = annotation() ** _ _ r:r() { r }
+        /// The annotations before a member or a statement, possibly none.
+        rule annotations() -> Annotations = anns:(a:annotation() _ { a })* { Annotations(anns) }
+
+        /// The annotations before an expression atom.
+        rule atom_annotations() -> Vec<Annotation> = (a:annotation() _ { a })+
 
         /// Types
 
@@ -88,18 +98,28 @@ peg::parser! {
         /// Accessors
         rule res_access() -> ResAccess
             = e:acc_exp() { ResAccess::Exp(e) }
-            / e:suffix_exp() { ResAccess::Loc(Exp::impure(e)) }
+            / e:location() { ResAccess::Loc(e) }
+
+        /// A field or predicate access. As in Viper, an annotation is on an
+        /// atom inside it (`@a("x") r.f` annotates `r`), never on the access.
+        rule location() -> Exp = loc:suffix_exp() {?
+            if loc.annotations.is_empty() {
+                Ok(Exp { ty: InferenceType::Impure, ..loc })
+            } else {
+                Err("a field or predicate access with no annotation on it")
+            }
+        }
 
         rule acc_exp() -> AccExp
-            = kw(<"acc">) _ "(" _ loc:suffix_exp() _ perm:("," _ e:exp() { e })? _ ")" {
-                AccExp { loc: Exp::impure(loc), perm: perm.unwrap_or_else(ExpKind::write) }
+            = kw(<"acc">) _ "(" _ loc:location() _ perm:("," _ e:exp() { e })? _ ")" {
+                AccExp { loc, perm: perm.unwrap_or_else(ExpKind::write) }
             }
 
         /// A `fold`/`unfold` target: either `acc(P(args), perm)` or a bare
         /// predicate instance `P(args)` (full permission).
         rule fold_target() -> AccExp
             = e:acc_exp() { e }
-            / loc:suffix_exp() { AccExp { loc: Exp::impure(loc), perm: ExpKind::write() } }
+            / loc:location() { AccExp { loc, perm: ExpKind::write() } }
 
         rule trigger() -> Trigger = "{" _ es:(exp() ** comma()) _ "}" { Trigger { exp: es } }
 
@@ -166,11 +186,6 @@ peg::parser! {
             / i:integer() { ExpKind::Const(ConstKind::Int(i)) }
             / kw(<"null">) { ExpKind::Const(ConstKind::Null) }
             / kw(<"result">) { ExpKind::Result }
-            / "(" _ e:exp_kind() _ ty:(":" _ ty:type_() { ty })? _ ")" { match ty {
-                Some(ty) => ExpKind::Ascribe(Exp::unknown(e), ty),
-                None => e
-                }
-            }
             / kw(<"old">) _ i:("[" _ i:ident() _ "]" {i})? _ "(" _ e:exp() _ ")" { ExpKind::Old(i, e) }
             // / "[" _ i:ident() _ "]" _ "(" _ e:exp() _ ")" { ExpKind::At(i, Box::new(e)) }
             / kw(<"lhs">) _ "(" _ exp() _ ")" { ExpKind::Unsupported("lhs") }
@@ -203,61 +218,84 @@ peg::parser! {
 
 
 
-        rule full_exp() -> ExpKind = precedence! {
-            x:@ z:(_ "?" _ z:exp() _ ":" _ {z}) y:(@) { ExpKind::Ternary(Exp::unknown(x), z, Exp::unknown(y)) }
+        rule full_exp() -> Exp = precedence! {
+            x:@ z:(_ "?" _ z:exp() _ ":" _ {z}) y:(@) { Exp::unknown(ExpKind::Ternary(x, z, y)) }
             --
-            x:@ (_ "<==>" _) y:(@) { ExpKind::BinOp(BinOp::Iff, Exp::unknown(x), Exp::unknown(y)) }
+            x:@ (_ "<==>" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Iff, x, y)) }
             --
-            x:@ (_ "==>" _) y:(@) { ExpKind::BinOp(BinOp::Implies, Exp::unknown(x), Exp::unknown(y)) }
+            x:@ (_ "==>" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Implies, x, y)) }
             --
-            x:@ (_ "--*" _) y:(@) { ExpKind::MagicWand(Exp::unknown(x), Exp::unknown(y)) }
+            x:@ (_ "--*" _) y:(@) { Exp::unknown(ExpKind::MagicWand(x, y)) }
             --
-            x:@ (_ "||" _) y:(@) { ExpKind::BinOp(BinOp::Or, Exp::unknown(x), Exp::unknown(y)) }
+            x:@ (_ "||" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Or, x, y)) }
             --
-            x:@ (_ "&&" _) y:(@) { ExpKind::BinOp(BinOp::And, Exp::unknown(x), Exp::unknown(y)) }
+            x:@ (_ "&&" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::And, x, y)) }
             --
-            x:@ (_ "!=" _) y:(@) { ExpKind::BinOp(BinOp::Neq, Exp::unknown(x), Exp::unknown(y)) }
-            x:@ (_ "==" _) y:(@) { ExpKind::BinOp(BinOp::Eq, Exp::unknown(x), Exp::unknown(y)) }
+            x:@ (_ "!=" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Neq, x, y)) }
+            x:@ (_ "==" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Eq, x, y)) }
             --
-            x:@ (_ "<=" _) y:(@) { ExpKind::BinOp(BinOp::Le, Exp::unknown(x), Exp::unknown(y)) }
-            x:@ (_ ">=" _) y:(@) { ExpKind::BinOp(BinOp::Ge, Exp::unknown(x), Exp::unknown(y)) }
-            x:@ (_ ">" _) y:(@) {  ExpKind::BinOp(BinOp::Gt, Exp::unknown(x), Exp::unknown(y)) }
-            x:@ (_ "<" _) y:(@) { ExpKind::BinOp(BinOp::Lt, Exp::unknown(x), Exp::unknown(y)) }
-            x:@ (_ kw(<"in">) _) y:(@) { ExpKind::BinOp(BinOp::In, Exp::unknown(x), Exp::unknown(y))}
+            x:@ (_ "<=" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Le, x, y)) }
+            x:@ (_ ">=" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Ge, x, y)) }
+            x:@ (_ ">" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Gt, x, y)) }
+            x:@ (_ "<" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Lt, x, y)) }
+            x:@ (_ kw(<"in">) _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::In, x, y)) }
             --
-            x:(@) (_ "-" _) y:@ { ExpKind::BinOp(BinOp::Minus, Exp::unknown(x), Exp::unknown(y)) }
-            x:(@) (_ "+" _) y:@ { ExpKind::BinOp(BinOp::Plus, Exp::unknown(x), Exp::unknown(y)) }
-            x:(@) (_ "++" _) y:@ { ExpKind::BinOp(BinOp::Concat, Exp::unknown(x), Exp::unknown(y)) }
-            x:(@) (_ kw(<"union">) _) y:@ { ExpKind::BinOp(BinOp::Union, Exp::unknown(x), Exp::unknown(y)) }
-            x:(@) (_ kw(<"setminus">) _) y:@ { ExpKind::BinOp(BinOp::SetMinus, Exp::unknown(x), Exp::unknown(y))}
-            x:(@) (_ kw(<"intersection">) _) y:@ { ExpKind::BinOp(BinOp::Intersection, Exp::unknown(x), Exp::unknown(y))}
-            x:(@) (_ kw(<"subset">) _) y:@ { ExpKind::BinOp(BinOp::Subset, Exp::unknown(x), Exp::unknown(y))}
+            x:(@) (_ "-" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Minus, x, y)) }
+            x:(@) (_ "+" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Plus, x, y)) }
+            x:(@) (_ "++" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Concat, x, y)) }
+            x:(@) (_ kw(<"union">) _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Union, x, y)) }
+            x:(@) (_ kw(<"setminus">) _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::SetMinus, x, y)) }
+            x:(@) (_ kw(<"intersection">) _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Intersection, x, y)) }
+            x:(@) (_ kw(<"subset">) _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Subset, x, y)) }
             --
-            x:(@) (_ "*" _) y:@ { ExpKind::BinOp(BinOp::Mult, Exp::unknown(x), Exp::unknown(y)) }
-            x:(@) (_ "/" _) y:@ { ExpKind::BinOp(BinOp::Div, Exp::unknown(x), Exp::unknown(y)) }
-            x:(@) (_ "\\" _) y:@ { ExpKind::BinOp(BinOp::IntDiv, Exp::unknown(x), Exp::unknown(y)) }
-            x:(@) (_ "%" _) y:@ { ExpKind::BinOp(BinOp::Mod, Exp::unknown(x), Exp::unknown(y)) }
-            "-" _ x:@ { ExpKind::UnOp(UnOp::Neg, Exp::unknown(x)) }
-            "!" _ x:@ { ExpKind::UnOp(UnOp::Not, Exp::unknown(x)) }
+            x:(@) (_ "*" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Mult, x, y)) }
+            x:(@) (_ "/" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Div, x, y)) }
+            x:(@) (_ "\\" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::IntDiv, x, y)) }
+            x:(@) (_ "%" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Mod, x, y)) }
+            "-" _ x:@ { Exp::unknown(ExpKind::UnOp(UnOp::Neg, x)) }
+            "!" _ x:@ { Exp::unknown(ExpKind::UnOp(UnOp::Not, x)) }
+            // Viper's atoms include a negation, so an annotation before one is
+            // on the negation: `@a("x") !e.f` annotates `!e.f`.
+            anns:atom_annotations() op:("-" { UnOp::Neg } / "!" { UnOp::Not }) _ x:@ {
+                Exp { annotations: Annotations(anns), ..Exp::unknown(ExpKind::UnOp(op, x)) }
+            }
             --
-            x:@ i:(_ "." i:ident() {i}) { ExpKind::Field(Exp::unknown(x), i) }
-            x:@ _ "[" _ s:seq_op() _ "]" _  { ExpKind::Index(Exp::unknown(x), s) }
+            x:@ i:(_ "." i:ident() {i}) { Exp::unknown(ExpKind::Field(x, i)) }
+            x:@ _ "[" _ s:seq_op() _ "]" _  { Exp::unknown(ExpKind::Index(x, s)) }
             --
-            a:atom() {a}
+            // An annotation is on the atom that follows it, as in Viper:
+            // `@a("x") e.f` annotates `e`. Parentheses add no node, so
+            // `@a("x") (@b("y") e)` leaves both on `e`, the outer one first.
+            anns:atom_annotations() x:@ {
+                let mut x = x;
+                x.annotations.0.splice(0..0, anns);
+                x
+            }
+            --
+            a:atom_exp() { a }
         }
 
-        rule exp_kind() -> ExpKind = annotated(<full_exp()>)
+        /// An atom as an expression. One in parentheses keeps what was written
+        /// inside them, annotations included.
+        rule atom_exp() -> Exp
+            = "(" _ e:exp() _ ty:(":" _ ty:type_() { ty })? _ ")" { match ty {
+                Some(ty) => Exp::unknown(ExpKind::Ascribe(e, ty)),
+                None => e
+                }
+            }
+            / a:atom() { Exp::unknown(a) }
 
-        pub(super) rule exp() -> Exp = e:exp_kind() { Exp::unknown(e) }
+        pub(super) rule exp() -> Exp = full_exp()
 
-        rule suffix_exp() -> ExpKind = a:atom() _ suff:(("." id:ident() { Ok(id) } / "[" _ e:exp() _ "]" { Err(e) }) ** _)
+        rule suffix_exp() -> Exp = anns:annotations() a:atom_exp() _ suff:(("." id:ident() { Ok(id) } / "[" _ e:exp() _ "]" { Err(e) }) ** _)
             {
                 let mut res = a;
+                res.annotations.0.splice(0..0, anns.0);
                 for s in suff {
-                    match s {
-                        Ok(id) => res = ExpKind::Field(Exp::unknown(res), id),
-                        Err(e) => res = ExpKind::Index(Exp::unknown(res), IndexOp::Index(e))
-                    }
+                    res = Exp::unknown(match s {
+                        Ok(id) => ExpKind::Field(res, id),
+                        Err(e) => ExpKind::Index(res, IndexOp::Index(e))
+                    });
                 }
                 res
             }
@@ -273,39 +311,43 @@ peg::parser! {
 
         /// Statements
 
-        rule block() -> StmtBlock = "{" _ s:(s:annotated(<statement()>) opt_semi() { s})* "}" { Block(s) }
+        rule block() -> StmtBlock = "{" _ s:(s:annotated_statement() opt_semi() { s})* "}" { Block(s) }
+
+        rule annotated_statement() -> Statement = annotations:annotations() kind:statement() {
+            Statement { kind, annotations }
+        }
 
         rule block_exp() -> ExpBlock = "{" _ e:exp() _ "}" { Block(e) }
 
-        rule statement() -> Statement
-            = kw(<"assert">) _ e:exp() { Statement::Assert(e)}
-            / kw(<"refute">) _ e:exp() { Statement::Refute(e)}
-            / kw(<"assume">) _ e:exp() { Statement::Assume(e)}
-            / kw(<"inhale">) _ e:exp() { Statement::Inhale(e)}
-            / kw(<"exhale">) _ e:exp() { Statement::Exhale(e)}
-            / kw(<"fold">) _ e:fold_target() { Statement::Fold(e)}
-            / kw(<"unfold">) _ e:fold_target() { Statement::Unfold(e)}
-            / kw(<"goto">) _ id:label() { Statement::Goto(id)}
-            / kw(<"label">) _ id:label() _ invs:(invariant() ** _) { Statement::Label(IdnDecl(id), invs)}
-            / kw(<"var">) _ args:(formal_arg() ** comma()) _ e:(":=" _ e:assign_rhs() {e})? { Statement::Var(args, e)}
+        rule statement() -> StatementKind
+            = kw(<"assert">) _ e:exp() { StatementKind::Assert(e)}
+            / kw(<"refute">) _ e:exp() { StatementKind::Refute(e)}
+            / kw(<"assume">) _ e:exp() { StatementKind::Assume(e)}
+            / kw(<"inhale">) _ e:exp() { StatementKind::Inhale(e)}
+            / kw(<"exhale">) _ e:exp() { StatementKind::Exhale(e)}
+            / kw(<"fold">) _ e:fold_target() { StatementKind::Fold(e)}
+            / kw(<"unfold">) _ e:fold_target() { StatementKind::Unfold(e)}
+            / kw(<"goto">) _ id:label() { StatementKind::Goto(id)}
+            / kw(<"label">) _ id:label() _ invs:(invariant() ** _) { StatementKind::Label(IdnDecl(id), invs)}
+            / kw(<"var">) _ args:(formal_arg() ** comma()) _ e:(":=" _ e:assign_rhs() {e})? { StatementKind::Var(args, e)}
             / while_statement()
             / if_statement()
             // Statements we do not implement. Each is parsed into an
             // `Unsupported` marker so the declaration containing it is reported
             // by name and the rest of the file still verifies.
-            / kw(<"package">) _ exp() _ block()? { Statement::Unsupported("package") }
-            / kw(<"apply">) _ exp() { Statement::Unsupported("apply") }
-            / kw(<"quasihavocall">) _ (formal_arg() ++ comma()) _ "::" _ exp() { Statement::Unsupported("quasihavocall") }
-            / kw(<"quasihavoc">) _ exp() { Statement::Unsupported("quasihavoc") }
-            / kw(<"fresh">) _ (ident() ++ comma()) { Statement::Unsupported("fresh") }
-            / constraining_block() { Statement::Unsupported("constraining") }
-            / define() { Statement::Unsupported("local define") }
+            / kw(<"package">) _ exp() _ block()? { StatementKind::Unsupported("package") }
+            / kw(<"apply">) _ exp() { StatementKind::Unsupported("apply") }
+            / kw(<"quasihavocall">) _ (formal_arg() ++ comma()) _ "::" _ exp() { StatementKind::Unsupported("quasihavocall") }
+            / kw(<"quasihavoc">) _ exp() { StatementKind::Unsupported("quasihavoc") }
+            / kw(<"fresh">) _ (ident() ++ comma()) { StatementKind::Unsupported("fresh") }
+            / constraining_block() { StatementKind::Unsupported("constraining") }
+            / define() { StatementKind::Unsupported("local define") }
             // `a, b := e1, e2`: Viper binds several targets only from a method
             // call, so this is reported as unsupported rather than as a parse
             // error that names the comma.
             / multi_assign_stmt()
             / assign_stmt()
-            / b:block() { Statement::Block(b) }
+            / b:block() { StatementKind::Block(b) }
 
 
         rule semi() = _ ";" _
@@ -316,7 +358,7 @@ peg::parser! {
         rule bracketed<R>(r: rule<R>) -> Vec<R> = "[" _ res:(r() ** comma()) _ "]" { res }
         rule braced<R>(r: rule<R>) -> Vec<R> = "{" _ res:(r() ** comma()) _ "}" { res }
 
-        rule while_statement() -> Statement = kw(<"while">) _ "(" _ cond:exp() _ ")" _ spec:semied(<while_spec_item()>)* _ block:block()
+        rule while_statement() -> StatementKind = kw(<"while">) _ "(" _ cond:exp() _ ")" _ spec:semied(<while_spec_item()>)* _ block:block()
             {
                 let mut invs = Vec::new();
                 let mut decs = Vec::new();
@@ -326,44 +368,52 @@ peg::parser! {
                         Err(dec) => decs.push(dec),
                     }
                 }
-                Statement::While(cond, invs, decs, block)
+                StatementKind::While(cond, invs, decs, block)
             }
 
         rule while_spec_item() -> Result<Invariant, Decreases> = i:invariant() { Ok(i) } / d:decreases_raw() { Err(d) }
 
         rule invariant() -> Invariant = kw(<"invariant">) _ e:exp() { Invariant(e) }
 
-        rule if_statement() -> Statement = kw(<"if">) _ "(" _ cond:exp() _ ")" _ then:block() _ elsifs:(elsif_block()** _) _ else_:(kw(<"else">) _ else_:block() { else_})? {
+        rule if_statement() -> StatementKind = kw(<"if">) _ "(" _ cond:exp() _ ")" _ then:block() _ elsifs:(elsif_block()** _) _ else_:(kw(<"else">) _ else_:block() { else_})? {
             let mut elsifs = [(cond, then)].into_iter().chain(elsifs).rev();
             let (cond, then) = elsifs.next().unwrap();
-            elsifs.fold(Statement::If(cond, then, else_), |acc, (cond, then)| Statement::If(cond, then, Some(Block(vec![acc]))))
+            elsifs.fold(StatementKind::If(cond, then, else_), |kind, (cond, then)| {
+                let nested = Statement { kind, annotations: Default::default() };
+                StatementKind::If(cond, then, Some(Block(vec![nested])))
+            })
         }
 
         rule elsif_block() -> (Exp, StmtBlock) =
             kw(<"elseif">) _ "(" _ exp:exp() _ ")" _ block:block() { (exp, block)}
 
-        rule multi_assign_stmt() -> Statement =
+        rule multi_assign_stmt() -> StatementKind =
             (assign_target() ++ comma()) _ ":=" _ e:(exp() ++ comma())
             {? if e.len() > 1 {
-                Ok(Statement::Unsupported("multi-target assignment from an expression"))
+                Ok(StatementKind::Unsupported("multi-target assignment from an expression"))
             } else {
                 Err("a single right-hand side")
             } }
 
-        rule assign_stmt() -> Statement = tgts:(tgts:(assign_target() ++ comma()) _ ":=" { tgts })? _ rhs:assign_rhs()
-            { Statement::Assign(tgts.unwrap_or_default(), rhs) }
+        rule assign_stmt() -> StatementKind = tgts:(tgts:(assign_target() ++ comma()) _ ":=" { tgts })? _ rhs:assign_rhs()
+            { StatementKind::Assign(tgts.unwrap_or_default(), rhs) }
 
-        rule assign_target() -> AssignLhs = e:suffix_exp() {? match e {
-            ExpKind::Ident(idn) => Ok(AssignLhs::Ident(idn)),
-            ExpKind::Field(base, idn) => Ok(AssignLhs::Field(base, idn)),
+        // An annotation on the target itself has nowhere to go (one on a field
+        // target's receiver is kept), and in Viper there cannot be one:
+        // `(@a("x") y) := e` is no assignment there either.
+        rule assign_target() -> AssignLhs = e:suffix_exp() {? match *e.kind {
+            ExpKind::Ident(idn) if e.annotations.is_empty() => Ok(AssignLhs::Ident(idn)),
+            ExpKind::Field(base, idn) if e.annotations.is_empty() => Ok(AssignLhs::Field(base, idn)),
             _ => Err("assignment lhs must be identifier or field access"),
         }}
 
         rule assign_rhs() -> AssignRhs =
               kw(<"new">) _ "(" _ "*" _ ")" { AssignRhs::New(StarOrNames::Star) }
             / kw(<"new">) _ "(" _ args:(ident() ** comma()) _ ")" { AssignRhs::New(StarOrNames::Names(args))}
+            // An annotated call is an expression, as in Viper: only a bare call
+            // may be a method's.
             / e:exp() { match *e.kind {
-                ExpKind::Call(Call { name, args, .. }) => AssignRhs::Call(Call { kind: None, name, args }),
+                ExpKind::Call(Call { name, args, .. }) if e.annotations.is_empty() => AssignRhs::Call(Call { kind: None, name, args }),
                 _ => AssignRhs::Exp(e)
             }}
 
@@ -373,7 +423,7 @@ peg::parser! {
 
         /// Declarations
 
-        pub rule vpr_program() -> Program = _ decls:annotated(<d:single_decl() { vec![d] } / multi_decl()>) ** opt_semi() _
+        pub rule vpr_program() -> Program = _ decls:(d:single_decl() { vec![d] } / multi_decl()) ** opt_semi() _
             { Program(decls.into_iter().flatten().collect()) }
 
         rule single_decl() -> Declaration
@@ -383,11 +433,11 @@ peg::parser! {
             / p:predicate() { Declaration::Predicate(p) }
             / m:method() { Declaration::Method(m) }
 
-        rule import() -> Import = kw(<"import">) _ r:("<" _ r:relative_path() _ ">" { (r, false) } / "\"" _ r:relative_path() _ "\"" { (r, true) })
-            { Import { path: r.0, local: r.1 } }
+        rule import() -> Import = annotations:annotations() kw(<"import">) _ r:("<" _ r:relative_path() _ ">" { (r, false) } / "\"" _ r:relative_path() _ "\"" { (r, true) })
+            { Import { path: r.0, local: r.1, annotations } }
 
-        rule define() -> Define = kw(<"define">) _ nm:idndecl() _ ids:(tupled(<idndecl()>))? _ body:expression_or_block()
-            { Define { name: nm, args: ids.unwrap_or_default(), body } }
+        rule define() -> Define = annotations:annotations() kw(<"define">) _ nm:idndecl() _ ids:(tupled(<idndecl()>))? _ body:expression_or_block()
+            { Define { name: nm, args: ids.unwrap_or_default(), body, annotations } }
 
         rule multi_decl() -> Vec<Declaration> =
             domain() / field() / adt()
@@ -395,13 +445,14 @@ peg::parser! {
         rule domain_params() -> Vec<IdnDecl> = params:(bracketed(<idndecl()>))? { params.unwrap_or_default() }
 
         rule domain() -> Vec<Declaration> =
+            annotations:annotations()
             kw(<"domain">) _
             name:idndecl() _
             params:domain_params() _
             interp:domain_interpretation()? _
-            "{" _ elements:(annotated(<domain_element()>) ** _) _ "}"
+            "{" _ elements:(domain_element() ** _) _ "}"
         {
-            [Declaration::Domain(Domain { name: name.clone(), params, interpretation: interp.unwrap_or_default() })].into_iter().chain(
+            [Declaration::Domain(Domain { name: name.clone(), params, interpretation: interp.unwrap_or_default(), annotations })].into_iter().chain(
                 elements.into_iter().map(|kind| Declaration::DomainElement(DomainElement { domain: name.0.clone(), kind }))
             ).collect()
         }
@@ -412,42 +463,42 @@ peg::parser! {
 
         rule domain_element() -> DomainElementKind = f:domain_function() { DomainElementKind::Function(f)} / a:axiom() { DomainElementKind::Axiom(a) }
 
-        rule domain_function() -> DomainFunction = u:kw(<"unique">)? _ sig:domain_function_signature() _ interp:func_interpretation()?
-            { DomainFunction { unique: u.is_some(), signature: sig, interpretation: interp } }
+        rule domain_function() -> DomainFunction = annotations:annotations() u:kw(<"unique">)? _ sig:domain_function_signature() _ interp:func_interpretation()?
+            { DomainFunction { unique: u.is_some(), signature: sig, interpretation: interp, annotations } }
 
         rule domain_function_signature() -> Signature = kw(<"function">) _ id:idndecl() _ "(" _ args:(decl_formal_arg() ** comma()) _ ")" _ ":" _ ret:type_()
             { Signature { name: id, args, ret: vec!(ArgOrType::Type(ret)) } }
 
         rule func_interpretation() -> String = kw(<"interpretation">) _ s:string_lit() { s }
 
-        rule field() -> Vec<Declaration> = kw(<"field">) _ fields:((f:formal_arg() {
-            Declaration::Field(Field(f))
-        }) ** comma()) { fields }
+        // The annotations before a `field` list are on each of its fields.
+        rule field() -> Vec<Declaration> = annotations:annotations() kw(<"field">) _ fields:(formal_arg() ++ comma())
+            { fields.into_iter().map(|f| Declaration::Field(Field(f, annotations.clone()))).collect() }
 
-        rule function() -> Function = sig:function_signature() _ cont:contract()  _ body:block_exp()?
-            { Function { signature: sig, contract: cont, body } }
+        rule function() -> Function = annotations:annotations() sig:function_signature() _ cont:contract()  _ body:block_exp()?
+            { Function { signature: sig, contract: cont, body, annotations } }
 
         rule function_signature() -> Signature = kw(<"function">) _ id:idndecl() _ "(" _ args:(decl_named_formal_arg() ** comma()) _ ")" _ ":" _ ret:type_()
             { Signature { name: id, args, ret: vec!(ArgOrType::Type(ret)) } }
 
-        rule predicate() -> Predicate = kw(<"predicate">) _ id:idndecl() _ args:tupled(<decl_named_formal_arg()>) _ exp:block_exp()?
-            { Predicate { signature: Signature { name: id, args, ret: Vec::new() }, body: exp } }
+        rule predicate() -> Predicate = annotations:annotations() kw(<"predicate">) _ id:idndecl() _ args:tupled(<decl_named_formal_arg()>) _ exp:block_exp()?
+            { Predicate { signature: Signature { name: id, args, ret: Vec::new() }, body: exp, annotations } }
 
         rule formal_returns()  -> Vec<ArgOrType> = kw(<"returns">) _ rets:tupled(<decl_named_formal_arg()>) { rets }
 
-        rule method() -> Method = kw(<"method">) _ id:idndecl() _ args:tupled(<decl_named_formal_arg()>) _ ret:formal_returns()? _ cont:contract() _ body:block()?
-            { Method { signature: Signature { name: id, args, ret: ret.unwrap_or_default() }, contract: cont, body } }
+        rule method() -> Method = annotations:annotations() kw(<"method">) _ id:idndecl() _ args:tupled(<decl_named_formal_arg()>) _ ret:formal_returns()? _ cont:contract() _ body:block()?
+            { Method { signature: Signature { name: id, args, ret: ret.unwrap_or_default() }, contract: cont, body, annotations } }
 
-        rule adt() -> Vec<Declaration> = kw(<"adt">) _ name:idndecl() _ params:domain_params() _ vars:adt_variants() _ derives:derives()?
+        rule adt() -> Vec<Declaration> = annotations:annotations() kw(<"adt">) _ name:idndecl() _ params:domain_params() _ vars:adt_variants() _ derives:derives()?
             {
                 let variants = vars.iter().map(|v| Variant { name: v.signature.name.clone(), fields: v.signature.args.clone() }).collect();
-                let adt = Adt { name: name.clone(), params, variants, derives: derives.map(|s| vec![s]).unwrap_or_default() };
+                let adt = Adt { name: name.clone(), params, variants, derives: derives.map(|s| vec![s]).unwrap_or_default(), annotations };
                 let identity = adt.identity();
                 [Declaration::Adt(adt)].into_iter().chain(vars.into_iter().map(|mut v| { v.signature.ret = vec![ArgOrType::Type(identity.clone())]; Declaration::AdtConstructor(v) })).collect()
             }
 
-        rule adt_variant() -> AdtConstructor = name:idndecl() _ fields:tupled(<formal_arg()>) _
-                { AdtConstructor { signature: Signature { name, args: fields.into_iter().map(ArgOrType::Arg).collect(), ret: vec![] } } }
+        rule adt_variant() -> AdtConstructor = annotations:annotations() name:idndecl() _ fields:tupled(<formal_arg()>) _
+                { AdtConstructor { signature: Signature { name, args: fields.into_iter().map(ArgOrType::Arg).collect(), ret: vec![] }, annotations } }
 
         rule adt_variants() -> Vec<AdtConstructor> = "{" _ vars:adt_variant()* _ "}" { vars }
 
@@ -457,8 +508,8 @@ peg::parser! {
 
         rule string_lit() -> String = str:$("\"" _ (!"\"" [_])* _ "\"") { str.to_string() }
 
-        rule axiom() -> Axiom = kw(<"axiom">) _ name :idndecl()? _ exp:block_exp()
-            { Axiom {name, exp } }
+        rule axiom() -> Axiom = annotations:annotations() kw(<"axiom">) _ name :idndecl()? _ exp:block_exp()
+            { Axiom { name, exp, annotations } }
 
         rule precondition() -> Exp = kw(<"requires">) _ e:exp() { e }
 
@@ -864,4 +915,222 @@ fn set_operators() {
         panic!("expected `in` at the root");
     };
     assert!(matches!(&*rhs.kind, ExpKind::BinOp(BinOp::Union, ..)));
+}
+
+#[cfg(test)]
+fn annotation(key: &str, values: &[&str]) -> Annotation {
+    Annotation {
+        key: key.to_string(),
+        values: values.iter().map(|v| v.to_string()).collect(),
+    }
+}
+
+/// An annotation is on the atom that follows it, as in Viper: a suffix or an
+/// operator after that atom is outside it.
+#[test]
+fn annotation_is_on_the_following_atom() {
+    let parse = |src| viper_parser::exp(src).unwrap();
+
+    let field = parse(r#"@a("x") e.f"#);
+    let ExpKind::Field(receiver, _) = &*field.kind else {
+        panic!("expected a field read");
+    };
+    assert!(field.annotations.is_empty());
+    assert_eq!(receiver.annotations.0, [annotation("a", &["x"])]);
+
+    let and = parse(r#"@a("x", "y") @b.c() f(y) && g"#);
+    let ExpKind::BinOp(BinOp::And, lhs, rhs) = &*and.kind else {
+        panic!("expected a conjunction");
+    };
+    assert!(and.annotations.is_empty() && rhs.annotations.is_empty());
+    assert_eq!(
+        lhs.annotations.0,
+        [annotation("a", &["x", "y"]), annotation("b.c", &[])]
+    );
+
+    // A `forall` is an atom: the annotation is on the whole quantifier.
+    let forall = parse(r#"@k("1", "inf") forall x: Int :: {f(x)} {g(x)} f(x) > 0 && g(x) > 0"#);
+    assert!(matches!(&*forall.kind, ExpKind::Quantifier(..)));
+    assert_eq!(forall.annotations.0, [annotation("k", &["1", "inf"])]);
+
+    // Parentheses make the atom, and keep what is annotated inside them.
+    let paren = parse(r#"@a("x") (@b("y") p && q)"#);
+    let ExpKind::BinOp(BinOp::And, p, _) = &*paren.kind else {
+        panic!("expected a conjunction");
+    };
+    assert_eq!(paren.annotations.0, [annotation("a", &["x"])]);
+    assert_eq!(p.annotations.0, [annotation("b", &["y"])]);
+
+    // A negation is an atom too, with everything selected from its operand.
+    let not = parse(r#"@a("x") !e.f && g"#);
+    let ExpKind::BinOp(BinOp::And, lhs, _) = &*not.kind else {
+        panic!("expected a conjunction");
+    };
+    assert!(matches!(&*lhs.kind, ExpKind::UnOp(UnOp::Not, _)));
+    assert_eq!(lhs.annotations.0, [annotation("a", &["x"])]);
+}
+
+/// Where an expression is parsed as a location (an assignment target, the
+/// argument of `acc`), an annotation on an atom inside it is kept, in
+/// parentheses or not. There is none on the location itself, as in Viper.
+#[test]
+fn annotations_are_kept_in_locations() {
+    let field_of = |target: &AssignLhs| match target {
+        AssignLhs::Field(receiver, _) => receiver.annotations.0.clone(),
+        other => panic!("expected a field target, got {other:?}"),
+    };
+    let program = viper_parser::vpr_program(r#"method m(r: Ref) { (@a("x") r).f := 1 }"#).unwrap();
+    let Declaration::Method(m) = &program.0[0] else {
+        panic!("expected a method");
+    };
+    let StatementKind::Assign(targets, _) = &m.body.as_ref().unwrap().0[0].kind else {
+        panic!("expected an assignment");
+    };
+    assert_eq!(field_of(&targets[0]), [annotation("a", &["x"])]);
+
+    for location in [r#"acc((@a("x") r).f)"#, r#"acc(@a("x") r.f)"#] {
+        let ExpKind::Acc(acc) = *viper_parser::exp(location).unwrap().kind else {
+            panic!("expected an accessibility predicate");
+        };
+        let ExpKind::Field(receiver, _) = &*acc.loc.kind else {
+            panic!("expected a field location");
+        };
+        assert_eq!(receiver.annotations.0, [annotation("a", &["x"])]);
+    }
+
+    let parse = |src| viper_parser::exp(src);
+    assert!(parse(r#"acc(@a("x") P(r))"#).is_err());
+    assert!(parse(r#"acc(@a("x") (r.f))"#).is_err());
+    assert!(parse(r#"unfolding @a("x") P(r) in true"#).is_err());
+    assert!(parse(r#"unfolding P(@a("x") r) in true"#).is_ok());
+}
+
+/// A call that is all of an assignment's right-hand side is a method call
+/// until it is resolved, and a method call has nowhere to keep annotations. An
+/// annotated one is an expression, as in Viper.
+#[test]
+fn an_annotated_call_is_an_expression() {
+    let rhs = |src| {
+        let program = viper_parser::vpr_program(src).unwrap();
+        let Declaration::Method(m) = &program.0[0] else {
+            panic!("expected a method");
+        };
+        match &m.body.as_ref().unwrap().0[0].kind {
+            StatementKind::Assign(_, rhs) => rhs.clone(),
+            other => panic!("expected an assignment, got {other:?}"),
+        }
+    };
+    assert!(matches!(
+        rhs("method m() { y := f(x) }"),
+        AssignRhs::Call(_)
+    ));
+    for annotated in [
+        r#"method m() { y := @a("x") f(x) }"#,
+        r#"method m() { y := (@a("x") f(x)) }"#,
+    ] {
+        let AssignRhs::Exp(e) = rhs(annotated) else {
+            panic!("expected an expression");
+        };
+        assert!(matches!(&*e.kind, ExpKind::Call(_)));
+        assert_eq!(e.annotations.0, [annotation("a", &["x"])]);
+    }
+}
+
+/// Viper's syntax and nothing wider, so a file we accept still parses there:
+/// the key directly after the `@`, and only non-empty strings as values.
+#[test]
+fn annotation_syntax_is_vipers() {
+    let parse = |src| viper_parser::exp(src);
+    assert!(parse(r#"@a.b$c_1("x") e"#).is_ok());
+    assert!(parse(r#"@a ("x") e"#).is_ok());
+    assert!(parse("@a() e").is_ok());
+    assert!(parse(r#"@ a("x") e"#).is_err());
+    assert!(parse("@a(1) e").is_err());
+    assert!(parse("@a(x) e").is_err());
+    assert!(parse(r#"@a("") e"#).is_err());
+    assert!(parse(r#"@a("x",) e"#).is_err());
+    assert!(parse("@a e").is_err());
+
+    // The space is skipped, which leaves no value.
+    assert!(parse(r#"@a(" ") e"#).is_err());
+
+    let spaced = parse(r#"@a(" x y ", "z") e"#).unwrap();
+    assert_eq!(spaced.annotations.0, [annotation("a", &["x y ", "z"])]);
+}
+
+/// Every annotation is kept where it was written, whatever its key: on each
+/// kind of member, on a domain's functions and axioms, on an `adt`'s
+/// constructors and on a statement.
+#[test]
+fn annotations_are_kept_on_members_and_statements() {
+    let program = viper_parser::vpr_program(
+        r#"
+        @t("import") import "other.vpr"
+        @t("define") define twice(x) (x + x)
+        @t("field") field f: Int, g: Int
+        @t("domain") domain D {
+            @t("domain function") function d(x: Int): Int
+            @t("axiom") @t("again") axiom a { d(0) == 0 }
+        }
+        @t("function") function h(): Int
+        @t("predicate") predicate P()
+        @t("adt") adt List { @t("constructor") Nil() Cons(head: Int) }
+        @t("method") method m() {
+            @t("statement") assert true
+            assert true
+        }
+        "#,
+    )
+    .unwrap();
+    // The values of every annotation on a node, in source order.
+    let values = |a: &Annotations| -> String {
+        let values = a.0.iter().flat_map(|a| a.values.iter().map(String::as_str));
+        values.collect::<Vec<_>>().join(" ")
+    };
+    let seen: Vec<String> = program
+        .0
+        .iter()
+        .map(|decl| match decl {
+            Declaration::Import(i) => values(&i.annotations),
+            Declaration::Define(d) => values(&d.annotations),
+            Declaration::Field(f) => values(&f.1),
+            Declaration::Domain(d) => values(&d.annotations),
+            Declaration::DomainElement(e) => match &e.kind {
+                DomainElementKind::Function(f) => values(&f.annotations),
+                DomainElementKind::Axiom(a) => values(&a.annotations),
+            },
+            Declaration::Function(f) => values(&f.annotations),
+            Declaration::Predicate(p) => values(&p.annotations),
+            Declaration::Adt(a) => values(&a.annotations),
+            Declaration::AdtConstructor(c) => values(&c.annotations),
+            Declaration::Method(m) => {
+                let body = &m.body.as_ref().unwrap().0;
+                assert_eq!(values(&body[0].annotations), "statement");
+                assert!(matches!(body[0].kind, StatementKind::Assert(_)));
+                assert!(body[1].annotations.is_empty());
+                assert!(matches!(body[1].kind, StatementKind::Assert(_)));
+                values(&m.annotations)
+            }
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "import",
+            "define",
+            // One for each field of the list.
+            "field",
+            "field",
+            "domain",
+            "domain function",
+            "axiom again",
+            "function",
+            "predicate",
+            "adt",
+            "constructor",
+            // `Cons` has none.
+            "",
+            "method"
+        ]
+    );
 }

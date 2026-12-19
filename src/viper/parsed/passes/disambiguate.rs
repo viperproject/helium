@@ -243,6 +243,7 @@ impl<'i, 'g> AstWalkerMut<'_> for Disambiguator<'i, 'g> {
                     let placeholder = Exp {
                         ty: InferenceType::Unknown,
                         kind: Box::new(ExpKind::Result),
+                        annotations: Default::default(),
                     };
                     let base = std::mem::replace(base, placeholder);
                     *exp = ExpKind::AdtDiscriminator(base, Ident::Interned(ctor));
@@ -252,6 +253,7 @@ impl<'i, 'g> AstWalkerMut<'_> for Disambiguator<'i, 'g> {
                     let placeholder = Exp {
                         ty: InferenceType::Unknown,
                         kind: Box::new(ExpKind::Result),
+                        annotations: Default::default(),
                     };
                     let base = std::mem::replace(base, placeholder);
                     *exp = ExpKind::AdtDestructor(base, field_name);

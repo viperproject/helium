@@ -2366,9 +2366,9 @@ impl MethodNames {
         globals: &Globals,
         interner: &mut Interner,
     ) -> Result<(), TypeError> {
-        use viper::Statement as S;
+        use viper::StatementKind as S;
         for stmt in stmts {
-            match stmt {
+            match &stmt.kind {
                 S::Label(decl, _) => {
                     let id = decl.0.id();
                     if !self.labels.insert(id) || globals.resolve(id).is_some() {
@@ -2408,8 +2408,8 @@ fn lower_statement(
     stmt: &mut viper::Statement,
     ctx: &mut LocalEnv,
 ) -> Result<typed::Statement, TypeError> {
-    use viper::Statement as S;
-    match stmt {
+    use viper::StatementKind as S;
+    match &mut stmt.kind {
         // Parsed only so the enclosing declaration survives to be reported;
         // `scan_unsupported` normally rejects the declaration before we get
         // here, so this is the backstop.

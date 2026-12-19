@@ -2,7 +2,7 @@
 //!
 //! Everything that reaches here is *parseable*: the grammar accepts the whole
 //! surface syntax it can recognise, and turns the parts we do not implement
-//! into `ExpKind::Unsupported` / `Statement::Unsupported` markers or into
+//! into `ExpKind::Unsupported` / `StatementKind::Unsupported` markers or into
 //! ordinary nodes we then refuse here (a magic wand, `epsilon`).
 //! One scan per declaration is what lets the pipeline report "this declaration
 //! uses `package`" and carry on with the rest of the file, instead of dying at
@@ -81,12 +81,16 @@ impl<'a> AstWalker<'a> for Scan {
     }
 
     fn walk_statement(&mut self, stmt: &'a Statement) {
-        match stmt {
-            Statement::Unsupported(what) => self.hit(what),
+        match &stmt.kind {
+            StatementKind::Unsupported(what) => self.hit(what),
             // Viper has no multi-target assignment from an expression; only a
-            // method call may bind several targets.
-            Statement::Assign(targets, rhs)
-                if targets.len() > 1 && !matches!(rhs, AssignRhs::Call(_)) =>
+            // method call may bind several targets. A call that is an
+            // expression (an annotated one) is left to the later stages,
+            // which say what is wrong with it.
+            StatementKind::Assign(targets, rhs)
+                if targets.len() > 1
+                    && !matches!(rhs, AssignRhs::Call(_))
+                    && !matches!(rhs, AssignRhs::Exp(e) if matches!(&*e.kind, ExpKind::Call(_))) =>
             {
                 self.hit("multi-target assignment from an expression")
             }

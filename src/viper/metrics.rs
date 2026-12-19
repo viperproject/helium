@@ -122,21 +122,23 @@ impl<'a> AstWalker<'a> for Counter<'_, '_> {
     fn walk_statement(&mut self, stmt: &'a Statement) {
         let c = &mut *self.counts;
         c.stmts += 1;
-        match stmt {
-            Statement::Assume(_) => c.assumes += 1,
-            Statement::Assert(_) | Statement::Refute(_) => c.asserts += 1,
-            Statement::Inhale(_) => c.inhales += 1,
-            Statement::Exhale(_) => c.exhales += 1,
-            Statement::Fold(_) => c.folds += 1,
-            Statement::Unfold(_) => c.unfolds += 1,
-            Statement::Goto(_) => c.gotos += 1,
-            Statement::Label(..) => c.labels += 1,
-            Statement::While(..) => c.whiles += 1,
-            Statement::If(..) => c.ifs += 1,
-            Statement::Assign(_, AssignRhs::Call(call))
-            | Statement::Var(_, Some(AssignRhs::Call(call))) => self.call_rhs(call),
-            Statement::Assign(..) | Statement::Var(_, Some(_)) => c.assigns += 1,
-            Statement::Var(_, None) | Statement::Block(_) | Statement::Unsupported(_) => {}
+        match &stmt.kind {
+            StatementKind::Assume(_) => c.assumes += 1,
+            StatementKind::Assert(_) | StatementKind::Refute(_) => c.asserts += 1,
+            StatementKind::Inhale(_) => c.inhales += 1,
+            StatementKind::Exhale(_) => c.exhales += 1,
+            StatementKind::Fold(_) => c.folds += 1,
+            StatementKind::Unfold(_) => c.unfolds += 1,
+            StatementKind::Goto(_) => c.gotos += 1,
+            StatementKind::Label(..) => c.labels += 1,
+            StatementKind::While(..) => c.whiles += 1,
+            StatementKind::If(..) => c.ifs += 1,
+            StatementKind::Assign(_, AssignRhs::Call(call))
+            | StatementKind::Var(_, Some(AssignRhs::Call(call))) => self.call_rhs(call),
+            StatementKind::Assign(..) | StatementKind::Var(_, Some(_)) => c.assigns += 1,
+            StatementKind::Var(_, None)
+            | StatementKind::Block(_)
+            | StatementKind::Unsupported(_) => {}
         }
         stmt.walk_children(self);
     }

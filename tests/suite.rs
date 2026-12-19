@@ -232,6 +232,68 @@ fn unsupported_cases_are_named_and_survived() {
     );
 }
 
+/// An annotated call assigned to several targets is rejected for its own
+/// mistake, not reported as a construct Helium lacks.
+#[test]
+fn an_annotated_call_to_several_targets_is_an_error() {
+    let path = cases_dir().join("failing/annotations/annotated_call_to_several_targets.vpr");
+    let results = pipeline::run_file(&path, &Config::default()).expect("file must still lower");
+    let not_in_an_expression = "method `two` cannot be called inside an expression";
+    for (name, problem) in [
+        ("a_method_call", not_in_an_expression),
+        ("a_function_call", "expects 1 target(s) on LHS, found 2"),
+        ("one_target", not_in_an_expression),
+    ] {
+        let status = results.iter().find(|(n, _)| n == name).map(|(_, s)| s);
+        assert!(
+            matches!(status, Some(pipeline::MemberStatus::Rejected(msg)) if msg.contains(problem)),
+            "`{name}`: {status:?}"
+        );
+    }
+}
+
+/// A key in Helium's own namespace that Helium does not know is an error on the
+/// member it is written in, wherever in that member; the rest of the file is
+/// still verified.
+#[test]
+fn unknown_helium_annotation_is_an_error() {
+    let path = cases_dir().join("failing/annotations/unknown_helium_key.vpr");
+    let results = pipeline::run_file(&path, &Config::default()).expect("file must still lower");
+    let rejected = [
+        "on_field",
+        "OnDomain",
+        "OnDomainFunction",
+        "OnAxiom",
+        "on_function",
+        "on_predicate",
+        "on_method",
+        "on_statement",
+        "on_atom",
+        "in_contract",
+        "on_assigned_call",
+        "on_location",
+        "on_define",
+        "in_define",
+        "OnAdt",
+        "OnConstructor",
+        "on_macro_call",
+    ];
+    for name in rejected {
+        let status = results.iter().find(|(n, _)| n == name).map(|(_, s)| s);
+        assert!(
+            matches!(status, Some(pipeline::MemberStatus::Rejected(msg))
+                if msg.contains("unknown annotation `@helium.unknown`")),
+            "`{name}` must be rejected for its annotation, got {status:?}"
+        );
+    }
+    assert_eq!(
+        results.iter().filter(|(_, s)| s.is_ok()).count(),
+        results.len() - rejected.len(),
+        "only the annotated members may be rejected: {results:?}"
+    );
+    assert!(results.iter().any(|(n, s)| n == "fine" && s.is_ok()));
+}
+
 /// The two properties the reporting exists for, on one file: a rejected
 /// declaration does not stop its neighbours from being verified, and a
 /// declaration that depends on a rejected one is reported as skipped rather

@@ -1,0 +1,13 @@
+// Viper's grammar allows an annotation before any statement. Before these two
+// Silicon fails (it does not find the variable, and it crashes on the macro
+// call); Helium ignores the annotation as it does everywhere else.
+
+define declare(a) { var t: Int := a }
+
+method m(y: Int) {
+  @tool.note("declaration") var x: Int := y
+  // The macro is still expanded in place: what it declares is in scope after
+  // the call.
+  @tool.note("macro call") declare(y)
+  assert t == x
+}

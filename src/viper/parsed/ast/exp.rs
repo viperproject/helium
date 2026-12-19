@@ -32,6 +32,8 @@ pub enum InferenceType {
 pub struct Exp {
     pub ty: InferenceType,
     pub kind: Box<ExpKind>,
+    /// The annotations written before it (`@key("value") e`).
+    pub annotations: Annotations,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
