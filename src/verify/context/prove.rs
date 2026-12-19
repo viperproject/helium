@@ -36,8 +36,11 @@ pub(super) enum Rung {
     Rebuilt,
     /// Plus the terminating structural reductions (`run_reduce`).
     Reduced,
-    /// Plus the full rule set (`run_probe`). Nothing above this.
+    /// Plus the full rule set (`run_probe`).
     Saturated,
+    /// Plus every instance that waits for its antecedent, built in full
+    /// (`EGraph::release_antecedents`). Nothing above this.
+    Released,
 }
 
 /// How hard [`VerifyContext::prove_under_pc`] tries before reporting a goal
@@ -666,7 +669,14 @@ impl<'a> VerifyContext<'a> {
                         graph_utils::run_probe(&mut work, Some(goal));
                         rung = Rung::Saturated;
                     }
-                    Rung::Saturated => return false,
+                    Rung::Saturated => {
+                        if !work.release_antecedents() {
+                            return false;
+                        }
+                        graph_utils::run_probe(&mut work, Some(goal));
+                        rung = Rung::Released;
+                    }
+                    Rung::Released => return false,
                 }
                 continue;
             };

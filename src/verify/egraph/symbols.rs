@@ -492,7 +492,11 @@ impl Symbols {
         }
         let compiled = {
             let table = self.recipe_table.read().expect(POISON);
-            Arc::new(CompiledRecipe::compile(self, table.get(rid)))
+            Arc::new(CompiledRecipe::compile(
+                self,
+                table.get(rid),
+                table.is_program(rid),
+            ))
         };
         self.recipes
             .write()

@@ -114,12 +114,14 @@ pub(crate) struct CompiledRecipe {
     /// The steps and the conjuncts of the condition an instance waits for.
     guard: Option<(Body, Box<[Operand]>)>,
     /// Whether an instance builds the guard's terms while it waits: the
-    /// antecedent of a body `a ==> c`, which other rules can then decide.
+    /// antecedent of a program quantifier's body `a ==> c`, which other rules
+    /// can then decide. A built-in axiom builds its instances as they come,
+    /// or waits for a [`Guard`](crate::verify::quant::Guard) of its own.
     build_guard: bool,
 }
 
 impl CompiledRecipe {
-    pub(crate) fn compile(symbols: &Symbols, recipe: &QuantRecipe) -> Self {
+    pub(crate) fn compile(symbols: &Symbols, recipe: &QuantRecipe, program: bool) -> Self {
         let n_seed = recipe.n_caps + recipe.bound.len();
         let body = Body::compile(symbols, &recipe.insts);
         let res = operand(symbols, &recipe.res);
@@ -128,7 +130,8 @@ impl CompiledRecipe {
                 let conds = g.conds.iter().map(|c| operand(symbols, c)).collect();
                 (Some((Body::compile(symbols, &g.insts), conds)), false)
             }
-            None => (antecedent(n_seed, &body, res), true),
+            None if program => (antecedent(n_seed, &body, res), true),
+            None => (None, false),
         };
         Self {
             n_seed,
@@ -142,10 +145,12 @@ impl CompiledRecipe {
     }
 }
 
-/// For a body whose result is `ite(a, c, true)`, that is `a ==> c`: the steps
-/// up to `a`, and `a`. Lowering emits an implication's antecedent before its
-/// consequent, so the steps up to `a` compute it and not `c`; an instance
-/// builds `c`'s terms, which other triggers match, only once `a` holds.
+/// For a body whose result is `ite(a, c, true)`, that is `a ==> c`, where `c`
+/// has steps of its own: the steps up to `a`, and `a`. Lowering emits an
+/// implication's antecedent before its consequent, so the steps up to `a`
+/// compute it and not `c`; an instance builds `c`'s terms, which other
+/// triggers match, only once `a` holds. A negation `!a` is `ite(a, false,
+/// true)` too, but has no consequent to defer.
 fn antecedent(n_seed: usize, body: &Body, res: Operand) -> Option<(Body, Box<[Operand]>)> {
     // The step whose value is the temp `t`; `None` for a capture or binder.
     let step_of = |t: u32| {
@@ -154,11 +159,20 @@ fn antecedent(n_seed: usize, body: &Body, res: Operand) -> Option<(Body, Box<[Op
         valued.map(|(i, _)| i).nth(k)
     };
     let Operand::Temp(r) = res else { return None };
-    let Step::Ite([a @ Operand::Temp(t), _, Operand::Lit(LitId::TRUE)]) = body.steps[step_of(r)?]
+    let Step::Ite(
+        [
+            a @ Operand::Temp(t),
+            Operand::Temp(c),
+            Operand::Lit(LitId::TRUE),
+        ],
+    ) = body.steps[step_of(r)?]
     else {
         return None;
     };
     let len = step_of(t).map_or(0, |i| i + 1);
+    if step_of(c)? < len {
+        return None;
+    }
     let steps = body.steps[..len].into();
     Some((Body { steps }, Box::new([a])))
 }
@@ -426,7 +440,9 @@ impl Match<'_> {
             return Ok(());
         }
         stats::bump(|s| s.inst_matches += 1);
-        if let Some((steps, conds)) = &recipe.guard {
+        if let Some((steps, conds)) = &recipe.guard
+            && !(recipe.build_guard && b.host.released)
+        {
             let mut verdict = guard_holds(b, steps, conds, &vals, self.tys);
             if recipe.build_guard
                 && let Verdict::Waits(read) = &verdict
@@ -557,9 +573,25 @@ impl Waiting {
 
 /// Build the instances that had to wait and no longer do.
 pub(crate) fn retry_waiting<R: Rows>(b: &mut Builder<'_, R>) {
+    retry(b, false);
+}
+
+/// Build in full every instance that waits for its antecedent, and from now on
+/// each one as it is matched, as though none had been deferred. Then the graph
+/// also reasons back from a consequent: `ite(a, c, true)` with `c` false
+/// refutes `a`. For a graph that dies with its question, as the last rung
+/// before Z3.
+pub(crate) fn release_antecedents<R: Rows>(b: &mut Builder<'_, R>) {
+    b.host.released = true;
+    retry(b, true);
+}
+
+/// Try the waiting matches again: every one if `all`, else those whose guard
+/// read something that changed.
+fn retry<R: Rows>(b: &mut Builder<'_, R>, all: bool) {
     let mut matches = std::mem::take(&mut b.host.waiting.matches);
     matches.retain(|m, (generation, read)| {
-        if !read.changed(b.host) {
+        if !all && !read.changed(b.host) {
             return true;
         }
         match m.borrow().instantiate(b, *generation) {

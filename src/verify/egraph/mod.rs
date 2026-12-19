@@ -421,6 +421,21 @@ impl EGraph {
         copy
     }
 
+    /// Build every instance that waits for its antecedent
+    /// ([`rewrite::release_antecedents`]). Whether that built anything.
+    pub(crate) fn release_antecedents(&mut self) -> bool {
+        assert!(
+            self.is_scratch(),
+            "only a graph that dies with its question builds what it deferred"
+        );
+        rewrite::release_antecedents(&mut self.builder());
+        let built = !self.host.pending().is_empty();
+        if built {
+            self.settled = None;
+        }
+        built
+    }
+
     /// Whether this is a copy made by [`Self::scratch_clone`].
     pub(crate) fn is_scratch(&self) -> bool {
         self.host.scratch
