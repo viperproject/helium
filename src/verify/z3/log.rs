@@ -95,21 +95,21 @@ pub(crate) fn for_file(path: &std::path::Path) -> FileScope {
 }
 
 /// What the rung did with one query, beyond the query itself.
-pub(crate) struct Outcome {
-    pub(crate) obligation: Obligation,
-    pub(crate) verdict: SatResult,
+pub(super) struct Outcome {
+    pub(super) obligation: Obligation,
+    pub(super) verdict: SatResult,
     /// The goal reaches a quantifier, so it was only asked with the program's.
-    pub(crate) needs_foralls: bool,
+    pub(super) needs_foralls: bool,
     /// Asked again with the program's quantifiers after failing without.
-    pub(crate) retried: bool,
-    pub(crate) build_secs: f64,
-    pub(crate) solve_secs: f64,
+    pub(super) retried: bool,
+    pub(super) build_secs: f64,
+    pub(super) solve_secs: f64,
     /// Z3's `rlimit count` spent on the query (deterministic, unlike time).
-    pub(crate) rlimit_used: Option<u64>,
+    pub(super) rlimit_used: Option<u64>,
 }
 
-/// Append one line for a query `pc |- goal` (`pc` including the block cube).
-pub(crate) fn log_query(ctx: &VerifyContext<'_>, goal: Id, pc: &[(Id, Polarity)], out: Outcome) {
+/// Append one line for a query `pc |- goal` (`pc` its whole path condition).
+pub(super) fn log_query(ctx: &VerifyContext<'_>, goal: Id, pc: &[(Id, Polarity)], out: Outcome) {
     let Some(sink) = sink() else {
         return;
     };
