@@ -3,9 +3,10 @@
 /log
 /.idea
 # Working notes and design docs: kept on disk, deliberately not tracked.
-# Root-level .md only -- README.md and the per-corpus READMEs stay.
+# Ignore root Markdown except the two repository guides.
 /*.md
 !/README.md
+!/AGENTS.md
 /design/
 /memory/
 /.githooks/
