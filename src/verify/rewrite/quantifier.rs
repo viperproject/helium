@@ -169,7 +169,12 @@ fn antecedent(n_seed: usize, body: &Body, res: Operand) -> Option<(Body, Box<[Op
     else {
         return None;
     };
-    let len = step_of(t).map_or(0, |i| i + 1);
+    // A call's token comes right after its application and has no value.
+    let mut len = step_of(t).map_or(0, |i| i + 1);
+    len += body.steps[len..]
+        .iter()
+        .take_while(|s| !s.has_value())
+        .count();
     if step_of(c)? < len {
         return None;
     }
@@ -456,9 +461,13 @@ impl Match<'_> {
             }
             match verdict {
                 Verdict::Holds => {}
-                // A refuted antecedent stays so. Its instance still has terms
-                // that other triggers match, for a release to build.
-                Verdict::Refuted(read) | Verdict::Waits(read) => {
+                // A refuted antecedent stays so: only a release, which builds
+                // the instance for the terms other triggers match, retries it.
+                Verdict::Refuted => {
+                    stats::bump(|s| s.inst_guard_skips += 1);
+                    return Err(GuardReads::default());
+                }
+                Verdict::Waits(read) => {
                     stats::bump(|s| s.inst_guard_skips += 1);
                     return Err(read);
                 }
@@ -700,7 +709,7 @@ enum Verdict {
     /// Every conjunct is known to be `true`.
     Holds,
     /// A conjunct is known to be `false`, which it stays.
-    Refuted(GuardReads),
+    Refuted,
     /// Neither yet: what that depended on.
     Waits(GuardReads),
 }
@@ -779,7 +788,7 @@ fn guard_holds<R: Rows>(
         let value = Probe::of_operand(b, &mut read, &probes, c).value;
         match symbols.known(value) {
             Some(Literal::Bool(true)) => {}
-            Some(Literal::Bool(false)) => return Verdict::Refuted(read),
+            Some(Literal::Bool(false)) => return Verdict::Refuted,
             _ => holds = false,
         }
     }
