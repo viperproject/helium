@@ -41,7 +41,8 @@ Helium was initially developed by Jakub Adam Trzykowski.
 - `benchmarks/` – benchmark suites and baseline snapshots (see `benchmarks/README.md`)
 - `bench/` – the benchmark runner (a separate workspace member): times rustc, Helium and Silicon per file, extracts Rust and Viper shape metrics, writes one JSON per run
 - `tools/bench/` – `run.py` / `backfill.py` record runs on the `benchmarks` branch; `site/` is the GitHub Pages site that plots them
-- `Cargo.toml` – Rust project configuration; pins the [egglog](https://github.com/egraphs-good/egglog) commit that `src/verify/egraph/` is built on (`egglog-bridge`, the layer below its language)
+- `vendor/egglog/` – the [egglog](https://github.com/egraphs-good/egglog) e-graph library, as a submodule of the fork [The-Ray-Man/egglog](https://github.com/The-Ray-Man/egglog); `src/verify/egraph/` is built on its `egglog-bridge`, the layer below its language
+- `Cargo.toml` – Rust project configuration
 - `rust-toolchain.toml` – pins the nightly toolchain
 
 ## Getting started
@@ -58,7 +59,10 @@ The repository pins that toolchain in `rust-toolchain.toml`.
 
 ### Build the project
 
+egglog is a git submodule, so fetch it before the first build (or clone with `--recursive`):
+
 ```bash
+git submodule update --init
 cargo build
 ```
 
