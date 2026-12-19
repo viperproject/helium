@@ -722,18 +722,18 @@ impl<'a> VerifyContext<'a> {
         let logging = crate::verify::z3::log::enabled();
         let rlimit_before = logging.then(|| self.z3_rlimit_count()).flatten();
 
+        // Z3 knows only the terms of the graph it encodes, and would not see an
+        // instance that waits for its antecedent: that graph builds them all,
+        // and every later one as it is matched, as though none had waited.
+        if self.egraph.release_antecedents() {
+            self.saturate();
+        }
         // A goal that reaches a quantifier needs the program's quantifiers, so
         // it skips the try without them. One walk over the goal's terms.
         let needs_foralls = self.egraph.reaches_forall(goal);
         if effort == Effort::QuantifierFree && needs_foralls {
             stats::bump(|s| s.prove_z3_skipped += 1);
             return false;
-        }
-        // Z3 knows only the terms of the graph it encodes, and would not see an
-        // instance that waits for its antecedent: that graph builds them all,
-        // and every later one as it is matched, as though none had waited.
-        if self.egraph.release_antecedents() {
-            self.saturate();
         }
         crate::verify::z3::sync_facts(self);
 

@@ -419,13 +419,14 @@ struct Match<'a> {
 
 impl Match<'_> {
     /// Build the instance and state it behind the quantifier: `quantifier ==>
-    /// body`. So instantiating is sound whether or not the quantifier holds. If
-    /// its guard does not hold yet, what that depended on.
+    /// body`. So instantiating is sound whether or not the quantifier holds.
+    /// Whether it was built now, not before; if its guard does not hold yet,
+    /// what that depended on.
     fn instantiate<R: Rows>(
         &self,
         b: &mut Builder<'_, R>,
         generation: u32,
-    ) -> Result<(), GuardReads> {
+    ) -> Result<bool, GuardReads> {
         let symbols = Arc::clone(b.host.symbols());
         let recipe = symbols.recipe(self.rid);
         let mut vals: Vec<Id> = self.seed.iter().map(|&c| b.host.find(c)).collect();
@@ -437,7 +438,7 @@ impl Match<'_> {
                 s.inst_matches += 1;
                 s.inst_memo_hits += 1;
             });
-            return Ok(());
+            return Ok(false);
         }
         stats::bump(|s| s.inst_matches += 1);
         if let Some((steps, conds)) = &recipe.guard
@@ -455,13 +456,9 @@ impl Match<'_> {
             }
             match verdict {
                 Verdict::Holds => {}
-                // It never will: no instance says anything.
-                Verdict::Refuted => {
-                    stats::bump(|s| s.inst_guard_skips += 1);
-                    b.host.first_time(&key);
-                    return Ok(());
-                }
-                Verdict::Waits(read) => {
+                // A refuted antecedent stays so. Its instance still has terms
+                // that other triggers match, for a release to build.
+                Verdict::Refuted(read) | Verdict::Waits(read) => {
                     stats::bump(|s| s.inst_guard_skips += 1);
                     return Err(read);
                 }
@@ -492,7 +489,7 @@ impl Match<'_> {
         let fact = b.implies(self.quantifier, res);
         b.assume(fact);
         b.host.building = outer;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -603,8 +600,8 @@ fn retry<R: Rows>(b: &mut Builder<'_, R>, released: bool) -> bool {
             return true;
         }
         match m.borrow().instantiate(b, *generation) {
-            Ok(()) => {
-                built = true;
+            Ok(new) => {
+                built |= new;
                 false
             }
             Err(still) => {
@@ -702,8 +699,8 @@ fn value_of(symbols: &Symbols, lit: Option<LitId>) -> ValueId {
 enum Verdict {
     /// Every conjunct is known to be `true`.
     Holds,
-    /// A conjunct is known to be `false`.
-    Refuted,
+    /// A conjunct is known to be `false`, which it stays.
+    Refuted(GuardReads),
     /// Neither yet: what that depended on.
     Waits(GuardReads),
 }
@@ -782,7 +779,7 @@ fn guard_holds<R: Rows>(
         let value = Probe::of_operand(b, &mut read, &probes, c).value;
         match symbols.known(value) {
             Some(Literal::Bool(true)) => {}
-            Some(Literal::Bool(false)) => return Verdict::Refuted,
+            Some(Literal::Bool(false)) => return Verdict::Refuted(read),
             _ => holds = false,
         }
     }

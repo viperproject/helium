@@ -73,8 +73,7 @@ pub(crate) struct QuantRecipe {
 /// When a recipe's instances are worth building, independent of its body and
 /// not part of what the quantifier says: the applier builds the instance at a
 /// σ only once every conjunct is already known `true` in the e-graph, and until
-/// then skips it without memoizing it, so a later iteration builds it; at a σ
-/// where a conjunct is known `false`, which it stays, it never does. For a
+/// then skips it without memoizing it, so a later iteration builds it. For a
 /// body `a ==> b`, a guard `a` skips the instances that would say nothing yet
 /// but add terms the next round matches triggers against. The guard is
 /// evaluated by lookup only and never added to the graph, so it also holds for
