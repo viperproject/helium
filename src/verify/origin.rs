@@ -1,4 +1,4 @@
-//! Where a prover query comes from, recorded for the Z3 rung (`prove_by_z3`).
+//! Where a prover query comes from, recorded for the Z3 rung (`z3::prove`).
 //!
 //! An origin has three parts, which together say why a goal had to be proven:
 //!

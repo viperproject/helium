@@ -2,7 +2,7 @@ use crate::verify::egraph::Id;
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use itertools::Itertools;
 
-use crate::verify::context::{Effort, VerifyContext};
+use crate::verify::context::VerifyContext;
 use crate::verify::func_registry::FuncKind;
 use crate::verify::quant::RecipeTable;
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
@@ -11,6 +11,8 @@ use crate::vmir::{BinOp, CollKind, CollOp, Literal, Polarity, Type, Val};
 use crate::{HashMap, vmir};
 
 pub(crate) mod log;
+mod query;
+pub(crate) use query::{Foralls, prove};
 use std::borrow::Cow;
 use z3::ast::{Ast, Bool, Dynamic};
 use z3::datatype_builder::create_datatypes;
@@ -53,12 +55,12 @@ pub(crate) struct Z3Translation {
     /// id, which decides whether a later merge of it has to reach Z3 (see
     /// [`sync_facts`]).
     consts: Vec<Option<Dynamic>>,
-    pub(crate) solver: Solver,
+    solver: Solver,
 }
 
-/// A query Z3 failed: its goal's class and its path condition (cube included),
-/// each by canonical class.
-pub(crate) type QueryKey = (Id, Box<[(Id, Polarity)]>);
+/// A query Z3 failed: its goal's class and its whole path condition, each by
+/// canonical class.
+type QueryKey = (Id, Box<[(Id, Polarity)]>);
 
 /// The queries Z3 failed on the facts it has now, so the same query is not
 /// sent again until the facts change.
@@ -76,8 +78,9 @@ pub(crate) type QueryKey = (Id, Box<[(Id, Polarity)]>);
 #[derive(Default)]
 struct FailedQueries {
     generation: (usize, usize, usize),
-    /// The effort each query failed with. A higher one may still prove it.
-    queries: crate::dhash::HashMap<QueryKey, Effort>,
+    /// What each query that failed was allowed. With more it may still be
+    /// proven.
+    queries: crate::dhash::HashMap<QueryKey, Foralls>,
 }
 
 impl Z3Translation {
@@ -90,9 +93,9 @@ impl Z3Translation {
         )
     }
 
-    /// The effort Z3 already failed `key` with on the current facts, if it did.
-    /// Call after [`sync_facts`].
-    pub(crate) fn failed_before(&mut self, key: &QueryKey) -> Option<Effort> {
+    /// What Z3 was allowed when it failed `key` on the current facts, if it
+    /// did. Call after [`sync_facts`].
+    fn failed_before(&mut self, key: &QueryKey) -> Option<Foralls> {
         let generation = self.fact_generation();
         if self.failed.generation != generation {
             self.failed = FailedQueries {
@@ -104,8 +107,8 @@ impl Z3Translation {
         self.failed.queries.get(key).copied()
     }
 
-    /// Record that Z3 failed `key` on the current facts with `effort`.
-    pub(crate) fn record_failed(&mut self, key: QueryKey, effort: Effort) {
+    /// Record that Z3 failed `key` on the current facts, allowed `foralls`.
+    fn record_failed(&mut self, key: QueryKey, foralls: Foralls) {
         let generation = self.fact_generation();
         if self.failed.generation != generation {
             self.failed = FailedQueries {
@@ -113,7 +116,7 @@ impl Z3Translation {
                 queries: Default::default(),
             };
         }
-        self.failed.queries.insert(key, effort);
+        self.failed.queries.insert(key, foralls);
     }
 }
 
@@ -178,7 +181,7 @@ fn set_silicon_params() {
 /// "not proven". Unlike a timeout, the limit gives the same verdict on every
 /// machine. Z3 applies `rlimit` to each check, although its `rlimit count`
 /// statistic keeps running over all solvers of the thread's Z3 context.
-pub(crate) fn new_solver(rlimit: u32) -> Solver {
+fn new_solver(rlimit: u32) -> Solver {
     let t = std::time::Instant::now();
     set_silicon_params();
     let solver = Solver::new();
@@ -193,7 +196,7 @@ pub(crate) fn new_solver(rlimit: u32) -> Solver {
 /// the original, which the caller puts back when done. Used instead of
 /// `push`/`pop`: the facts are asserted again, but nothing the throwaway solver
 /// does can touch the original.
-pub(crate) fn fork_solver(ctxt: &mut VerifyContext) -> Solver {
+fn fork_solver(ctxt: &mut VerifyContext) -> Solver {
     let fork = new_solver(ctxt.config.z3.rlimit);
     for fact in ctxt.z3translator.solver.get_assertions() {
         assert_fact(&fork, &fact);
@@ -265,7 +268,7 @@ pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, scope: ScratchScope) {
 }
 
 /// `solver.assert(fact)`, timed as `z3_timing.assert` and counted as a fact.
-pub(crate) fn assert_fact(solver: &Solver, fact: &Bool) {
+fn assert_fact(solver: &Solver, fact: &Bool) {
     let t = std::time::Instant::now();
     solver.assert(fact);
     crate::verify::stats::bump(|s| {
@@ -376,7 +379,7 @@ const COLL_AXIOM_WEIGHT: u32 = 10;
 /// before any fact mentioned it occurs in no fact, and never will (`find`
 /// skips it from now on), so an equation for it would say nothing. On the
 /// benchmarks that is nearly every merge, a third of all facts.
-pub(crate) fn sync_facts(ctxt: &mut VerifyContext) {
+fn sync_facts(ctxt: &mut VerifyContext) {
     assert_global_unique_sorts(ctxt);
     let start = ctxt.z3translator.max_node_id;
     let end = ctxt.egraph.len();
@@ -588,7 +591,7 @@ fn instantiate_coll_axioms(ctxt: &mut VerifyContext) {
 }
 
 /// Whether the context has a program quantifier for [`assert_program_foralls`].
-pub(crate) fn has_program_foralls(ctxt: &VerifyContext) -> bool {
+fn has_program_foralls(ctxt: &VerifyContext) -> bool {
     !ctxt.z3translator.program_foralls.is_empty()
 }
 
@@ -596,7 +599,7 @@ pub(crate) fn has_program_foralls(ctxt: &VerifyContext) -> bool {
 /// the retry of a query the solver failed without them. The caller
 /// switches to a throwaway solver first ([`fork_solver`]), so a quantifier that
 /// loops costs only the queries that needed it.
-pub(crate) fn assert_program_foralls(ctxt: &mut VerifyContext) {
+fn assert_program_foralls(ctxt: &mut VerifyContext) {
     for i in ctxt.z3translator.program_foralls.clone() {
         for tys in forall_type_args(ctxt, i) {
             if let Some(fact) = forall_fact(ctxt, i, &tys) {
@@ -721,13 +724,13 @@ fn collect_trigger_patterns(
     }
 }
 
-pub(crate) fn build_goal(ctxt: &mut VerifyContext, id: Id) -> Bool {
+fn build_goal(ctxt: &mut VerifyContext, id: Id) -> Bool {
     class_const_given_sort(ctxt, id, &Sort::bool())
         .as_bool()
         .unwrap()
 }
 
-pub(crate) fn build_pc(ctxt: &mut VerifyContext, pc: &[(Id, Polarity)]) -> Vec<Bool> {
+fn build_pc(ctxt: &mut VerifyContext, pc: &[(Id, Polarity)]) -> Vec<Bool> {
     pc.iter()
         .map(|(id, p)| {
             let c_const = class_const_given_sort(ctxt, *id, &Sort::bool())
@@ -776,7 +779,7 @@ fn class_const(ctxt: &mut VerifyContext, id: Id) -> Option<Dynamic> {
     Some(class_const_given_sort(ctxt, id, &sort))
 }
 
-pub(crate) fn sort(ctxt: &mut VerifyContext, ty: &Type) -> Sort {
+fn sort(ctxt: &mut VerifyContext, ty: &Type) -> Sort {
     if let Some(s) = ctxt.z3translator.sorts.get(ty) {
         return s.clone();
     }
@@ -1551,7 +1554,7 @@ fn datatype_shape(ctxt: &VerifyContext, ty: &Type) -> Option<DatatypeShape> {
 }
 
 /// The Z3 datatype for `ty`, declared on first use.
-pub(crate) fn datatype<'c>(ctxt: &'c mut VerifyContext, ty: &Type) -> &'c DatatypeSort {
+fn datatype<'c>(ctxt: &'c mut VerifyContext, ty: &Type) -> &'c DatatypeSort {
     if !ctxt.z3translator.adts.contains_key(ty) {
         declare_datatypes(ctxt, ty);
     }

@@ -152,8 +152,9 @@ pub struct VerifyStats {
     /// Permission-positivity leaves settled by their structure alone
     /// (`perm_known_positive`), before any prover call.
     pub prove_perm_positive_structural: u64,
-    /// `Effort::Probe` goals that every e-graph tier failed and that stopped
-    /// short of Z3, the rung an `Effort::Obligation` would have run.
+    /// Goals that every e-graph tier failed and that stopped short of Z3, the
+    /// rung an `Effort::Obligation` would have run: an `Effort::Probe` goal,
+    /// or an `Effort::QuantifierFree` goal that reaches a quantifier.
     pub prove_z3_skipped: u64,
     /// Goals other than an `Effort::Obligation` that the block scratch refutes
     /// under a pc the block's cube implies: not proven, with no rule run for them.
@@ -211,7 +212,7 @@ impl PartialEq for GraphTimingTrend {
 }
 impl Eq for GraphTimingTrend {}
 
-/// Wall-clock seconds spent in the Z3 rung (`prove_by_z3`), split into building
+/// Wall-clock seconds spent in the Z3 rung (`z3::prove`), split into building
 /// the problem and solving it, plus how often the rung ran and what Z3 answered.
 /// Non-deterministic — a trend, never gated.
 #[derive(Debug, Clone, Copy, Default)]
@@ -236,7 +237,7 @@ pub struct Z3Timing {
     /// something that had to be discarded afterwards.
     pub scratch_scopes: u64,
     /// Queries Z3 failed without the program's quantifiers and was asked
-    /// again with them (`prove_by_z3`).
+    /// again with them (`z3::prove`).
     pub retries: u64,
     /// Queries not sent: Z3 already failed the same one, on the same facts
     /// up to new term definitions (`z3::FailedQueries`).
