@@ -47,11 +47,11 @@ pub(super) enum Rung {
 /// call can only cost precision, never soundness. What it saves is the price of
 /// a failure: an unproven goal is not memoized and climbs the whole ladder, Z3
 /// included (twice when the program has quantifiers).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// Ordered from least to most: what fails with one effort also fails with every
+/// lower one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Effort {
-    /// Every tier, Z3 last. For a goal whose failure is a verification error,
-    /// or whose fallback is not known to recover what Z3 could prove.
-    Obligation,
     /// The e-graph tiers only, no Z3. For a question that is expected to fail
     /// often and whose `false` leads to a sound fallback (a cheaper path that
     /// was only an optimization, or a slower but more general one).
@@ -63,6 +63,9 @@ pub(crate) enum Effort {
     /// completeness downstream), where the quantified retry is the query that
     /// runs to `unknown` at full rlimit.
     QuantifierFree,
+    /// Every tier, Z3 last. For a goal whose failure is a verification error,
+    /// or whose fallback is not known to recover what Z3 could prove.
+    Obligation,
 }
 
 impl<'a> VerifyContext<'a> {
@@ -724,8 +727,17 @@ impl<'a> VerifyContext<'a> {
         // Only successes are memoized in the graph, so a failed query comes back
         // unchanged: a residue asked once per demand leaf, a value read once per
         // holder. Z3 answers it the same way on the same facts.
+        //
+        // Without program quantifiers an obligation has nothing to retry with, so
+        // it asks no more than a quantifier-free query does.
+        let effort = if crate::verify::z3::has_program_foralls(self) {
+            effort
+        } else {
+            Effort::QuantifierFree
+        };
         let query_key = self.z3_query_key(goal, &pc);
-        if self.z3translator.failed_before(&query_key) {
+        let failed = self.z3translator.failed_before(&query_key);
+        if failed.is_some_and(|tried| tried >= effort) {
             stats::bump(|s| s.z3_timing.0.failed_memo_hits += 1);
             return false;
         }
@@ -740,14 +752,13 @@ impl<'a> VerifyContext<'a> {
         // First without the program's quantifiers, then, if that fails, once
         // more with them on a throwaway solver: without them a model
         // is no counterexample, and a quantifier that loops costs only this
-        // query.
-        let first = (!needs_foralls).then(|| self.check_z3(&query));
-        let has_retry =
-            effort != Effort::QuantifierFree && crate::verify::z3::has_program_foralls(self);
+        // query. The first try is skipped if it failed on these facts already.
+        let has_retry = effort == Effort::Obligation;
+        let first = (!needs_foralls && failed.is_none()).then(|| self.check_z3(&query));
         let res = match first {
             Some(SatResult::Unsat) => SatResult::Unsat,
             _ if has_retry => {
-                stats::bump(|s| s.z3_timing.0.retries += u64::from(first.is_some()));
+                stats::bump(|s| s.z3_timing.0.retries += u64::from(!needs_foralls));
                 let t_retry = std::time::Instant::now();
                 let live = crate::verify::z3::fork_solver(self);
                 crate::verify::z3::assert_program_foralls(self);
@@ -770,7 +781,7 @@ impl<'a> VerifyContext<'a> {
         // Attribute the query to its origin (`verify::origin`): which unit,
         // construct and obligation sent it, what Z3 answered, at what cost.
         let key = crate::verify::origin::key(obligation);
-        let retried = first.is_some_and(|r| r != SatResult::Unsat) && has_retry;
+        let retried = !needs_foralls && first != Some(SatResult::Unsat) && has_retry;
         let total_secs = t_build.elapsed().as_secs_f64();
         stats::bump(|s| {
             s.z3_by_origin
@@ -800,7 +811,7 @@ impl<'a> VerifyContext<'a> {
             );
         }
         if res != SatResult::Unsat {
-            self.z3translator.record_failed(query_key);
+            self.z3translator.record_failed(query_key, effort);
         }
         res == SatResult::Unsat
     }

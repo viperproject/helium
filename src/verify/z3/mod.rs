@@ -2,7 +2,7 @@ use crate::verify::egraph::Id;
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use itertools::Itertools;
 
-use crate::verify::context::VerifyContext;
+use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::func_registry::FuncKind;
 use crate::verify::quant::RecipeTable;
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
@@ -76,7 +76,8 @@ pub(crate) type QueryKey = (Id, Box<[(Id, Polarity)]>);
 #[derive(Default)]
 struct FailedQueries {
     generation: (usize, usize, usize),
-    queries: crate::dhash::HashSet<QueryKey>,
+    /// The effort each query failed with. A higher one may still prove it.
+    queries: crate::dhash::HashMap<QueryKey, Effort>,
 }
 
 impl Z3Translation {
@@ -89,22 +90,22 @@ impl Z3Translation {
         )
     }
 
-    /// Whether Z3 already failed `key` on the current facts. Call after
-    /// [`sync_facts`].
-    pub(crate) fn failed_before(&mut self, key: &QueryKey) -> bool {
+    /// The effort Z3 already failed `key` with on the current facts, if it did.
+    /// Call after [`sync_facts`].
+    pub(crate) fn failed_before(&mut self, key: &QueryKey) -> Option<Effort> {
         let generation = self.fact_generation();
         if self.failed.generation != generation {
             self.failed = FailedQueries {
                 generation,
                 queries: Default::default(),
             };
-            return false;
+            return None;
         }
-        self.failed.queries.contains(key)
+        self.failed.queries.get(key).copied()
     }
 
-    /// Record that Z3 failed `key` on the current facts.
-    pub(crate) fn record_failed(&mut self, key: QueryKey) {
+    /// Record that Z3 failed `key` on the current facts with `effort`.
+    pub(crate) fn record_failed(&mut self, key: QueryKey, effort: Effort) {
         let generation = self.fact_generation();
         if self.failed.generation != generation {
             self.failed = FailedQueries {
@@ -112,7 +113,7 @@ impl Z3Translation {
                 queries: Default::default(),
             };
         }
-        self.failed.queries.insert(key);
+        self.failed.queries.insert(key, effort);
     }
 }
 
