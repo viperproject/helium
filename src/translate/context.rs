@@ -62,7 +62,7 @@ pub(crate) struct TranslationContext<'a> {
     pub interner: &'a Interner,
     /// How quantifier triggers are lowered.
     pub(crate) triggers: &'a TriggerConfig,
-    /// Silver `Spur` names to VMIR `MemberId`s.
+    /// Viper `Spur` names to VMIR `MemberId`s.
     pub name_map: HashMap<Spur, vmir::MemberId>,
     /// A location's `Spur` (field **or** predicate name) to the complete
     /// `Type::Addr` its address function returns — group tag, value type, and
@@ -88,7 +88,7 @@ pub(crate) struct TranslationContext<'a> {
     /// domain's parameters, in declaration order); empty everywhere else.
     /// Set and cleared by `DomainTranslator::define`.
     pub(crate) decl_generics: Vec<Spur>,
-    /// Each domain function's signature, by id. Silver functions and ADT
+    /// Each domain function's signature, by id. Viper functions and ADT
     /// constructors have no entry.
     pub(crate) domain_fn_sigs: HashMap<vmir::MemberId, DomainFnSig>,
 }

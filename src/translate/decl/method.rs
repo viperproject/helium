@@ -26,7 +26,7 @@ use crate::vmir::{
     self, HeapInst, HeapVal, Inst, PathConds, Polarity, PureInst, ResourceCall, Type, Val,
 };
 
-/// One translator per Silver `method`: owns its `#requires` / `#ensures`
+/// One translator per Viper `method`: owns its `#requires` / `#ensures`
 /// contract resources **and** its `vmir::Method` body slot. Merging them is
 /// sound because define order is free — a method body inhales/exhales any
 /// callee's contract by *id* (recorded in `ctx.contracts` at declare), never

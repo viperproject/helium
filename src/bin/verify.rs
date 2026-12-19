@@ -3,7 +3,7 @@
 //! Usage: `cargo run --bin verify -- [--suite | --config <helium.toml>] [--breakdown] [--json]
 //! [--viper-metrics] cases/foo.vpr`
 //!
-//! `--config` names the config file ([`silver_oxide::config`]); without it,
+//! `--config` names the config file ([`helium::config`]); without it,
 //! `helium.toml` in the current directory is used if there is one, else the
 //! defaults. A file that was used is named on stderr, or as `config` in the
 //! `--json` output. A config that cannot be read or has a mistake in it is an
@@ -22,7 +22,7 @@
 //!
 //! `--json` prints one JSON object on stdout instead of the text rows: every
 //! member's status, the phase timings, per-member verify times, the full
-//! [`VerifyStats`](silver_oxide::verify::VerifyStats), peak memory and the git
+//! [`VerifyStats`](helium::verify::VerifyStats), peak memory and the git
 //! commit the binary was built from. Nothing is printed on stderr unless
 //! `--breakdown` asks for it. This is the interface the `bench` runner reads.
 //!
@@ -36,11 +36,11 @@
 //! rejected, or a file that could not be parsed at all. 0 only when every unit
 //! of the file verified. `--viper-metrics` alone exits 1 only on a parse error.
 
-use silver_oxide::json::Json;
-use silver_oxide::pipeline::{MemberResult, PhaseTimings, PipelineError};
-use silver_oxide::verify::VerifyStats;
-use silver_oxide::viper::metrics::ViperMetrics;
-use silver_oxide::{Config, peak_memory, pipeline, viper_parser};
+use helium::json::Json;
+use helium::pipeline::{MemberResult, PhaseTimings, PipelineError};
+use helium::verify::VerifyStats;
+use helium::viper::metrics::ViperMetrics;
+use helium::{Config, peak_memory, pipeline, viper_parser};
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
@@ -49,7 +49,9 @@ use std::{
 
 /// What `--version` prints; the `helium-build` prefix makes it greppable.
 const VERSION: &str = concat!(
-    "helium-build silver-oxide ",
+    "helium-build ",
+    env!("CARGO_PKG_NAME"),
+    " ",
     env!("CARGO_PKG_VERSION"),
     " commit ",
     env!("HELIUM_GIT_DESCRIBE"),

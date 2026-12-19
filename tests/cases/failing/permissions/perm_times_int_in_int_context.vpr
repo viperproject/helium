@@ -1,5 +1,5 @@
 // `*` promotes an `Int` operand to `Perm` but never demotes a `Perm`: a
-// `Perm * Int` product in an `Int` position is a type error, as in Silver.
+// `Perm * Int` product in an `Int` position is a type error, as in Viper.
 
 field f: Int
 

@@ -20,7 +20,7 @@
 //! `ui_test` runs a command per case, so this binary runs itself with
 //! [`CASE`] to verify a single file.
 
-use silver_oxide::pipeline::{self, MemberStatus};
+use helium::pipeline::{self, MemberStatus};
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
@@ -99,7 +99,7 @@ fn config(category: &str, verifies: bool) -> Config {
 /// not verify on stderr, in the form [`diagnostics`] reads back. A case that
 /// could not be run is reported in a form no annotation matches.
 fn run_case(path: &Path) -> ExitCode {
-    let results = match pipeline::run_file(path, &silver_oxide::Config::for_suite(path)) {
+    let results = match pipeline::run_file(path, &helium::Config::for_suite(path)) {
         Ok(results) => results,
         Err(e) => {
             eprintln!("pipeline error: {e}");

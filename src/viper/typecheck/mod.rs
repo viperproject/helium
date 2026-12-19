@@ -51,7 +51,7 @@ fn check_predicate_foldable(
     }
 }
 
-/// Silver's well-formedness of a written type: every named type is a declared
+/// Viper's well-formedness of a written type: every named type is a declared
 /// domain or ADT applied to as many type arguments as it declares, or a type
 /// parameter in scope (`is_param`). Nothing else checks this — `Type::from`
 /// turns any name into an opaque domain type.
@@ -143,7 +143,7 @@ impl<'g> LocalEnv<'g> {
 
     /// Whether `name` is already taken where a new local or binder would be
     /// declared: a global, a local, or a label. (ADT field names are not
-    /// globals here — Silver lets a local share one.)
+    /// globals here — Viper lets a local share one.)
     fn declared(&self, name: Spur) -> bool {
         self.globals.resolve(name).is_some()
             || self.locals.contains_key(&name)
@@ -460,7 +460,7 @@ fn assemble_forall<Ext>(
     }
 }
 
-/// Domain axioms: Silver `function` calls allowed (the no-precondition check
+/// Domain axioms: Viper `function` calls allowed (the no-precondition check
 /// happens after lowering, in `typecheck_program`), everything else
 /// heap-flavoured rejected. Pure `forall` quantifiers allowed.
 impl PureExt for typed::AxiomExt {
@@ -908,7 +908,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
 
             ExpKind::AdtDestructor(base, field) => {
                 // `e.f`: `e` must be the ADT owning destructor `f`; the result is
-                // the field's type. A name several ADTs declare (legal Silver)
+                // the field's type. A name several ADTs declare (legal Viper)
                 // waits for the receiver's type to pick its owner.
                 let fid = field.id();
                 let base_key = self.constrain_pure(base)?;
@@ -1057,8 +1057,8 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             | ExpKind::HeapUpdate(_, _, _)
             | ExpKind::Unsupported(_) => {
                 return Err(TypeError::Other(format!(
-                    "unsupported pure expression: {:?}",
-                    exp.kind
+                    "unsupported pure expression: {}",
+                    describe_exp(&exp.kind)
                 )));
             }
         }
@@ -1092,7 +1092,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         self.impose_type(key, &info.ty, &subst)
     }
 
-    /// Tie each `*` and `/` result to its operands by Silver's signatures,
+    /// Tie each `*` and `/` result to its operands by Viper's signatures,
     /// which allow promoting an `Int` operand to `Perm` but never demoting a
     /// `Perm` (`*`: `Int×Int→Int`, `Perm×Perm`, `Int×Perm`, `Perm×Int→Perm`;
     /// `/`: also `Int×Int→Perm`). With `Int ⊑ Perm` that is "the result is at
@@ -1104,7 +1104,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
     ///   operand then fails as the `Int`/`Perm` mismatch Silver reports),
     ///
     /// and, once neither applies, one default: a `*` result still open with an
-    /// `Int` operand and no `Perm` one is `Int` (Silver has no `Int×Int→Perm`
+    /// `Int` operand and no `Perm` one is `Int` (Viper has no `Int×Int→Perm`
     /// `*`). Any other open result keeps the `Numeric` default, `Perm`, so an
     /// unconstrained `1/2` stays a fraction. Translation casts each `Int`
     /// operand of a `Perm` result (`real_cast_if`). Every rule refines a key,
@@ -1650,7 +1650,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             }
             ExpKind::Acc(acc_exp) => {
                 self.constrain_resource(&mut acc_exp.loc)?;
-                // Silver's `acc(loc, Perm)`: a permission amount is a `Perm`.
+                // Viper's `acc(loc, Perm)`: a permission amount is a `Perm`.
                 // An `Int` subterm reaches it only through `*` or `/`, which
                 // promote it (`resolve_arith`).
                 let perm_key = self.constrain_pure(&mut acc_exp.perm)?;
@@ -1951,7 +1951,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                     // A domain function call is pure — it lands in the pure node
                     // directly (no heap dependence).
                     ExpCallKind::DomainFunction => Ok(PureExpKind::DomainFunctionCall(call)),
-                    // A Silver `function` call is heap-dependent — supplied via the
+                    // A Viper `function` call is heap-dependent — supplied via the
                     // context's `Ext` (rejected in a pure context).
                     _ => Ok(PureExpKind::Ext(Ext::lower_heap(
                         typed::HeapNode::FunctionCall(call),
@@ -3144,7 +3144,7 @@ fn check_trigger_subterms<Ext: PureExt>(
     }
 }
 
-/// Reject calls to Silver functions with a precondition anywhere in an axiom —
+/// Reject calls to Viper functions with a precondition anywhere in an axiom —
 /// Viper's one restriction on normal functions in axioms (a precondition-free
 /// function is also heap-free, so no snapshot argument is needed downstream).
 fn check_axiom_function_calls(
@@ -3283,7 +3283,7 @@ pub fn typecheck_program_reporting(
         }
     }
 
-    // Silver functions with a precondition — barred from axioms.
+    // Viper functions with a precondition — barred from axioms.
     let fns_with_precond: HashSet<Spur> = program
         .0
         .iter()
@@ -3296,7 +3296,7 @@ pub fn typecheck_program_reporting(
         .collect();
 
     // Typecheck each axiom against its owning domain's params (in scope as
-    // rigid types), then enforce the no-precondition restriction on any Silver
+    // rigid types), then enforce the no-precondition restriction on any Viper
     // function it calls.
     let mut domain_axioms: crate::dhash::HashMap<lasso::Spur, Vec<typed::Axiom>> =
         crate::dhash::HashMap::default();
@@ -4954,7 +4954,7 @@ method m() { var x: Int; x, x := n() }
 
     #[test]
     fn shared_adt_field_resolves_through_receiver_type() {
-        // Legal Silver: two ADTs may declare `f`; each `e.f` is the receiver's.
+        // Legal Viper: two ADTs may declare `f`; each `e.f` is the receiver's.
         let result = run_pipeline(
             r#"
 adt A { A1(f: Int) }

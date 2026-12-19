@@ -118,7 +118,7 @@ pub enum GlobalKind {
     ExpMacro,
     StmtMacro,
     /// The kinds below have no [`GlobalSignature`]: they only take part in
-    /// Silver's duplicate-identifier check.
+    /// Viper's duplicate-identifier check.
     AdtField,
     Axiom,
     TypeParam,
@@ -364,12 +364,12 @@ pub struct GlobalsCollector<'i> {
     signatures: TiVec<MemberId, GlobalSignature>,
     symbol_table: HashMap<Spur, MemberId>,
     ctor_by_name: HashMap<String, Spur>,
-    /// ADT field names are global identifiers in Silver, with one exception:
+    /// ADT field names are global identifiers in Viper, with one exception:
     /// different ADTs may share one (resolved through the receiver's type).
     dtor_by_name: HashMap<Spur, Vec<DtorInfo>>,
     /// Running per-ADT constructor counter, for assigning variant indices.
     adt_ctor_count: HashMap<Spur, usize>,
-    /// Named domain axioms. Global identifiers in Silver, unique program-wide.
+    /// Named domain axioms. Global identifiers in Viper, unique program-wide.
     axiom_names: HashSet<Spur>,
     /// Every ADT's type parameters. Scoped to their ADT, but like a local they
     /// may not reuse a global name.
@@ -550,7 +550,7 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
         self.ctor_by_name
             .insert(self.interner.resolve(&name_spur).to_string(), name_spur);
         // Register each field as a destructor. A name repeated within one ADT
-        // is a duplicate; one shared with another ADT is legal Silver.
+        // is a duplicate; one shared with another ADT is legal Viper.
         for (index, field) in adt_cons.destructors().enumerate() {
             let field_spur = field.idn.0.id();
             let owners = self.dtor_by_name.entry(field_spur).or_default();

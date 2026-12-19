@@ -1,11 +1,11 @@
-//! Reads a Silver program from a file, runs the full pre-processing pipeline
+//! Reads a Viper program from a file, runs the full pre-processing pipeline
 //! (intern → globals → resolve calls → inline macros → typecheck) and
 //! debug-dumps the resulting typed `typed::Program`, so the inferred
 //! types can be inspected.
 //!
 //! Usage: `cargo run --bin typecheck -- cases/foo.vpr`
 
-use silver_oxide::viper::{
+use helium::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, show, typecheck_program,
     viper_parser, walk::AstWalkable,
 };

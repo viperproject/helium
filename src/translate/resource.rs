@@ -59,7 +59,7 @@ fn addr_call(
             function: id,
             type_args: Vec::new(),
             args: args.into(),
-            // An address function, not a Silver `function`.
+            // An address function, not a Viper `function`.
             export: false,
         }),
     ))

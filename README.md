@@ -1,6 +1,6 @@
 # Helium
 
-A Rust implementation for parsing, typechecking, lowering, and verifying Silver/Viper programs.
+A Rust implementation for parsing, typechecking, lowering, and verifying Viper programs.
 
 This repository is a research and verification toolchain: it reads `.vpr` files, builds an AST, resolves identifiers and globals, typechecks declarations, lowers them to an internal VMIR representation, and then runs a custom verification pipeline.
 
@@ -10,7 +10,7 @@ Helium was initially developed by Jakub Adam Trzykowski.
 
 ## What this project does
 
-- Parses Silver/Viper source files
+- Parses Viper source files
 - Resolves names and global declarations
 - Typechecks the parsed program
 - Translates the typed program to VMIR

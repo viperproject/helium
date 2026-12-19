@@ -1,9 +1,9 @@
 //! Disambiguation Pass
 //!
-//! Resolves syntactic ambiguities in the parsed Silver AST against the
+//! Resolves syntactic ambiguities in the parsed Viper AST against the
 //! pre-computed [`Globals`].
 //!
-//! The Silver grammar leaves several constructs ambiguous on the way out of
+//! The Viper grammar leaves several constructs ambiguous on the way out of
 //! the parser; this pass classifies them by looking up the names they
 //! reference:
 //!

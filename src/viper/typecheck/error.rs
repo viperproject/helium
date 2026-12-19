@@ -27,7 +27,7 @@ pub enum TypeError {
     IllegalResultUsage,
     UndefinedLabel(String),
     ShadowedName(String),
-    /// A `unique` domain function with parameters. Silver admits only nullary
+    /// A `unique` domain function with parameters. Viper admits only nullary
     /// unique functions: distinctness is stated between constants.
     UniqueFunctionWithParams(String),
     WrongReturnCount {
@@ -80,7 +80,7 @@ pub enum TypeError {
     /// `fold` / `unfold` / `unfolding` naming a bodyless (abstract) predicate.
     /// An abstract predicate is a bare location with no body to exchange for.
     AbstractPredicateNotFoldable(String),
-    /// An axiom calls a Silver `function` that has a precondition.
+    /// An axiom calls a Viper `function` that has a precondition.
     PreconditionedFunctionInAxiom(String),
     /// A call in an axiom left a type parameter of a *foreign* domain's
     /// function unconstrained (an enclosing-domain parameter would default to

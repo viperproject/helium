@@ -1,4 +1,4 @@
-// `return` and `havoc` are ordinary identifiers in Silver.
+// `return` and `havoc` are ordinary identifiers in Viper.
 
 method havoc() returns (res: Int)
   ensures res > 0

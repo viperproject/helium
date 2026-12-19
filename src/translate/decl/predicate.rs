@@ -1,4 +1,4 @@
-//! Lower a Silver `predicate` to its VMIR declaration(s).
+//! Lower a Viper `predicate` to its VMIR declaration(s).
 //!
 //! A **concrete** predicate (one with a body) is a `vmir::Resource`, always
 //! self-framed: its id serves as snapshot head, address `LocId`, and footprint

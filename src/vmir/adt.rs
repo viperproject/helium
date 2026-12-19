@@ -5,7 +5,7 @@ use std::fmt::{self, Display, Formatter};
 
 /// The type-parameter arity of a generic declaration (an ADT, a domain, a domain
 /// function) or of the type binders of a generic axiom's root `forall`.
-/// Methods, resources and Silver functions are monomorphic.
+/// Methods, resources and Viper functions are monomorphic.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct TyParams(usize);
 

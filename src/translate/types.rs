@@ -1,4 +1,4 @@
-//! Lower a typed Silver `Type` to a VMIR `Type`.
+//! Lower a typed Viper `Type` to a VMIR `Type`.
 
 use crate::dhash::HashMap;
 
@@ -8,7 +8,7 @@ use crate::viper::typed;
 use crate::viper::typed::BuiltinCollection;
 use crate::vmir;
 
-/// Lower a typed Silver type to a VMIR type.
+/// Lower a typed Viper type to a VMIR type.
 ///
 /// `names` resolves a domain/ADT name `Spur` to its VMIR declaration id;
 /// `generics` is the enclosing generic declaration's type-parameter list (used

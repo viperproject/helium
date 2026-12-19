@@ -1,4 +1,4 @@
-//! End-to-end verification tests: lower a Silver source string through the
+//! End-to-end verification tests: lower a Viper source string through the
 //! full pipeline (parse → … → translate) and verify, asserting pass/fail and
 //! specific `VerifyError` variants. The e-graph unit tests stay in `super`'s
 //! `mod tests`.
@@ -2104,7 +2104,7 @@ method client() {
 
 #[test]
 fn ground_axiom_over_abstract_silver_function() {
-    // `f` is an abstract (bodyless, contractless) Silver function — the axiom
+    // `f` is an abstract (bodyless, contractless) Viper function — the axiom
     // is the only source of `f() == 42`.
     let input = r#"
 function f(): Int

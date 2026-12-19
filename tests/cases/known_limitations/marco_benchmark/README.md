@@ -24,7 +24,7 @@ program is valid Viper that should verify. When one starts verifying,
 the suite fails: move it to `tests/cases/passing/`.
 Silicon was not run on the new cases. They follow Viper semantics: chained
 comparisons, `Int * Perm`, macros that take a field name and macro-bound
-variables are part of Silver.
+variables are part of Viper.
 
 ## Ranked by how many files they block
 
@@ -51,7 +51,7 @@ upper bounds.
 | `quasihavoc.vpr` | `quasihavoc`, `quasihavocall` | 17 | 0 | 437 | Voila |
 | `chained_comparison.vpr` | cannot unify `Bool` and a number | 13 | 9 | 450 | `Vi/viper/dp` |
 | `forperm.vpr` | unsupported construct: `forperm` | 13 | 13 | 463 | RSL2Viper |
-| `acc_in_let.vpr` | unsupported pure expression: `Acc(..)` | 9 | 5 | 472 | Gobra |
+| `acc_in_let.vpr` | unsupported pure expression: a permission in a pure expression | 9 | 5 | 472 | Gobra |
 | *(fixed: `passing/permissions/int_times_perm_amount.vpr`)* | cannot unify `Int` and `Perm` | 7 | 4 | 479 | 2vyper |
 | *(no case)* | 11 smaller errors, listed below | 26 | 2 | 505 | |
 
