@@ -36,8 +36,11 @@ pub(super) enum Rung {
     Rebuilt,
     /// Plus the terminating structural reductions (`run_reduce`).
     Reduced,
-    /// Plus the full rule set (`run_probe`). Nothing above this.
+    /// Plus the full rule set (`run_probe`).
     Saturated,
+    /// Plus every instance that waits for its antecedent, built in full
+    /// (`EGraph::release_antecedents`). Nothing above this.
+    Released,
 }
 
 /// How hard [`VerifyContext::prove_under_pc`] tries before reporting a goal
@@ -103,7 +106,8 @@ impl<'a> VerifyContext<'a> {
     /// 7. `ite_decompose` — non-forking `ite`-goal decomposition on that probe,
     ///    see [`Self::prove_by_ite_decomposition`]. The last resort: there is
     ///    **no case split**, so a goal needing genuine reasoning-by-cases over
-    ///    an opaque condition is reported unproven.
+    ///    an opaque condition is reported unproven. Its last rung,
+    ///    [`Rung::Released`], runs even with the decomposition turned off.
     ///
     /// In a block these last two are **one** step rather than two: the pc is not
     /// assumed by a loop of its own, it is handed to the decomposition *as* the
@@ -568,7 +572,8 @@ impl<'a> VerifyContext<'a> {
     ///
     /// Terminates without a depth cap: each iteration assumes one
     /// *previously-unknown* condition and the e-graph has finitely many, which the
-    /// `assumed` set makes explicit. `prover.ite_decompose = false` disables it.
+    /// `assumed` set makes explicit. `prover.ite_decompose = false` disables it,
+    /// leaving only the check of [`Rung::Released`].
     ///
     /// **Cost model.** A link only needs the *terminating* reductions: assuming
     /// `cᵢ` const-folds the `ite` and the next link is the surviving arm's own
@@ -593,7 +598,7 @@ impl<'a> VerifyContext<'a> {
         refuting: bool,
     ) -> bool {
         if !self.config.prover.ite_decompose {
-            return false;
+            return holds_once_released(&mut work, goal);
         }
         let mut goal = goal;
         let mut rung = entry;
@@ -666,7 +671,14 @@ impl<'a> VerifyContext<'a> {
                         graph_utils::run_probe(&mut work, Some(goal));
                         rung = Rung::Saturated;
                     }
-                    Rung::Saturated => return false,
+                    Rung::Saturated => {
+                        if !work.release_antecedents() {
+                            return false;
+                        }
+                        graph_utils::run_probe(&mut work, Some(goal));
+                        rung = Rung::Released;
+                    }
+                    Rung::Released => return false,
                 }
                 continue;
             };
@@ -712,9 +724,18 @@ impl<'a> VerifyContext<'a> {
         let rlimit_before = logging.then(|| self.z3_rlimit_count()).flatten();
 
         // A goal that reaches a quantifier needs the program's quantifiers, so
-        // it skips the try without them. One walk over the goal's terms.
-        let needs_foralls = self.egraph.reaches_forall(goal);
-        if effort == Effort::QuantifierFree && needs_foralls {
+        // it skips the try without them. One walk over the goal's terms, and
+        // another if the release below adds terms it may reach.
+        let quantifier_free = effort == Effort::QuantifierFree;
+        let mut needs_foralls = self.egraph.reaches_forall(goal);
+        // Z3 knows only the terms of the graph it encodes, and would not see an
+        // instance that waits for its antecedent: that graph builds them all,
+        // and every later one as it is matched, as though none had waited.
+        if !(quantifier_free && needs_foralls) && self.egraph.release_antecedents() {
+            self.saturate();
+            needs_foralls = self.egraph.reaches_forall(goal);
+        }
+        if quantifier_free && needs_foralls {
             stats::bump(|s| s.prove_z3_skipped += 1);
             return false;
         }
@@ -961,4 +982,15 @@ fn rlimit_delta(
         (Double(b), Double(a)) => Some((a - b).max(0.0) as u64),
         (Double(_), UInt(_)) => None,
     }
+}
+
+/// Whether `goal` holds once `work` builds every instance it deferred
+/// ([`EGraph::release_antecedents`](crate::verify::egraph::EGraph::release_antecedents)):
+/// the [`Rung::Released`] check without the `ite` decomposition.
+fn holds_once_released(work: &mut ProbeGraph, goal: Id) -> bool {
+    if !work.release_antecedents() {
+        return false;
+    }
+    graph_utils::run_probe(work, Some(goal));
+    work.is_inconsistent() || work.truth(work.find(goal)) == Some(true)
 }

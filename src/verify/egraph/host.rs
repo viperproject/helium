@@ -219,6 +219,9 @@ pub(crate) struct Host {
     pub(crate) waiting: Waiting,
     /// Whether this graph dies with the question it was made for.
     pub(crate) scratch: bool,
+    /// Whether an instance that waits for its antecedent is built anyway (see
+    /// [`rewrite::release_antecedents`](crate::verify::rewrite::quantifier::release_antecedents)).
+    pub(crate) released: bool,
 }
 
 impl Host {
@@ -253,6 +256,7 @@ impl Host {
             done: KeySet::default(),
             waiting: Waiting::default(),
             scratch: false,
+            released: false,
         }
     }
 

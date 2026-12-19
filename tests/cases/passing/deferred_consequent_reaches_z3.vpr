@@ -1,0 +1,36 @@
+// An instance of `a ==> c` waits to build `c` until the e-graph knows `a`.
+// In the first two it never does (`i * i >= 0` is nonlinear), so the proof is
+// Z3's, and Z3 needs what building `c` brings: a function's unfolding, or its
+// postcondition. In the last `a` is false, yet `c` has a term another
+// quantifier is triggered by.
+
+function five(i: Int): Int { 5 }
+
+function nonneg(i: Int): Int
+  ensures result >= 0
+
+function h(i: Int): Int
+
+method unfolds(k: Int)
+  requires forall i: Int :: {h(i)} i * i >= 0 ==> h(i) == five(i)
+{
+  assert h(k) == 5
+}
+
+method postcondition(k: Int)
+  requires forall i: Int :: {h(i)} i * i >= 0 ==> h(i) == nonneg(i)
+{
+  assert h(k) >= 0
+}
+
+function f(x: Int): Bool
+
+function g(x: Int): Int
+
+method refuted_antecedent()
+  requires forall x: Int :: {f(x)} x != 0 ==> g(x) > 0
+  requires forall y: Int :: {g(y)} h(y) == 5
+  requires f(0)
+{
+  assert h(0) == 5
+}

@@ -113,22 +113,74 @@ pub(crate) struct CompiledRecipe {
     res: Operand,
     /// The steps and the conjuncts of the condition an instance waits for.
     guard: Option<(Body, Box<[Operand]>)>,
+    /// Whether the guard is the antecedent of a program quantifier's body `a
+    /// ==> c`. An instance builds its terms while it waits, for other rules to
+    /// decide, and a released graph ([`release_antecedents`]) does not wait for
+    /// it. A built-in axiom builds its instances as they come, or waits for a
+    /// [`Guard`](crate::verify::quant::Guard) of its own.
+    build_guard: bool,
 }
 
 impl CompiledRecipe {
-    pub(crate) fn compile(symbols: &Symbols, recipe: &QuantRecipe) -> Self {
+    pub(crate) fn compile(symbols: &Symbols, recipe: &QuantRecipe, program: bool) -> Self {
+        let n_seed = recipe.n_caps + recipe.bound.len();
+        let body = Body::compile(symbols, &recipe.insts);
+        let res = operand(symbols, &recipe.res);
+        let (guard, build_guard) = match &recipe.guard {
+            Some(g) => {
+                let conds = g.conds.iter().map(|c| operand(symbols, c)).collect();
+                (Some((Body::compile(symbols, &g.insts), conds)), false)
+            }
+            None if program => (antecedent(n_seed, &body, res), true),
+            None => (None, false),
+        };
         Self {
-            n_seed: recipe.n_caps + recipe.bound.len(),
+            n_seed,
             n_caps: recipe.n_caps,
             own_tys: recipe.own_tys.clone(),
-            body: Body::compile(symbols, &recipe.insts),
-            res: operand(symbols, &recipe.res),
-            guard: recipe.guard.as_ref().map(|g| {
-                let conds = g.conds.iter().map(|c| operand(symbols, c)).collect();
-                (Body::compile(symbols, &g.insts), conds)
-            }),
+            body,
+            res,
+            guard,
+            build_guard,
         }
     }
+}
+
+/// For a body whose result is `ite(a, c, true)`, that is `a ==> c`, where `c`
+/// has steps of its own: the steps up to `a`, and `a`. Lowering emits an
+/// implication's antecedent before its consequent, so the steps up to `a`
+/// compute it and not `c`; an instance builds `c`'s terms, which other
+/// triggers match, only once `a` holds. A negation `!a` is `ite(a, false,
+/// true)` too, but has no consequent to defer.
+fn antecedent(n_seed: usize, body: &Body, res: Operand) -> Option<(Body, Box<[Operand]>)> {
+    // The step whose value is the temp `t`; `None` for a capture or binder.
+    let step_of = |t: u32| {
+        let k = (t as usize).checked_sub(n_seed)?;
+        let valued = body.steps.iter().enumerate().filter(|(_, s)| s.has_value());
+        valued.map(|(i, _)| i).nth(k)
+    };
+    let Operand::Temp(r) = res else { return None };
+    let Step::Ite(
+        [
+            a @ Operand::Temp(t),
+            Operand::Temp(c),
+            Operand::Lit(LitId::TRUE),
+        ],
+    ) = body.steps[step_of(r)?]
+    else {
+        return None;
+    };
+    // A call's token comes right after its application and has no value.
+    let mut len = step_of(t).map_or(0, |i| i + 1);
+    len += body.steps[len..]
+        .iter()
+        .take_while(|s| !s.has_value())
+        .count();
+    if step_of(c)? < len {
+        return None;
+    }
+    let steps = body.steps[..len].into();
+    Some((Body { steps }, Box::new([a])))
 }
 
 pub(crate) struct Prims {
@@ -373,13 +425,15 @@ struct Match<'a> {
 
 impl Match<'_> {
     /// Build the instance and state it behind the quantifier: `quantifier ==>
-    /// body`. So instantiating is sound whether or not the quantifier holds. If
-    /// its guard does not hold yet, what that depended on.
+    /// body`. So instantiating is sound whether or not the quantifier holds.
+    /// `Ok(true)` if this call built it, `Ok(false)` if it was built already.
+    /// If its guard does not hold, what that depended on: nothing, if it never
+    /// will.
     fn instantiate<R: Rows>(
         &self,
         b: &mut Builder<'_, R>,
         generation: u32,
-    ) -> Result<(), GuardReads> {
+    ) -> Result<bool, GuardReads> {
         let symbols = Arc::clone(b.host.symbols());
         let recipe = symbols.recipe(self.rid);
         let mut vals: Vec<Id> = self.seed.iter().map(|&c| b.host.find(c)).collect();
@@ -391,14 +445,38 @@ impl Match<'_> {
                 s.inst_matches += 1;
                 s.inst_memo_hits += 1;
             });
-            return Ok(());
+            return Ok(false);
         }
         stats::bump(|s| s.inst_matches += 1);
         if let Some((steps, conds)) = &recipe.guard
-            && let Err(read) = guard_holds(b, steps, conds, &vals, self.tys)
+            && !(recipe.build_guard && b.host.released)
         {
-            stats::bump(|s| s.inst_guard_skips += 1);
-            return Err(read);
+            let mut verdict = guard_holds(b, steps, conds, &vals, self.tys);
+            // Built only if a term of it is not, and never when it is refuted.
+            if recipe.build_guard
+                && let Verdict::Waits(read) = &verdict
+                && read.missing.is_some()
+            {
+                let outer = std::mem::replace(&mut b.host.building, generation);
+                steps.build(b, self.tys, &mut vals, Some(self.quantifier));
+                vals.truncate(self.seed.len());
+                b.host.building = outer;
+                verdict = guard_holds(b, steps, conds, &vals, self.tys);
+            }
+            match verdict {
+                Verdict::Holds => {}
+                // A refuted guard stays so. Nothing retries a built-in axiom's;
+                // a release builds a program quantifier's instance anyway, for
+                // the terms of its consequent that other triggers match.
+                Verdict::Refuted => {
+                    stats::bump(|s| s.inst_guard_skips += 1);
+                    return Err(GuardReads::default());
+                }
+                Verdict::Waits(read) => {
+                    stats::bump(|s| s.inst_guard_skips += 1);
+                    return Err(read);
+                }
+            }
         }
         b.host.first_time(&key);
         let tys = symbols.types(self.tys);
@@ -425,7 +503,7 @@ impl Match<'_> {
         let fact = b.implies(self.quantifier, res);
         b.assume(fact);
         b.host.building = outer;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -506,13 +584,40 @@ impl Waiting {
 
 /// Build the instances that had to wait and no longer do.
 pub(crate) fn retry_waiting<R: Rows>(b: &mut Builder<'_, R>) {
+    retry(b, false);
+}
+
+/// Build in full every instance that waits for its antecedent, and from now on
+/// each one as it is matched, as though none had been deferred. Then the graph
+/// also reasons back from a consequent: `ite(a, c, true)` with `c` false
+/// refutes `a`. Done to the graph Z3 is asked about, which then holds what it
+/// would have held had no instance waited, and at the last rung before Z3, to
+/// a graph that dies with its question. Whether it built any.
+pub(crate) fn release_antecedents<R: Rows>(b: &mut Builder<'_, R>) -> bool {
+    if b.host.released {
+        return false;
+    }
+    b.host.released = true;
+    retry(b, true)
+}
+
+/// Try the waiting matches again: those whose guard read something that
+/// changed, and if `released` every one that waits for an antecedent. Whether
+/// any was built.
+fn retry<R: Rows>(b: &mut Builder<'_, R>, released: bool) -> bool {
+    let symbols = Arc::clone(b.host.symbols());
+    let mut built = false;
     let mut matches = std::mem::take(&mut b.host.waiting.matches);
     matches.retain(|m, (generation, read)| {
-        if !read.changed(b.host) {
+        let release = released && symbols.recipe(m.rid).build_guard;
+        if !release && !read.changed(b.host) {
             return true;
         }
         match m.borrow().instantiate(b, *generation) {
-            Ok(()) => false,
+            Ok(new) => {
+                built |= new;
+                false
+            }
             Err(still) => {
                 *read = still;
                 true
@@ -521,6 +626,7 @@ pub(crate) fn retry_waiting<R: Rows>(b: &mut Builder<'_, R>) {
     });
     debug_assert!(b.host.waiting.matches.is_empty());
     b.host.waiting.matches = matches;
+    built
 }
 
 // ---- Guards ---------------------------------------------------------------------------
@@ -603,17 +709,27 @@ fn value_of(symbols: &Symbols, lit: Option<LitId>) -> ValueId {
     lit.map_or(ValueId::UNKNOWN, |l| symbols.literal_value(l))
 }
 
+/// What is known of a guard.
+enum Verdict {
+    /// Every conjunct is known to be `true`.
+    Holds,
+    /// A conjunct is known to be `false`, which it stays.
+    Refuted,
+    /// Neither yet: what that depended on.
+    Waits(GuardReads),
+}
+
 /// Whether every conjunct of the guard is known to be `true` at the captures
-/// and binders `seed`. Lookups only: a step is known when the graph holds it,
+/// and binders `seed`, or one to be `false`. Lookups only: a step is known when the graph holds it,
 /// or when it folds from known operands, as `5 > 0` does at `x = 5` even if the
-/// comparison has never been built. If not, what that depended on.
+/// comparison has never been built.
 fn guard_holds<R: Rows>(
     b: &Builder<'_, R>,
     steps: &Body,
     conds: &[Operand],
     seed: &[Id],
     tys: TysId,
-) -> Result<(), GuardReads> {
+) -> Verdict {
     let symbols = b.host.symbols();
     let mut read = GuardReads::default();
     let mut probes: Vec<Probe> = seed
@@ -672,11 +788,20 @@ fn guard_holds<R: Rows>(
         };
         probes.push(probe);
     }
-    let holds = conds.iter().all(|&c| {
+    let mut holds = true;
+    for &c in conds {
         let value = Probe::of_operand(b, &mut read, &probes, c).value;
-        symbols.known(value) == Some(Literal::Bool(true))
-    });
-    if holds { Ok(()) } else { Err(read) }
+        match symbols.known(value) {
+            Some(Literal::Bool(true)) => {}
+            Some(Literal::Bool(false)) => return Verdict::Refuted,
+            _ => holds = false,
+        }
+    }
+    if holds {
+        Verdict::Holds
+    } else {
+        Verdict::Waits(read)
+    }
 }
 
 /// What is known about an application from its arguments' values alone.

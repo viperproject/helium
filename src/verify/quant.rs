@@ -63,9 +63,10 @@ pub(crate) struct QuantRecipe {
     pub(crate) res: Val,
     /// The condition an instance waits for (see [`Guard`]). Only the built-in
     /// collection axioms (`verify::coll_axioms`) have one, for conjuncts that
-    /// are not trigger terms; a program's quantifier waits only through its
-    /// true- and false-triggers ([`PreparedTrigger::must_be`]), which the matcher
-    /// checks instead.
+    /// are not trigger terms. A program's quantifier waits through its true-
+    /// and false-triggers ([`PreparedTrigger::must_be`]), which the matcher
+    /// checks instead, and through the antecedent of a body `a ==> c`, which
+    /// compiling the recipe derives (`rewrite::quantifier`).
     pub(crate) guard: Option<Guard>,
 }
 
@@ -133,11 +134,19 @@ pub(crate) struct RecipeTable {
     value_map_axioms: HashMap<crate::verify::heap::LocationKind, Vec<RecipeId>>,
     /// The inverse axioms of chunk sets, by shape and capture types.
     pub(crate) inverse_axioms: crate::verify::heap::InverseAxioms,
+    /// The recipes of the program's own quantifiers ([`intern`]), as opposed
+    /// to the built-in axioms.
+    program: crate::dhash::HashSet<RecipeId>,
 }
 
 impl RecipeTable {
     pub(crate) fn get(&self, id: RecipeId) -> &QuantRecipe {
         &self.recipes[id]
+    }
+
+    /// Whether `id` is a quantifier of the program, not a built-in axiom.
+    pub(crate) fn is_program(&self, id: RecipeId) -> bool {
+        self.program.contains(&id)
     }
 
     /// The recipes of the built-in axioms of the collection `kind`, compiled
@@ -202,11 +211,12 @@ impl RecipeTable {
         self.recipes.len()
     }
 
-    /// A table of the one recipe `recipe`, for applier tests.
+    /// A table of the one program quantifier `recipe`, for applier tests.
     #[cfg(test)]
     pub(crate) fn of(recipe: QuantRecipe) -> (Self, RecipeId) {
         let mut table = Self::default();
         let id = table.recipes.push_and_get_key(recipe);
+        table.program.insert(id);
         (table, id)
     }
 
@@ -347,6 +357,7 @@ fn intern(
                 guard: None,
             });
             table.by_key.insert(key, id);
+            table.program.insert(id);
             id
         }
     };

@@ -884,6 +884,118 @@ fn a_waiting_guard_wakes() {
     assert!(marked(&g, a));
 }
 
+/// `forall x :: {f(x)} a ==> mark(x)`, where the steps `antecedent` compute
+/// `a` at `x` as their one value, temp `1`.
+fn implication(antecedent: Vec<AxiomInst>) -> EGraph {
+    let mut insts = antecedent;
+    insts.push(call(MARK, &[0]));
+    insts.push(AxiomInst::Val(AxiomPure::Ternary(
+        Val::Temp(1),
+        Val::Temp(2),
+        Val::Literal(Literal::Bool(true)),
+    )));
+    let (table, rid) = RecipeTable::of(QuantRecipe {
+        n_caps: 0,
+        bound: Box::new([Type::Int]),
+        n_tys: 0,
+        own_tys: vec![],
+        groups: vec![vec![PreparedTrigger::any(func_term(
+            0,
+            vec![PreparedTerm::Bound(0)],
+        ))]],
+        insts,
+        res: Val::Temp(3),
+        guard: None,
+    });
+    let mut g = graph_of(HashMap::default(), table);
+    state(&mut g, rid, Box::new([]));
+    g
+}
+
+/// `forall x :: {f(x)} p(x) ==> mark(x)`: a match builds the antecedent `p(a)`,
+/// for other rules to decide, and the consequent's terms only once it holds.
+#[test]
+fn an_implication_builds_its_consequent_once_the_antecedent_holds() {
+    let mut g = implication(vec![call(1, &[0])]);
+    let [a] = fresh(&mut g);
+    g.add(app(0, &[a]));
+    saturate(&mut g);
+    let pa = g.lookup(&app(1, &[a])).expect("the antecedent is built");
+    assert!(!marked(&g, a));
+    g.union(pa, TRUE);
+    saturate(&mut g);
+    assert!(marked(&g, a));
+}
+
+/// `forall x :: {f(x)} x == 0 ==> mark(x)` at `x = 1`: an instance whose
+/// antecedent is false builds nothing of its consequent.
+#[test]
+fn a_refuted_antecedent_builds_no_consequent() {
+    let zero = Val::Literal(Literal::Int(BigInt::from(0)));
+    let mut g = implication(vec![AxiomInst::Val(AxiomPure::Binary(
+        BinOp::Eq,
+        Val::Temp(0),
+        zero,
+    ))]);
+    let one = g.add(int(1));
+    g.add(app(0, &[one]));
+    saturate(&mut g);
+    assert!(!marked(&g, one));
+}
+
+/// `forall x :: {f(x)} !p(x)` is `ite(p(x), false, true)` but no implication:
+/// it has no consequent to defer, and states `!p(a)` at once.
+#[test]
+fn a_negation_is_not_deferred() {
+    let (table, rid) = RecipeTable::of(QuantRecipe {
+        n_caps: 0,
+        bound: Box::new([Type::Int]),
+        n_tys: 0,
+        own_tys: vec![],
+        groups: vec![vec![PreparedTrigger::any(func_term(
+            0,
+            vec![PreparedTerm::Bound(0)],
+        ))]],
+        insts: vec![
+            call(1, &[0]),
+            AxiomInst::Val(AxiomPure::Ternary(
+                Val::Temp(1),
+                Val::Literal(Literal::Bool(false)),
+                Val::Literal(Literal::Bool(true)),
+            )),
+        ],
+        res: Val::Temp(2),
+        guard: None,
+    });
+    let mut g = graph_of(HashMap::default(), table);
+    state(&mut g, rid, Box::new([]));
+    let [a] = fresh(&mut g);
+    g.add(app(0, &[a]));
+    saturate(&mut g);
+    let pa = g.lookup(&app(1, &[a])).expect("the body is built");
+    assert_eq!(g.truth(pa), Some(false));
+}
+
+/// A graph that dies with its question builds what an instance deferred once
+/// released, and then reasons back from the consequent: `p(a) ==> mark(a)`
+/// with `mark(a)` false refutes `p(a)`.
+#[test]
+fn released_antecedents_reason_back_from_the_consequent() {
+    let mut g = implication(vec![call(1, &[0])]);
+    let [a] = fresh(&mut g);
+    g.add(app(0, &[a]));
+    saturate(&mut g);
+    let pa = g.lookup(&app(1, &[a])).expect("the antecedent is built");
+    let mut probe = g.scratch_clone();
+    let ma = probe.add(app(MARK, &[a]));
+    probe.union(ma, FALSE);
+    saturate(&mut probe);
+    assert_eq!(probe.truth(pa), None);
+    assert!(probe.release_antecedents());
+    saturate(&mut probe);
+    assert_eq!(probe.truth(pa), Some(false));
+}
+
 /// What waits belongs to one graph, not to the program: a branch that assumes
 /// the guard builds the instance, and the graph it was copied from neither has it
 /// nor forgets that it waits.

@@ -421,6 +421,17 @@ impl EGraph {
         copy
     }
 
+    /// Build every instance that waits for its antecedent, and from now on
+    /// each one as it is matched ([`rewrite::release_antecedents`]). Whether
+    /// that built anything.
+    pub(crate) fn release_antecedents(&mut self) -> bool {
+        let built = rewrite::release_antecedents(&mut self.builder());
+        if built {
+            self.settled = None;
+        }
+        built
+    }
+
     /// Whether this is a copy made by [`Self::scratch_clone`].
     pub(crate) fn is_scratch(&self) -> bool {
         self.host.scratch

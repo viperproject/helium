@@ -80,7 +80,8 @@ impl Default for TriggerConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct ProverConfig {
     /// Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`
-    /// (`VerifyContext::prove_by_ite_decomposition`).
+    /// (`VerifyContext::prove_by_ite_decomposition`). Its last rung, which
+    /// builds the instances that wait for an antecedent, runs either way.
     pub ite_decompose: bool,
     /// Whether proven conditional goals are remembered in a set next to the
     /// e-graph rather than merged into its `true` class. Keeps the graph
