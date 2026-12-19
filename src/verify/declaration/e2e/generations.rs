@@ -118,3 +118,66 @@ method m(a: Ref, b: Ref, known: Bool)
         outcome(&results, "m")
     );
 }
+
+/// A graph that grows fast is deepened only as far as a goal needs. Each instance
+/// of `cases` names two terms it matches anew, so the graph doubles with every
+/// generation; the goals need two. They are proven by splitting on the goal, which
+/// has to be tried before going deeper, not once the live graph is at its deepest.
+#[test]
+fn a_shallow_proof_does_not_deepen_the_graph() {
+    let input = r#"
+domain E {
+    function A(x: Int): E
+    function B(x: Int): E
+    function C(x: Int): E
+    function a(t: E): Int
+    function b(t: E): Int
+    function c(t: E): Int
+    function tag(t: E): Int
+    axiom { forall x: Int :: { A(x) } tag(A(x)) == 1 && a(A(x)) == x }
+    axiom { forall x: Int :: { B(x) } tag(B(x)) == 2 && b(B(x)) == x }
+    axiom { forall x: Int :: { C(x) } tag(C(x)) == 3 && c(C(x)) == x }
+    axiom cases { forall t: E :: { tag(t) } t == A(a(t)) || t == B(b(t)) || t == C(c(t)) }
+}
+method m(t: E) {
+    assert tag(A(0)) == 1
+    assert tag(t) == 1 || tag(t) == 2 || tag(t) == 3
+}
+function f(t: E): Int
+    requires tag(t) == 1 || tag(t) == 2 || tag(t) == 3
+{ 0 }
+function g(t: E): Int { f(t) }
+"#;
+    let (results, stats) = verify_all(input);
+    for name in ["m", "g"] {
+        assert!(outcome(&results, name).is_ok(), "{name}");
+    }
+    assert!(stats.inst_generation_peak < u64::from(MAX_GENERATION));
+    assert!(stats.egraph_nodes_peak < 10_000);
+    assert_eq!(stats.z3_timing.0.retries, 0);
+}
+
+/// A goal that needs no instance, only arithmetic, beside a quantifier whose
+/// instances double with each generation: Z3 is asked before the graph is
+/// deepened for it.
+#[test]
+fn z3_is_asked_before_the_graph_is_deepened() {
+    let input = r#"
+domain Tree {
+    function f(x: Int): Int
+    function l(x: Int): Int
+    function r(x: Int): Int
+    axiom grows { forall x: Int :: { f(x) } f(x) == f(l(x)) + f(r(x)) }
+}
+
+method m(a: Int, b: Int, c: Int)
+    requires f(a) > 0 && a < b && b < c
+{
+    assert a < c
+}
+"#;
+    let (results, stats) = verify_all(input);
+    assert!(outcome(&results, "m").is_ok());
+    assert_eq!(stats.prove_z3_early, 1);
+    assert!(stats.inst_generation_peak < u64::from(MAX_GENERATION));
+}

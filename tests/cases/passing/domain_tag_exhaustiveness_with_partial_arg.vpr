@@ -5,8 +5,9 @@
 // instance and the constructor axiom's at its terms, though each `tag(A(x))` is
 // merged with `A_tag()`, a term of the program: counted by its class it would be
 // one, and the graph 1.2 million terms instead of 7,000.
-// The precondition of `check` needs only the second generation. The Z3 rung
-// answers `unknown`. Reduced from Gobra's dafny_book/chap04 (`Eval`).
+// The precondition of `check` needs only the second generation, and a split on
+// the goal, so it must be tried before the graph is deepened. The Z3 rung answers
+// `unknown`. Reduced from Gobra's dafny_book/chap04 (`Eval`).
 domain E {
   function A(a: Int): E
   unique function A_tag(): Int

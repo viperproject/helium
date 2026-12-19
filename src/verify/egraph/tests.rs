@@ -10,7 +10,7 @@ use crate::dhash::HashMap;
 use crate::verify::lang::RecipeId;
 use crate::verify::quant::{Guard, QuantRecipe, RecipeTable};
 use crate::verify::rewrite::{
-    AxiomInst, AxiomPure, MAX_GENERATION, PreparedTerm, PreparedTrigger, TermHead,
+    AxiomInst, AxiomPure, FIRST_DEPTH, MAX_GENERATION, PreparedTerm, PreparedTrigger, TermHead,
 };
 use crate::vmir::{BinOp, CollKind, MemberId, SeqOp, SetOp, Val};
 
@@ -47,7 +47,7 @@ fn fresh<const N: usize>(g: &mut EGraph) -> [Id; N] {
 }
 
 fn saturate(g: &mut EGraph) {
-    g.saturate(Level::Full, None);
+    g.saturate(Level::FULL, None);
 }
 
 /// Adds `node` as if a generation-`at` instance built it.
@@ -124,10 +124,10 @@ fn saturation_is_remembered_until_the_graph_changes() {
     g.add(bin(BinOp::Eq, a, b));
     assert!(!g.is_settled(Level::Reduced));
     g.saturate(Level::Reduced, None);
-    assert!(g.is_settled(Level::Reduced) && !g.is_settled(Level::Full));
+    assert!(g.is_settled(Level::Reduced) && !g.is_settled(Level::FULL));
     saturate(&mut g);
-    assert!(g.is_settled(Level::Full));
-    assert!(g.saturate(Level::Full, None).iterations.is_empty());
+    assert!(g.is_settled(Level::FULL));
+    assert!(g.saturate(Level::FULL, None).iterations.is_empty());
 
     // Through `rebuild`, which leaves nothing pending.
     g.union(a, b);
@@ -135,9 +135,9 @@ fn saturation_is_remembered_until_the_graph_changes() {
     assert!(!g.is_settled(Level::Reduced));
     saturate(&mut g);
     g.add(app(0, &[a]));
-    assert!(!g.is_settled(Level::Full));
-    assert!(g.saturate(Level::Full, Some(TRUE)).stopped_early);
-    assert!(!g.is_settled(Level::Full));
+    assert!(!g.is_settled(Level::FULL));
+    assert!(g.saturate(Level::FULL, Some(TRUE)).stopped_early);
+    assert!(!g.is_settled(Level::FULL));
 }
 
 /// There is no limit on iterations: a chain of 2048 conjunctions, each the first
@@ -704,6 +704,39 @@ fn a_union_does_not_make_the_matched_term_shallower() {
     assert_eq!(g.host.generation(fa), 0);
     let ga = g.lookup(&app(1, &[a])).expect("instantiated");
     assert_eq!(g.host.generation(ga), 6);
+}
+
+/// A graph that outgrew its allowance stops at a fixpoint of some depth, and goes on
+/// from there with a greater one. Asking again within the old one does nothing. Once
+/// nothing waits for a greater depth, it is saturated for good.
+#[test]
+fn saturating_further_goes_on_from_a_shallower_fixpoint() {
+    let trigger = PreparedTrigger::any(func_term(0, vec![PreparedTerm::Bound(0)]));
+    let mut g = quantified(
+        Box::new([Type::Int]),
+        Box::new([]),
+        vec![vec![trigger]],
+        vec![call(1, &[0]), call(0, &[1])],
+    );
+    g.saturate(Level::Within(0), None);
+    assert!(g.is_settled(Level::FULL), "nothing to match");
+    let [a] = fresh(&mut g);
+    g.add(app(0, &[a]));
+    let chain = |g: &EGraph| {
+        std::iter::successors(Some(a), |&x| g.lookup(&app(1, &[x]))).count() as u32 - 1
+    };
+    g.saturate(Level::Within(0), None);
+    assert_eq!(chain(&g), FIRST_DEPTH);
+    assert!(g.can_deepen() && g.is_settled(Level::Within(0)));
+    assert!(!g.is_settled(Level::FULL));
+    let built = g.host.instance_terms();
+    g.saturate(Level::Within(built - 1), None);
+    assert_eq!(chain(&g), FIRST_DEPTH, "outgrown already");
+    g.saturate(Level::Within(built), None);
+    assert_eq!(chain(&g), FIRST_DEPTH + 1);
+    g.saturate(Level::FULL, None);
+    assert_eq!(chain(&g), MAX_GENERATION);
+    assert!(!g.can_deepen() && g.is_settled(Level::FULL));
 }
 
 /// A quantifier that reaches the graph after the terms it matches is

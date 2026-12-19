@@ -10,11 +10,12 @@ pub(super) fn run(graph: &mut EGraph, level: Level, goal: Option<Id>) {
     stats::bump(|s| s.record_run(&log));
 }
 
-/// [`run`] to saturation on a probe, or until `goal` is known to be true.
-pub(super) fn run_probe(probe: &mut EGraph, goal: Option<Id>) {
+/// [`run`] to saturation within `size` on a probe, or until `goal` is known to be
+/// true.
+pub(super) fn run_probe(probe: &mut EGraph, size: usize, goal: Option<Id>) {
     let t = std::time::Instant::now();
     let iters_before = stats::with_stats(|s| s.sat_iterations);
-    run(probe, Level::Full, goal);
+    run(probe, Level::Within(size), goal);
     stats::bump(|s| {
         s.graph_timing.0.probe += t.elapsed().as_secs_f64();
         s.probe_saturations += 1;

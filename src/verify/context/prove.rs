@@ -8,6 +8,7 @@
 //! outer type keeps that coordination.
 
 use crate::verify::context::graph_utils::{self, ProbeGraph};
+use crate::verify::rewrite::allowances;
 use crate::{
     verify::{
         context::{
@@ -68,6 +69,31 @@ pub(crate) enum Effort {
     Obligation,
 }
 
+/// What the e-graph tiers made of a goal within one allowance of instance terms.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Attempt {
+    Proven,
+    /// Not proven, but instances are waiting that were too deep.
+    Deeper,
+    /// Not proven, and there is nothing left to derive at a greater depth.
+    Stuck,
+}
+
+impl Attempt {
+    fn unproven(deeper: bool) -> Self {
+        if deeper {
+            Attempt::Deeper
+        } else {
+            Attempt::Stuck
+        }
+    }
+
+    /// A `false` of a tier that ran on `graph`.
+    fn unproven_on(graph: &EGraph) -> Self {
+        Self::unproven(graph.can_deepen())
+    }
+}
+
 impl<'a> VerifyContext<'a> {
     /// Whether we are inside a method block's **body** walk (the join phase runs
     /// outside one — its cube's reach boolean is materialized *by* the join).
@@ -108,6 +134,14 @@ impl<'a> VerifyContext<'a> {
     /// In a block these last two are **one** step rather than two: the pc is not
     /// assumed by a loop of its own, it is handed to the decomposition *as* the
     /// implication and telescoped there — see [`Self::prove_via_scratch`].
+    ///
+    /// Tiers 5 to 7 are tried within one allowance of instance terms after the other
+    /// ([`allowances`]), all of them before the next, because a deeper graph can be
+    /// exponentially larger and most goals need a shallow one ([`Self::prove_at`]).
+    /// Between two attempts Z3 is asked too, on the graph as it is and without the
+    /// program's quantifiers ([`Effort::QuantifierFree`]), unless the goal reaches
+    /// one. A goal that fails everywhere is left with the deepest graph, for Z3 to
+    /// see in full.
     ///
     /// On success the implication is merged with `true` in the live graph so the
     /// next identical obligation hits `memo`. (Tiers 1–5 already have it merged.)
@@ -164,12 +198,76 @@ impl<'a> VerifyContext<'a> {
             return true;
         }
 
+        let mut proven = false;
+        for size in allowances(self.egraph.instance_allowance()) {
+            match self.prove_at(size, goal, imp, pc_lits) {
+                Attempt::Proven => {
+                    proven = true;
+                    break;
+                }
+                Attempt::Stuck => break,
+                Attempt::Deeper => {
+                    if effort != Effort::Obligation && self.refuted_in_block(goal, pc_lits) {
+                        break;
+                    }
+                    // Before paying for a deeper graph: many goals need no more
+                    // instances, only reasoning the rules lack (arithmetic, cases).
+                    // Without the program's quantifiers, whose retry is the query
+                    // that runs to `unknown` at the full rlimit.
+                    if effort != Effort::Probe
+                        && !self.egraph.reaches_forall(goal)
+                        && self.prove_by_z3(goal, pc_lits, Effort::QuantifierFree, obligation)
+                    {
+                        stats::bump(|s| s.prove_z3_early += 1);
+                        proven = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !proven {
+            // The scratch is saturated now, so it may refute what it did not when
+            // asked above.
+            if effort != Effort::Obligation && self.refuted_in_block(goal, pc_lits) {
+                stats::bump(|s| s.prove_refuted += 1);
+                return false;
+            }
+            // Z3 is the last rung: it runs on ground plus the cube, never on the
+            // scratch (translation.typ, "Inputs"), and on the deepest ground.
+            proven = self.prove_by_z3(goal, pc_lits, effort, obligation);
+        }
+        if proven && !self.is_inconsistent() && !(self.egraph.find(imp) == self.egraph.find(true_))
+        {
+            // Export under the **full** path condition. `pc_lits` is only the
+            // instruction's delta; the block's cube is ambient — assumed by the
+            // scratch, absent from `imp`. Recording `imp` would publish a verdict
+            // that only holds under the cube as if it held under the delta alone,
+            // and for an empty delta that is the bare goal: a dead arm's
+            // `assert false` merged `false` with `true` in ground and poisoned
+            // every later block. Guarded by the cube it is exactly the fact the
+            // arm licenses (`¬b ⇒ false`), true even where the cube is unsat.
+            let cube = std::mem::take(&mut self.current_cube);
+            let (full_imp, full_empty) = if !self.in_block || cube.is_empty() {
+                (imp, pc_lits.is_empty())
+            } else {
+                let lits: Vec<_> = cube.iter().chain(pc_lits).rev().copied().collect();
+                (self.implication(goal, lits.into_iter()), false)
+            };
+            self.current_cube = cube;
+            self.record_proven(full_imp, true_, full_empty);
+        }
+        proven
+    }
+
+    /// The e-graph tiers of [`Self::prove_under_pc`] that run rules, with
+    /// instances building `size` terms ([`Self::saturate_within`]). `imp` is `pc ⇒ goal` as a ground term.
+    fn prove_at(&mut self, size: usize, goal: Id, imp: Id, pc_lits: &[(Id, Polarity)]) -> Attempt {
         // `saturate`: saturate the live graph and re-check (no clone). Saturation
         // can also expose a contradiction, so re-check inconsistency too.
-        self.saturate();
-        if self.is_inconsistent() || self.egraph.find(imp) == self.egraph.find(true_) {
+        self.saturate_within(size);
+        if self.is_inconsistent() || self.egraph.truth(imp) == Some(true) {
             stats::bump(|s| s.prove_saturate += 1);
-            return true;
+            return Attempt::Proven;
         }
 
         // Inside a method block, discharge `probe`-tier proving against the per-block scratch
@@ -180,88 +278,45 @@ impl<'a> VerifyContext<'a> {
         // Functions/resources have no CFG — a whole-body scratch would just equal
         // ground — so they keep the per-obligation clone path below.
         if self.in_block {
-            // Z3 is the last rung: it runs on ground plus the cube, never on the
-            // scratch (translation.typ, "Inputs").
-            let mut proven = self.prove_via_scratch(goal, pc_lits);
-            if !proven {
-                // The scratch is saturated now, so it may refute what it did not
-                // when asked above.
-                if effort != Effort::Obligation && self.refuted_in_block(goal, pc_lits) {
-                    stats::bump(|s| s.prove_refuted += 1);
-                    return false;
-                }
-                proven = self.prove_by_z3(goal, pc_lits, effort, obligation);
-            }
-            if proven {
-                // Export under the **full** path condition. `pc_lits` is only the
-                // instruction's delta; the block's cube is ambient — assumed by the
-                // scratch, absent from `imp`. Recording `imp` would publish a verdict
-                // that only holds under the cube as if it held under the delta alone,
-                // and for an empty delta that is the bare goal: a dead arm's
-                // `assert false` merged `false` with `true` in ground and poisoned
-                // every later block. Guarded by the cube it is exactly the fact the
-                // arm licenses (`¬b ⇒ false`), true even where the cube is unsat.
-                let cube = std::mem::take(&mut self.current_cube);
-                let (full_imp, full_empty) = if cube.is_empty() {
-                    (imp, pc_lits.is_empty())
-                } else {
-                    let lits: Vec<_> = cube.iter().chain(pc_lits).rev().copied().collect();
-                    (self.implication(goal, lits.into_iter()), false)
-                };
-                self.current_cube = cube;
-                self.record_proven(full_imp, true_, full_empty);
-            }
-            return proven;
+            return match self.prove_via_scratch(size, goal, pc_lits) {
+                Attempt::Stuck => Attempt::unproven(
+                    !self.is_saturated() || self.block_scratch().needs_saturate(usize::MAX),
+                ),
+                attempt => attempt,
+            };
         }
 
         // Tier 3 shortcut: if every PC literal already carries its required polarity
         // in the just-saturated live graph, assuming the PC adds nothing — skip
         // straight to the `ite_decompose` tier. Only functions/resources reach
         // here, and their `saturate` tier always ran the full rule set, so the premise
-        // (the live graph is fully saturated) holds.
+        // (the live graph is saturated within `size`) holds.
         if pc_lits
             .iter()
             .all(|(id, pol)| self.egraph.truth(*id) == Some(*pol == Polarity::Positive))
         {
             let probe = ProbeGraph::clone_of(&self.egraph);
-            let proven = self.prove_by_ite_decomposition(probe, goal, Rung::Saturated, false)
-                || self.prove_by_z3(goal, pc_lits, effort, obligation);
-            if proven {
-                self.record_proven(imp, true_, pc_lits.is_empty());
-            }
-            return proven;
+            return self.prove_by_ite_decomposition(size, probe, goal, Rung::Saturated, false);
         }
 
         // Tier 3: clone, assume the path condition, saturate the clone, check.
         let mut probe = ProbeGraph::clone_of(&self.egraph);
-        let mut unsat_pc = false;
+        stats::bump(|s| s.prove_probe += 1);
         for (id, pol) in pc_lits {
             let want_true = matches!(pol, Polarity::Positive);
             if probe.truth(*id) == Some(!want_true) {
                 // PC literal contradicts its required polarity → off-path,
                 // so `pc ⇒ goal` is vacuously true.
-                unsat_pc = true;
-                break;
+                return Attempt::Proven;
             }
             probe.union(*id, if want_true { TRUE } else { FALSE });
         }
-        stats::bump(|s| s.prove_probe += 1);
-        let proven = if unsat_pc {
-            true
-        } else {
-            graph_utils::run_probe(&mut probe, Some(goal));
-            // Then the non-forking ite-goal decomposition, and finally Z3, which
-            // adds arithmetic and real case splits.
-            probe.find(goal) == probe.find(TRUE)
-                || self.prove_by_ite_decomposition(probe, goal, Rung::Saturated, false)
-                || self.prove_by_z3(goal, pc_lits, effort, obligation)
-        };
-
-        // Persist the result so future identical obligations hit the `memo` tier.
-        if proven {
-            self.record_proven(imp, true_, pc_lits.is_empty());
+        graph_utils::run_probe(&mut probe, size, Some(goal));
+        if probe.truth(goal) == Some(true) {
+            return Attempt::Proven;
         }
-        proven
+        // Then the non-forking ite-goal decomposition.
+        self.prove_by_ite_decomposition(size, probe, goal, Rung::Saturated, false)
     }
 
     /// Whether the block scratch already settles `pc ⇒ goal` negatively: `goal`
@@ -371,11 +426,11 @@ impl<'a> VerifyContext<'a> {
         stats::bump(|s| s.block_scratch_clones += 1);
     }
 
-    /// Saturate the block scratch under the full rule set if it changed since the
-    /// last saturation. Counted separately from the live/probe saturations.
-    pub(super) fn saturate_scratch(&mut self) {
-        if let Some(sc) = self.scratch.as_mut().filter(|s| s.needs_saturate()) {
-            sc.saturate();
+    /// Saturate the block scratch under the full rule set within `size`, unless it is.
+    /// Counted separately from the live/probe saturations.
+    pub(super) fn saturate_scratch(&mut self, size: usize) {
+        if let Some(sc) = self.scratch.as_mut().filter(|s| s.needs_saturate(size)) {
+            sc.saturate(size);
         }
     }
 
@@ -398,7 +453,12 @@ impl<'a> VerifyContext<'a> {
     /// [`Self::prove_by_ite_decomposition`], which assumes them by telescoping the
     /// chain. Assuming them here in a loop and saturating would be the same work
     /// with a full saturation where a reduce per literal does.
-    pub(super) fn prove_via_scratch(&mut self, goal: Id, pc_lits: &[(Id, Polarity)]) -> bool {
+    pub(super) fn prove_via_scratch(
+        &mut self,
+        size: usize,
+        goal: Id,
+        pc_lits: &[(Id, Polarity)],
+    ) -> Attempt {
         // Ground size at the moment the `probe` tier is reached, before the scratch is built or
         // touched — paired below with the scratch size the obligation actually
         // reasons over (`HELIUM_TRACE_SCRATCH`).
@@ -413,7 +473,7 @@ impl<'a> VerifyContext<'a> {
         // Building the scratch is what decides `pc ⇒ false`; if the cube is
         // unsatisfiable there is nothing to translate or run.
         if self.block_dead {
-            return true;
+            return Attempt::Proven;
         }
         // Translate goal + pc into scratch space first: `import` may copy ground
         // operands (a lazy/structural ground surfaces rule-canonical leaders),
@@ -437,17 +497,17 @@ impl<'a> VerifyContext<'a> {
             // latching it here spares every later obligation the same discovery.
             if sc.is_inconsistent() {
                 self.block_dead = true;
-                return true;
+                return Attempt::Proven;
             }
             if sc.is_true(tg) {
                 stats::bump(|s| s.block_scratch_freehits += 1);
                 if trace {
                     self.trace_probe(g0, fresh, "reduce");
                 }
-                return true;
+                return Attempt::Proven;
             }
         }
-        self.saturate_scratch();
+        self.saturate_scratch(size);
         if trace {
             self.trace_probe(g0, fresh, "saturate");
         }
@@ -456,12 +516,12 @@ impl<'a> VerifyContext<'a> {
         // makes every goal vacuously provable — and kills the rest of the block.
         if self.block_scratch().is_inconsistent() {
             self.block_dead = true;
-            return true;
+            return Attempt::Proven;
         }
         let sc = self.block_scratch();
         if sc.is_true(tg) {
             stats::bump(|s| s.block_scratch_freehits += 1);
-            return true;
+            return Attempt::Proven;
         }
         let all_sat = tpc
             .iter()
@@ -470,7 +530,7 @@ impl<'a> VerifyContext<'a> {
         // implies (see [`Self::refuted_in_block`]), so spare the clones.
         let refuting = sc.known(tg) == Some(Literal::Bool(false));
         if all_sat && refuting {
-            return false;
+            return Attempt::Stuck;
         }
 
         // Free hit: the cube already implies the pc — no extra assumption needed,
@@ -478,7 +538,13 @@ impl<'a> VerifyContext<'a> {
         if all_sat {
             stats::bump(|s| s.block_scratch_freehits += 1);
             let probe = sc.detached_clone();
-            return self.prove_by_ite_decomposition(probe, tg.in_clone(), Rung::Saturated, false);
+            return self.prove_by_ite_decomposition(
+                size,
+                probe,
+                tg.in_clone(),
+                Rung::Saturated,
+                false,
+            );
         }
 
         // Off-path: a literal that already folds against its required polarity
@@ -489,7 +555,7 @@ impl<'a> VerifyContext<'a> {
             .iter()
             .any(|(tid, pol)| sc.known(*tid) == Some(Literal::Bool(*pol == Polarity::Negative)))
         {
-            return true;
+            return Attempt::Proven;
         }
 
         // Extra literals: rather than assume them and saturate, hand the
@@ -512,7 +578,7 @@ impl<'a> VerifyContext<'a> {
         probe.rebuild();
         // The scratch arrives saturated and the chain assumes nothing until its
         // first pick, so no saturation is owed up front.
-        self.prove_by_ite_decomposition(probe, imp, Rung::Saturated, refuting)
+        self.prove_by_ite_decomposition(size, probe, imp, Rung::Saturated, refuting)
     }
 
     /// Persist a proven obligation so future identical ones hit the `memo` tier.
@@ -587,13 +653,14 @@ impl<'a> VerifyContext<'a> {
     /// condition classes) is a sound progress guard.
     fn prove_by_ite_decomposition(
         &mut self,
+        size: usize,
         mut work: ProbeGraph,
         goal: Id,
         entry: Rung,
         refuting: bool,
-    ) -> bool {
+    ) -> Attempt {
         if !self.config.prover.ite_decompose {
-            return false;
+            return Attempt::unproven_on(&work);
         }
         let mut goal = goal;
         let mut rung = entry;
@@ -606,12 +673,12 @@ impl<'a> VerifyContext<'a> {
             // strictly weaker than asking saturation to produce `¬c` outright.
             if work.is_inconsistent() {
                 stats::bump(|s| s.prove_ite_decompose += 1);
-                return true;
+                return Attempt::Proven;
             }
             let g = work.find(goal);
             if work.truth(g) == Some(true) {
                 stats::bump(|s| s.prove_ite_decompose += 1);
-                return true;
+                return Attempt::Proven;
             }
             // Pick a `true`-constant-arm ite: the surviving arm is the *other*
             // branch, to be proven under the condition that reaches it.
@@ -663,10 +730,10 @@ impl<'a> VerifyContext<'a> {
                         rung = Rung::Reduced;
                     }
                     Rung::Reduced => {
-                        graph_utils::run_probe(&mut work, Some(goal));
+                        graph_utils::run_probe(&mut work, size, Some(goal));
                         rung = Rung::Saturated;
                     }
-                    Rung::Saturated => return false,
+                    Rung::Saturated => return Attempt::unproven_on(&work),
                 }
                 continue;
             };
@@ -674,12 +741,12 @@ impl<'a> VerifyContext<'a> {
             // arm is the only reachable one — the goal holds outright.
             if work.truth(cond) == Some(!want) {
                 stats::bump(|s| s.prove_ite_decompose += 1);
-                return true;
+                return Attempt::Proven;
             }
             // Progress guard: assuming a condition already assumed on this chain
             // would re-saturate an identical graph — give up instead of looping.
             if !assumed.insert(work.find(cond)) {
-                return false;
+                return Attempt::unproven_on(&work);
             }
             work.union(cond, if want { TRUE } else { FALSE });
             // A rebuild is the whole cost of a link: it folds an `ite` whose
@@ -883,7 +950,7 @@ impl<'a> VerifyContext<'a> {
             .iter()
             .map(|c| sc.import(&self.egraph, *c))
             .collect();
-        self.saturate_scratch();
+        self.saturate_scratch(usize::MAX);
         let ground = self.egraph.find(addr);
         let sc = self.block_scratch();
         let mut out = Vec::new();
@@ -921,7 +988,7 @@ impl<'a> VerifyContext<'a> {
 
     /// Run every rule over the throwaway graph `probe`.
     pub(crate) fn run_probe(&self, probe: &mut EGraph) {
-        graph_utils::run_probe(probe, None);
+        graph_utils::run_probe(probe, usize::MAX, None);
     }
 
     /// Run `f` with `self.egraph` swapped for a scratch clone of the live

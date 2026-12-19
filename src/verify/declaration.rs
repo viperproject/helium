@@ -1885,7 +1885,8 @@ fn decls_use_coll(
 /// never eagerly here.
 ///
 /// The part that is the same for every unit ([`assume_program_axioms`]) is
-/// assumed and saturated **once per program**, by the first unit, and every
+/// assumed and saturated (within its first allowance, [`Level::Within`](crate::verify::egraph::Level::Within))
+/// **once per program**, by the first unit, and every
 /// unit starts from a clone of it
 /// ([`AxiomBase`](crate::verify::context::AxiomBase)). Sound because each of
 /// its facts follows from the axioms alone, which every unit assumes. The part
@@ -1903,7 +1904,7 @@ fn unit_context<'a>(
         None => {
             let mut base = VerifyContext::new(interner, decls, groups, config, &mut *alloc);
             ground_timed(|| assume_program_axioms(&mut base, program))?;
-            base.saturate();
+            base.saturate_within(base.egraph.instance_allowance());
             base.into_axiom_base()
         }
     };

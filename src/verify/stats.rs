@@ -155,6 +155,9 @@ pub struct VerifyStats {
     /// `Effort::Probe` goals that every e-graph tier failed and that stopped
     /// short of Z3, the rung an `Effort::Obligation` would have run.
     pub prove_z3_skipped: u64,
+    /// Goals Z3 proved without the program's quantifiers between two attempts of
+    /// the e-graph tiers, so that the graph was not deepened for them.
+    pub prove_z3_early: u64,
     /// Goals other than an `Effort::Obligation` that the block scratch refutes
     /// under a pc the block's cube implies: not proven, with no rule run for them.
     pub prove_refuted: u64,
@@ -405,6 +408,7 @@ impl VerifyStats {
             prove_ite_decompose,
             prove_perm_positive_structural,
             prove_z3_skipped,
+            prove_z3_early,
             prove_refuted,
             timing,
             graph_timing,
@@ -448,6 +452,7 @@ impl VerifyStats {
                 n(prove_perm_positive_structural),
             ),
             ("prove_z3_skipped", n(prove_z3_skipped)),
+            ("prove_z3_early", n(prove_z3_early)),
             ("prove_refuted", n(prove_refuted)),
             (
                 "per_rule",
