@@ -619,6 +619,7 @@ impl CollAxiom {
             groups,
             insts: body.insts,
             res,
+            address_def: None,
             guard: (!conds.is_empty()).then_some(Guard {
                 insts: guard.insts,
                 conds,

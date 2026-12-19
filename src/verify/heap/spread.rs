@@ -169,7 +169,8 @@ fn map_function(
             PreparedTerm::Bound(0),
         ],
     };
-    let def = push_recipe(ctx, n_caps, &loc_ty, vec![vec![trigger]], steps.insts, res);
+    let groups = vec![vec![trigger]];
+    let def = push_recipe(ctx, n_caps, &loc_ty, groups, steps.insts, res, None);
     ctx.spread_fns.maps.insert(key, (map_fn, def));
     (map_fn, def)
 }

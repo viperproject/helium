@@ -175,12 +175,25 @@ impl BlockScratch {
             return s;
         }
         if usize::from(g) < self.watermark {
+            // The program may have named it since the clone.
+            if ground.image_of(g).is_none() {
+                self.egraph.mark_real(g);
+            }
             return ScratchId(g);
         }
         // The term *minted at that id*, not some member of its class, which is
         // `true` once any union merged `g` into that class.
+        let terms_before = self.egraph.len();
         let s = self.add_ground_node(ground, ground.term(g));
         self.map.insert(g, s);
+        match ground.image_of(g) {
+            Some(address) if usize::from(s.0) >= terms_before => {
+                let address = self.import(ground, address);
+                self.egraph.mark_image(s.0, address.0);
+            }
+            Some(_) => {}
+            None => self.egraph.mark_real(s.0),
+        }
         s
     }
 

@@ -661,6 +661,7 @@ impl EGraph {
         if self.is_settled(level) {
             return log;
         }
+        self.host.image_named = false;
         let start = Instant::now();
         self.rebuild();
         log.first_rebuild = start.elapsed();
@@ -672,9 +673,26 @@ impl EGraph {
         log
     }
 
+    /// [`Host::image_of`].
+    pub(crate) fn image_of(&self, id: Id) -> Option<Id> {
+        self.host.image_of(id)
+    }
+
+    /// [`Host::mark_image`].
+    pub(crate) fn mark_image(&mut self, id: Id, address: Id) {
+        self.host.mark_image(id, address);
+    }
+
+    /// [`Host::mark_real`].
+    pub(crate) fn mark_real(&mut self, class: Id) {
+        self.host.mark_real(class);
+    }
+
     /// Whether [`Self::saturate`] at `level` would change nothing.
     pub(crate) fn is_settled(&self, level: Level) -> bool {
-        self.host.pending().is_empty() && self.settled.is_some_and(|l| l >= level)
+        self.host.pending().is_empty()
+            && !self.host.image_named
+            && self.settled.is_some_and(|l| l >= level)
     }
 
     fn run_phases(&mut self, level: Level, goal: Option<Id>, log: &mut Saturation) {

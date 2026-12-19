@@ -8,7 +8,7 @@ use super::symbols::{Role, Symbols};
 use super::*;
 use crate::dhash::HashMap;
 use crate::verify::lang::RecipeId;
-use crate::verify::quant::{Guard, QuantRecipe, RecipeTable};
+use crate::verify::quant::{AddressDef, Guard, QuantRecipe, RecipeTable};
 use crate::verify::rewrite::{
     AxiomInst, AxiomPure, MAX_GENERATION, PreparedTerm, PreparedTrigger, TermHead,
 };
@@ -175,6 +175,7 @@ fn a_long_propagation_runs_to_its_end() {
         ]],
         insts: vec![call(mark, &[1])],
         res: Val::Temp(2),
+        address_def: None,
         guard: None,
     });
     let mut g = graph_of(HashMap::default(), table);
@@ -471,6 +472,7 @@ fn quantified(
         groups,
         insts,
         res: Val::Literal(Literal::Bool(true)),
+        address_def: None,
         guard: None,
     });
     let mut g = graph_of(HashMap::default(), table);
@@ -594,6 +596,7 @@ fn an_unproven_quantifier_states_nothing() {
         groups: vec![vec![trigger]],
         insts: vec![call(1, &[0])],
         res: Val::Temp(1),
+        address_def: None,
         guard: None,
     });
     let mut g = graph_of(HashMap::default(), table);
@@ -719,6 +722,7 @@ fn a_late_quantifier_matches_earlier_terms() {
         groups: vec![vec![trigger]],
         insts: vec![call(MARK, &[0])],
         res: Val::Literal(Literal::Bool(true)),
+        address_def: None,
         guard: None,
     });
     let mut g = graph_of(HashMap::default(), table);
@@ -745,6 +749,7 @@ fn a_decided_tester_is_matched() {
             groups: vec![vec![trigger]],
             insts: vec![call(MARK, &[0])],
             res: Val::Literal(Literal::Bool(true)),
+            address_def: None,
             guard: None,
         });
         let mut g = graph_of(option_roles(), table);
@@ -823,6 +828,7 @@ fn unions_complete_a_capture_and_a_literal() {
         groups: vec![vec![PreparedTrigger::any(func_term(0, args))]],
         insts: vec![call(MARK, &[1])],
         res: Val::Literal(Literal::Bool(true)),
+        address_def: None,
         guard: None,
     });
     let mut g = graph_of(HashMap::default(), table);
@@ -858,6 +864,7 @@ fn a_waiting_guard_wakes() {
         ))]],
         insts: vec![call(MARK, &[0])],
         res: Val::Literal(Literal::Bool(true)),
+        address_def: None,
         guard: Some(Guard {
             insts: vec![
                 call(1, &[0]),
@@ -900,6 +907,7 @@ fn a_branch_wakes_a_waiting_guard_for_itself_only() {
         ))]],
         insts: vec![call(MARK, &[0])],
         res: Val::Literal(Literal::Bool(true)),
+        address_def: None,
         guard: Some(Guard {
             insts: vec![call(1, &[0])],
             conds: vec![Val::Temp(1)],
@@ -922,4 +930,72 @@ fn a_branch_wakes_a_waiting_guard_for_itself_only() {
     parent.union(pa, TRUE);
     saturate(&mut parent);
     assert!(marked(&parent, a), "the match still waited here");
+}
+
+/// `forall a :: {amount(a)} .. f(inv(a)) .. amount(f(inv(a)))`, the loop of an amount
+/// defined through an inverse, over one real address. Returns the graph, saturated,
+/// the address and its image.
+fn looping_amount() -> (EGraph, Id, Id) {
+    let (amount, inv, f) = (0, 2, 3);
+    let (table, rid) = RecipeTable::of(QuantRecipe {
+        n_caps: 0,
+        bound: Box::new([Type::Int]),
+        n_tys: 0,
+        own_tys: vec![],
+        groups: vec![vec![PreparedTrigger::any(func_term(
+            amount,
+            vec![PreparedTerm::Bound(0)],
+        ))]],
+        insts: vec![call(inv, &[0]), call(f, &[1]), call(amount, &[2])],
+        res: Val::Literal(Literal::Bool(true)),
+        address_def: Some(AddressDef {
+            image: Some(Val::Temp(2)),
+        }),
+        guard: None,
+    });
+    let mut g = graph_of(HashMap::default(), table);
+    let [a] = fresh(&mut g);
+    g.add(app(amount, &[a]));
+    state(&mut g, rid, Box::new([]));
+    saturate(&mut g);
+    let index = g.lookup(&app(inv, &[a])).expect("defined at the address");
+    let image = g.lookup(&app(f, &[index])).expect("its image is named");
+    (g, a, image)
+}
+
+/// The image of an address gets no definition, so no image of its own.
+#[test]
+fn a_definition_is_not_instantiated_at_an_image() {
+    let (g, _, image) = looping_amount();
+    assert!(g.is_settled(Level::Full));
+    assert_eq!(g.lookup(&app(2, &[image])), None);
+}
+
+/// An image merged with another address, or named by the program, is a real one.
+#[test]
+fn an_image_that_turns_out_real_gets_its_definition() {
+    let (mut g, _, image) = looping_amount();
+    let [b] = fresh(&mut g);
+    g.union(image, b);
+    saturate(&mut g);
+    assert!(g.lookup(&app(2, &[b])).is_some(), "merged");
+
+    let (mut g, a, image) = looping_amount();
+    let index = g.lookup(&app(2, &[a])).unwrap();
+    g.add(app(3, &[index]));
+    saturate(&mut g);
+    assert!(g.lookup(&app(2, &[image])).is_some(), "named");
+}
+
+/// Once an image is known to be its address, they are one class, defined already.
+#[test]
+fn an_image_equal_to_its_address_adds_nothing() {
+    let (mut g, a, image) = looping_amount();
+    g.union(image, a);
+    saturate(&mut g);
+    let terms = g.len();
+    saturate(&mut g);
+    assert_eq!(g.len(), terms);
+    let index = g.lookup(&app(2, &[a])).unwrap();
+    assert_eq!(g.lookup(&app(3, &[index])), Some(g.find(a)));
 }

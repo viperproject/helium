@@ -56,7 +56,7 @@ use crate::verify::heap::holder::Holder;
 use crate::verify::heap::quantified_permissions::{and, qp_perm_at};
 use crate::verify::heap::{Heap, LocationKind, QuantChunk, SetId, TakeId, Taken};
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
-use crate::verify::quant::{Canonical, QuantRecipe};
+use crate::verify::quant::{AddressDef, Canonical, QuantRecipe};
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, PreparedTrigger, TermHead};
 use crate::vmir::{self, BinOp, InstKind, PermInst, PermVal, Polarity, Type, Val};
 
@@ -459,7 +459,15 @@ impl Builder {
                     .collect();
                 let groups = vec![group];
                 let loc_ty = self.kind.addr_type();
-                let r = push_recipe(ctx, self.args.len(), &loc_ty, groups, steps.insts, res);
+                let r = push_recipe(
+                    ctx,
+                    self.args.len(),
+                    &loc_ty,
+                    groups,
+                    steps.insts,
+                    res,
+                    None,
+                );
                 ctx.spread_fns.facts.insert(key, r);
                 r
             }
@@ -598,6 +606,7 @@ fn mint_amount(
         .collect();
     let loc = c.rename(&q.body.loc);
     let p = amount_of(&mut c, &q.body.perm, &perms, caps.wildcard, &loc);
+    let image = loc.clone();
     let is_at = c.push(AxiomPure::Binary(BinOp::Eq, loc.clone(), at.clone()));
     let held = c.push(AxiomPure::Ternary(is_at, p, vmir::none()));
     let mut args: Vec<Val> = (0..n_caps).map(Val::Temp).collect();
@@ -619,7 +628,8 @@ fn mint_amount(
     }
     let args = (0..n_caps).map(PreparedTerm::Capture);
     let trigger = application(func, args.chain([PreparedTerm::Bound(0)]));
-    let def = push_recipe(ctx, n_caps, &q.loc_ty, vec![vec![trigger]], c.insts, res);
+    let groups = vec![vec![trigger]];
+    let def = push_recipe(ctx, n_caps, &q.loc_ty, groups, c.insts, res, Some(image));
     Ok((func, def))
 }
 
@@ -756,7 +766,8 @@ pub(super) fn assume_definition(ctx: &mut VerifyContext<'_>, def: RecipeId, caps
 }
 
 /// A ground recipe binding one location `at` of `loc_ty` after `n_caps`
-/// captures.
+/// captures: a definition over that address ([`AddressDef`]), whose body names the
+/// `image` of it.
 pub(super) fn push_recipe(
     ctx: &mut VerifyContext<'_>,
     n_caps: usize,
@@ -764,6 +775,7 @@ pub(super) fn push_recipe(
     groups: Vec<Vec<PreparedTerm>>,
     insts: Vec<AxiomInst>,
     res: Val,
+    image: Option<Val>,
 ) -> RecipeId {
     ctx.alloc
         .quant_table()
@@ -780,6 +792,7 @@ pub(super) fn push_recipe(
                 .collect(),
             insts,
             res,
+            address_def: Some(AddressDef { image }),
             guard: None,
         })
 }

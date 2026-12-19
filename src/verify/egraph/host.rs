@@ -16,10 +16,11 @@ use std::sync::Arc;
 
 use hashbrown::HashTable;
 use rustc_hash::FxHasher;
+use smallvec::SmallVec;
 
 use super::symbols::{Head, HeadId, LitId, Symbols, TysId, ValueId, builtin_literals};
 use super::{Id, Table};
-use crate::dhash::HashSet;
+use crate::dhash::{HashMap, HashSet};
 use crate::verify::lang::{RecipeId, Symbolic};
 use crate::verify::rewrite::Waiting;
 use crate::vmir::BinOp;
@@ -219,6 +220,12 @@ pub(crate) struct Host {
     pub(crate) waiting: Waiting,
     /// Whether this graph dies with the question it was made for.
     pub(crate) scratch: bool,
+    /// The terms that are images of an address, with that address
+    /// ([`AddressDef`](crate::verify::quant::AddressDef)).
+    images: HashMap<Id, Id>,
+    /// Whether an image became a real address since the last saturation, which adds
+    /// neither a term nor a union but wakes the matches that wait for it.
+    pub(super) image_named: bool,
 }
 
 impl Host {
@@ -253,6 +260,8 @@ impl Host {
             done: KeySet::default(),
             waiting: Waiting::default(),
             scratch: false,
+            images: HashMap::default(),
+            image_named: false,
         }
     }
 
@@ -384,6 +393,62 @@ impl Host {
 
     pub(crate) fn was_done(&self, key: &[Id]) -> bool {
         self.done.contains(key)
+    }
+
+    // ---- Images of addresses --------------------------------------------------
+
+    /// Record that the term `id` was built only as the image of `address`.
+    pub(crate) fn mark_image(&mut self, id: Id, address: Id) {
+        self.images.insert(id, address);
+    }
+
+    /// The address the term `id` was built as the image of, if it was.
+    pub(crate) fn image_of(&self, id: Id) -> Option<Id> {
+        self.images.get(&id).copied()
+    }
+
+    /// Whether every term of the class was built as an image. One other term makes
+    /// it a real address.
+    fn is_image(&self, class: Id) -> bool {
+        !self.images.is_empty() && self.members(class).all(|m| self.images.contains_key(&m))
+    }
+
+    /// The class is named as an address of its own: an image no longer.
+    pub(crate) fn mark_real(&mut self, class: Id) {
+        if self.is_image(class) {
+            let terms: Vec<Id> = self.members(class).collect();
+            for term in terms {
+                self.images.remove(&term);
+            }
+            self.image_named = true;
+        }
+    }
+
+    /// The real addresses an image class is an image of, sorted; `None` for a real
+    /// address. Two images may be merged before either address is, and an address
+    /// may itself be in a class of images by then.
+    pub(crate) fn image_sources(&self, class: Id) -> Option<SmallVec<[Id; 2]>> {
+        if !self.is_image(class) {
+            return None;
+        }
+        let mut seen: SmallVec<[Id; 4]> = smallvec::smallvec![self.find(class)];
+        let mut real = SmallVec::new();
+        let mut next = 0;
+        while let Some(&class) = seen.get(next) {
+            next += 1;
+            if !self.is_image(class) {
+                real.push(class);
+                continue;
+            }
+            for term in self.members(class) {
+                let address = self.find(self.images[&term]);
+                if !seen.contains(&address) {
+                    seen.push(address);
+                }
+            }
+        }
+        real.sort_unstable();
+        Some(real)
     }
 
     // ---- Unions -------------------------------------------------------------
@@ -604,6 +669,12 @@ impl Host {
     /// verdict right away: a trigger may ask for the application.
     pub(crate) fn app(&mut self, rows: &impl Rows, head: HeadId, tys: TysId, args: &[Id]) -> Id {
         let id = self.build_app(rows, head, tys, args);
+        // Outside an instance it is the program that names the term. A scratch graph
+        // is also built from ground's instances, and is told which are images
+        // (`BlockScratch::import`).
+        if self.building == 0 && !self.scratch {
+            self.mark_real(id);
+        }
         match self.decided_test(head, args) {
             Some(holds) => {
                 self.union(id, holds);
