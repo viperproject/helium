@@ -76,7 +76,15 @@ pub(crate) type QueryKey = (Id, Box<[(Id, Polarity)]>);
 #[derive(Default)]
 struct FailedQueries {
     generation: (usize, usize, usize),
-    queries: crate::dhash::HashSet<QueryKey>,
+    queries: crate::dhash::HashMap<QueryKey, FailedWith>,
+}
+
+/// What Z3 had when it failed a query. A query that failed without the program's
+/// quantifiers may still be proven with them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FailedWith {
+    GroundFacts,
+    ProgramForalls,
 }
 
 impl Z3Translation {
@@ -89,22 +97,22 @@ impl Z3Translation {
         )
     }
 
-    /// Whether Z3 already failed `key` on the current facts. Call after
-    /// [`sync_facts`].
-    pub(crate) fn failed_before(&mut self, key: &QueryKey) -> bool {
+    /// Whether Z3 already failed `key` on the current facts, and with what. Call
+    /// after [`sync_facts`].
+    pub(crate) fn failed_before(&mut self, key: &QueryKey) -> Option<FailedWith> {
         let generation = self.fact_generation();
         if self.failed.generation != generation {
             self.failed = FailedQueries {
                 generation,
                 queries: Default::default(),
             };
-            return false;
+            return None;
         }
-        self.failed.queries.contains(key)
+        self.failed.queries.get(key).copied()
     }
 
     /// Record that Z3 failed `key` on the current facts.
-    pub(crate) fn record_failed(&mut self, key: QueryKey) {
+    pub(crate) fn record_failed(&mut self, key: QueryKey, with: FailedWith) {
         let generation = self.fact_generation();
         if self.failed.generation != generation {
             self.failed = FailedQueries {
@@ -112,7 +120,7 @@ impl Z3Translation {
                 queries: Default::default(),
             };
         }
-        self.failed.queries.insert(key);
+        self.failed.queries.insert(key, with);
     }
 }
 

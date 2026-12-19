@@ -1,0 +1,17 @@
+// The held amount is `p(0)`; the chain `p(i) == p(i + 1)` relates it to
+// `p(20) == write`, more instances deep than the e-graph builds. Only Z3 given
+// the axiom proves that the amount covers the exhale. A consume asks Z3
+// without the program's quantifiers first and with them as its last resort:
+// the first failure must not answer the second question.
+domain P {
+  function p(i: Int): Perm
+  axiom step { forall i: Int :: { p(i) } p(i) == p(i + 1) }
+}
+
+field v: Int
+
+method m(x: Ref)
+  requires p(20) == write && acc(x.v, p(0))
+{
+  exhale acc(x.v, write)
+}

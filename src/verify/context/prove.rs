@@ -8,6 +8,7 @@
 //! outer type keeps that coordination.
 
 use crate::verify::context::graph_utils::{self, ProbeGraph};
+use crate::verify::z3::FailedWith;
 use crate::{
     verify::{
         context::{
@@ -724,8 +725,11 @@ impl<'a> VerifyContext<'a> {
         // Only successes are memoized in the graph, so a failed query comes back
         // unchanged: a residue asked once per demand leaf, a value read once per
         // holder. Z3 answers it the same way on the same facts.
+        let has_retry =
+            effort != Effort::QuantifierFree && crate::verify::z3::has_program_foralls(self);
         let query_key = self.z3_query_key(goal, &pc);
-        if self.z3translator.failed_before(&query_key) {
+        let failed = self.z3translator.failed_before(&query_key);
+        if failed == Some(FailedWith::ProgramForalls) || (failed.is_some() && !has_retry) {
             stats::bump(|s| s.z3_timing.0.failed_memo_hits += 1);
             return false;
         }
@@ -740,14 +744,12 @@ impl<'a> VerifyContext<'a> {
         // First without the program's quantifiers, then, if that fails, once
         // more with them on a throwaway solver: without them a model
         // is no counterexample, and a quantifier that loops costs only this
-        // query.
-        let first = (!needs_foralls).then(|| self.check_z3(&query));
-        let has_retry =
-            effort != Effort::QuantifierFree && crate::verify::z3::has_program_foralls(self);
+        // query. The first try is skipped if it failed on these facts already.
+        let first = (!needs_foralls && failed.is_none()).then(|| self.check_z3(&query));
         let res = match first {
             Some(SatResult::Unsat) => SatResult::Unsat,
             _ if has_retry => {
-                stats::bump(|s| s.z3_timing.0.retries += u64::from(first.is_some()));
+                stats::bump(|s| s.z3_timing.0.retries += u64::from(!needs_foralls));
                 let t_retry = std::time::Instant::now();
                 let live = crate::verify::z3::fork_solver(self);
                 crate::verify::z3::assert_program_foralls(self);
@@ -770,7 +772,7 @@ impl<'a> VerifyContext<'a> {
         // Attribute the query to its origin (`verify::origin`): which unit,
         // construct and obligation sent it, what Z3 answered, at what cost.
         let key = crate::verify::origin::key(obligation);
-        let retried = first.is_some_and(|r| r != SatResult::Unsat) && has_retry;
+        let retried = !needs_foralls && first != Some(SatResult::Unsat) && has_retry;
         let total_secs = t_build.elapsed().as_secs_f64();
         stats::bump(|s| {
             s.z3_by_origin
@@ -800,7 +802,12 @@ impl<'a> VerifyContext<'a> {
             );
         }
         if res != SatResult::Unsat {
-            self.z3translator.record_failed(query_key);
+            let with = if has_retry {
+                FailedWith::ProgramForalls
+            } else {
+                FailedWith::GroundFacts
+            };
+            self.z3translator.record_failed(query_key, with);
         }
         res == SatResult::Unsat
     }
