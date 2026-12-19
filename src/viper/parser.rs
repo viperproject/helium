@@ -27,10 +27,6 @@ peg::parser! {
 
         rule idndecl() -> IdnDecl = n:ident() { IdnDecl(n) }
 
-        rule label() -> Ident
-            = quiet! {  n:$(start_char() char()*) { Ident::Raw(n.to_string())} }
-            / expected!("label")
-
         /// A keyword. Every keyword in the grammar goes through `kw`, so that a
         /// keyword is never matched as the prefix of a longer identifier
         /// (`Integer`, `whileCount`, `letter`, `newer`, ...).
@@ -48,6 +44,8 @@ peg::parser! {
                 { Annotation { key: key.to_string(), values } } }
             / expected!("annotation")
 
+        /// An annotation name is not an identifier, so it may be, or contain,
+        /// reserved words (`@old("..")`).
         rule annotation_ident()
             = ['A'..='Z' | 'a'..='z' | '$' | '_'] ['0'..='9' | 'A'..='Z' | 'a'..='z' | '$' | '_' | '.']*
 
@@ -186,7 +184,7 @@ peg::parser! {
             / i:integer() { ExpKind::Const(ConstKind::Int(i)) }
             / kw(<"null">) { ExpKind::Const(ConstKind::Null) }
             / kw(<"result">) { ExpKind::Result }
-            / kw(<"old">) _ i:("[" _ i:ident() _ "]" {i})? _ "(" _ e:exp() _ ")" { ExpKind::Old(i, e) }
+            / kw(<"old">) _ i:("[" _ i:old_label() _ "]" {i})? _ "(" _ e:exp() _ ")" { ExpKind::Old(i, e) }
             // / "[" _ i:ident() _ "]" _ "(" _ e:exp() _ ")" { ExpKind::At(i, Box::new(e)) }
             / kw(<"lhs">) _ "(" _ exp() _ ")" { ExpKind::Unsupported("lhs") }
             / kw(<"none">) { ExpKind::Const(ConstKind::Real(num::BigInt::from(0).into())) }
@@ -199,6 +197,7 @@ peg::parser! {
             / kw(<"unfolding">) _ acc:fold_target() _ kw(<"in">) _ e:exp() { ExpKind::HeapUpdate(HeapUpdateOp::Unfold, acc, e) }
             / kw(<"folding">) _ fold_target() _ kw(<"in">) _ exp() { ExpKind::Unsupported("folding") }
             / kw(<"applying">) _ "(" _ exp() _ ")" _ kw(<"in">) _ exp() { ExpKind::Unsupported("applying") }
+            / kw(<"asserting">) _ "(" _ exp() _ ")" _ kw(<"in">) _ exp() { ExpKind::Unsupported("asserting") }
             / kw(<"packaging">) _ "(" _ exp() _ ")" _ kw(<"in">) _ exp() { ExpKind::Unsupported("packaging") }
             / kw(<"forall">) _ args:(formal_arg() ++ comma()) _ "::" _ triggers:(trigger()**_) _ e:exp() { ExpKind::Quantifier(QuantifierKind::Forall, args, triggers, e) }
             / kw(<"exists">) _ args:(formal_arg() ++ comma()) _ "::" _ triggers:(trigger()**_) _ e:exp() { ExpKind::Quantifier(QuantifierKind::Exists, args, triggers, e) }
@@ -217,6 +216,11 @@ peg::parser! {
             / i:ident() { ExpKind::Ident(i) }
 
 
+
+        /// The state an `old[..]` reads: a label, or `lhs` inside a magic wand.
+        rule old_label() -> Ident
+            = ident()
+            / n:$(kw(<"lhs">)) { Ident::Raw(n.to_string()) }
 
         rule full_exp() -> Exp = precedence! {
             x:@ z:(_ "?" _ z:exp() _ ":" _ {z}) y:(@) { Exp::unknown(ExpKind::Ternary(x, z, y)) }
@@ -327,8 +331,8 @@ peg::parser! {
             / kw(<"exhale">) _ e:exp() { StatementKind::Exhale(e)}
             / kw(<"fold">) _ e:fold_target() { StatementKind::Fold(e)}
             / kw(<"unfold">) _ e:fold_target() { StatementKind::Unfold(e)}
-            / kw(<"goto">) _ id:label() { StatementKind::Goto(id)}
-            / kw(<"label">) _ id:label() _ invs:(invariant() ** _) { StatementKind::Label(IdnDecl(id), invs)}
+            / kw(<"goto">) _ id:ident() { StatementKind::Goto(id)}
+            / kw(<"label">) _ id:idndecl() _ invs:(invariant() ** _) { StatementKind::Label(id, invs)}
             / kw(<"var">) _ args:(formal_arg() ** comma()) _ e:(":=" _ e:assign_rhs() {e})? { StatementKind::Var(args, e)}
             / while_statement()
             / if_statement()
@@ -545,11 +549,15 @@ peg::parser! {
     }
 }
 
-/// Words that are never an identifier. A word only counts as reserved when it
-/// is the whole word: `Integer` or `inhaled` are ordinary identifiers.
+/// Words that are never an identifier: Silver's `basicKeywords` and the
+/// keywords of the plugins it loads by default (`adt`, `derives`, `without`,
+/// `decreases`, `refute`). A word only counts as reserved when it is the whole
+/// word: `Integer` or `inhaled` are ordinary identifiers. `perm` is absent, as
+/// in Silver, where it may name a field.
 const RESERVED: &[&str] = &[
     "true",
     "false",
+    "null",
     "Set",
     "Seq",
     "Map",
@@ -562,21 +570,35 @@ const RESERVED: &[&str] = &[
     "forperm",
     "let",
     "in",
+    "union",
+    "intersection",
+    "setminus",
+    "subset",
+    "range",
     "if",
     "else",
     "elseif",
     "while",
-    "do",
+    "goto",
+    "label",
+    "var",
+    "new",
     "assert",
     "assume",
-    "continue",
-    "skip",
+    "refute",
     "forall",
     "exists",
     "inhale",
     "exhale",
     "unfold",
     "fold",
+    "unfolding",
+    "package",
+    "apply",
+    "applying",
+    "asserting",
+    "quasihavoc",
+    "quasihavocall",
     "acc",
     "none",
     "wildcard",
@@ -587,15 +609,21 @@ const RESERVED: &[&str] = &[
     "returns",
     "decreases",
     "result",
+    "old",
+    "lhs",
     "function",
     "method",
     "predicate",
     "field",
     "domain",
+    "interpretation",
+    "unique",
     "axiom",
     "define",
     "import",
     "adt",
+    "derives",
+    "without",
     "invariant",
 ];
 
@@ -688,6 +716,110 @@ fn return_and_havoc_are_names() {
     viper_parser::vpr_program(
         "method havoc() returns (res: Bool)
          method m() { var return: Bool return := havoc() return := true assert return }",
+    )
+    .unwrap();
+}
+
+/// A reserved word is rejected wherever a name is declared or referred to.
+#[test]
+fn reserved_words_are_not_names() {
+    for template in [
+        "field KW: Int",
+        "function KW(): Int",
+        "function f(KW: Int): Int",
+        "predicate KW()",
+        "method KW()",
+        "method m() returns (KW: Int)",
+        "domain KW {}",
+        "domain D[KW] {}",
+        "domain D { function KW(): Int }",
+        "domain D { axiom KW { true } }",
+        "adt KW { C() }",
+        "adt A { KW() }",
+        "adt A { C(KW: Int) }",
+        "define KW true",
+        "define d(KW) true",
+        "method m() { var KW: Int }",
+        "method m() { label KW }",
+        "method m() { goto KW }",
+        "method m(x: Ref) { x.KW := 1 }",
+        "method m(x: Ref) { assert x.KW == 1 }",
+        "method m() { x := new(KW) }",
+        "method m() { assert forall KW: Int :: true }",
+        "method m() { assert let KW == (1) in true }",
+    ] {
+        viper_parser::vpr_program(&template.replace("KW", "name"))
+            .unwrap_or_else(|e| panic!("{template}: {e}"));
+        for word in RESERVED {
+            let src = template.replace("KW", word);
+            assert!(viper_parser::vpr_program(&src).is_err(), "{src}");
+        }
+    }
+}
+
+/// Reserving a keyword does not take away the construct it introduces.
+#[test]
+fn keyword_constructs_parse() {
+    let parse = |src| *viper_parser::exp(src).unwrap().kind;
+    let label = |name: &str| Some(Ident::Raw(name.to_string()));
+    assert_eq!(parse("old(x)"), ExpKind::Old(None, raw_ident("x")));
+    assert_eq!(parse("old[l](x)"), ExpKind::Old(label("l"), raw_ident("x")));
+    // `lhs` is no label name, but `old[lhs]` reads the left of a magic wand.
+    assert_eq!(
+        parse("old[lhs](x)"),
+        ExpKind::Old(label("lhs"), raw_ident("x"))
+    );
+    assert!(viper_parser::exp("old[old](x)").is_err());
+    assert_eq!(parse("null"), ExpKind::Const(ConstKind::Null));
+    assert!(matches!(parse("perm(x.f)"), ExpKind::UnOp(UnOp::Perm, _)));
+    assert!(matches!(
+        parse("unfolding P(x) in x.f"),
+        ExpKind::HeapUpdate(HeapUpdateOp::Unfold, ..)
+    ));
+    assert_eq!(
+        parse("applying (true --* true) in true"),
+        ExpKind::Unsupported("applying")
+    );
+    assert_eq!(
+        parse("asserting (x > 0) in x"),
+        ExpKind::Unsupported("asserting")
+    );
+    viper_parser::vpr_program(
+        "domain D interpretation (SMTLIB: \"Int\") {
+           unique function u(): D
+           function f(d: D): Int interpretation \"f\"
+         }
+         adt A { C(a: Int) } derives { contains without a }
+         field f: Int
+         method m(x: Ref, s: Set[Int], n: Map[Int, Int]) {
+           var y: Ref := null
+           y := new(f)
+           y := new(*)
+           label l invariant true
+           goto l
+           assert s union s == s intersection s && s subset s setminus s
+           assert domain(n) == range(n)
+           refute false
+           package true --* true {}
+           apply true --* true
+           quasihavoc x.f
+           quasihavocall z: Ref :: z.f
+         }",
+    )
+    .unwrap();
+}
+
+/// Silver does not reserve `perm`, the name of an annotation, or the words
+/// `do`, `skip` and `continue`.
+#[test]
+fn unreserved_words_are_names() {
+    viper_parser::vpr_program(
+        "field perm: Int
+         @old(\"a\") @domain.label(\"b\")
+         method m(x: Ref) {
+           var do: Int var skip: Int var continue: Int
+           x.perm := do + skip + continue
+         }",
     )
     .unwrap();
 }

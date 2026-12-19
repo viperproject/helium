@@ -107,7 +107,7 @@ method nonempty(a: Multiset[Int], x: Int)
 #[test]
 fn axioms_give_subset_and_extensionality() {
     let input = r#"
-method subset(a: Multiset[Int], b: Multiset[Int], c: Multiset[Int])
+method subsets(a: Multiset[Int], b: Multiset[Int], c: Multiset[Int])
     requires a subset b && b subset c
 {
     assert a subset c
@@ -126,7 +126,7 @@ method literals() {
     assert Multiset(1, 1) != Multiset(1)
 }
 "#;
-    assert_verifies(&lower(input), &["subset", "extensional", "literals"]);
+    assert_verifies(&lower(input), &["subsets", "extensional", "literals"]);
 }
 
 /// The facts a multiset differs from a set in: duplicates count, and union

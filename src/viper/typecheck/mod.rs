@@ -4845,7 +4845,7 @@ domain D {
   function f(m: Multiset[Int]): Bool
   axiom count { forall m: Multiset[Int], x: Int :: { x in m } f(m) }
   axiom card { forall m: Multiset[Int] :: { |m| } f(m) }
-  axiom union { forall m: Multiset[Int], n: Multiset[Int] :: { m union n } f(m) }
+  axiom unions { forall m: Multiset[Int], n: Multiset[Int] :: { m union n } f(m) }
   axiom inter { forall m: Multiset[Int], n: Multiset[Int] :: { m intersection n } f(m) }
   axiom diff { forall m: Multiset[Int], n: Multiset[Int] :: { m setminus n } f(m) }
   axiom sub { forall m: Multiset[Int], n: Multiset[Int] :: { m subset n } f(m) }
