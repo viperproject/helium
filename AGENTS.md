@@ -17,6 +17,12 @@
 - Avoid arbitrary limits. When a computation scales poorly, consider both
   how to handle the full workload efficiently and how to reduce the work
   required in the first place. Justify any bound needed for termination.
+- Fix the class of bug, not the failing program. For a soundness bug, find the
+  implicit contract a caller could violate and make it explicit in the types
+  or interface, ideally so that the wrong call does not compile.
+- Make bugs visible. If a case should never happen, fail loudly with a message
+  saying which assumption broke. Do not add a fallback that lets the program
+  carry on, because it hides the bug and can make the verifier unsound.
 
 ## Checking verdicts
 
