@@ -113,22 +113,54 @@ pub(crate) struct CompiledRecipe {
     res: Operand,
     /// The steps and the conjuncts of the condition an instance waits for.
     guard: Option<(Body, Box<[Operand]>)>,
+    /// Whether an instance builds the guard's terms while it waits: the
+    /// antecedent of a body `a ==> c`, which other rules can then decide.
+    build_guard: bool,
 }
 
 impl CompiledRecipe {
     pub(crate) fn compile(symbols: &Symbols, recipe: &QuantRecipe) -> Self {
+        let n_seed = recipe.n_caps + recipe.bound.len();
+        let body = Body::compile(symbols, &recipe.insts);
+        let res = operand(symbols, &recipe.res);
+        let (guard, build_guard) = match &recipe.guard {
+            Some(g) => {
+                let conds = g.conds.iter().map(|c| operand(symbols, c)).collect();
+                (Some((Body::compile(symbols, &g.insts), conds)), false)
+            }
+            None => (antecedent(n_seed, &body, res), true),
+        };
         Self {
-            n_seed: recipe.n_caps + recipe.bound.len(),
+            n_seed,
             n_caps: recipe.n_caps,
             own_tys: recipe.own_tys.clone(),
-            body: Body::compile(symbols, &recipe.insts),
-            res: operand(symbols, &recipe.res),
-            guard: recipe.guard.as_ref().map(|g| {
-                let conds = g.conds.iter().map(|c| operand(symbols, c)).collect();
-                (Body::compile(symbols, &g.insts), conds)
-            }),
+            body,
+            res,
+            guard,
+            build_guard,
         }
     }
+}
+
+/// For a body whose result is `ite(a, c, true)`, that is `a ==> c`: the steps
+/// up to `a`, and `a`. Lowering emits an implication's antecedent before its
+/// consequent, so the steps up to `a` compute it and not `c`; an instance
+/// builds `c`'s terms, which other triggers match, only once `a` holds.
+fn antecedent(n_seed: usize, body: &Body, res: Operand) -> Option<(Body, Box<[Operand]>)> {
+    // The step whose value is the temp `t`; `None` for a capture or binder.
+    let step_of = |t: u32| {
+        let k = (t as usize).checked_sub(n_seed)?;
+        let valued = body.steps.iter().enumerate().filter(|(_, s)| s.has_value());
+        valued.map(|(i, _)| i).nth(k)
+    };
+    let Operand::Temp(r) = res else { return None };
+    let Step::Ite([a @ Operand::Temp(t), _, Operand::Lit(LitId::TRUE)]) = body.steps[step_of(r)?]
+    else {
+        return None;
+    };
+    let len = step_of(t).map_or(0, |i| i + 1);
+    let steps = body.steps[..len].into();
+    Some((Body { steps }, Box::new([a])))
 }
 
 pub(crate) struct Prims {
@@ -394,11 +426,30 @@ impl Match<'_> {
             return Ok(());
         }
         stats::bump(|s| s.inst_matches += 1);
-        if let Some((steps, conds)) = &recipe.guard
-            && let Err(read) = guard_holds(b, steps, conds, &vals, self.tys)
-        {
-            stats::bump(|s| s.inst_guard_skips += 1);
-            return Err(read);
+        if let Some((steps, conds)) = &recipe.guard {
+            let mut verdict = guard_holds(b, steps, conds, &vals, self.tys);
+            if recipe.build_guard
+                && let Verdict::Waits(read) = &verdict
+                && read.missing.is_some()
+            {
+                let outer = std::mem::replace(&mut b.host.building, generation);
+                steps.build(b, self.tys, &mut vals.clone(), Some(self.quantifier));
+                b.host.building = outer;
+                verdict = guard_holds(b, steps, conds, &vals, self.tys);
+            }
+            match verdict {
+                Verdict::Holds => {}
+                // It never will: no instance says anything.
+                Verdict::Refuted => {
+                    stats::bump(|s| s.inst_guard_skips += 1);
+                    b.host.first_time(&key);
+                    return Ok(());
+                }
+                Verdict::Waits(read) => {
+                    stats::bump(|s| s.inst_guard_skips += 1);
+                    return Err(read);
+                }
+            }
         }
         b.host.first_time(&key);
         let tys = symbols.types(self.tys);
@@ -603,17 +654,27 @@ fn value_of(symbols: &Symbols, lit: Option<LitId>) -> ValueId {
     lit.map_or(ValueId::UNKNOWN, |l| symbols.literal_value(l))
 }
 
+/// What is known of a guard.
+enum Verdict {
+    /// Every conjunct is known to be `true`.
+    Holds,
+    /// A conjunct is known to be `false`.
+    Refuted,
+    /// Neither yet: what that depended on.
+    Waits(GuardReads),
+}
+
 /// Whether every conjunct of the guard is known to be `true` at the captures
 /// and binders `seed`. Lookups only: a step is known when the graph holds it,
 /// or when it folds from known operands, as `5 > 0` does at `x = 5` even if the
-/// comparison has never been built. If not, what that depended on.
+/// comparison has never been built.
 fn guard_holds<R: Rows>(
     b: &Builder<'_, R>,
     steps: &Body,
     conds: &[Operand],
     seed: &[Id],
     tys: TysId,
-) -> Result<(), GuardReads> {
+) -> Verdict {
     let symbols = b.host.symbols();
     let mut read = GuardReads::default();
     let mut probes: Vec<Probe> = seed
@@ -672,11 +733,20 @@ fn guard_holds<R: Rows>(
         };
         probes.push(probe);
     }
-    let holds = conds.iter().all(|&c| {
+    let mut holds = true;
+    for &c in conds {
         let value = Probe::of_operand(b, &mut read, &probes, c).value;
-        symbols.known(value) == Some(Literal::Bool(true))
-    });
-    if holds { Ok(()) } else { Err(read) }
+        match symbols.known(value) {
+            Some(Literal::Bool(true)) => {}
+            Some(Literal::Bool(false)) => return Verdict::Refuted,
+            _ => holds = false,
+        }
+    }
+    if holds {
+        Verdict::Holds
+    } else {
+        Verdict::Waits(read)
+    }
 }
 
 /// What is known about an application from its arguments' values alone.

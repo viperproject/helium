@@ -142,6 +142,11 @@ pub(crate) fn guards(symbols: &Symbols, guards: &[(Val, Polarity)]) -> Guards {
 }
 
 impl Step {
+    /// Whether it has a value, which takes the next temp.
+    pub(crate) fn has_value(&self) -> bool {
+        !matches!(self, Step::Assume(_) | Step::Token { .. })
+    }
+
     fn compile(symbols: &Symbols, inst: &AxiomInst) -> Step {
         let op = |v: &Val| operand(symbols, v);
         match inst {
