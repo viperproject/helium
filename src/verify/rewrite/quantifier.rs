@@ -558,18 +558,6 @@ impl OwnedMatch {
 }
 
 impl Waiting {
-    /// The matches that wait for the antecedent of an implication: recipe,
-    /// quantifier, type arguments, and captures then binders.
-    pub(crate) fn deferred<'a>(
-        &'a self,
-        symbols: &'a Symbols,
-    ) -> impl Iterator<Item = (RecipeId, Id, TysId, &'a [Id])> + 'a {
-        self.matches
-            .keys()
-            .filter(|m| symbols.recipe(m.rid).build_guard)
-            .map(|m| (m.rid, m.quantifier, m.tys, &m.seed[..]))
-    }
-
     /// A match found again is as deep as the shallowest time.
     fn add(&mut self, m: &Match<'_>, generation: u32, read: GuardReads) {
         let m = OwnedMatch {
@@ -591,8 +579,9 @@ pub(crate) fn retry_waiting<R: Rows>(b: &mut Builder<'_, R>) {
 /// Build in full every instance that waits for its antecedent, and from now on
 /// each one as it is matched, as though none had been deferred. Then the graph
 /// also reasons back from a consequent: `ite(a, c, true)` with `c` false
-/// refutes `a`. For a graph that dies with its question, as the last rung
-/// before Z3. Whether it built any.
+/// refutes `a`. The last rung before Z3, on a graph that dies with its
+/// question, and the graph Z3 is asked about, which then holds every instance
+/// it would have held had none been deferred. Whether it built any.
 pub(crate) fn release_antecedents<R: Rows>(b: &mut Builder<'_, R>) -> bool {
     if b.host.released {
         return false;

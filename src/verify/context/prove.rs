@@ -571,7 +571,8 @@ impl<'a> VerifyContext<'a> {
     ///
     /// Terminates without a depth cap: each iteration assumes one
     /// *previously-unknown* condition and the e-graph has finitely many, which the
-    /// `assumed` set makes explicit. `prover.ite_decompose = false` disables it.
+    /// `assumed` set makes explicit. `prover.ite_decompose = false` disables it,
+    /// leaving only the check of [`Rung::Released`].
     ///
     /// **Cost model.** A link only needs the *terminating* reductions: assuming
     /// `cᵢ` const-folds the `ite` and the next link is the surviving arm's own
@@ -727,6 +728,12 @@ impl<'a> VerifyContext<'a> {
         if effort == Effort::QuantifierFree && needs_foralls {
             stats::bump(|s| s.prove_z3_skipped += 1);
             return false;
+        }
+        // Z3 knows only the terms of the graph it encodes, and would not see an
+        // instance that waits for its antecedent: that graph builds them all,
+        // and every later one as it is matched, as though none had waited.
+        if self.egraph.release_antecedents() {
+            self.saturate();
         }
         crate::verify::z3::sync_facts(self);
 

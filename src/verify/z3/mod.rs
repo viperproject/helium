@@ -45,9 +45,6 @@ pub(crate) struct Z3Translation {
     /// instances of them asserted so far ([`instantiate_coll_axioms`]).
     coll_axiom_nodes: Vec<usize>,
     coll_axiom_instances: crate::dhash::HashSet<(usize, Box<[Type]>)>,
-    /// The instances the e-graph defers that Z3 has been told of
-    /// ([`assert_deferred_instances`]).
-    deferred_instances: crate::dhash::HashSet<Deferred>,
     /// The queries Z3 failed on the current facts ([`FailedQueries`]).
     failed: FailedQueries,
     /// The constant `c_{id}` at the class's sort of every id that has had
@@ -136,7 +133,6 @@ impl Z3Translation {
             program_foralls: vec![],
             coll_axiom_nodes: vec![],
             coll_axiom_instances: Default::default(),
-            deferred_instances: Default::default(),
             failed: FailedQueries::default(),
             consts: Vec::new(),
             solver: new_solver(rlimit),
@@ -216,7 +212,6 @@ pub(crate) struct ScratchScope {
     program_foralls: Vec<usize>,
     coll_axiom_nodes: Vec<usize>,
     coll_axiom_instances: crate::dhash::HashSet<(usize, Box<[Type]>)>,
-    deferred_instances: crate::dhash::HashSet<Deferred>,
     unique_sorts_asserted: crate::dhash::HashSet<Type>,
     /// The live graph's id count: the clone's ids start here.
     live_ids: usize,
@@ -238,7 +233,6 @@ pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
         program_foralls: tr.program_foralls.clone(),
         coll_axiom_nodes: tr.coll_axiom_nodes.clone(),
         coll_axiom_instances: tr.coll_axiom_instances.clone(),
-        deferred_instances: tr.deferred_instances.clone(),
         unique_sorts_asserted: tr.unique_sorts_asserted.clone(),
         live_ids: ctxt.egraph.len(),
     }
@@ -263,7 +257,6 @@ pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, scope: ScratchScope) {
     tr.program_foralls = scope.program_foralls;
     tr.coll_axiom_nodes = scope.coll_axiom_nodes;
     tr.coll_axiom_instances = scope.coll_axiom_instances;
-    tr.deferred_instances = scope.deferred_instances;
     tr.unique_sorts_asserted = scope.unique_sorts_asserted;
     // A live id that got its constant inside the scope keeps it: the
     // constant still names that id, and a link equation it later causes (see
@@ -449,49 +442,6 @@ pub(crate) fn sync_facts(ctxt: &mut VerifyContext) {
     }
     ctxt.z3translator.max_merges_is = end;
     instantiate_coll_axioms(ctxt);
-    assert_deferred_instances(ctxt);
-}
-
-/// An instance the e-graph defers ([`EGraph::deferred`](crate::verify::egraph::EGraph::deferred)).
-type Deferred = (RecipeId, Id, Box<[Type]>, Box<[Id]>);
-
-/// `c_q ==> body` for every instance the e-graph defers until the antecedent
-/// of its implication holds, at the classes of the match: what a graph that
-/// built it would have told Z3 in its node facts, without its terms.
-fn assert_deferred_instances(ctxt: &mut VerifyContext) {
-    let table = std::sync::Arc::clone(ctxt.alloc.quant_table());
-    let table = table.read().expect("recipe table lock");
-    for d in ctxt.egraph.deferred() {
-        if ctxt.z3translator.deferred_instances.contains(&d) {
-            continue;
-        }
-        let (rid, q, tys, seed) = &d;
-        match deferred_fact(ctxt, &table, *rid, *q, tys, seed) {
-            Some(fact) => assert_fact(&ctxt.z3translator.solver, &fact),
-            None => eprintln!(
-                "[z3] warning: an instance of forall#{} does not translate; dropping it",
-                rid.0
-            ),
-        }
-        ctxt.z3translator.deferred_instances.insert(d);
-    }
-}
-
-fn deferred_fact(
-    ctxt: &mut VerifyContext,
-    table: &RecipeTable,
-    rid: RecipeId,
-    q: Id,
-    tys: &[Type],
-    seed: &[Id],
-) -> Option<Bool> {
-    let seed: Vec<Dynamic> = seed
-        .iter()
-        .map(|&c| class_const(ctxt, ctxt.egraph.find(c)))
-        .collect::<Option<_>>()?;
-    let body = translate_body(ctxt, table, rid, tys, seed)?;
-    let q = class_const(ctxt, ctxt.egraph.find(q))?.as_bool()?;
-    Some(q.implies(&body))
 }
 
 /// A sort's unique constants in Z3: the enumeration `Unique@T`, one nullary
@@ -1211,8 +1161,38 @@ fn translate_for_all(
             Dynamic::new_const(format!("q{}@b{i}", rid.0), &s)
         })
         .collect();
-    let seed = caps.iter().chain(&bounds).cloned().collect();
-    let body = translate_body(ctxt, table, rid, tys, seed)?;
+    let mut lookup: Vec<Dynamic> = caps.iter().chain(&bounds).cloned().collect();
+    let mut assumes: Vec<Bool> = Vec::new();
+    for instr in &recipe.insts {
+        match instr {
+            AxiomInst::Val(pure) => {
+                let value = translate_axiom_pure(ctxt, &lookup, tys, pure)?;
+                lookup.push(value);
+            }
+            AxiomInst::Assume(v) => assumes.push(translate_val(ctxt, &lookup, v).as_bool()?),
+            AxiomInst::Forall {
+                recipe,
+                type_args,
+                caps,
+            } => {
+                let inner_tys: Vec<Type> =
+                    type_args.iter().map(|t| t.subst_generics(tys)).collect();
+                let inner_caps: Vec<Dynamic> = caps
+                    .iter()
+                    .map(|v| translate_val(ctxt, &lookup, v))
+                    .collect();
+                let inner = translate_for_all(ctxt, table, *recipe, &inner_tys, &inner_caps)?;
+                lookup.push(inner.into());
+            }
+            AxiomInst::Token { .. } => {}
+        }
+    }
+    let res = translate_val(ctxt, &lookup, &recipe.res).as_bool()?;
+    let body = if assumes.is_empty() {
+        res
+    } else {
+        Bool::and(&assumes).implies(&res)
+    };
     // A quantifier that binds only types (a generic axiom's root, see
     // `vmir::Forall::ty_binders`) is, at ground `tys`, just its body: there is
     // nothing left to quantify over, and its triggers (made of `Wild`s) only
@@ -1220,6 +1200,7 @@ fn translate_for_all(
     if bounds.is_empty() {
         return Some(body);
     }
+
     // One multi-pattern per trigger group; the groups are alternatives. MBQI is
     // off, so these are the only way Z3 instantiates the quantifier.
     let weight = if table.is_coll_axiom(rid) {
@@ -1276,50 +1257,6 @@ fn translate_for_all(
         })
         .collect();
     Some(Bool::and(&per_group))
-}
-
-/// The body of recipe `rid` at type arguments `tys` (ground), its captures
-/// and binders bound to `seed`, as `assumes ==> res` (see
-/// [`translate_for_all`]).
-fn translate_body(
-    ctxt: &mut VerifyContext,
-    table: &RecipeTable,
-    rid: RecipeId,
-    tys: &[Type],
-    mut lookup: Vec<Dynamic>,
-) -> Option<Bool> {
-    let recipe = table.get(rid);
-    let mut assumes: Vec<Bool> = Vec::new();
-    for instr in &recipe.insts {
-        match instr {
-            AxiomInst::Val(pure) => {
-                let value = translate_axiom_pure(ctxt, &lookup, tys, pure)?;
-                lookup.push(value);
-            }
-            AxiomInst::Assume(v) => assumes.push(translate_val(ctxt, &lookup, v).as_bool()?),
-            AxiomInst::Forall {
-                recipe,
-                type_args,
-                caps,
-            } => {
-                let inner_tys: Vec<Type> =
-                    type_args.iter().map(|t| t.subst_generics(tys)).collect();
-                let inner_caps: Vec<Dynamic> = caps
-                    .iter()
-                    .map(|v| translate_val(ctxt, &lookup, v))
-                    .collect();
-                let inner = translate_for_all(ctxt, table, *recipe, &inner_tys, &inner_caps)?;
-                lookup.push(inner.into());
-            }
-            AxiomInst::Token { .. } => {}
-        }
-    }
-    let res = translate_val(ctxt, &lookup, &recipe.res).as_bool()?;
-    Some(if assumes.is_empty() {
-        res
-    } else {
-        Bool::and(&assumes).implies(&res)
-    })
 }
 
 /// A trigger term over the quantifier's captures and binders, at its type

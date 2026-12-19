@@ -30,7 +30,7 @@ use egglog_core_relations::{
 use egglog_numeric_id::NumericId as _;
 
 use crate::verify::analysis::ClassValue;
-use crate::verify::lang::{FuncId, RecipeId, Symbolic};
+use crate::verify::lang::{FuncId, Symbolic};
 use crate::verify::{rewrite, stats};
 use crate::vmir::{Literal, Type};
 
@@ -421,29 +421,15 @@ impl EGraph {
         copy
     }
 
-    /// Build every instance that waits for its antecedent
-    /// ([`rewrite::release_antecedents`]). Whether that built anything.
+    /// Build every instance that waits for its antecedent, and from now on
+    /// each one as it is matched ([`rewrite::release_antecedents`]). Whether
+    /// that built anything.
     pub(crate) fn release_antecedents(&mut self) -> bool {
-        assert!(
-            self.is_scratch(),
-            "only a graph that dies with its question builds what it deferred"
-        );
         let built = rewrite::release_antecedents(&mut self.builder());
         if built {
             self.settled = None;
         }
         built
-    }
-
-    /// The instances that wait for the antecedent of an implication: recipe,
-    /// quantifier, type arguments, and captures then binders. What a graph
-    /// that never deferred one would hold.
-    pub(crate) fn deferred(&self) -> Vec<(RecipeId, Id, Box<[Type]>, Box<[Id]>)> {
-        let symbols = self.symbols();
-        let deferred = self.host.waiting.deferred(symbols);
-        deferred
-            .map(|(rid, q, tys, seed)| (rid, q, symbols.types(tys), seed.into()))
-            .collect()
     }
 
     /// Whether this is a copy made by [`Self::scratch_clone`].
