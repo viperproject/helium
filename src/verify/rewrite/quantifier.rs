@@ -558,6 +558,18 @@ impl OwnedMatch {
 }
 
 impl Waiting {
+    /// The matches that wait for the antecedent of an implication: recipe,
+    /// quantifier, type arguments, and captures then binders.
+    pub(crate) fn deferred<'a>(
+        &'a self,
+        symbols: &'a Symbols,
+    ) -> impl Iterator<Item = (RecipeId, Id, TysId, &'a [Id])> + 'a {
+        self.matches
+            .keys()
+            .filter(|m| symbols.recipe(m.rid).build_guard)
+            .map(|m| (m.rid, m.quantifier, m.tys, &m.seed[..]))
+    }
+
     /// A match found again is as deep as the shallowest time.
     fn add(&mut self, m: &Match<'_>, generation: u32, read: GuardReads) {
         let m = OwnedMatch {
@@ -580,22 +592,32 @@ pub(crate) fn retry_waiting<R: Rows>(b: &mut Builder<'_, R>) {
 /// each one as it is matched, as though none had been deferred. Then the graph
 /// also reasons back from a consequent: `ite(a, c, true)` with `c` false
 /// refutes `a`. For a graph that dies with its question, as the last rung
-/// before Z3.
-pub(crate) fn release_antecedents<R: Rows>(b: &mut Builder<'_, R>) {
+/// before Z3. Whether it built any.
+pub(crate) fn release_antecedents<R: Rows>(b: &mut Builder<'_, R>) -> bool {
+    if b.host.released {
+        return false;
+    }
     b.host.released = true;
-    retry(b, true);
+    retry(b, true)
 }
 
-/// Try the waiting matches again: every one if `all`, else those whose guard
-/// read something that changed.
-fn retry<R: Rows>(b: &mut Builder<'_, R>, all: bool) {
+/// Try the waiting matches again: those whose guard read something that
+/// changed, and if `released` every one that waits for an antecedent. Whether
+/// any was built.
+fn retry<R: Rows>(b: &mut Builder<'_, R>, released: bool) -> bool {
+    let symbols = Arc::clone(b.host.symbols());
+    let mut built = false;
     let mut matches = std::mem::take(&mut b.host.waiting.matches);
     matches.retain(|m, (generation, read)| {
-        if !all && !read.changed(b.host) {
+        let release = released && symbols.recipe(m.rid).build_guard;
+        if !release && !read.changed(b.host) {
             return true;
         }
         match m.borrow().instantiate(b, *generation) {
-            Ok(()) => false,
+            Ok(()) => {
+                built = true;
+                false
+            }
             Err(still) => {
                 *read = still;
                 true
@@ -604,6 +626,7 @@ fn retry<R: Rows>(b: &mut Builder<'_, R>, all: bool) {
     });
     debug_assert!(b.host.waiting.matches.is_empty());
     b.host.waiting.matches = matches;
+    built
 }
 
 // ---- Guards ---------------------------------------------------------------------------

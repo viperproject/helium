@@ -596,7 +596,7 @@ impl<'a> VerifyContext<'a> {
         refuting: bool,
     ) -> bool {
         if !self.config.prover.ite_decompose {
-            return false;
+            return released(&mut work, goal);
         }
         let mut goal = goal;
         let mut rung = entry;
@@ -971,4 +971,15 @@ fn rlimit_delta(
         (Double(b), Double(a)) => Some((a - b).max(0.0) as u64),
         (Double(_), UInt(_)) => None,
     }
+}
+
+/// Whether `goal` holds once `work` builds every instance it deferred
+/// ([`EGraph::release_antecedents`](crate::verify::egraph::EGraph::release_antecedents)):
+/// the [`Rung::Released`] check without the `ite` decomposition.
+fn released(work: &mut ProbeGraph, goal: Id) -> bool {
+    if !work.release_antecedents() {
+        return false;
+    }
+    graph_utils::run_probe(work, Some(goal));
+    work.is_inconsistent() || work.truth(work.find(goal)) == Some(true)
 }
