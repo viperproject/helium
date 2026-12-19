@@ -41,10 +41,11 @@ pub(crate) enum Table {
     Address,
     /// `(head, types, args..) -> class`, one table per number of arguments.
     App(usize),
-    /// `(head, types, args..) -> generation`, for every row of `App`: how many
-    /// quantifier instances deep the application was built, the least of those
-    /// that became congruent. Unlike the generation of a class, merging it with
-    /// another term does not change it.
+    /// `(head, types, args..) -> generation`, for every row of `App`: the
+    /// [generation](super::generation) the application was built at, or was
+    /// built at again where that was shallower, and the least of those of
+    /// applications that became congruent. Unlike the generation of a class,
+    /// merging it with another term does not change it.
     Depth(usize),
 }
 

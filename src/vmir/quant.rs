@@ -476,6 +476,36 @@ impl TrigTerm {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QuantTrigger {
     pub terms: Box<[TriggerTerm]>,
+    /// What the program states about the instances a match of this group makes.
+    pub depth: InstDepth,
+}
+
+/// How long a chain of instances made by matches of one trigger group may be: a
+/// group of depth `n` does not match a term that has `n` such instances on the
+/// way to it. It keeps a quantifier that feeds itself from multiplying.
+/// Written `@helium.depth("n" | "inf", ..)` on a `forall`, one value for each
+/// trigger group; printed `@n` / `@inf` after the group.
+///
+/// The verifier's bound on the depth of every instance holds whatever is
+/// stated here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum InstDepth {
+    /// Not stated: the verifier's default.
+    #[default]
+    Default,
+    Limit(u32),
+    /// No limit of its own.
+    Unbounded,
+}
+
+impl std::fmt::Display for InstDepth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InstDepth::Default => Ok(()),
+            InstDepth::Limit(n) => write!(f, "@{n}"),
+            InstDepth::Unbounded => write!(f, "@inf"),
+        }
+    }
 }
 
 impl QuantTrigger {
@@ -483,6 +513,15 @@ impl QuantTrigger {
     pub fn new(terms: impl IntoIterator<Item = TrigTerm>) -> Self {
         QuantTrigger {
             terms: terms.into_iter().map(TriggerTerm::new).collect(),
+            depth: InstDepth::Default,
+        }
+    }
+
+    /// The group, with no limit of its own on its instances.
+    pub fn unbounded(self) -> Self {
+        QuantTrigger {
+            depth: InstDepth::Unbounded,
+            ..self
         }
     }
 
@@ -685,7 +724,7 @@ impl<'a> Display for VmirDisplay<'a, &'a Forall> {
                 }
                 write!(f, "{}", self.with(term))?;
             }
-            write!(f, "}}")?;
+            write!(f, "}}{}", group.depth)?;
         }
         writeln!(f, " {{")?;
         // The body's own steps continue after the binders, rendered one nesting
@@ -733,7 +772,7 @@ impl<'a> Display for VmirDisplay<'a, &'a QuantChunks> {
                 }
                 write!(f, "{}", self.with(term))?;
             }
-            write!(f, "}}")?;
+            write!(f, "}}{}", group.depth)?;
         }
         writeln!(f, " {{")?;
         let body_indent = self.with_nested(()).indent();

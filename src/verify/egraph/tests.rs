@@ -7,6 +7,7 @@ use num::BigInt;
 use super::symbols::{Role, Symbols};
 use super::*;
 use crate::dhash::HashMap;
+use crate::verify::egraph::generation::{INPUT, TriggerSet};
 use crate::verify::lang::RecipeId;
 use crate::verify::quant::{Guard, QuantRecipe, RecipeTable};
 use crate::verify::rewrite::{
@@ -50,12 +51,26 @@ fn saturate(g: &mut EGraph) {
     g.saturate(Level::Full, None);
 }
 
-/// Adds `node` as if a generation-`at` instance built it.
-fn add_at(g: &mut EGraph, at: u32, node: Symbolic) -> Id {
+/// Adds `node` as if an instance `depth` deep built it, of a quantifier that is
+/// not in the graph.
+fn add_at(g: &mut EGraph, depth: u32, node: Symbolic) -> Id {
+    let elsewhere = TriggerSet {
+        recipe: RecipeId(usize::MAX),
+        group: 0,
+    };
+    let symbols = g.host.symbols();
+    let at = (0..depth).fold(INPUT, |at, _| {
+        symbols.instance_generation(at, Some(elsewhere))
+    });
     let outer = std::mem::replace(&mut g.host.building, at);
     let id = g.add(node);
     g.host.building = outer;
     id
+}
+
+/// How many instances deep the class of `id` is.
+fn depth(g: &EGraph, id: Id) -> u32 {
+    g.host.symbols().generation_depth(g.host.generation(id))
 }
 
 // ---- Congruence -------------------------------------------------------------------
@@ -214,10 +229,10 @@ fn one_time_keys_are_exact() {
         &[],
     ];
     for key in keys {
-        assert!(!g.host.was_done(key) && g.host.first_time(key));
+        assert!(g.host.taken_at(key).is_none() && g.host.first_time(key));
     }
     for key in keys {
-        assert!(g.host.was_done(key) && !g.host.first_time(key));
+        assert!(g.host.taken_at(key).is_some() && !g.host.first_time(key));
     }
 }
 
@@ -408,13 +423,30 @@ fn generation_is_max_at_creation_and_min_at_union() {
     let mut g = graph();
     let [a] = fresh(&mut g);
     let fa = add_at(&mut g, 3, app(0, &[a]));
-    assert_eq!(g.host.generation(fa), 3);
+    assert_eq!(depth(&g, fa), 3);
     // A rule outside any instance builds on the generation-3 term.
     let gfa = g.add(app(1, &[fa]));
-    assert_eq!(g.host.generation(gfa), 3);
+    assert_eq!(depth(&g, gfa), 3);
     g.union(gfa, a);
     g.rebuild();
-    assert_eq!(g.host.generation(gfa), 0);
+    assert_eq!(depth(&g, gfa), 0);
+}
+
+/// A term that is built again is as shallow as the shallowest that built it:
+/// an instance lowers it, a deeper one leaves it, and a term the program
+/// states is a term of the input.
+#[test]
+fn a_term_built_again_is_as_shallow_as_its_builder() {
+    let mut g = graph();
+    let [a] = fresh(&mut g);
+    let fa = add_at(&mut g, 3, app(0, &[a]));
+    assert_eq!(depth(&g, fa), 3);
+    add_at(&mut g, 1, app(0, &[a]));
+    assert_eq!(depth(&g, fa), 1);
+    add_at(&mut g, 2, app(0, &[a]));
+    assert_eq!(depth(&g, fa), 1);
+    g.add(app(0, &[a]));
+    assert_eq!(depth(&g, fa), 0);
 }
 
 /// A literal a class folds to is new at the class's generation, so folding does
@@ -429,10 +461,10 @@ fn folded_literal_inherits_its_class_generation() {
     let five = g.add(int(5));
     g.union(x, five);
     g.rebuild();
-    assert_eq!(g.host.generation(x), 0);
+    assert_eq!(depth(&g, x), 0);
     let six = g.lookup(&int(6)).expect("folded");
     assert_eq!(six, g.find(sum));
-    assert_eq!(g.host.generation(six), 4);
+    assert_eq!(depth(&g, six), 4);
 }
 
 // ---- Quantifiers --------------------------------------------------------------------------
@@ -475,6 +507,30 @@ fn quantified(
     });
     let mut g = graph_of(HashMap::default(), table);
     state(&mut g, rid, tys);
+    g
+}
+
+/// [`quantified`], without type parameters and with `limit` on each of its
+/// trigger sets.
+fn quantified_within(
+    limit: u32,
+    bound: Box<[Type]>,
+    groups: Vec<Vec<PreparedTrigger>>,
+    insts: Vec<AxiomInst>,
+) -> EGraph {
+    let recipe = QuantRecipe {
+        n_caps: 0,
+        bound,
+        n_tys: 0,
+        own_tys: vec![],
+        groups,
+        insts,
+        res: Val::Literal(Literal::Bool(true)),
+        guard: None,
+    };
+    let (table, rid) = RecipeTable::of_limited(recipe, limit);
+    let mut g = graph_of(HashMap::default(), table);
+    state(&mut g, rid, Box::new([]));
     g
 }
 
@@ -668,7 +724,7 @@ fn deferred_instance_is_built_once_its_match_becomes_shallow() {
     for _ in 0..MAX_GENERATION {
         deep = g.lookup(&app(1, &[deep])).expect("within the bound");
     }
-    assert_eq!(g.host.generation(deep), MAX_GENERATION);
+    assert_eq!(depth(&g, deep), MAX_GENERATION);
     assert_eq!(
         g.lookup(&app(1, &[deep])),
         None,
@@ -701,9 +757,79 @@ fn a_union_does_not_make_the_matched_term_shallower() {
     let fa = add_at(&mut g, 5, app(0, &[a]));
     g.union(fa, one);
     saturate(&mut g);
-    assert_eq!(g.host.generation(fa), 0);
+    assert_eq!(depth(&g, fa), 0);
     let ga = g.lookup(&app(1, &[a])).expect("instantiated");
-    assert_eq!(g.host.generation(ga), 6);
+    assert_eq!(depth(&g, ga), 6);
+}
+
+/// `forall x :: {f(x)} f(g(x))` from `f(a)`, with a limit of `n` on its trigger
+/// set: the chain stops with `g^n(a)` built, long before the generation bound.
+#[test]
+fn a_trigger_set_is_instantiated_up_to_its_limit() {
+    for limit in [1, 2, 3] {
+        let trigger = PreparedTrigger::any(func_term(0, vec![PreparedTerm::Bound(0)]));
+        let mut g = quantified_within(
+            limit,
+            Box::new([Type::Int]),
+            vec![vec![trigger]],
+            vec![call(1, &[0]), call(0, &[1])],
+        );
+        let [a] = fresh(&mut g);
+        g.add(app(0, &[a]));
+        saturate(&mut g);
+        let mut deep = a;
+        for _ in 0..limit {
+            deep = g.lookup(&app(1, &[deep])).expect("within the limit");
+        }
+        assert_eq!(depth(&g, deep), limit);
+        assert_eq!(g.lookup(&app(1, &[deep])), None, "one past the limit");
+    }
+}
+
+/// `forall x :: {f(x)} {h(x)} h(g(x))` from `f(a)`, each trigger set with a
+/// limit of 1. The first set makes `h(g(a))`, which only the second matches; that
+/// is the second set's first instance, so `h(g(g(a)))` is built too. The next
+/// match is the second set's again, and deferred. A set is counted on its own:
+/// counted per quantifier, the second instance would already be one too many.
+#[test]
+fn each_trigger_set_has_its_own_count() {
+    let by = |f| PreparedTrigger::any(func_term(f, vec![PreparedTerm::Bound(0)]));
+    let mut g = quantified_within(
+        1,
+        Box::new([Type::Int]),
+        vec![vec![by(0)], vec![by(2)]],
+        vec![call(1, &[0]), call(2, &[1])],
+    );
+    let [a] = fresh(&mut g);
+    g.add(app(0, &[a]));
+    saturate(&mut g);
+    let once = g.lookup(&app(1, &[a])).expect("by the first set");
+    let twice = g.lookup(&app(1, &[once])).expect("by the second set");
+    assert!(g.lookup(&app(2, &[twice])).is_some());
+    assert_eq!(g.lookup(&app(1, &[twice])), None, "the second set again");
+}
+
+/// An instance deferred at its set's limit is built once the term it matched is
+/// congruent to one of the input, like one deferred at the generation bound.
+#[test]
+fn an_instance_past_its_limit_is_built_once_its_match_becomes_shallow() {
+    let trigger = PreparedTrigger::any(func_term(0, vec![PreparedTerm::Bound(0)]));
+    let mut g = quantified_within(
+        1,
+        Box::new([Type::Int]),
+        vec![vec![trigger]],
+        vec![call(1, &[0]), call(0, &[1])],
+    );
+    let [a] = fresh(&mut g);
+    g.add(app(0, &[a]));
+    saturate(&mut g);
+    let once = g.lookup(&app(1, &[a])).expect("within the limit");
+    assert_eq!(g.lookup(&app(1, &[once])), None);
+    let [named] = fresh(&mut g);
+    g.add(app(0, &[named]));
+    g.union(once, named);
+    saturate(&mut g);
+    assert!(g.lookup(&app(1, &[once])).is_some());
 }
 
 /// A quantifier that reaches the graph after the terms it matches is
@@ -882,6 +1008,60 @@ fn a_waiting_guard_wakes() {
     g.union(a, zero);
     saturate(&mut g);
     assert!(marked(&g, a));
+}
+
+/// `forall x :: {f(x)} {h(x)} p(x) ==> mark(x)`, with `f(a)` built by an
+/// instance of one trigger set and `h(a)` by an instance of another. The match
+/// at `a` waits for `p(a)` and is found twice, and the instance is as deep as
+/// the first of the two: the least of both in every respect would be the
+/// generation of neither, and have gone through no trigger set at all.
+#[test]
+fn a_waiting_match_found_another_way_keeps_its_generation() {
+    let (table, rid) = RecipeTable::of(QuantRecipe {
+        n_caps: 0,
+        bound: Box::new([Type::Int]),
+        n_tys: 0,
+        own_tys: vec![],
+        groups: vec![
+            vec![PreparedTrigger::any(func_term(
+                0,
+                vec![PreparedTerm::Bound(0)],
+            ))],
+            vec![PreparedTrigger::any(func_term(
+                2,
+                vec![PreparedTerm::Bound(0)],
+            ))],
+        ],
+        insts: vec![call(MARK, &[0])],
+        res: Val::Literal(Literal::Bool(true)),
+        guard: Some(Guard {
+            insts: vec![call(1, &[0])],
+            conds: vec![Val::Temp(1)],
+        }),
+    });
+    let mut g = graph_of(HashMap::default(), table);
+    let sets = [0, 1].map(|group| TriggerSet {
+        recipe: RecipeId(usize::MAX),
+        group,
+    });
+    let [a] = fresh(&mut g);
+    state(&mut g, rid, Box::new([]));
+    for (func, set) in [(0, sets[0]), (2, sets[1])] {
+        let at = g.host.symbols().instance_generation(INPUT, Some(set));
+        let outer = std::mem::replace(&mut g.host.building, at);
+        g.add(app(func, &[a]));
+        g.host.building = outer;
+        saturate(&mut g);
+        assert!(!marked(&g, a));
+    }
+    let pa = g.add(app(1, &[a]));
+    g.union(pa, TRUE);
+    saturate(&mut g);
+    let mark = g.lookup(&app(MARK, &[a])).expect("the guard holds");
+    let symbols = g.host.symbols();
+    let at = g.host.generation(mark);
+    let through = sets.map(|set| symbols.generation_depth_and_count(at, set).1);
+    assert_eq!(through, [1, 0]);
 }
 
 /// What waits belongs to one graph, not to the program: a branch that assumes

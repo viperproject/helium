@@ -24,8 +24,9 @@ domain T {
         forall sub: T, sup: T :: {extends_(sub, sup)}
             extends_(sub, sup) ==> issubtype(sub, sup)
     }
+    // Three levels (`chain`) take transitivity twice in a row.
     axiom transitivity {
-        forall sub: T, mid: T, sup: T :: {issubtype(sub, mid), issubtype(mid, sup)}
+        @helium.depth("2") forall sub: T, mid: T, sup: T :: {issubtype(sub, mid), issubtype(mid, sup)}
             issubtype(sub, mid) && issubtype(mid, sup) ==> issubtype(sub, sup)
     }
     axiom exclusion {

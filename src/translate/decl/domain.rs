@@ -317,10 +317,13 @@ fn generic_root(mut body: vmir::FunctionBody, n: usize) -> Option<vmir::Function
             minimal.push(term.clone());
         }
     }
+    // The wrapper is the verifier's own: an instance fixes the type parameters
+    // and states the axiom's quantifiers, which have their limits. A limit
+    // here would stop the axiom at a type an instance of its own built.
     let triggers: Vec<QuantTrigger> = if !minimal.is_empty() {
         minimal
             .into_iter()
-            .map(|t| QuantTrigger::new([t]))
+            .map(|t| QuantTrigger::new([t]).unbounded())
             .collect()
     } else {
         let mut open = all.clone();
@@ -339,7 +342,7 @@ fn generic_root(mut body: vmir::FunctionBody, n: usize) -> Option<vmir::Function
             });
             group.push(best.clone());
         }
-        vec![QuantTrigger::new(group)]
+        vec![QuantTrigger::new(group).unbounded()]
     };
     let wrapper = vmir::Forall {
         binder_base: 0,

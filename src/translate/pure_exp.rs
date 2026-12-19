@@ -1,6 +1,7 @@
 //! Lower `typed::TypedPureExp<Ext>` into VMIR `PureInst` chains.
 
 use crate::dhash::HashMap;
+use crate::viper::annotations::InstDepth;
 
 use lasso::Spur;
 
@@ -1100,12 +1101,26 @@ fn lower_forall<Ext: PureExt>(
     // has already established every group's shape (application-rooted terms over
     // variables/literals/nested applications) and that it covers all binders.
     let mut triggers = Vec::with_capacity(q.triggers.len());
-    for group in &q.triggers {
+    debug_assert_eq!(
+        q.triggers.len(),
+        q.depths.len(),
+        "a depth for each trigger set"
+    );
+    for (group, &depth) in q.triggers.iter().zip(&q.depths) {
         let terms = group
             .iter()
             .map(|t| lower_trigger(b, t, &inner_env, hctx.value))
             .collect::<Result<Vec<_>, _>>()?;
-        triggers.push(vmir::QuantTrigger::new(terms));
+        // The front end has its own type: it does not know VMIR.
+        let depth = match depth {
+            InstDepth::Default => vmir::InstDepth::Default,
+            InstDepth::Limit(n) => vmir::InstDepth::Limit(n),
+            InstDepth::Unbounded => vmir::InstDepth::Unbounded,
+        };
+        triggers.push(vmir::QuantTrigger {
+            depth,
+            ..vmir::QuantTrigger::new(terms)
+        });
     }
     if b.triggers.antecedent_triggers {
         mark_antecedent_triggers(&mut triggers, q);
