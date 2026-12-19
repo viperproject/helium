@@ -60,6 +60,12 @@ pub enum TypeError {
     /// caller can tell "we do not support this" from "this program is
     /// ill-typed" — see [`TypeError::is_unsupported`].
     Unsupported(&'static str),
+    /// An annotation Helium gives a meaning to, misused on an expression. Per
+    /// declaration this is reported before lowering
+    /// ([`annotations::check_depths`]).
+    ///
+    /// [`annotations::check_depths`]: crate::viper::annotations::check_depths
+    Annotation(crate::viper::annotations::AnnotationError),
     /// A `forall` with no trigger group (or an empty one). Triggers are never
     /// inferred — every quantifier must state how it is instantiated.
     MissingTrigger,
@@ -267,6 +273,7 @@ impl std::fmt::Display for TypeError {
             TypeError::Unsupported(what) => {
                 write!(f, "unsupported construct: {what}")
             }
+            TypeError::Annotation(e) => write!(f, "{e}"),
             TypeError::MissingTrigger => write!(
                 f,
                 "`forall` needs an explicit trigger — triggers are never inferred, write `{{ f(x) }}`"
@@ -324,5 +331,11 @@ impl std::fmt::Display for TypeError {
             ),
             TypeError::Other(msg) => write!(f, "{msg}"),
         }
+    }
+}
+
+impl From<crate::viper::annotations::AnnotationError> for TypeError {
+    fn from(e: crate::viper::annotations::AnnotationError) -> Self {
+        TypeError::Annotation(e)
     }
 }

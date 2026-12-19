@@ -18,8 +18,16 @@
 //! ([`Table::Depth`]), and an instance is one deeper than the deepest. These are
 //! the generations of the terms, not of their classes: `tag(A(x))` merged with
 //! the literal `1` is as deep as the instance that built it, though its class is
-//! that of a term of the program. A match that is too deep is found again if a
-//! congruent term is built at a lower generation, since that changes the row.
+//! that of a term of the program. A match is found again when one of its
+//! terms becomes shallower, since that changes the row: one that was too deep
+//! may be instantiated then, and an instance that was built is built again,
+//! so that what it built is as shallow as its match is now
+//! (`Host::built_again`).
+//!
+//! Too deep is either of two things ([`generation`](crate::verify::egraph::generation)):
+//! past [`MAX_GENERATION`] instances in all, or past its trigger set's limit
+//! of instances made by that same set
+//! ([`RecipeTable::limits`](crate::verify::quant::RecipeTable::limits)).
 
 use std::sync::Arc;
 
@@ -29,16 +37,17 @@ use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 use smallvec::SmallVec;
 
-use super::MAX_GENERATION;
 use super::recipe::{Body, Operand, Step, operand};
+use super::{MAX_GENERATION, applied};
 use crate::dhash::{HashMap, HashSet};
+use crate::verify::egraph::generation::{INPUT, TriggerSet};
 use crate::verify::egraph::symbols::{Head, HeadId, LitId, Symbols, TysId, ValueId};
 use crate::verify::egraph::{
     Builder, EGraph, FALSE, Host, Id, Node, Phase, Rows, Rule, TRUE, Table, Term, action,
     primitive, words,
 };
 use crate::verify::lang::{FuncId, RecipeId};
-use crate::verify::quant::QuantRecipe;
+use crate::verify::quant::{QuantRecipe, SetLimit};
 use crate::verify::{qp_trace, stats};
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, Type};
 
@@ -113,11 +122,23 @@ pub(crate) struct CompiledRecipe {
     res: Operand,
     /// The steps and the conjuncts of the condition an instance waits for.
     guard: Option<(Body, Box<[Operand]>)>,
+    /// [`RecipeTable::limits`](crate::verify::quant::RecipeTable::limits).
+    limits: Box<[SetLimit]>,
+    /// The recipe its trigger sets are counted as
+    /// ([`RecipeTable::quantifier`](crate::verify::quant::RecipeTable::quantifier)).
+    counted_as: RecipeId,
 }
 
 impl CompiledRecipe {
-    pub(crate) fn compile(symbols: &Symbols, recipe: &QuantRecipe) -> Self {
+    pub(crate) fn compile(
+        symbols: &Symbols,
+        recipe: &QuantRecipe,
+        limits: &[SetLimit],
+        counted_as: RecipeId,
+    ) -> Self {
         Self {
+            limits: limits.into(),
+            counted_as,
             n_seed: recipe.n_caps + recipe.bound.len(),
             n_caps: recipe.n_caps,
             own_tys: recipe.own_tys.clone(),
@@ -135,8 +156,9 @@ pub(crate) struct Prims {
     /// `(pattern, types, payload) -> payload`: the type payload of a generic
     /// quantifier after matching the types of one trigger application.
     match_types: ExternalFunctionId,
-    /// `(recipe, payload, types, captures.., binders.., generations..)`: the
-    /// types the quantifier was built with, then those the match fixed.
+    /// `(recipe, payload, types, group, captures.., binders.., generations..)`:
+    /// the types the quantifier was built with, then those the match fixed, and
+    /// the index of the trigger group that matched.
     instantiate: ExternalFunctionId,
 }
 
@@ -151,23 +173,47 @@ impl Prims {
                     .map(|t| t.0)
             }),
             instantiate: action(db, |act, args| {
-                let [rid, payload, tys, args @ ..] = args else {
+                let [rid, payload, tys, group, args @ ..] = args else {
                     unreachable!()
                 };
                 let rid = RecipeId(rid.index());
                 let mut b = act.builder();
-                let recipe = b.host.symbols().recipe(rid);
+                let symbols = Arc::clone(b.host.symbols());
+                let recipe = symbols.recipe(rid);
                 let (seed, generations) = args.split_at(recipe.n_seed);
-                let deepest = generations.iter().map(|g| g.0).max();
-                let generation = deepest.expect("the quantifier's own") + 1;
-                if generation > MAX_GENERATION {
+                // The quantifier's own is among them.
+                let deepest = generations
+                    .iter()
+                    .fold(INPUT, |deepest, g| symbols.generation_max(deepest, g.0));
+                let set = TriggerSet {
+                    recipe: recipe.counted_as,
+                    group: group.0,
+                };
+                let limit = recipe.limits[group.index()];
+                // What the instance would be. One that is too deep is never
+                // built, and its generation need not be interned.
+                let (depth, by_set) = symbols.generation_depth_and_count(deepest, set);
+                let past_limit = limit.is_some_and(|limit| by_set + 1 > limit.get());
+                if depth + 1 > MAX_GENERATION || past_limit {
                     // Found again should one of the terms become shallower.
                     stats::bump(|s| s.inst_deferred += 1);
                     return;
                 }
+                // A quantifier that binds no value (a generic axiom's, over
+                // its type parameters alone) states its body at a type. The
+                // term that showed the type is not on the way to what the
+                // body says: its counts would be held against every instance
+                // of the body's own quantifiers at that type.
+                let deepest = if recipe.n_seed == 0 {
+                    symbols.generation_uncounted(deepest)
+                } else {
+                    deepest
+                };
+                let counted = limit.is_some().then_some(set);
+                let generation = symbols.instance_generation(deepest, counted);
                 // Looked up here, not matched: one table less to join for every
                 // quantifier.
-                let mut quantifier = vec![Id(b.host.symbols().head(Head::Forall(rid)).0), *payload];
+                let mut quantifier = vec![Id(symbols.head(Head::Forall(rid)).0), *payload];
                 quantifier.extend_from_slice(&seed[..recipe.n_caps]);
                 let quantifier = b
                     .rows
@@ -180,7 +226,7 @@ impl Prims {
                     seed,
                 };
                 if let Err(read) = m.instantiate(&mut b, generation) {
-                    b.host.waiting.add(&m, generation, read);
+                    b.host.waiting.add(&symbols, &m, generation, read);
                 }
             }),
         }
@@ -253,21 +299,6 @@ impl Group {
     }
 }
 
-/// The atoms that match an application by its key `row`, in class `class` if it
-/// matters which. Its generation.
-fn applied(r: &mut Rule<'_>, mut row: Vec<Term>, class: Option<&Term>) -> Term {
-    let n = row.len() - 2;
-    let generation = r.symbol();
-    if let Some(class) = class {
-        row.push(class.clone());
-        r.row(Table::App(n), &row);
-        row.pop();
-    }
-    row.push(generation.clone());
-    r.row(Table::Depth(n), &row);
-    generation
-}
-
 /// How many arguments the applications in `term` have.
 fn arities(term: &PreparedTerm, out: &mut Vec<usize>) {
     if let PreparedTerm::App { args, .. } = term {
@@ -291,7 +322,27 @@ pub(crate) fn install_quantifier(g: &mut EGraph, rid: RecipeId) {
     }
     used.into_iter().for_each(|n| g.ensure_arity(n));
 
-    for group in &recipe.groups {
+    // The quantifier may be in the graph already, as a recipe with other
+    // limits: whatever is known of one is known of the other.
+    if let Some(earlier) = g.state_as(table.quantifier(rid), rid) {
+        g.rule(Phase::Fold, "forall-other-depths", |r| {
+            let payload = r.symbol();
+            let caps: Vec<Term> = (0..recipe.n_caps).map(|_| r.class()).collect();
+            let node = |r: &mut Rule<'_>, rid: RecipeId| {
+                let mut row = vec![r.sym(symbols.head(Head::Forall(rid)).0), payload.clone()];
+                row.extend(caps.iter().cloned());
+                let class = r.class();
+                row.push(class.clone());
+                r.row(Table::App(recipe.n_caps), &row);
+                class
+            };
+            let this = node(r, rid);
+            let that = node(r, earlier);
+            r.union(&this, &that);
+        });
+    }
+
+    for (index, group) in recipe.groups.iter().enumerate() {
         let mut covered = vec![false; recipe.bound.len()];
         group.iter().for_each(|t| binders(&t.term, &mut covered));
         if group.is_empty() || covered.contains(&false) {
@@ -333,7 +384,7 @@ pub(crate) fn install_quantifier(g: &mut EGraph, rid: RecipeId) {
                 );
                 tys = fixed;
             }
-            let mut row = vec![r.sym(rid.0 as u32), payload, tys];
+            let mut row = vec![r.sym(rid.0 as u32), payload, tys, r.sym(index as u32)];
             row.extend(vars.caps);
             row.extend(vars.binders.into_iter().flatten());
             row.extend(vars.generations);
@@ -385,8 +436,10 @@ impl Match<'_> {
         let mut vals: Vec<Id> = self.seed.iter().map(|&c| b.host.find(c)).collect();
         let mut key = vec![Id(self.rid.0 as u32), Id(self.tys.0)];
         key.extend_from_slice(&vals);
-        // An instance built already needs neither its guard nor a build.
-        if b.host.was_done(&key) {
+        // An instance built already needs neither its guard nor a build,
+        // unless its match is shallower now: then so is what it builds.
+        let before = b.host.taken_at(&key);
+        if before.is_some_and(|at| !symbols.generation_shallower(generation, at)) {
             stats::bump(|s| {
                 s.inst_matches += 1;
                 s.inst_memo_hits += 1;
@@ -394,13 +447,15 @@ impl Match<'_> {
             return Ok(());
         }
         stats::bump(|s| s.inst_matches += 1);
-        if let Some((steps, conds)) = &recipe.guard
+        // The guard of an instance that was built held then, and still does.
+        if before.is_none()
+            && let Some((steps, conds)) = &recipe.guard
             && let Err(read) = guard_holds(b, steps, conds, &vals, self.tys)
         {
             stats::bump(|s| s.inst_guard_skips += 1);
             return Err(read);
         }
-        b.host.first_time(&key);
+        b.host.take_at(&key, generation);
         let tys = symbols.types(self.tys);
         // Each group, with what the payload already fixes, binds every type
         // parameter this level uses (translation-enforced, `check_typed`); one
@@ -409,11 +464,12 @@ impl Match<'_> {
             recipe.own_tys.iter().all(|&i| is_ground(&tys[i])),
             "a trigger match of a generic quantifier must fix the types it uses"
         );
+        let depth = symbols.generation_depth(generation);
         if qp_trace::wants_instances(self.rid) {
             let binders = &vals[recipe.n_caps..];
-            qp_trace::record_instance(b.host, self.rid, binders, generation);
+            qp_trace::record_instance(b.host, self.rid, binders, depth);
         }
-        stats::bump(|s| s.inst_generation_peak = s.inst_generation_peak.max(generation.into()));
+        stats::bump(|s| s.inst_generation_peak = s.inst_generation_peak.max(depth.into()));
 
         // Every term the instance adds is made at its generation. A token in the
         // body is assumed only behind the quantifier, like the instance itself.
@@ -491,8 +547,10 @@ impl OwnedMatch {
 }
 
 impl Waiting {
-    /// A match found again is as deep as the shallowest time.
-    fn add(&mut self, m: &Match<'_>, generation: u32, read: GuardReads) {
+    /// A match found again becomes as shallow as it is found now, if that is
+    /// no deeper in any respect. Of two that differ both ways the first
+    /// stays, as for a term that is built again (`Host::built_again`).
+    fn add(&mut self, symbols: &Symbols, m: &Match<'_>, generation: u32, read: GuardReads) {
         let m = OwnedMatch {
             rid: m.rid,
             quantifier: m.quantifier,
@@ -500,7 +558,10 @@ impl Waiting {
             seed: m.seed.into(),
         };
         let waits = self.matches.entry(m).or_insert((generation, read.clone()));
-        *waits = (waits.0.min(generation), read);
+        if symbols.generation_shallower(generation, waits.0) {
+            waits.0 = generation;
+        }
+        waits.1 = read;
     }
 }
 

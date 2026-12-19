@@ -1,0 +1,42 @@
+// suite: no-z3
+//
+// How deep a term is must not depend on an equality the program states on
+// the way. Each method proves the same thing. The assertion about `h(a)`
+// only makes the graph saturate, which builds `k(g(a))` and what follows
+// from it as instances. The last two assertions state `k(g(a))`, which
+// makes it a term of the input and what was built from it as shallow as
+// that, and go on from there. `with_an_equality` also states `g(a) == c` in
+// between, so that the terms are found under another name from then on.
+
+domain Step {
+  function f(x: Int): Int
+  function k(x: Int): Int
+  function g(x: Int): Int
+  function h(x: Int): Int
+  axiom to_k { forall x: Int :: { f(x) } f(x) == k(g(x)) }
+  axiom to_f { forall x: Int :: { k(x) } k(x) == f(g(x)) }
+  axiom positive { forall x: Int :: { h(x) } h(x) > 0 }
+}
+
+method plain(a: Int, c: Int) {
+  assume f(a) == 0
+  assert h(a) > 0
+  assert k(g(a)) == 0
+  assert k(g(g(g(a)))) == 0
+}
+
+method with_an_equality(a: Int, c: Int) {
+  assume f(a) == 0
+  assert h(a) > 0
+  assume g(a) == c
+  assert k(g(a)) == 0
+  assert k(g(g(g(a)))) == 0
+}
+
+method with_the_equality_first(a: Int, c: Int) {
+  assume g(a) == c
+  assume f(a) == 0
+  assert h(a) > 0
+  assert k(g(a)) == 0
+  assert k(g(g(g(a)))) == 0
+}

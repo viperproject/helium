@@ -1,0 +1,43 @@
+// suite: no-z3
+//
+// `@helium.depth` says how deep a quantifier is instantiated, not which
+// quantifier it is. A quantifier that is known is known whatever depths it
+// states: each goal below is what is known with other depths, and follows
+// without an instance and without Z3.
+
+domain D {
+  function foo(i: Int): Bool
+  function rel(x: Int, i: Int): Bool
+  function tag(x: Int, i: Int): Bool
+}
+
+method other_depth()
+  requires @helium.depth("2") forall i: Int :: { foo(i) } foo(i)
+  ensures  forall i: Int :: { foo(i) } foo(i)
+{ }
+
+method other_depth_of_one_trigger_set(x: Int)
+  requires @helium.depth("inf", "1") forall i: Int :: { rel(x, i) } { tag(x, i) } rel(x, i) && tag(x, i)
+  ensures  @helium.depth("1", "3") forall i: Int :: { rel(x, i) } { tag(x, i) } rel(x, i) && tag(x, i)
+{ }
+
+method other_depth_of_a_nested_quantifier()
+  requires forall i: Int :: { foo(i) }
+    foo(i) ==> (@helium.depth("3") forall j: Int :: { rel(i, j) } rel(i, j) && tag(i, j))
+  ensures  forall i: Int :: { foo(i) }
+    foo(i) ==> (forall j: Int :: { rel(i, j) } rel(i, j) && tag(i, j))
+{ }
+
+method callee()
+  requires forall i: Int :: { foo(i) } foo(i)
+{ }
+
+method call_and_loop(n: Int)
+  requires @helium.depth("inf") forall i: Int :: { foo(i) } foo(i)
+{
+  callee()
+  var k: Int := 0
+  while (k < n)
+    invariant @helium.depth("2") forall i: Int :: { foo(i) } foo(i)
+  { k := k + 1 }
+}

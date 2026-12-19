@@ -5,7 +5,9 @@
 // verification pass build.
 domain P {
   function p(i: Int): Perm
-  axiom step { forall i: Int :: { p(i) } p(i) == p(i + 1) }
+  // A matching loop, and following it in the e-graph is the point: no limit
+  // on its trigger set.
+  axiom step { @helium.depth("inf") forall i: Int :: { p(i) } p(i) == p(i + 1) }
 }
 
 field v: Int

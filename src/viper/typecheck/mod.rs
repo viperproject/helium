@@ -4,7 +4,7 @@ use lasso::Spur;
 use rusttyc::{TcKey, TypeChecker, VarlessTypeChecker};
 
 use crate::viper::{
-    self, IdnDeclTyped, QuantifierKind,
+    self, IdnDeclTyped, QuantifierKind, annotations,
     globals::{DtorInfo, GlobalSignature, Globals},
     interner::Interner,
     typed::{
@@ -13,6 +13,8 @@ use crate::viper::{
         SpatialExp, SpatialExpKind, TriggerTerm, Type, TypedIdent, TypedPureExp, UnOp,
     },
 };
+
+use annotations::InstDepth;
 
 mod error;
 mod lattice;
@@ -410,6 +412,7 @@ trait PureExt: Sized + Clone {
         _kind: viper::QuantifierKind,
         _bound: Vec<typed::TypedIdent>,
         _triggers: Vec<Vec<TriggerTerm<Self>>>,
+        _depths: Vec<InstDepth>,
         _body: TypedPureExp<Self>,
     ) -> Result<PureExpKind<Self>, TypeError> {
         unreachable!("build_forall on a context with LOWER_FORALL = false")
@@ -448,12 +451,14 @@ fn assemble_forall<Ext>(
     kind: viper::QuantifierKind,
     bound: Vec<typed::TypedIdent>,
     triggers: Vec<Vec<TriggerTerm<Ext>>>,
+    depths: Vec<InstDepth>,
     body: TypedPureExp<Ext>,
 ) -> Result<Box<typed::Forall<Ext>>, TypeError> {
     match kind {
         viper::QuantifierKind::Forall => Ok(Box::new(typed::Forall {
             bound,
             triggers,
+            depths,
             body,
         })),
         viper::QuantifierKind::Exists => Err(TypeError::ExistsUnsupported),
@@ -494,10 +499,11 @@ impl PureExt for typed::AxiomExt {
         kind: viper::QuantifierKind,
         bound: Vec<typed::TypedIdent>,
         triggers: Vec<Vec<TriggerTerm<Self>>>,
+        depths: Vec<InstDepth>,
         body: TypedPureExp<Self>,
     ) -> Result<PureExpKind<Self>, TypeError> {
         Ok(PureExpKind::Ext(typed::AxiomExt::Forall(assemble_forall(
-            kind, bound, triggers, body,
+            kind, bound, triggers, depths, body,
         )?)))
     }
 }
@@ -552,10 +558,11 @@ impl PureExt for typed::HeapExt {
         kind: viper::QuantifierKind,
         bound: Vec<typed::TypedIdent>,
         triggers: Vec<Vec<TriggerTerm<Self>>>,
+        depths: Vec<InstDepth>,
         body: TypedPureExp<Self>,
     ) -> Result<PureExpKind<Self>, TypeError> {
         Ok(PureExpKind::Ext(typed::HeapExt::Forall(assemble_forall(
-            kind, bound, triggers, body,
+            kind, bound, triggers, depths, body,
         )?)))
     }
 }
@@ -590,10 +597,11 @@ impl PureExt for FuncEnsuresExt {
         kind: viper::QuantifierKind,
         bound: Vec<typed::TypedIdent>,
         triggers: Vec<Vec<TriggerTerm<Self>>>,
+        depths: Vec<InstDepth>,
         body: TypedPureExp<Self>,
     ) -> Result<PureExpKind<Self>, TypeError> {
         Ok(PureExpKind::Ext(FuncEnsuresExt::Forall(assemble_forall(
-            kind, bound, triggers, body,
+            kind, bound, triggers, depths, body,
         )?)))
     }
 }
@@ -628,10 +636,11 @@ impl PureExt for MethodEnsuresExt {
         kind: viper::QuantifierKind,
         bound: Vec<typed::TypedIdent>,
         triggers: Vec<Vec<TriggerTerm<Self>>>,
+        depths: Vec<InstDepth>,
         body: TypedPureExp<Self>,
     ) -> Result<PureExpKind<Self>, TypeError> {
         Ok(PureExpKind::Ext(MethodEnsuresExt::Forall(assemble_forall(
-            kind, bound, triggers, body,
+            kind, bound, triggers, depths, body,
         )?)))
     }
 }
@@ -672,10 +681,11 @@ impl PureExt for MethodBodyExt {
         kind: viper::QuantifierKind,
         bound: Vec<typed::TypedIdent>,
         triggers: Vec<Vec<TriggerTerm<Self>>>,
+        depths: Vec<InstDepth>,
         body: TypedPureExp<Self>,
     ) -> Result<PureExpKind<Self>, TypeError> {
         Ok(PureExpKind::Ext(MethodBodyExt::Forall(assemble_forall(
-            kind, bound, triggers, body,
+            kind, bound, triggers, depths, body,
         )?)))
     }
 }
@@ -1826,7 +1836,8 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 if matches!(kind, viper::QuantifierKind::Forall) {
                     check_triggers(&bound, &lowered_triggers, self.env.interner)?;
                 }
-                Ext::build_forall(*kind, bound, lowered_triggers, lowered_body)
+                let depths = annotations::inst_depths(&exp.annotations, triggers.len())?;
+                Ext::build_forall(*kind, bound, lowered_triggers, depths, lowered_body)
             }
 
             ExpKind::Index(base, op) => {
@@ -2210,6 +2221,14 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 if !lowered_triggers.is_empty() {
                     check_triggers(&bound, &lowered_triggers, self.env.interner)?;
                 }
+                // Its instances are those of the axioms the heap states for it,
+                // which the annotation has no trigger sets of to name,
+                // so `annotations::check_depths` leaves this case to here.
+                if exp.annotations.has(annotations::DEPTH) {
+                    return Err(TypeError::Unsupported(
+                        "@helium.depth on a quantified permission",
+                    ));
+                }
                 let mut leaves = Vec::new();
                 self.flatten_qp(body, &mut Vec::new(), &mut leaves)?;
                 let parts = leaves
@@ -2235,6 +2254,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                                 QuantifierKind::Forall,
                                 bound.clone(),
                                 lowered_triggers.clone(),
+                                vec![InstDepth::Default; lowered_triggers.len()],
                                 body,
                             )?;
                             Ok(SpatialExp(Box::new(SpatialExpKind::Pure(TypedPureExp {
@@ -3241,13 +3261,16 @@ pub fn typecheck_program_reporting(
     let mut decls = Vec::new();
     let mut errors: Vec<(String, TypeError)> = Vec::new();
 
-    // Silver's `wildcard` placement rules come first: a declaration that breaks
-    // them is malformed, whatever else typechecking would say about it.
-    let mut wildcard_bad: HashSet<usize> = HashSet::default();
+    // Silver's `wildcard` placement rules come first, and those of
+    // `@helium.depth`: a declaration that breaks them is malformed, whatever
+    // else typechecking would say about it.
+    let mut misplaced: HashSet<usize> = HashSet::default();
     for (i, decl) in program.0.iter().enumerate() {
-        if let Err(e) = wildcard::check_wildcard_usage(decl) {
+        let placed = wildcard::check_wildcard_usage(decl)
+            .and_then(|()| Ok(annotations::check_depths(decl)?));
+        if let Err(e) = placed {
             errors.push((decl_name(decl, &interner), e));
-            wildcard_bad.insert(i);
+            misplaced.insert(i);
         }
     }
 
@@ -3303,7 +3326,7 @@ pub fn typecheck_program_reporting(
     for (i, decl) in program.0.iter_mut().enumerate() {
         if let viper::Declaration::DomainElement(de) = decl
             && let viper::DomainElementKind::Axiom(ax) = &mut de.kind
-            && !wildcard_bad.contains(&i)
+            && !misplaced.contains(&i)
         {
             let params = domain_params
                 .get(&de.domain.id())
@@ -3325,7 +3348,7 @@ pub fn typecheck_program_reporting(
     }
 
     for (i, decl) in program.0.iter_mut().enumerate() {
-        if wildcard_bad.contains(&i) {
+        if misplaced.contains(&i) {
             continue;
         }
         let result = match decl {

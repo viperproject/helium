@@ -1,0 +1,86 @@
+// `@helium.depth` is for a `forall`, with one value (a number or "inf") for
+// each of its trigger sets. Each member below misuses it, and is rejected
+// or reported as unsupported; `D` and `fine` use it as meant.
+
+domain D {
+  function f(x: Int): Int
+  function g(x: Int): Int
+  axiom { @helium.depth("2", "inf") forall x: Int :: { f(x) } { g(x) } f(x) == g(x) }
+}
+
+domain TooFewValues {
+  function f1(x: Int): Int
+  function g1(x: Int): Int
+  axiom { @helium.depth("2") forall x: Int :: { f1(x) } { g1(x) } f1(x) == g1(x) } //~ ERROR: `@helium.depth` needs exactly one value for each trigger set
+}
+
+domain TooManyValues {
+  function f2(x: Int): Int
+  axiom { @helium.depth("2", "2") forall x: Int :: { f2(x) } f2(x) == x } //~ ERROR: `@helium.depth` needs exactly one value for each trigger set
+}
+
+domain NotANumber {
+  function f3(x: Int): Int
+  axiom { @helium.depth("deep") forall x: Int :: { f3(x) } f3(x) == x } //~ ERROR: `@helium.depth` takes a number or "inf"
+}
+
+domain OnTheAxiom {
+  function f4(x: Int): Int
+  @helium.depth("2") axiom { forall x: Int :: { f4(x) } f4(x) == x } //~ ERROR: `@helium.depth` is for a `forall`
+}
+
+domain OnATriggerTerm {
+  function f5(x: Int): Int
+  axiom { forall x: Int :: { @helium.depth("2") f5(x) } f5(x) == x } //~ ERROR: `@helium.depth` is for a `forall`
+}
+
+@helium.depth("2") //~ ERROR: `@helium.depth` is for a `forall`
+method on_a_method() { assert true }
+
+method on_a_statement() { @helium.depth("2") assert true } //~ ERROR: `@helium.depth` is for a `forall`
+
+method on_another_expression(x: Int) { assert @helium.depth("2") x == x } //~ ERROR: `@helium.depth` is for a `forall`
+
+field val: Int
+
+// A quantified permission has no trigger sets of its own axioms to name.
+method on_a_quantified_permission(s: Set[Ref])
+  requires @helium.depth("2") forall r: Ref :: { r in s } r in s ==> acc(r.val) //~ ERROR: @helium.depth on a quantified permission
+{ assert true }
+
+// The same without a trigger set: not a wrong number of values.
+method on_a_quantified_permission_without_triggers(s: Set[Ref])
+  requires @helium.depth("2") forall r: Ref :: r in s ==> acc(r.val) //~ ERROR: @helium.depth on a quantified permission
+{ assert true }
+
+predicate P(r: Ref) { acc(r.val) }
+
+// A quantified permission to a predicate is one as well.
+method on_a_quantified_predicate(s: Set[Ref])
+  requires @helium.depth("2") forall r: Ref :: r in s ==> P(r) //~ ERROR: @helium.depth on a quantified permission
+{ assert true }
+
+// Before the use of a macro it is on what the macro expands to.
+define not_a_forall(a) (a == a)
+
+method on_a_macro_that_is_no_forall(x: Int)
+  requires @helium.depth("2") not_a_forall(x) //~ ERROR: `@helium.depth` is for a `forall`
+{ assert true }
+
+// One in a macro and one before its use do not add up to one that states both.
+define half_stated (@helium.depth("2") forall y: Int :: { f(y) } { g(y) } f(y) == g(y))
+
+method stated_twice(x: Int)
+  requires @helium.depth("inf") half_stated //~ ERROR: `@helium.depth` is stated twice
+{ assert true }
+
+method plus_sign(x: Int)
+  requires @helium.depth("+2") forall y: Int :: { f(y) } f(y) == y //~ ERROR: `@helium.depth` takes a number or "inf"
+{ assert true }
+
+// A number the limit cannot hold is not read as "inf".
+method too_large(x: Int)
+  requires @helium.depth("4294967295") forall y: Int :: { f(y) } f(y) == y //~ ERROR: `@helium.depth` takes a number below 2^32 - 1 or "inf"
+{ assert true }
+
+method fine(x: Int) { assert f(x) == g(x) }

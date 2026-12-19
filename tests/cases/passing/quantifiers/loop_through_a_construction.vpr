@@ -1,0 +1,36 @@
+// suite: no-z3
+//
+// The fields of a construction are as deep as the construction. Each axiom
+// below builds a construction that equals a term of the program, and one of
+// its fields is a term the axiom matches. Counted as shallow as the class
+// of the construction, which is of the input, that field would be matched
+// again without end.
+
+adt Stream { SCons(head: Int, tail: Stream) }
+
+domain Unrolling {
+  function next(s: Stream): Stream
+  axiom unroll {
+    forall s: Stream :: { s.tail } s.tail == SCons(s.head + 1, next(s))
+  }
+}
+
+method a_construction_equal_to_a_field(a: Stream) {
+  assert a.tail.head == a.head + 1
+}
+
+adt List { Nil() Cons(first: Int, rest: List) }
+
+domain Counting {
+  function from(n: Int): List
+  axiom count {
+    forall l: List :: { l.rest }
+      l.isCons ==> l.rest == Cons(l.first + 1, from(l.first + 2))
+  }
+}
+
+method behind_a_condition(a: List)
+  requires a.isCons
+{
+  assert a.rest.first == a.first + 1
+}
