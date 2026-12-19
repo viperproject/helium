@@ -63,10 +63,10 @@ pub(crate) struct QuantRecipe {
     pub(crate) res: Val,
     /// The condition an instance waits for (see [`Guard`]). Only the built-in
     /// collection axioms (`verify::coll_axioms`) have one, for conjuncts that
-    /// are not trigger terms. A program's quantifier whose body is an
-    /// implication waits for its antecedent instead, which an instance builds
-    /// (`rewrite::quantifier`), besides its true- and false-triggers
-    /// ([`PreparedTrigger::must_be`]), which the matcher checks.
+    /// are not trigger terms. A program's quantifier waits through its true-
+    /// and false-triggers ([`PreparedTrigger::must_be`]), which the matcher
+    /// checks instead, and through the antecedent of a body `a ==> c`, which
+    /// compiling the recipe derives (`rewrite::quantifier`).
     pub(crate) guard: Option<Guard>,
 }
 

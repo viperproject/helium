@@ -884,8 +884,8 @@ fn a_waiting_guard_wakes() {
     assert!(marked(&g, a));
 }
 
-/// `forall x :: {f(x)} antecedent ==> mark(x)`, with `antecedent` computed at
-/// `x` by `insts` into temp `1`.
+/// `forall x :: {f(x)} a ==> mark(x)`, where the steps `antecedent` compute
+/// `a` at `x` as their one value, temp `1`.
 fn implication(antecedent: Vec<AxiomInst>) -> EGraph {
     let mut insts = antecedent;
     insts.push(call(MARK, &[0]));
@@ -927,8 +927,8 @@ fn an_implication_builds_its_consequent_once_the_antecedent_holds() {
     assert!(marked(&g, a));
 }
 
-/// `forall x :: {f(x)} x == 0 ==> mark(x)` at `x = 1`: an instance that says
-/// nothing builds nothing of its consequent.
+/// `forall x :: {f(x)} x == 0 ==> mark(x)` at `x = 1`: an instance whose
+/// antecedent is false builds nothing of its consequent.
 #[test]
 fn a_refuted_antecedent_builds_no_consequent() {
     let zero = Val::Literal(Literal::Int(BigInt::from(0)));

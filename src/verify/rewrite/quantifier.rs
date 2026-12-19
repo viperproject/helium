@@ -113,10 +113,11 @@ pub(crate) struct CompiledRecipe {
     res: Operand,
     /// The steps and the conjuncts of the condition an instance waits for.
     guard: Option<(Body, Box<[Operand]>)>,
-    /// Whether an instance builds the guard's terms while it waits: the
-    /// antecedent of a program quantifier's body `a ==> c`, which other rules
-    /// can then decide. A built-in axiom builds its instances as they come,
-    /// or waits for a [`Guard`](crate::verify::quant::Guard) of its own.
+    /// Whether the guard is the antecedent of a program quantifier's body `a
+    /// ==> c`. An instance builds its terms while it waits, for other rules to
+    /// decide, and a released graph ([`release_antecedents`]) does not wait for
+    /// it. A built-in axiom builds its instances as they come, or waits for a
+    /// [`Guard`](crate::verify::quant::Guard) of its own.
     build_guard: bool,
 }
 
@@ -425,8 +426,9 @@ struct Match<'a> {
 impl Match<'_> {
     /// Build the instance and state it behind the quantifier: `quantifier ==>
     /// body`. So instantiating is sound whether or not the quantifier holds.
-    /// Whether it was built now, not before; if its guard does not hold yet,
-    /// what that depended on.
+    /// `Ok(true)` if this call built it, `Ok(false)` if it was built already.
+    /// If its guard does not hold, what that depended on: nothing, if it never
+    /// will.
     fn instantiate<R: Rows>(
         &self,
         b: &mut Builder<'_, R>,
@@ -450,19 +452,22 @@ impl Match<'_> {
             && !(recipe.build_guard && b.host.released)
         {
             let mut verdict = guard_holds(b, steps, conds, &vals, self.tys);
+            // Built only if a term of it is not, and never when it is refuted.
             if recipe.build_guard
                 && let Verdict::Waits(read) = &verdict
                 && read.missing.is_some()
             {
                 let outer = std::mem::replace(&mut b.host.building, generation);
-                steps.build(b, self.tys, &mut vals.clone(), Some(self.quantifier));
+                steps.build(b, self.tys, &mut vals, Some(self.quantifier));
+                vals.truncate(self.seed.len());
                 b.host.building = outer;
                 verdict = guard_holds(b, steps, conds, &vals, self.tys);
             }
             match verdict {
                 Verdict::Holds => {}
-                // A refuted antecedent stays so: only a release, which builds
-                // the instance for the terms other triggers match, retries it.
+                // A refuted guard stays so. Nothing retries a built-in axiom's;
+                // a release builds a program quantifier's instance anyway, for
+                // the terms of its consequent that other triggers match.
                 Verdict::Refuted => {
                     stats::bump(|s| s.inst_guard_skips += 1);
                     return Err(GuardReads::default());
@@ -585,9 +590,9 @@ pub(crate) fn retry_waiting<R: Rows>(b: &mut Builder<'_, R>) {
 /// Build in full every instance that waits for its antecedent, and from now on
 /// each one as it is matched, as though none had been deferred. Then the graph
 /// also reasons back from a consequent: `ite(a, c, true)` with `c` false
-/// refutes `a`. The last rung before Z3, on a graph that dies with its
-/// question, and the graph Z3 is asked about, which then holds every instance
-/// it would have held had none been deferred. Whether it built any.
+/// refutes `a`. Done to the graph Z3 is asked about, which then holds what it
+/// would have held had no instance waited, and at the last rung before Z3, to
+/// a graph that dies with its question. Whether it built any.
 pub(crate) fn release_antecedents<R: Rows>(b: &mut Builder<'_, R>) -> bool {
     if b.host.released {
         return false;
@@ -715,7 +720,7 @@ enum Verdict {
 }
 
 /// Whether every conjunct of the guard is known to be `true` at the captures
-/// and binders `seed`. Lookups only: a step is known when the graph holds it,
+/// and binders `seed`, or one to be `false`. Lookups only: a step is known when the graph holds it,
 /// or when it folds from known operands, as `5 > 0` does at `x = 5` even if the
 /// comparison has never been built.
 fn guard_holds<R: Rows>(

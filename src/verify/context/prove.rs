@@ -106,7 +106,8 @@ impl<'a> VerifyContext<'a> {
     /// 7. `ite_decompose` — non-forking `ite`-goal decomposition on that probe,
     ///    see [`Self::prove_by_ite_decomposition`]. The last resort: there is
     ///    **no case split**, so a goal needing genuine reasoning-by-cases over
-    ///    an opaque condition is reported unproven.
+    ///    an opaque condition is reported unproven. Its last rung,
+    ///    [`Rung::Released`], runs even with the decomposition turned off.
     ///
     /// In a block these last two are **one** step rather than two: the pc is not
     /// assumed by a loop of its own, it is handed to the decomposition *as* the
@@ -597,7 +598,7 @@ impl<'a> VerifyContext<'a> {
         refuting: bool,
     ) -> bool {
         if !self.config.prover.ite_decompose {
-            return released(&mut work, goal);
+            return holds_once_released(&mut work, goal);
         }
         let mut goal = goal;
         let mut rung = entry;
@@ -725,16 +726,16 @@ impl<'a> VerifyContext<'a> {
         // A goal that reaches a quantifier needs the program's quantifiers, so
         // it skips the try without them. One walk over the goal's terms, and
         // another if the release below adds terms it may reach.
+        let quantifier_free = effort == Effort::QuantifierFree;
         let mut needs_foralls = self.egraph.reaches_forall(goal);
         // Z3 knows only the terms of the graph it encodes, and would not see an
         // instance that waits for its antecedent: that graph builds them all,
         // and every later one as it is matched, as though none had waited.
-        if !(effort == Effort::QuantifierFree && needs_foralls) && self.egraph.release_antecedents()
-        {
+        if !(quantifier_free && needs_foralls) && self.egraph.release_antecedents() {
             self.saturate();
             needs_foralls = self.egraph.reaches_forall(goal);
         }
-        if effort == Effort::QuantifierFree && needs_foralls {
+        if quantifier_free && needs_foralls {
             stats::bump(|s| s.prove_z3_skipped += 1);
             return false;
         }
@@ -986,7 +987,7 @@ fn rlimit_delta(
 /// Whether `goal` holds once `work` builds every instance it deferred
 /// ([`EGraph::release_antecedents`](crate::verify::egraph::EGraph::release_antecedents)):
 /// the [`Rung::Released`] check without the `ite` decomposition.
-fn released(work: &mut ProbeGraph, goal: Id) -> bool {
+fn holds_once_released(work: &mut ProbeGraph, goal: Id) -> bool {
     if !work.release_antecedents() {
         return false;
     }

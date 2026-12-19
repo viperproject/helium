@@ -108,7 +108,8 @@ pub struct VerifyStats {
     /// (counted each time its match is found).
     pub inst_deferred: u64,
     /// Quantifier instances skipped because the recipe's guard (a collection
-    /// axiom's) was not yet true (counted each time one is tried).
+    /// axiom's, or the antecedent of a program implication) was not yet true
+    /// (counted each time one is tried).
     pub inst_guard_skips: u64,
     /// Complete trigger matches the forall rule found within the generation
     /// bound (counted each time a match finds one, so a match re-found on every
