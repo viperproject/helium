@@ -1,0 +1,31 @@
+// suite: no-z3
+//
+// An axiom of a generic domain that is not one `forall` is stated behind a
+// quantifier over its type parameters, which the verifier adds. That one has
+// no limit of its own: here it is needed at `Box[Box[Int]]`, a type that only
+// an instance of the axiom's first quantifier builds a term of.
+
+domain Box[T] {
+  function size(b: Box[T]): Int
+  function wrap(b: Box[T]): Box[Box[T]]
+  function isbox(b: Box[T]): Bool
+  function good(n: Int): Bool
+
+  axiom {
+    (forall b: Box[T] :: { size(b) } size(wrap(b)) == size(b)) &&
+    (forall b: Box[T] :: { wrap(b) } isbox(wrap(b))) &&
+    (forall c: Box[T] :: { size(c) } isbox(c) ==> good(size(c)))
+  }
+}
+
+method m(b: Box[Int]) {
+  assert good(size(b))
+}
+
+// The term that shows a type is not on the way to what the axiom says at that
+// type: here `size(wrap(b))`, which the first assertion's instance builds,
+// shows `Box[Box[Int]]`, and the second assertion needs the axiom there.
+method after_the_type_was_shown(b: Box[Int], c: Box[Box[Int]]) {
+  assert good(size(b))
+  assert size(wrap(c)) == size(c)
+}

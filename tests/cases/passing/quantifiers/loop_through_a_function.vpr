@@ -1,0 +1,88 @@
+// suite: no-z3
+//
+// What a call unfolds to, and what its postcondition says, is as deep as the
+// call. Each quantifier below builds a call whose body or postcondition leads
+// back to a term the quantifier matches. Counted as shallow as the call's
+// arguments, those terms would be matched again without end.
+
+function f(x: Int): Int
+  ensures result >= x
+
+method through_a_postcondition(a: Int)
+  requires forall x: Int :: { f(x) } f(f(x)) >= f(x)
+{
+  var y: Int := f(a)
+  assert y >= a
+}
+
+function g(x: Int): Int
+function d(x: Int): Int { g(x + 1) }
+
+method through_a_body(a: Int)
+  requires forall x: Int :: { g(x) } d(x) == g(x + 1)
+{
+  var y: Int := g(a)
+  assert d(a) == g(a + 1)
+}
+
+function h(x: Int, y: Int): Int
+function k(x: Int): Int
+function e(x: Int, y: Int): Int { k(h(x, y)) }
+
+method through_new_terms(a: Int)
+  requires forall x: Int, y: Int :: { k(x), k(y) } e(x, y) >= 0
+{
+  var y: Int := k(a)
+  assert e(a, a) >= 0
+}
+
+// The same when the call is in a class of the input: it holds, it equals a
+// literal or a value of the program, or its postcondition makes it hold. The
+// call itself is still as deep as the instance that built it.
+
+function holds(x: Int): Bool { g(x + 1) >= 0 }
+
+method a_call_that_holds(a: Int)
+  requires forall x: Int :: { g(x) } holds(x)
+{
+  var y: Int := g(a)
+  assert g(a + 1) >= 0
+}
+
+method a_call_that_holds_beside_its_body(a: Int)
+  requires forall x: Int :: { g(x) } holds(x) && g(x + 1) >= 0
+{
+  var y: Int := g(a)
+  assert g(a + 1) >= 0
+}
+
+method a_call_equal_to_a_literal(a: Int)
+  requires forall x: Int :: { g(x) } d(x) == 0
+{
+  var y: Int := g(a)
+  assert g(a + 1) == 0
+}
+
+method a_call_equal_to_a_value(a: Int, z: Int)
+  requires forall x: Int :: { g(x) } d(x) == z
+{
+  var y: Int := g(a)
+  assert g(a + 1) == z
+}
+
+function p(x: Int): Bool
+  ensures result ==> g(x + 1) >= 0
+
+method a_call_that_holds_with_a_postcondition(a: Int)
+  requires forall x: Int :: { g(x) } p(x)
+{
+  var y: Int := g(a)
+  assert g(a + 1) >= 0
+}
+
+method new_terms_equal_to_a_literal(a: Int)
+  requires forall x: Int, y: Int :: { k(x), k(y) } e(x, y) == 0
+{
+  var y: Int := k(a)
+  assert e(a, a) == 0
+}

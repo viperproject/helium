@@ -15,6 +15,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 use indexmap::{IndexMap, IndexSet};
 use rustc_hash::FxBuildHasher;
 
+use super::generation::{Generations, INPUT, TriggerSet};
 use crate::dhash::HashMap;
 use crate::verify::analysis::{AdtData, ClassValue, Data, UniqueConst};
 use crate::verify::lang::{FuncId, RecipeId};
@@ -132,6 +133,7 @@ pub(crate) struct Symbols {
     /// graph has reached, compiled.
     recipe_table: Arc<RwLock<RecipeTable>>,
     recipes: RwLock<HashMap<RecipeId, Arc<CompiledRecipe>>>,
+    generations: RwLock<Generations>,
     /// The compiled function definitions, by the index their fact row carries.
     defs: RwLock<Vec<Arc<CompiledDef>>>,
 }
@@ -162,6 +164,7 @@ impl Symbols {
             inner: RwLock::new(inner),
             recipe_table,
             recipes: Default::default(),
+            generations: Default::default(),
             defs: Default::default(),
         }
     }
@@ -481,6 +484,56 @@ impl Symbols {
 
     // ---- Compiled quantifiers and definitions -------------------------------
 
+    /// Whether `a` is shallower than `b`: no deeper in depth or for any
+    /// trigger set, and not the same.
+    pub(crate) fn generation_shallower(&self, a: u32, b: u32) -> bool {
+        a != b && self.generation_min(a, b) == a
+    }
+
+    /// [`Generations::min`].
+    pub(crate) fn generation_min(&self, a: u32, b: u32) -> u32 {
+        // The common cases need no lock.
+        if a == b || a == INPUT || b == INPUT {
+            return if a == b { a } else { INPUT };
+        }
+        self.generations.write().expect(POISON).min(a, b)
+    }
+
+    /// [`Generations::max`].
+    pub(crate) fn generation_max(&self, a: u32, b: u32) -> u32 {
+        if a == b || b == INPUT {
+            return a;
+        }
+        if a == INPUT {
+            return b;
+        }
+        self.generations.write().expect(POISON).max(a, b)
+    }
+
+    /// [`Generations::instance`].
+    pub(crate) fn instance_generation(&self, of: u32, counted: Option<TriggerSet>) -> u32 {
+        self.generations
+            .write()
+            .expect(POISON)
+            .instance(of, counted)
+    }
+
+    /// [`Generations::uncounted`].
+    pub(crate) fn generation_uncounted(&self, of: u32) -> u32 {
+        self.generations.write().expect(POISON).uncounted(of)
+    }
+
+    /// [`Generations::depth`].
+    pub(crate) fn generation_depth(&self, generation: u32) -> u32 {
+        self.generations.read().expect(POISON).depth(generation)
+    }
+
+    /// [`Generations::depth`] and [`Generations::count`] of `set`.
+    pub(crate) fn generation_depth_and_count(&self, of: u32, set: TriggerSet) -> (u32, u32) {
+        let generations = self.generations.read().expect(POISON);
+        (generations.depth(of), generations.count(of, set))
+    }
+
     pub(crate) fn recipe_table(&self) -> &Arc<RwLock<RecipeTable>> {
         &self.recipe_table
     }
@@ -492,7 +545,12 @@ impl Symbols {
         }
         let compiled = {
             let table = self.recipe_table.read().expect(POISON);
-            Arc::new(CompiledRecipe::compile(self, table.get(rid)))
+            Arc::new(CompiledRecipe::compile(
+                self,
+                table.get(rid),
+                table.limits(rid),
+                table.quantifier(rid),
+            ))
         };
         self.recipes
             .write()

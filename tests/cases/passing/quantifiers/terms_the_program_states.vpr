@@ -1,0 +1,22 @@
+// suite: no-z3
+//
+// A trigger set is matched once on the way to a term, but a term the program
+// states is a term of the input, whenever it is stated: each assertion below
+// is one instance from terms it names itself. What is proved must not depend
+// on which of them an earlier instance happened to build.
+
+domain Chain {
+  function f(x: Int): Int
+  function g(x: Int): Int
+  axiom grows { forall x: Int :: { f(x) } f(x) == f(g(x)) }
+}
+
+method step_by_step(a: Int) {
+  assert f(a) == f(g(a))
+  assert f(g(a)) == f(g(g(a)))
+  assert f(g(g(a))) == f(g(g(g(a))))
+}
+
+method the_last_step_alone(a: Int) {
+  assert f(g(g(a))) == f(g(g(g(a))))
+}

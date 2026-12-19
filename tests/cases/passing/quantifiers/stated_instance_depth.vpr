@@ -1,0 +1,82 @@
+// suite: no-z3
+//
+// A trigger set of the program is matched once on the way to a term unless
+// its `forall` states more with `@helium.depth`, one value for each of its
+// trigger sets. Without Z3, each proof below of a domain's axiom needs what
+// the axiom states: with a smaller number, or with none, it fails.
+
+domain M {
+  function get(m: M, k: Int): Int
+  function set(m: M, k: Int, v: Int): M
+
+  // A read through three writes takes three instances in a row, each matching
+  // what the one before built: here two by the first trigger set and one by
+  // the second.
+  axiom read_over_write {
+    @helium.depth("2", "1")
+    forall m: M, k: Int, v: Int, j: Int :: { get(set(m, k, v), j) } { set(m, k, v), get(m, j) }
+      get(set(m, k, v), j) == (k == j ? v : get(m, j))
+  }
+}
+
+method three_writes(m: M, a: Int, b: Int, c: Int, d: Int)
+  requires d != a && d != b && d != c
+{
+  assert get(set(set(set(m, a, 1), b, 2), c, 3), d) == get(m, d)
+}
+
+domain Chain {
+  function p(i: Int): Bool
+
+  // No limit on the set; the bound on every instance still ends the loop.
+  axiom step { @helium.depth("inf") forall i: Int :: { p(i) } p(i) == p(i + 1) }
+}
+
+method five_steps()
+  requires p(2)
+{
+  assert p(7)
+}
+
+// A depth stated in a macro is the quantifier's wherever the macro is used,
+// as the body of the macro or as an argument to one.
+define steps (@helium.depth("inf") forall i: Int :: { r(i) } r(i) == r(i + 1))
+define both(a, b) (a && b)
+
+domain Other {
+  function q(i: Int): Bool
+  function r(i: Int): Bool
+}
+
+method in_a_macro_body()
+  requires steps && r(2)
+{
+  assert r(5)
+}
+
+method in_a_macro_argument()
+  requires both(q(2), (@helium.depth("3") forall i: Int :: { q(i) } q(i) == q(i + 1)))
+{
+  assert q(5)
+}
+
+// Stated before the use of a macro, it is on what the macro expands to.
+define unlimited (forall i: Int :: { u(i) } u(i) == u(i + 1))
+
+domain Another {
+  function u(i: Int): Bool
+}
+
+method before_a_macro_use()
+  requires @helium.depth("inf") unlimited && u(2)
+{
+  assert u(5)
+}
+
+// The built-in axioms state none and need none: their instances take a term
+// apart, so a read through three writes is three instances of one axiom.
+method builtin_three_writes(m: Map[Int, Int], a: Int, b: Int, c: Int, d: Int)
+  requires d in m && d != a && d != b && d != c
+{
+  assert m[a := 1][b := 2][c := 3][d] == m[d]
+}
