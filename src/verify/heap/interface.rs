@@ -184,8 +184,8 @@ pub(crate) enum QpCheck {
     /// program here (an inhale, an exhale, a contract or resource body walked
     /// as code).
     Body,
-    /// Check definedness and non-negativity. The inverse axiom supplies
-    /// injectivity as an explicit premise of this inhale.
+    /// Check definedness and non-negativity. The encoding guarantees
+    /// injectivity on this inhale, even when there is no inverse trigger.
     InhaleAssumingInjectivity,
     /// Injectivity only: a footprint slot *consumed* at a call site. Its
     /// well-definedness and amount were proven for arbitrary arguments when
@@ -194,10 +194,9 @@ pub(crate) enum QpCheck {
     /// inverse axiom for a non-injective receiver would make that assertion
     /// vacuous.
     Injectivity,
-    /// Nothing: a footprint slot *produced* from a resource, whose certificate
-    /// proved all of it for arbitrary arguments under the body's earlier
-    /// conjuncts, which the produce assumes. Never valid for a consume (see
-    /// [`QpCheck::Injectivity`]).
+    /// A slot produced from a resource inherits its certificate under the
+    /// body's earlier conjuncts. The certificate can rely on the encoding's
+    /// injectivity premise. Never valid for a consume (see [`QpCheck::Injectivity`]).
     Established,
 }
 
