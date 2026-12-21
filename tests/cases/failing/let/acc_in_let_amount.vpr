@@ -1,0 +1,8 @@
+// The permission a `let` body inhales is the one it names, no more
+// (`tests/cases/passing/let/acc_in_let_positions.vpr`).
+
+field f: Int
+method m(x: Ref) {
+  inhale (let y == (x) in acc(y.f, 1/2))
+  x.f := 1 //~ ERROR: insufficient permission
+}

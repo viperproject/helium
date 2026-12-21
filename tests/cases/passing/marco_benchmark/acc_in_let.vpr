@@ -1,0 +1,10 @@
+// An assertion under a `let`. Gobra's struct allocation has this shape
+// (`inhale (let fn$$1 == (fn$$0) in acc(..) && ..)`).
+// More positions: `tests/cases/passing/let/acc_in_let_positions.vpr`.
+
+field f: Int
+
+method m(x: Ref) {
+  inhale (let y == (x) in acc(y.f))
+  x.f := 1
+}

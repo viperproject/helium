@@ -466,6 +466,13 @@ macro_rules! impl_spatial_display {
         impl<'a> Display for Show<'a, &'a SpatialExp<$ext>> {
             fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
                 match self.item.0.as_ref() {
+                    SpatialExpKind::LetIn(binder, value, body) => write!(
+                        f,
+                        "(let {} == ({}) in {})",
+                        self.name(*binder),
+                        self.with(value),
+                        self.with(body)
+                    ),
                     SpatialExpKind::Implies(c, rhs) => {
                         write!(f, "({} ==> {})", self.with(c), self.with(rhs))
                     }

@@ -208,6 +208,21 @@ pub(crate) fn lower_perm<Ext: PureExt>(
     lower(b, env, sink, hctx, perm)
 }
 
+/// Evaluate the binding once, before a spatial body can change the heap.
+pub(super) fn bind_let<Ext: PureExt>(
+    b: &TranslationContext<'_>,
+    env: &HashMap<Spur, Val>,
+    sink: &mut Sink,
+    hctx: HeapCtx<'_>,
+    binder: typed::Ident,
+    value: &typed::TypedPureExp<Ext>,
+) -> Result<HashMap<Spur, Val>, TranslationError> {
+    let val = lower(b, env, sink, hctx, value)?;
+    let mut inner = env.clone();
+    inner.insert(binder.0, val);
+    Ok(inner)
+}
+
 pub(crate) fn lower<Ext: PureExt>(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
@@ -308,10 +323,8 @@ pub(crate) fn lower<Ext: PureExt>(
             ))
         }
         P::LetIn { binder, value, exp } => {
-            let val = lower(b, env, sink, hctx, value)?;
-            let mut inner_env = env.clone();
-            inner_env.insert(binder.0, val);
-            lower(b, &inner_env, sink, hctx, exp)
+            let inner = bind_let(b, env, sink, hctx, *binder, value)?;
+            lower(b, &inner, sink, hctx, exp)
         }
         P::AdtDestructor(base, field) => {
             // `e.f` ⇒ `AdtProj{adt, variant, field}(e)`. The verifier's

@@ -211,6 +211,8 @@ pub struct SpatialExp<PureExt>(pub Box<SpatialExpKind<PureExt>>);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpatialExpKind<PureExt> {
+    /// `let x == (value) in body`, with an assertion `body`.
+    LetIn(Ident, TypedPureExp<PureExt>, SpatialExp<PureExt>),
     Implies(TypedPureExp<PureExt>, SpatialExp<PureExt>),
     Conj(SpatialExp<PureExt>, SpatialExp<PureExt>),
     Ternary {

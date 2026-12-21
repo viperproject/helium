@@ -1,0 +1,8 @@
+// A fact inhaled under a `let` is the one written
+// (`tests/cases/passing/let/acc_in_let_positions.vpr`).
+
+field f: Int
+method m(x: Ref) {
+  inhale let y == (x) in acc(y.f) && y.f == 1
+  assert x.f == 2 //~ ERROR: assertion failed
+}
