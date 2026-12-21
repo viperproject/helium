@@ -90,6 +90,24 @@ fn congruence_closes_upwards() {
     assert_eq!(g.find(ta), g.find(tb));
 }
 
+#[test]
+fn one_flush_handles_mixed_arities_and_more_than_one_union_batch() {
+    let mut g = graph();
+    let [a, b] = fresh(&mut g);
+    let pairs: Vec<_> = (0..300)
+        .map(|f| {
+            let tail = g.add(app(f + 300, &[]));
+            [a, b].map(|x| g.add(app(f, &[x, tail])))
+        })
+        .collect();
+    g.rebuild();
+    g.union(a, b);
+    g.rebuild();
+    for [left, right] in pairs {
+        assert_eq!(g.find(left), g.find(right));
+    }
+}
+
 /// A term built twice is one term, before and after it reached the tables, and
 /// when its arguments were merged since.
 #[test]

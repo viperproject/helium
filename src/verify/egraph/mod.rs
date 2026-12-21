@@ -554,36 +554,33 @@ impl EGraph {
         }
         self.unfolded = true;
         self.settled = None;
-        let mut rows = Vec::with_capacity(self.host.pending().nodes.len());
-        let mut arities = Vec::new();
-        for &(id, generation) in &self.host.pending().nodes {
-            let mut row = Vec::with_capacity(6);
-            if let Some(table) = self.host.row(id, &mut row) {
-                if let Table::App(n) = table {
-                    if !self.tables.has(table) && !arities.contains(&n) {
-                        arities.push(n);
-                    }
-                    let mut depth = row.clone();
-                    depth.push(Id(generation.0));
-                    rows.push((Table::Depth(n), depth));
-                }
-                row.push(self.host.find(id));
-                rows.push((table, row));
+        // Table creation needs the database before the execution state borrows it.
+        for i in 0..self.host.pending().nodes.len() {
+            let (id, _) = self.host.pending().nodes[i];
+            if let Node::App(_, _, args) = self.host.node(id) {
+                self.ensure_arity(args.len());
             }
-        }
-        for (key, &generation) in &self.host.pending().shallower {
-            let mut row = key.to_vec();
-            row.push(Id(generation.0));
-            rows.push((Table::Depth(key.len() - 2), row));
-        }
-        for n in arities {
-            self.ensure_arity(n);
         }
         let (host, tables) = (&self.host, &self.tables);
         let union = UnionAction::new(&self.db);
         self.db.with_execution_state(None, |state| {
-            for (table, row) in &rows {
-                tables.insert(state, *table, row);
+            let mut row = Vec::new();
+            for &(id, generation) in &host.pending().nodes {
+                if let Some(table) = host.row(id, &mut row) {
+                    if let Table::App(n) = table {
+                        row.push(Id(generation.0));
+                        tables.insert(state, Table::Depth(n), &row);
+                        row.pop();
+                    }
+                    row.push(host.find(id));
+                    tables.insert(state, table, &row);
+                }
+            }
+            for (key, &generation) in &host.pending().shallower {
+                row.clear();
+                row.extend_from_slice(key);
+                row.push(Id(generation.0));
+                tables.insert(state, Table::Depth(key.len() - 2), &row);
             }
             for &[a, b] in &host.pending().unions {
                 union.union(state, a.into(), b.into());
@@ -606,7 +603,6 @@ impl EGraph {
             .rebuild_now()
             .unwrap_or_else(|e| panic!("egglog failed to rebuild: {e:?}"));
         let seen = self.unions_seen;
-        let mut absorbed: Vec<[Id; 2]> = Vec::new();
         self.unions_seen = self.db.with_execution_state(None, |state| {
             let table = state.get_table(union_find());
             let new = table.updates_since(Offset::from_usize(seen));
@@ -614,7 +610,9 @@ impl EGraph {
             let mut at = Offset::new(0);
             loop {
                 let next = table.scan_bounded(new.as_ref(), at, 256, &mut rows);
-                absorbed.extend(rows.iter().map(|(_, row)| [row[0].into(), row[1].into()]));
+                for (_, row) in rows.iter() {
+                    self.host.merge(row[0].into(), row[1].into());
+                }
                 rows.clear();
                 match next {
                     Some(next) => at = next,
@@ -622,9 +620,6 @@ impl EGraph {
                 }
             }
         });
-        for [a, b] in absorbed {
-            self.host.merge(a, b);
-        }
         self.unfolded = true;
         self.settled = None;
         false
