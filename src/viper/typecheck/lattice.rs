@@ -9,7 +9,9 @@ pub enum ViperTcType {
     Int,
     Real,
     Ref,
-    Numeric, // supertype of Int and Real
+    /// Supertype of Int and Perm. The smallest numeric key in a unified
+    /// class names it during overload resolution, even through aliases.
+    Numeric(rusttyc::TcKey),
     /// A domain/ADT type, identified by name and its **type arity** (number of
     /// type parameters). The type *arguments* are tracked as `rusttyc` children
     /// (see `arity`/`construct`), so `Option[Int]` and `Option[Bool]` are
@@ -108,7 +110,7 @@ impl Variant for ViperTcType {
             | ViperTcType::Int
             | ViperTcType::Real
             | ViperTcType::Ref
-            | ViperTcType::Numeric
+            | ViperTcType::Numeric(_)
             | ViperTcType::Generic(_)
             | ViperTcType::Top => Arity::Fixed(0),
         }
@@ -122,8 +124,8 @@ impl Variant for ViperTcType {
         use ViperTcType::*;
         let variant = match (lhs.variant, rhs.variant) {
             (Top, x) | (x, Top) => x,
-            (Numeric, Numeric) => Numeric,
-            (Numeric, x @ (Int | Real)) | (x @ (Int | Real), Numeric) => x,
+            (Numeric(a), Numeric(b)) => Numeric(a.min(b)),
+            (Numeric(_), x @ (Int | Real)) | (x @ (Int | Real), Numeric(_)) => x,
             (Bool, Bool) => Bool,
             (Ref, Ref) => Ref,
             (Int, Int) => Int,
@@ -170,7 +172,7 @@ impl Constructable for ViperTcType {
         Ok(match self {
             ViperTcType::Bool => Type::Bool,
             ViperTcType::Int => Type::Int,
-            ViperTcType::Real | ViperTcType::Numeric => Type::Real,
+            ViperTcType::Real | ViperTcType::Numeric(_) => Type::Real,
             ViperTcType::Ref => Type::Ref,
             ViperTcType::Domain(id, _) => Type::Domain(*id, children.to_vec()),
             ViperTcType::Generic(id) => Type::Generic(*id),

@@ -313,8 +313,7 @@ struct ConstraintCtx<'a, 'g> {
     /// key, result key): the owner is picked by
     /// `resolve_shared_destructors` once the receiver's type is known.
     shared_dtors: Vec<(Spur, TcKey, TcKey)>,
-    /// Every `*` and `/`, operands before the operation (post-order), for
-    /// `resolve_arith`.
+    /// Overloaded operations to check once the other types are known.
     arith: Vec<Arith>,
 }
 
@@ -758,18 +757,11 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         result
     }
 
-    /// Stamp each expression with its type key. A bound name has exactly
-    /// its binding's key, so an arithmetic constraint reaches the defining
-    /// expression even when the name is used many times.
+    /// Walk a pure expression, stamp its node with a fresh key, impose its rules, and
+    /// return that key so callers can relate it to their own.
     fn constrain_pure(&mut self, exp: &mut viper::Exp) -> Result<TcKey, TypeError> {
         use viper::ExpKind;
 
-        if let ExpKind::Ident(id) = exp.kind.as_ref()
-            && let Some(&key) = self.let_bindings.get(&id.id())
-        {
-            exp.ty = viper::InferenceType::Infer(key);
-            return Ok(key);
-        }
         let key = self.tc.new_term_key();
         exp.ty = viper::InferenceType::Infer(key);
         // The collection a literal builds, read before `exp.kind` is borrowed
@@ -789,10 +781,14 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
 
             ExpKind::Ident(ident) => {
                 let spur = ident.id();
-                let local = self.env.locals.get(&spur).ok_or_else(|| {
-                    TypeError::UndefinedVariable(self.env.interner.resolve(&spur).to_string())
-                })?;
-                self.impose_type(key, &local.ty, &HashMap::default())?;
+                if let Some(&binder_key) = self.let_bindings.get(&spur) {
+                    self.tc.impose(key.equate_with(binder_key))?;
+                } else {
+                    let local = self.env.locals.get(&spur).ok_or_else(|| {
+                        TypeError::UndefinedVariable(self.env.interner.resolve(&spur).to_string())
+                    })?;
+                    self.impose_type(key, &local.ty, &HashMap::default())?;
+                }
             }
 
             ExpKind::Result => {
@@ -1044,51 +1040,52 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         self.impose_type(key, &info.ty, &subst)
     }
 
-    /// Resolve overloaded arithmetic as soon as its signature is known.
-    /// Multiplication by an integer preserves the other operand's type, even
-    /// through a chain of lets. Integer division can produce a fraction, but
-    /// an integer numerator still requires an integer denominator.
+    /// Find the least set of integer types consistent with Viper's overloads.
+    /// The remaining numeric types default to Perm. A forced integer that is
+    /// already a permission is a type error, reported by the normal solver.
     fn resolve_arith(&mut self) -> Result<(), TypeError> {
-        use ViperTcType::{Int, Real};
-        // Visit parents before operands so an integer context propagates
-        // down a whole expression without a solver pass per division.
-        self.arith.reverse();
-        while !self.arith.is_empty() {
-            let mut prelim = self.tc.clone().type_check_preliminary()?;
-            let pending = std::mem::take(&mut self.arith);
-            let count = pending.len();
-            for a in pending {
-                let [l, r] = a.operands;
-                let ty = |k: TcKey| &prelim[&k].variant;
-                if *ty(a.key) == Int || (!a.mult && *ty(l) == Int) {
-                    for key in a.operands {
-                        let operand = prelim
-                            .get_mut(&key)
-                            .expect("arithmetic operand has a numeric constraint");
-                        if operand.variant != Int {
-                            self.tc.impose(key.concretizes_explicit(Int))?;
-                            operand.variant = Int;
-                        }
-                    }
-                    continue;
-                }
-                match (a.mult, ty(l), ty(r)) {
-                    (true, Int, _) => self.tc.impose(a.key.equate_with(r))?,
-                    (true, _, Int) => self.tc.impose(a.key.equate_with(l))?,
-                    (false, _, Real) => {
-                        self.tc.impose(l.concretizes_explicit(Real))?;
-                        self.tc.impose(a.key.concretizes_explicit(Real))?;
-                    }
-                    (_, Real, _) | (_, _, Real) => {
-                        self.tc.impose(a.key.concretizes_explicit(Real))?
-                    }
-                    _ => self.arith.push(a),
+        use ViperTcType::{Int, Numeric};
+        if self.arith.is_empty() {
+            return Ok(());
+        }
+        let types = self.tc.clone().type_check_preliminary()?;
+        // A type can be shared through a let, a sum, a generic call, etc.
+        // Revisit only the operations mentioning it when it becomes Int.
+        let mut uses: HashMap<TcKey, Vec<&Arith>> = HashMap::default();
+        for a in &self.arith {
+            for k in [a.key, a.operands[0], a.operands[1]] {
+                if let Numeric(id) = types[&k].variant {
+                    uses.entry(id).or_default().push(a);
                 }
             }
-            // No signature was forced. Remaining numeric variables default
-            // to Perm, a legal choice for all remaining operations.
-            if self.arith.len() == count {
-                break;
+        }
+        let mut pending = self.arith.iter().collect_vec();
+        let mut integers = HashSet::default();
+        while let Some(a) = pending.pop() {
+            let int = |k| match types[&k].variant {
+                Int => true,
+                Numeric(id) => integers.contains(&id),
+                _ => false,
+            };
+            let [l, r] = a.operands;
+            // Both operations require integer operands for an integer
+            // result. Only division can turn two integers into a fraction,
+            // and an integer numerator requires an integer denominator.
+            let forced = if int(a.key) || (!a.mult && int(l)) {
+                &a.operands[..]
+            } else if a.mult && int(l) && int(r) {
+                std::slice::from_ref(&a.key)
+            } else {
+                continue;
+            };
+            for &k in forced {
+                match types[&k].variant {
+                    Int => continue,
+                    Numeric(id) if !integers.insert(id) => continue,
+                    Numeric(id) => pending.extend(&uses[&id]),
+                    _ => {}
+                }
+                self.tc.impose(k.concretizes_explicit(Int))?;
             }
         }
         Ok(())
@@ -1226,7 +1223,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             viper::UnOp::Neg => {
                 let inner_key = self.constrain_pure(inner)?;
                 self.tc
-                    .impose(inner_key.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(inner_key.concretizes_explicit(ViperTcType::Numeric(inner_key)))?;
                 self.tc.impose(key.equate_with(inner_key))?;
             }
             viper::UnOp::Perm => {
@@ -1272,18 +1269,18 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             }
             SBinOp::Lt | SBinOp::Le | SBinOp::Gt | SBinOp::Ge => {
                 self.tc
-                    .impose(lk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(lk.concretizes_explicit(ViperTcType::Numeric(lk)))?;
                 self.tc
-                    .impose(rk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(rk.concretizes_explicit(ViperTcType::Numeric(rk)))?;
                 self.tc.impose(lk.equate_with(rk))?;
                 self.tc
                     .impose(key.concretizes_explicit(ViperTcType::Bool))?;
             }
             SBinOp::Plus | SBinOp::Minus => {
                 self.tc
-                    .impose(lk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(lk.concretizes_explicit(ViperTcType::Numeric(lk)))?;
                 self.tc
-                    .impose(rk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(rk.concretizes_explicit(ViperTcType::Numeric(rk)))?;
                 self.tc.impose(key.is_sym_meet_of(lk, rk))?;
             }
             // `\` is integer division: strictly `Int`, unlike `/` below.
@@ -1298,11 +1295,11 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             // operands here and tied to them by `resolve_arith`.
             SBinOp::Mult | SBinOp::Div => {
                 self.tc
-                    .impose(lk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(lk.concretizes_explicit(ViperTcType::Numeric(lk)))?;
                 self.tc
-                    .impose(rk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(rk.concretizes_explicit(ViperTcType::Numeric(rk)))?;
                 self.tc
-                    .impose(key.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(key.concretizes_explicit(ViperTcType::Numeric(key)))?;
                 self.arith.push(Arith {
                     mult: matches!(op, SBinOp::Mult),
                     key,
