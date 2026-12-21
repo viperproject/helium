@@ -2043,7 +2043,7 @@ fn assume_unit_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) {
     // unfold rule joins with: the rule rebuilds the recipe's body lazily (add-only)
     // when a `FuncApp(f, ..)` occurrence is seen during saturation (see
     // `rewrite::function`).
-    if let Some(fn_certs) = ctx.fn_certs {
+    if let Some(fn_certs) = ctx.fn_certs.filter(|certs| !certs.is_empty()) {
         // Sorted: `fn_certs` is a `HashMap`, whose iteration order varies per
         // process, and their order decides which of several equivalent unfoldings
         // saturation reaches first — hence the peak-node count. Without this the
@@ -2051,33 +2051,35 @@ fn assume_unit_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) {
         // every run.
         let mut certs: Vec<_> = fn_certs.iter().collect();
         certs.sort_unstable_by_key(|&(&id, _)| id);
-        for (&id, &def) in certs {
-            let name = ctx.member_name(id);
-            let func = crate::verify::func_registry::func_id_for_member(id);
-            // The uniform `f%pre` presence trigger gates every body-unfold: the
-            // rule fires only where a `FuncApp(f%pre, args)` node was minted (a
-            // value-position call, or a propagation step in an unfolded body).
-            //
-            // A **contract** function (`#requires` / `#ensures`) is no different —
-            // what distinguishes it is only *where it occurs*. A `#requires` occurs
-            // as a call (the entry `assume`, a call-site obligation), so the
-            // `FunctionCall` arm mints its token like any other callee's. A
-            // `#ensures` occurs only inside a post, which reaches a caller through
-            // [`post_fact`] and never through a call — so its token is released by
-            // the export instead ([`PostRecipe::token`]).
-            //
-            // A cert exists only for a function with a body or a postcondition
-            // (`verify_function`, `contract_post_definition`), so none is opaque.
-            let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(id, &name) else {
-                unreachable!("function `{name}` has a cert, so it is not opaque")
-            };
-            // A recursive function's post fact also triggers on its limited
-            // twin `f'` — that is what delivers the postcondition at a
-            // recursive unroll (the twin has no unfold rule by design). Behind
-            // the same `f%pre` token, which the unrolled body propagates for its
-            // recursive call.
-            crate::verify::rewrite::install_unfold(&mut ctx.egraph, func, pre_token, def);
-        }
+        ctx.egraph.facts(|facts| {
+            for (&id, &def) in certs {
+                let name = crate::verify::context::member_name_in(ctx.interner, ctx.decls, id);
+                let func = crate::verify::func_registry::func_id_for_member(id);
+                // The uniform `f%pre` presence trigger gates every body-unfold: the
+                // rule fires only where a `FuncApp(f%pre, args)` node was minted (a
+                // value-position call, or a propagation step in an unfolded body).
+                //
+                // A **contract** function (`#requires` / `#ensures`) is no different —
+                // what distinguishes it is only *where it occurs*. A `#requires` occurs
+                // as a call (the entry `assume`, a call-site obligation), so the
+                // `FunctionCall` arm mints its token like any other callee's. A
+                // `#ensures` occurs only inside a post, which reaches a caller through
+                // [`post_fact`] and never through a call — so its token is released by
+                // the export instead ([`PostRecipe::token`]).
+                //
+                // A cert exists only for a function with a body or a postcondition
+                // (`verify_function`, `contract_post_definition`), so none is opaque.
+                let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(id, &name) else {
+                    unreachable!("function `{name}` has a cert, so it is not opaque")
+                };
+                // A recursive function's post fact also triggers on its limited
+                // twin `f'` — that is what delivers the postcondition at a
+                // recursive unroll (the twin has no unfold rule by design). Behind
+                // the same `f%pre` token, which the unrolled body propagates for its
+                // recursive call.
+                crate::verify::rewrite::install_unfold(facts, func, pre_token, def);
+            }
+        });
     }
 }
 
@@ -2783,8 +2785,12 @@ pub(crate) fn verify_function(
     // Silicon without `decreases`). Like any post, it is gated by the call's
     // `f%pre` token, which the `FunctionCall` arm mints under the call's path
     // condition.
-    for &(func, pre_token, post) in recursive_scc.iter().flat_map(|scc| &scc.posts) {
-        crate::verify::rewrite::install_post(&mut ctx.egraph, func, pre_token, post);
+    if let Some(scc) = recursive_scc.filter(|scc| !scc.posts.is_empty()) {
+        ctx.egraph.facts(|facts| {
+            for &(func, pre_token, post) in &scc.posts {
+                crate::verify::rewrite::install_post(facts, func, pre_token, post);
+            }
+        });
     }
     // Params seed the initial `Val::Temp(0..n_params)` slots (heap-free: no ctx heap).
     let params: Vec<Id> = function

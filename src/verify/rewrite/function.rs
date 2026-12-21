@@ -26,7 +26,7 @@ use super::{applied, as_deep_as};
 use crate::verify::cert::FunctionDefinition;
 use crate::verify::egraph::generation::GenerationId;
 use crate::verify::egraph::symbols::{HeadId, Symbols, TysId};
-use crate::verify::egraph::{Builder, EGraph, Id, Phase, Rows, Rule, Table, Term, action};
+use crate::verify::egraph::{Action, Builder, EGraph, Id, Phase, Rows, Rule, Table, Term, action};
 use crate::verify::lang::FuncId;
 use crate::vmir::{BinOp, Val};
 
@@ -119,7 +119,6 @@ impl CompiledDef {
 pub(crate) struct PublishedDef {
     /// Its [`CompiledDef`], by [`Symbols::def`].
     compiled: u32,
-    n_params: usize,
     /// See [`FunctionDefinition::limited`].
     limited: Option<FuncId>,
     has_post: bool,
@@ -128,7 +127,6 @@ pub(crate) struct PublishedDef {
 impl PublishedDef {
     pub(crate) fn publish(symbols: &Symbols, def: FunctionDefinition) -> Self {
         Self {
-            n_params: def.n_params,
             limited: def.limited,
             has_post: def.post.is_some(),
             compiled: symbols.add_def(CompiledDef::compile(symbols, def)),
@@ -272,19 +270,19 @@ pub(super) fn install_arity(g: &mut EGraph, n: usize) {
     });
 }
 
-fn define(g: &mut EGraph, table: Table, f: FuncId, pre: FuncId, def: PublishedDef) {
-    g.ensure_arity(def.n_params);
-    let [f, pre] = [f, pre].map(|f| Id(g.symbols().func(f).0));
+fn define(g: &mut Action<'_, '_>, table: Table, f: FuncId, pre: FuncId, def: PublishedDef) {
+    // The first application or trigger installs the rules for its arity.
+    let [f, pre] = [f, pre].map(|f| Id(g.host.symbols().func(f).0));
     g.insert(table, &[f, pre, Id(def.compiled)]);
 }
 
 /// Let calls of `f` unfold to `def` behind their token `pre`. For a recursive
 /// function, also connect `f` with its limited twin, and state the postcondition
 /// at the twin's occurrences, which unfolding a recursive body produces.
-pub(crate) fn install_unfold(g: &mut EGraph, f: FuncId, pre: FuncId, def: PublishedDef) {
+pub(crate) fn install_unfold(g: &mut Action<'_, '_>, f: FuncId, pre: FuncId, def: PublishedDef) {
     define(g, Table::Unfold, f, pre, def);
     if let Some(twin) = def.limited {
-        let row = [f, twin].map(|f| Id(g.symbols().func(f).0));
+        let row = [f, twin].map(|f| Id(g.host.symbols().func(f).0));
         g.insert(Table::Twin, &row);
         if def.has_post {
             install_post(g, twin, pre, def);
@@ -297,6 +295,6 @@ pub(crate) fn install_unfold(g: &mut EGraph, f: FuncId, pre: FuncId, def: Publis
 /// others while they are being verified (Silicon's phase-1 `post` axiom). A
 /// recursive call is made under its path condition, so the induction hypothesis
 /// holds only on the path that makes the call.
-pub(crate) fn install_post(g: &mut EGraph, f: FuncId, pre: FuncId, def: PublishedDef) {
+pub(crate) fn install_post(g: &mut Action<'_, '_>, f: FuncId, pre: FuncId, def: PublishedDef) {
     define(g, Table::Post, f, pre, def);
 }

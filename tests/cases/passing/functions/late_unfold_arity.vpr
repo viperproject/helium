@@ -1,0 +1,8 @@
+// suite: no-z3
+// The four-argument application first appears when the unary call unfolds.
+function fourth(a: Int, b: Int, c: Int, d: Int): Int { d }
+function next(x: Int): Int { fourth(0, 1, 2, x + 1) }
+
+method check(x: Int) {
+    assert next(x) == x + 1
+}

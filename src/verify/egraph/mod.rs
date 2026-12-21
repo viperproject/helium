@@ -133,7 +133,7 @@ struct Lent {
     tables: Arc<Tables>,
 }
 
-/// A rule's action at one match.
+/// Writes for one rule match or one batch of facts.
 pub(crate) struct Action<'a, 'b> {
     pub(crate) host: &'a mut Host,
     tables: &'a Tables,
@@ -330,21 +330,27 @@ impl EGraph {
         }
     }
 
-    /// Add a row to a table that holds no terms.
-    pub(crate) fn insert(&mut self, table: Table, row: &[Id]) {
-        let tables = &self.tables;
-        self.db
-            .with_execution_state(None, |state| tables.insert(state, table, row));
+    /// Publish a batch of facts together. No rule runs between insertions.
+    pub(crate) fn facts(&mut self, add: impl FnOnce(&mut Action<'_, '_>)) {
+        self.db.with_execution_state(None, |state| {
+            add(&mut Action {
+                state,
+                host: &mut self.host,
+                tables: &self.tables,
+            });
+        });
         self.db.flush_updates_no_rebuild();
         self.settled = None;
     }
 
     /// State that the address functions `funcs` are injective.
     pub(crate) fn mark_injective(&mut self, funcs: impl IntoIterator<Item = FuncId>) {
-        for f in funcs {
-            let head = self.symbols().head(Head::Func(f));
-            self.insert(Table::Address, &[Id(head.0), Id(0)]);
-        }
+        self.facts(|g| {
+            for f in funcs {
+                let head = g.host.symbols().func(f);
+                g.insert(Table::Address, &[Id(head.0), Id(0)]);
+            }
+        });
     }
 
     // ---- Reading ------------------------------------------------------------
