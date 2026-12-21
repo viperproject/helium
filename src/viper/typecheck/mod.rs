@@ -1694,7 +1694,11 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 self.constrain_spatial(then)?;
                 self.constrain_spatial(else_)
             }
-            ExpKind::LetIn(binder, value, body) => {
+            // A predicate trigger in the value can make mentions_acc(exp)
+            // true even when the body and the let itself are pure.
+            ExpKind::LetIn(binder, value, body)
+                if crate::viper::unsupported::mentions_acc(body) =>
+            {
                 self.with_let(binder.0.id(), value, |this| this.constrain_spatial(body))
             }
             // A quantified permission: the body is spatial (it holds the `acc`),
