@@ -69,8 +69,8 @@ pub(in crate::verify::heap) fn chunk_share_at(
 /// graph — the address `add`ed for the read is congruent to a held chunk's
 /// address. Zero extra cost, no clone.
 ///
-/// Slow path (a miss, and only then): clone, assume the path condition, and
-/// saturate. An assumed `x == y` fires `eq-true-union`, congruence then merges
+/// On a miss, use the graph saturated under the path condition, reusing
+/// the block scratch when possible. An assumed `x == y` fires `eq-true-union`, congruence then merges
 /// `f(x)` and `f(y)`, so the chunk `acc(x.f)` answers a read of `y.f` — which is
 /// what lets a predicate body like `acc(x.f) && x == y && y.f == 10` frame its
 /// `y.f` deref.
@@ -87,40 +87,25 @@ pub(in crate::verify::heap) fn chunk_under_pc<'c>(
     if let Some(c) = chunks.iter().find(|c| ctx.egraph.find(c.addr) == canon) {
         return Some(c);
     }
-    // No unconditional match. Aliasing under the path condition can only help
-    // if there is one; a truly-unheld location stays a miss.
-    if pc_lits.is_empty() {
-        return None;
-    }
-    let mut probe = ctx.egraph.scratch_clone();
-    for (id, pol) in pc_lits {
-        let want_true = matches!(pol, Polarity::Positive);
-        // An unsatisfiable path condition makes every read vacuous — leave
-        // the resolution to the (vacuous-pc) obligation check, don't invent
-        // a chunk here.
-        if probe.truth(*id) == Some(!want_true) {
-            return None;
-        }
-        probe.union(*id, if want_true { TRUE } else { FALSE });
-    }
-    ctx.run_probe(&mut probe);
-    let canon = probe.find(addr);
-    chunks.iter().find(move |c| probe.find(c.addr) == canon)
+    let partner = pc_alias_partners(ctx, chunks, addr, pc_lits)
+        .into_iter()
+        .next()?;
+    chunks.iter().find(|c| c.addr == partner)
 }
 
 /// The chunks that alias `addr` **only under `pc_lits`** — pc-equal but not
 /// ground-equal. These are the partners a consume may draw on (invariant 7): at
 /// a state where the pc holds they are the *same* location as `addr`, so their
 /// fractions add, while on ground they stay distinct and must not be merged.
-/// Returns their addresses (stable keys into the heap group). Same probe shape as
-/// [`Self::chunk_under_pc`], but collects every match: sufficiency needs the sum.
+/// Returns their addresses (stable keys into the heap group). Sufficiency needs
+/// the sum, so collect every match in heap order.
 pub(super) fn pc_alias_partners(
     ctx: &mut VerifyContext<'_>,
     chunks: &[Chunk],
     addr: Id,
     pc_lits: &[(Id, Polarity)],
 ) -> Vec<Id> {
-    if pc_lits.is_empty() {
+    if chunks.is_empty() || pc_lits.is_empty() {
         return Vec::new();
     }
     // Inside a method block the answer is already sitting in the block scratch: it is

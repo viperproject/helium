@@ -135,6 +135,10 @@ impl BlockScratch {
         self.egraph.known(id.0)
     }
 
+    pub(super) fn implication_probe(&self, goal: ScratchId) -> Option<ProbeGraph> {
+        super::prove::implication_probe(&self.egraph, goal.0)
+    }
+
     /// A throwaway copy to assume more in (a probe); read ids into it with
     /// [`ScratchId::in_clone`].
     pub(super) fn detached_clone(&self) -> ProbeGraph {

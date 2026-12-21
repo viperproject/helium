@@ -24,6 +24,41 @@ use crate::{
 
 pub(crate) use crate::verify::origin::Obligation;
 
+/// Pick a true-arm ITE that makes progress. Prefer the positive
+/// implication and keep the first negated one as a fallback. Inspect the
+/// existing class in place, before copying a saturated graph for a probe.
+fn implication_step(
+    graph: &EGraph,
+    goal: Id,
+    assumed: &crate::dhash::HashSet<Id>,
+) -> Option<(Id, bool, Id)> {
+    let g = graph.find(goal);
+    let mut negative = None;
+    for node in graph.members(g) {
+        let crate::verify::egraph::Node::Ite(parts) = node else {
+            continue;
+        };
+        let [c, x, y] = parts.map(|i| graph.find(i));
+        if assumed.contains(&c) {
+            continue;
+        }
+        if graph.truth(y) == Some(true) && x != g {
+            return Some((c, true, x));
+        }
+        if graph.truth(x) == Some(true) && y != g && negative.is_none() {
+            negative = Some((c, false, y));
+        }
+    }
+    negative
+}
+
+/// A saturated, consistent graph with an unresolved goal needs a copy
+/// only if there is a first assumption to make.
+pub(super) fn implication_probe(graph: &EGraph, goal: Id) -> Option<ProbeGraph> {
+    implication_step(graph, goal, &Default::default())?;
+    Some(ProbeGraph::clone_of(graph))
+}
+
 /// How hard a decomposition's working graph has been run since its last
 /// assumption — the escalation ladder [`VerifyContext::prove_by_ite_decomposition`]
 /// climbs when its chain stalls, cheapest rung first.
@@ -220,8 +255,10 @@ impl<'a> VerifyContext<'a> {
             .iter()
             .all(|(id, pol)| self.egraph.truth(*id) == Some(*pol == Polarity::Positive))
         {
-            let probe = ProbeGraph::clone_of(&self.egraph);
-            let proven = self.prove_by_ite_decomposition(probe, goal, Rung::Saturated, false)
+            let proven = self.config.prover.ite_decompose
+                && implication_probe(&self.egraph, goal).is_some_and(|probe| {
+                    self.prove_by_ite_decomposition(probe, goal, Rung::Saturated, false)
+                })
                 || self.prove_by_z3(goal, pc_lits, effort, obligation);
             if proven {
                 self.record_proven(imp, true_, pc_lits.is_empty());
@@ -474,8 +511,10 @@ impl<'a> VerifyContext<'a> {
         // go straight to the goal-structural decomposition on the warm scratch.
         if all_sat {
             stats::bump(|s| s.block_scratch_freehits += 1);
-            let probe = sc.detached_clone();
-            return self.prove_by_ite_decomposition(probe, tg.in_clone(), Rung::Saturated, false);
+            return self.config.prover.ite_decompose
+                && sc.implication_probe(tg).is_some_and(|probe| {
+                    self.prove_by_ite_decomposition(probe, tg.in_clone(), Rung::Saturated, false)
+                });
         }
 
         // Off-path: a literal that already folds against its required polarity
@@ -610,41 +649,8 @@ impl<'a> VerifyContext<'a> {
                 stats::bump(|s| s.prove_ite_decompose += 1);
                 return true;
             }
-            // Pick a `true`-constant-arm ite: the surviving arm is the *other*
-            // branch, to be proven under the condition that reaches it.
-            //
-            // A class routinely holds several such nodes, and picking the wrong
-            // one dead-ends the chain — the class of `!(0 < d)` under a negated
-            // branch guard holds both `ite(c, true, self)`, whose surviving arm is
-            // the goal class itself, and the useful `ite(c', goal', true)`. So
-            // candidates that cannot make progress are skipped rather than taken
-            // and abandoned: a surviving arm equal to the current goal is a no-op,
-            // and a condition already fixed on this chain would re-saturate an
-            // identical graph. Within what is left, the positive implication
-            // `c ⟹ e` (the as-written direction) is preferred over its negated
-            // dual.
-            let usable =
-                |work: &EGraph, assumed: &crate::dhash::HashSet<Id>, cond: Id, branch: Id| {
-                    work.find(branch) != g && !assumed.contains(&work.find(cond))
-                };
-            let mut plan: Option<(Id, bool, Id)> = None;
-            for [c, x, y] in work.ites(g) {
-                // ite(c, e, true) ⟸ e under c
-                if work.truth(y) == Some(true) && usable(&work, &assumed, c, x) {
-                    plan = Some((c, true, x));
-                    break;
-                }
-                // ite(c, true, e) ⟸ e under ¬c — the negated dual, taken only if
-                // no positive candidate in this class works out.
-                if work.truth(x) == Some(true) && usable(&work, &assumed, c, y) && plan.is_none() {
-                    plan = Some((c, false, y));
-                }
-            }
-            if plan.is_none()
-                && refuting
-                && work.truth(g).is_none()
-                && usable(&work, &assumed, g, FALSE)
-            {
+            let mut plan = implication_step(&work, g, &assumed);
+            if plan.is_none() && refuting && work.truth(g).is_none() && !assumed.contains(&g) {
                 plan = Some((g, false, FALSE));
             }
             let Some((cond, want, branch)) = plan else {
