@@ -9,8 +9,9 @@
 //! hold, and those of the path condition. Nothing is written to the graph, nothing is assumed
 //! and no case is split.
 //!
-//! Incomplete by design. In particular it does not chain comparisons: `i < j` and
-//! `j < n` do not give `i < n`. The other tiers and Z3 get what is left.
+//! Incomplete by design. It does not chain comparisons: `i < j` and `j < n` do not give
+//! `i < n`. It uses an equality only once the graph has merged its two sides. The other
+//! tiers and Z3 get what is left.
 
 use std::collections::BTreeMap;
 
@@ -35,7 +36,7 @@ pub(crate) fn prove(
     goal: Id,
     pc: impl Iterator<Item = (Id, Polarity)>,
 ) -> Option<Proof> {
-    // The goal needs one of these, and each needs one bound of its unknown.
+    // Any one of these proves the goal, and one bound of its unknown decides each.
     let mut goals: Vec<Comparison> = Vec::new();
     // Many terms can negate one class: every decided condition, if `goal` is `false`.
     let mut negated_classes = HashSet::default();
@@ -192,20 +193,21 @@ impl Line {
 }
 
 /// What a term says about its class and its operands.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Equation {
     /// The first is the sum of the others.
     Sum([Id; 3]),
-    /// The first is the product of the others.
-    Product([Id; 3]),
-    Same([Id; 2]),
+    /// The first is the second times a literal of the graph. Never times a class that
+    /// merely has a constant line: squaring one again and again would double the
+    /// digits of the numbers each time.
+    Scaled([Id; 2], BigRational),
 }
 
 impl Equation {
     fn classes(&self) -> &[Id] {
         match self {
-            Equation::Sum(classes) | Equation::Product(classes) => classes,
-            Equation::Same(classes) => classes,
+            Equation::Sum(classes) => classes,
+            Equation::Scaled(classes, _) => classes,
         }
     }
 }
@@ -277,7 +279,7 @@ impl<'g> Lines<'g> {
                 }
                 lines.of.insert(class, line);
                 let uses = uses.get(&class).into_iter().flatten();
-                found.extend(uses.filter_map(|i| lines.solve(equations[*i])));
+                found.extend(uses.filter_map(|i| lines.solve(&equations[*i])));
             }
         }
         lines
@@ -296,15 +298,22 @@ impl<'g> Lines<'g> {
         use BinOp::*;
         let (op, [a, b]) = match n {
             Node::Bin(op, args) => (op, args.map(|a| self.g.find(a))),
-            Node::Cast(a) => return Some((Equation::Same([x, self.g.find(a)]), true)),
+            Node::Cast(a) => {
+                let same = Equation::Scaled([x, self.g.find(a)], BigRational::one());
+                return Some((same, true));
+            }
             _ => return None,
         };
         let equation = match op {
             AddI | AddR => Equation::Sum([x, a, b]),
             SubI | SubR => Equation::Sum([a, x, b]),
-            MulI | MulR => Equation::Product([x, a, b]),
+            MulI | MulR => match (self.literal(a), self.literal(b)) {
+                (Some(k), _) => Equation::Scaled([x, b], k),
+                (_, Some(k)) => Equation::Scaled([x, a], k),
+                _ => return None,
+            },
             // Nothing is known about a division by zero.
-            DivR if self.literal(b).is_some_and(|b| !b.is_zero()) => Equation::Product([a, x, b]),
+            DivR => Equation::Scaled([a, x], self.literal(b).filter(|k| !k.is_zero())?),
             _ => return None,
         };
         Some((equation, matches!(op, AddI | SubI | MulI)))
@@ -312,7 +321,7 @@ impl<'g> Lines<'g> {
 
     /// The class of `equation` that has no line, and the line the others give it, if
     /// there is one such class and they do.
-    fn solve(&self, equation: Equation) -> Option<(Id, Line)> {
+    fn solve(&self, equation: &Equation) -> Option<(Id, Line)> {
         let mut without = equation
             .classes()
             .iter()
@@ -321,24 +330,14 @@ impl<'g> Lines<'g> {
             return None;
         };
         let line = |x: Id| self.of.get(&x);
-        // `whole` by a constant that is not zero.
-        let divided = |whole: Id, by: Id| {
-            let by = line(by).filter(|l| l.x.is_none() && !l.c.is_zero())?;
-            Some(line(whole)?.scaled(&by.c.recip()))
-        };
         let found = match equation {
-            Equation::Same([a, b]) => line(if x == a { b } else { a })?.clone(),
-            Equation::Sum([sum, a, b]) if x == sum => line(a)?.plus(line(b)?)?,
-            Equation::Sum([sum, a, b]) => line(sum)?.minus(line(if x == a { b } else { a })?)?,
-            Equation::Product([product, a, b]) if x == product => {
-                let (a, b) = (line(a)?, line(b)?);
-                match (&a.x, &b.x) {
-                    (None, _) => b.scaled(&a.c),
-                    (_, None) => a.scaled(&b.c),
-                    _ => return None,
-                }
+            Equation::Sum([sum, a, b]) if x == *sum => line(*a)?.plus(line(*b)?)?,
+            Equation::Sum([sum, a, b]) => {
+                line(*sum)?.minus(line(if x == *a { *b } else { *a })?)?
             }
-            Equation::Product([product, a, b]) => divided(product, if x == a { b } else { a })?,
+            Equation::Scaled([whole, part], k) if x == *whole => line(*part)?.scaled(k),
+            Equation::Scaled(_, k) if k.is_zero() => return None,
+            Equation::Scaled([whole, _], k) => line(*whole)?.scaled(&k.recip()),
         };
         Some((x, found))
     }
@@ -536,8 +535,30 @@ mod tests {
         assert!(!always(&g, wrong));
     }
 
+    /// `a == 2`, which only the solver sees, squared 100 times: multiplied out, a number
+    /// of `2^100` digits.
+    #[test]
+    fn squared_again_and_again() {
+        let mut g = graph();
+        let [zero, two] = [0, 2].map(|i| g.add(Symbolic::Lit(Literal::Int(i.into()))));
+        let [x] = fresh(&mut g);
+        let twice = bin(&mut g, BinOp::MulI, two, x);
+        let once = bin(&mut g, BinOp::SubI, twice, x);
+        let more = bin(&mut g, BinOp::AddI, once, two);
+        let mut a = bin(&mut g, BinOp::SubI, more, x);
+        let known = bin(&mut g, BinOp::LtI, zero, a);
+        for _ in 0..100 {
+            a = bin(&mut g, BinOp::MulI, a, a);
+        }
+        let unknown = bin(&mut g, BinOp::LtI, zero, a);
+        g.rebuild();
+        assert!(always(&g, known));
+        assert!(!always(&g, unknown));
+    }
+
     /// The goal `false` when thousands of conditions are known: its class has the
-    /// negation of each, and all those conditions are one class.
+    /// negation of each, and all those conditions are one class. Reading that class once
+    /// per negation would be quadratic.
     #[test]
     fn false_with_many_negations() {
         let mut g = graph();
