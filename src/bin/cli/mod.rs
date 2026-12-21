@@ -29,7 +29,10 @@ impl Settings {
                 }
             }
         }
+        // Check each layer before the next one can mask a bad value.
+        let mut config = checked(settings, "environment")?;
         for arg in &self.overrides {
+            let mut settings = toml::Table::try_from(config).expect("Config serializes to TOML");
             let assignment = arg
                 .parse::<toml::Table>()
                 .map_err(|e| format!("-H{arg}: {e}"))?;
@@ -45,13 +48,17 @@ impl Settings {
                 .and_then(toml::Value::as_table_mut)
                 .ok_or_else(|| format!("unknown section in -H{arg}"))?
                 .extend(fields);
+            config = checked(settings, arg)?;
             sources.push(format!("-H{arg}"));
         }
-        let config = settings
-            .try_into::<Config>()
-            .map_err(|e| e.to_string())?
-            .validate(Path::new("overrides"))
-            .map_err(|e| e.to_string())?;
         Ok((config, path, sources))
     }
+}
+
+fn checked(settings: toml::Table, source: &str) -> Result<Config, String> {
+    settings
+        .try_into::<Config>()
+        .map_err(|e| format!("{source}: {e}"))?
+        .validate(Path::new(source))
+        .map_err(|e| e.to_string())
 }

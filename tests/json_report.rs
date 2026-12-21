@@ -33,6 +33,7 @@ fn numbers(json: &str) -> Vec<(String, f64)> {
 fn schema_2_reports_one_time_per_rule() {
     let dir = env!("CARGO_MANIFEST_DIR");
     let out = Command::new(env!("CARGO_BIN_EXE_verify"))
+        .env_clear()
         .arg("--config")
         .arg(format!("{dir}/config.toml"))
         .arg("--json")
@@ -97,24 +98,49 @@ fn both_commands_reject_bad_settings() {
         env!("CARGO_BIN_EXE_verify"),
         env!("CARGO_BIN_EXE_translate"),
     ] {
-        for flag in [
-            "-Hz3.enable=true",
-            "-Hz3.enabled=1",
-            "-Hz3.rlimit=-1",
-            r#"-Hrewrite.drop_rules=["unknown-rule"]"#,
+        for flags in [
+            &["-Hz3.enable=true"][..],
+            &["-Hz3.enabled=1", "-Hz3.enabled=true"],
+            &["-Hz3.rlimit=-1"],
+            &[
+                r#"-Hrewrite.drop_rules=["unknown-rule"]"#,
+                "-Hrewrite.drop_rules=[]",
+            ],
         ] {
             let out = Command::new(bin)
                 .env_clear()
                 .args([
                     "--config",
                     "config.toml",
-                    flag,
                     "tests/cases/passing/adt/tester_as_trigger.vpr",
                 ])
+                .args(flags)
                 .output()
                 .unwrap();
-            assert!(!out.status.success(), "{bin} accepted {flag}");
+            assert!(!out.status.success(), "{bin} accepted {flags:?}");
             assert!(out.stdout.is_empty());
         }
     }
+}
+
+#[test]
+fn translate_applies_trigger_settings() {
+    let run = |arg: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_translate"))
+            .env_clear()
+            .args([
+                "--config",
+                "config.toml",
+                "tests/cases/passing/true_triggers/antecedent_learned_later.vpr",
+                arg,
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    assert_ne!(
+        run("-Htriggers.antecedent_triggers=true"),
+        run("-Htriggers.antecedent_triggers=false")
+    );
 }
