@@ -59,9 +59,14 @@ pub struct AdtVariant {
     pub field_types: Vec<Type>,
 }
 
-impl<'a> Display for VmirDisplay<'a, &'a Adt> {
+impl Display for VmirDisplay<'_, &Adt> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let name = self.interner.resolve(&self.item.name);
+        self.write_named(f, self.interner.resolve(&self.item.name))
+    }
+}
+
+impl VmirDisplay<'_, &Adt> {
+    pub(super) fn write_named(&self, f: &mut impl fmt::Write, name: impl Display) -> fmt::Result {
         let ty_params = &self.item.ty_params;
         write!(f, "adt {name}{ty_params} {{ ")?;
         for (v, ctor) in self.item.variants.iter().enumerate() {

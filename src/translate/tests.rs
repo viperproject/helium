@@ -41,6 +41,25 @@ fn run_err(input: &str) -> TranslationError {
 }
 
 #[test]
+fn derived_members_distinguish_predicates_from_contracts() {
+    let dump = run(r#"
+field f: Int
+predicate P(x: Ref) { acc(x.f) }
+function g(x: Ref): Int requires acc(x.f) { x.f }
+method m(x: Ref) requires acc(x.f) ensures acc(x.f)
+"#)
+    .derived_dump();
+
+    assert_eq!(
+        dump,
+        "function P@addr(e0: Ref) -> &[P] P@snap @ *\n\
+         adt P@snap { #0(Option<Int>) }\n\
+         adt g#requires@snap { #0(Option<Int>) }\n\
+         adt m#requires@snap { #0(Option<Int>) }\n"
+    );
+}
+
+#[test]
 fn translates_number_pred_simpler() {
     let input = r#"
 predicate number(this: Ref)
