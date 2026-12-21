@@ -314,14 +314,14 @@ pub struct Forall<Ext> {
 /// One term of a trigger group (of a [`Forall`] or a [`QuantPerm`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum TriggerTerm<Ext> {
-    /// An application or a collection operation (typecheck's `check_triggers`
-    /// admits only those).
+    /// An application or collection operation. At the root, an unlabelled
+    /// `old` may wrap a function or domain function call without field reads.
     Exp(TypedPureExp<Ext>),
     /// A location at the trigger's root: a field read `e.f` or a predicate
     /// instance `P(args)`. It matches the location term `f(e)` / `P(args)`,
     /// which every read, `acc`, `fold`, `unfold` and `unfolding` of it builds.
-    /// Only ever the root: below it, `e.f` would stand for the read's value,
-    /// which a pattern cannot name, and a predicate is not a value at all.
+    /// Below the root, `e.f` matches the value read from the heap instead.
+    /// A predicate instance has no value and can only appear at the root.
     Location(ResourceExp<Ext>),
 }
 

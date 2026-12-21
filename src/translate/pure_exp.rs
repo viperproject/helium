@@ -7,7 +7,7 @@ use lasso::Spur;
 
 use crate::translate::sink::{PcKind, Sink};
 use crate::translate::{TranslationContext, TranslationError};
-use crate::viper::typed;
+use crate::viper::typed::{self, TrigNode};
 use crate::vmir::{
     self, CollKind, CollOp, FALSE, HeapInst, HeapVal, Literal, MapOp, MultisetOp, Polarity,
     PureInst, ResourceCall, SeqOp, SetOp, TRUE, Val,
@@ -886,7 +886,7 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
     }
 }
 
-pub(crate) trait PureExt: Sized + Clone + std::fmt::Debug + PartialEq {
+pub(crate) trait PureExt: typed::TriggerExt + Clone + std::fmt::Debug + PartialEq {
     fn lower_ext(
         b: &TranslationContext<'_>,
         env: &HashMap<Spur, Val>,
@@ -895,31 +895,6 @@ pub(crate) trait PureExt: Sized + Clone + std::fmt::Debug + PartialEq {
         ty: vmir::Type,
         ext: &Self,
     ) -> Result<Val, TranslationError>;
-
-    /// What a trigger term rooted at this extension node matches on. Typecheck
-    /// (`check_triggers`) admits only the [`TrigNode::Call`] shape, and
-    /// [`TrigNode::Read`] below a trigger's root.
-    fn trig_node(&self) -> TrigNode<'_, Self>;
-}
-
-/// The trigger view of an extension node (see [`PureExt::trig_node`]).
-pub(crate) enum TrigNode<'a, Ext> {
-    /// A Viper `function` application.
-    Call(&'a typed::Call<Ext>),
-    /// A field read `base.field` below a trigger's root (at the root it is a
-    /// [`typed::TriggerTerm::Location`]).
-    Read(&'a typed::TypedPureExp<Ext>, Spur),
-    /// Anything else; rejected by typecheck.
-    NotMatchable,
-}
-
-/// [`PureExt::trig_node`] of a heap node.
-fn heap_trig_node<Ext>(node: &typed::HeapNode<Ext>) -> TrigNode<'_, Ext> {
-    match node {
-        typed::HeapNode::FunctionCall(call) => TrigNode::Call(call),
-        typed::HeapNode::Field(base, id) => TrigNode::Read(base, id.0),
-        typed::HeapNode::Unfolding(..) => TrigNode::NotMatchable,
-    }
 }
 
 impl PureExt for ! {
@@ -932,9 +907,6 @@ impl PureExt for ! {
         ext: &Self,
     ) -> Result<Val, TranslationError> {
         match *ext {}
-    }
-    fn trig_node(&self) -> TrigNode<'_, Self> {
-        match *self {}
     }
 }
 
@@ -950,12 +922,6 @@ impl PureExt for typed::HeapExt {
         match ext {
             typed::HeapExt::Heap(node) => lower_heap_node(b, env, sink, hctx, ty, node),
             typed::HeapExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
-        }
-    }
-    fn trig_node(&self) -> TrigNode<'_, Self> {
-        match self {
-            typed::HeapExt::Heap(node) => heap_trig_node(node),
-            typed::HeapExt::Forall(_) => TrigNode::NotMatchable,
         }
     }
 }
@@ -976,12 +942,6 @@ impl PureExt for typed::AxiomExt {
         match ext {
             typed::AxiomExt::FunctionCall(call) => lower_func_app(b, env, sink, hctx, ty, call),
             typed::AxiomExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
-        }
-    }
-    fn trig_node(&self) -> TrigNode<'_, Self> {
-        match self {
-            typed::AxiomExt::FunctionCall(call) => TrigNode::Call(call),
-            typed::AxiomExt::Forall(_) => TrigNode::NotMatchable,
         }
     }
 }
@@ -1248,11 +1208,13 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
             )?),
         });
     }
-    // Otherwise an extension node is a trigger application only as a Viper
-    // `function` call (typecheck's `check_triggers`).
+    // A snapshot wildcard also matches calls in the old heap. Only the
+    // pattern ignores `old`. The body lowers its own `old` expressions normally.
     let call = match term.exp.as_ref() {
         P::DomainFunctionCall(call) => Some(call),
-        P::Ext(ext) if let TrigNode::Call(call) = ext.trig_node() => Some(call),
+        P::Ext(ext) if let TrigNode::Call(call) | TrigNode::OldCall(call) = ext.trig_node() => {
+            Some(call)
+        }
         _ => None,
     };
 
@@ -1582,14 +1544,6 @@ impl PureExt for typed::MethodEnsuresExt {
             typed::MethodEnsuresExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
         }
     }
-    fn trig_node(&self) -> TrigNode<'_, Self> {
-        match self {
-            typed::MethodEnsuresExt::Heap(node) => heap_trig_node(node),
-            typed::MethodEnsuresExt::Old(_) | typed::MethodEnsuresExt::Forall(_) => {
-                TrigNode::NotMatchable
-            }
-        }
-    }
 }
 
 impl PureExt for typed::MethodBodyExt {
@@ -1641,14 +1595,6 @@ impl PureExt for typed::MethodBodyExt {
             typed::MethodBodyExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
         }
     }
-    fn trig_node(&self) -> TrigNode<'_, Self> {
-        match self {
-            typed::MethodBodyExt::Heap(node) => heap_trig_node(node),
-            typed::MethodBodyExt::Old(..)
-            | typed::MethodBodyExt::Perm(_)
-            | typed::MethodBodyExt::Forall(_) => TrigNode::NotMatchable,
-        }
-    }
 }
 
 impl PureExt for typed::FuncEnsuresExt {
@@ -1667,14 +1613,6 @@ impl PureExt for typed::FuncEnsuresExt {
             // context.
             typed::FuncEnsuresExt::Old(inner) => lower(b, env, sink, hctx, inner),
             typed::FuncEnsuresExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
-        }
-    }
-    fn trig_node(&self) -> TrigNode<'_, Self> {
-        match self {
-            typed::FuncEnsuresExt::Heap(node) => heap_trig_node(node),
-            typed::FuncEnsuresExt::Old(_) | typed::FuncEnsuresExt::Forall(_) => {
-                TrigNode::NotMatchable
-            }
         }
     }
 }
