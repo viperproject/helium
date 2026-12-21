@@ -10,15 +10,11 @@ use crate::vmir::{
     Polarity, PureInst, ResourceCall, Type, Val, none,
 };
 
-/// Why a condition sits on the path-condition stack. Both kinds gate the
-/// **side conditions** of the instructions under them (they go on the emitted
-/// `pc`), but only a `Branch` gates **permission amounts**:
-/// - `Branch` — a case split (`b ==> ..`, `c ? .. : ..`); the dead arm needs 0
-///   permission, so the perm is wrapped `b ? p : 0`.
-/// - `Fact` — the left operand of a separating conjunction `A && B`; an
-///   *assertion* that aborts if false, so `B`'s permissions stay ungated (no
-///   spurious `A ? p : 0`).
-
+/// A branch gates ordinary transfers because a skipped arm owes nothing.
+/// A fact, such as the left conjunct of `A && B`, is an obligation in its
+/// own right. Ordinary transfers in `B` can rely on it. Scoped unfoldings
+/// also gate their temporary permissions by facts, so the temporary heap
+/// cannot make a failed obligation inconsistent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PcKind {
     Branch,

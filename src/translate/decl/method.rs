@@ -1123,9 +1123,10 @@ fn lower_stmt(
             }
             Ok(h_out)
         }
-        // Both check the full demand left to right. Permission queries see
-        // the remainder while field reads use the original heap. Only an
-        // exhale commits the subtraction.
+        // A scoped unfolding supplies permission reads until a transfer
+        // runs on this path. Later permission reads see the remainder.
+        // Transfers leave the value heap unchanged, but an unfolding can
+        // still extend it locally. Only exhale commits the transfer.
         S::Assert(e) | S::Exhale(e) => {
             let old = pure_exp::OldHeaps {
                 baseline,
@@ -1141,8 +1142,7 @@ fn lower_stmt(
                 e,
             )?;
             if let Some(v) = bv {
-                // Check in the original heap. Each `perm` read already
-                // refers to the remainder at the point where it occurred.
+                // Each `perm` read already refers to its own heap.
                 sink.with_heap(current_heap, |sink| sink.emit_assert(v));
             }
             Ok(if matches!(stmt, S::Assert(_)) {

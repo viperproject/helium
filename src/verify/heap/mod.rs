@@ -171,8 +171,7 @@ impl ChunkPerm {
         ChunkPerm::Leaf { id, wild: false }
     }
 
-    /// A leaf minted from a `wildcard` (or from a term one flowed into). Selects
-    /// the fresh-share rule on the produce side; see the `wild` field.
+    /// Preserve wildcard provenance for debits even when the amount equals a fixed fraction.
     pub(crate) fn wild_leaf(id: Id) -> Self {
         ChunkPerm::Leaf { id, wild: true }
     }
