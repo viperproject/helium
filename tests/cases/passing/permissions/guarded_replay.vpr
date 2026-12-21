@@ -1,0 +1,32 @@
+field f: Int
+predicate Cell(x: Ref) { acc(x.f) }
+predicate Halves(x: Ref) { acc(x.f, 1/2) && acc(x.f, 1/2) }
+
+method distinct(x: Ref, y: Ref, b: Bool)
+  requires (b ==> Cell(x)) && acc(y.f)
+{
+  assert b ==> (unfolding Cell(x) in perm(x.f) == write)
+  exhale b ==> (unfolding acc(Cell(x), wildcard) in x != y)
+}
+
+function read(x: Ref, b: Bool): Int
+  requires Halves(x)
+{
+  b ? (unfolding Halves(x) in x.f) : 0
+}
+
+method merged(x: Ref, b: Bool)
+  requires Halves(x)
+{
+  assert read(x, b) == (b ? (unfolding Halves(x) in x.f) : 0)
+}
+
+method remaining(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f, 1/2)
+{
+  exhale b ==> acc(x.f, wildcard)
+  exhale c ==> acc(x.f, perm(x.f))
+  inhale acc(x.f, 1/2)
+  assert !c ==> perm(x.f) > 1/2
+  assert c ==> perm(x.f) == 1/2
+}
