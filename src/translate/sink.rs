@@ -40,9 +40,9 @@ pub(crate) enum PairSide {
     Inhale,
     /// `B`: an exhaled or asserted assertion.
     Exhale,
-    /// A method contract, used in both directions: the resource's trailing
+    /// A method or function contract, used in both directions: its trailing
     /// `is_caller` parameter decides. The caller exhales a `#requires` and
-    /// inhales an `#ensures`, the method's own body the other way round, so `A`
+    /// inhales an `#ensures`, the member's own body the other way round, so `A`
     /// holds where `is_caller` has polarity `inhaled_if`.
     Contract {
         is_caller: Val,
@@ -122,7 +122,7 @@ pub(crate) struct Sink {
     /// happen. Same shape as `read_only` above.
     pub(crate) in_method_body: bool,
     /// The side a pair `[A, B]` lowers to. `None` where typechecking admits no
-    /// pair (predicate bodies, function contracts) and in contracts without one.
+    /// pair (predicate bodies) and in contracts without one.
     /// Set for a method-body assertion via [`Sink::with_pair_side`].
     pub(crate) pair_side: Option<PairSide>,
     /// The Viper construct being lowered, stamped onto every emitted `Inst`

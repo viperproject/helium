@@ -1,0 +1,18 @@
+// As the heap-free cases, for a function that takes a snapshot.
+field f: Int
+
+function get(x: Ref): Int
+  requires acc(x.f) && [true, x.f > 0]
+  ensures [true, result == x.f]
+
+method owes_exhaled_fact(x: Ref)
+  requires acc(x.f)
+{
+  var y: Int := get(x) //~ ERROR: assertion failed
+}
+
+method learns_only_inhaled_fact(x: Ref)
+  requires acc(x.f) && x.f == 1
+{
+  assert get(x) == 1 //~ ERROR: assertion failed
+}

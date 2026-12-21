@@ -80,6 +80,23 @@ pub(crate) fn mentions_pair(exp: &Exp) -> bool {
     find.0
 }
 
+/// Whether an expression contains a pair `[A, B]` with a permission in either
+/// side.
+pub(crate) fn mentions_acc_in_pair(exp: &Exp) -> bool {
+    struct FindPair(bool);
+    impl<'a> AstWalker<'a> for FindPair {
+        fn walk_exp_kind(&mut self, exp: &'a ExpKind) {
+            if let ExpKind::BinOp(BinOp::InhaleExhale, l, r) = exp {
+                self.0 |= mentions_acc(l) || mentions_acc(r);
+            }
+            exp.walk_children(self);
+        }
+    }
+    let mut find = FindPair(false);
+    exp.walk(&mut find);
+    find.0
+}
+
 impl<'a> AstWalker<'a> for Scan {
     fn walk_exp_kind(&mut self, exp: &'a ExpKind) {
         match exp {

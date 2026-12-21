@@ -12,7 +12,7 @@ use crate::viper::{
         MethodEnsuresExt, PredicateWithPerm, PureExpKind, ResourceExp, ResourceExpKind, SeqIndexOp,
         SpatialExp, SpatialExpKind, TrigNode, TriggerTerm, Type, TypedIdent, TypedPureExp, UnOp,
     },
-    unsupported::{mentions_acc, mentions_pair},
+    unsupported::{mentions_acc, mentions_acc_in_pair, mentions_pair},
 };
 
 use annotations::InstDepth;
@@ -257,12 +257,41 @@ impl<'g> LocalEnv<'g> {
         &self,
         exp: &mut viper::Exp,
     ) -> Result<SpatialExp<Ext>, TypeError> {
-        let mut c = ConstraintCtx::new(self, None);
+        self.typecheck_spatial_with_result(exp, None)
+    }
+
+    /// [`Self::typecheck_spatial`] where `result` is in scope if `result_ty` is
+    /// given.
+    fn typecheck_spatial_with_result<Ext: PureExt>(
+        &self,
+        exp: &mut viper::Exp,
+        result_ty: Option<Type>,
+    ) -> Result<SpatialExp<Ext>, TypeError> {
+        let mut c = ConstraintCtx::new(self, result_ty);
         c.constrain_spatial(exp)?;
         c.resolve_shared_destructors()?;
         c.resolve_arith()?;
         let table = c.tc.type_check().map_err(TypeError::from)?;
         LoweringCtx::new(self, &table).lower_spatial::<Ext>(exp)
+    }
+
+    /// Typecheck a clause of a function postcondition. It is a pure fact, except
+    /// that it may hold pairs `[A, B]`, which only an assertion can represent.
+    fn typecheck_function_post(
+        &self,
+        exp: &mut viper::Exp,
+        ret_ty: &Type,
+    ) -> Result<SpatialExp<FuncEnsuresExt>, TypeError> {
+        if !mentions_pair(exp) {
+            let exp = self.typecheck_pure(exp, &Type::Bool, Some(ret_ty.clone()))?;
+            return Ok(SpatialExp(Box::new(SpatialExpKind::Pure(exp))));
+        }
+        if mentions_acc(exp) {
+            return Err(TypeError::Other(
+                "a permission in a function postcondition".to_string(),
+            ));
+        }
+        self.typecheck_spatial_with_result(exp, Some(ret_ty.clone()))
     }
 
     /// Typecheck a `acc(pred(..), perm)` location used by fold/unfold.
@@ -2868,11 +2897,12 @@ fn typecheck_function(
     add_arg_locals(&mut ctx, &func.signature.args)?;
     ctx.check_type(func.signature.ret[0].ty())?;
 
-    if func.contract.precondition.iter().any(mentions_pair)
-        || func.contract.postcondition.iter().any(mentions_pair)
-    {
+    // The caller fills the precondition's snapshot and the unfolded body reads
+    // it, so both sides of a pair must hold the same permissions: none (Silicon
+    // issue #271).
+    if func.contract.precondition.iter().any(mentions_acc_in_pair) {
         return Err(TypeError::Unsupported(
-            "inhale-exhale expression `[A, B]` in a function contract",
+            "permission in an inhale-exhale expression `[A, B]` of a function precondition",
         ));
     }
 
@@ -2890,12 +2920,20 @@ fn typecheck_function(
         .contract
         .postcondition
         .iter_mut()
-        .map(|e| ctx.typecheck_pure::<FuncEnsuresExt>(e, &Type::Bool, Some(ret_ty.clone())))
+        .map(|e| ctx.typecheck_function_post(e, &ret_ty))
         .collect::<Result<Vec<_>, _>>()?;
-    // Balanced, like `combine_spatial`.
-    let ensures = clauses.into_iter().tree_reduce(|l, r| TypedPureExp {
-        ty: Type::Bool,
-        exp: Box::new(PureExpKind::Binary(BinOp::And, l, r)),
+    // Balanced, like `combine_spatial`. Clauses without a pair stay one pure
+    // expression.
+    let ensures = clauses.into_iter().tree_reduce(|l, r| {
+        SpatialExp(Box::new(match (*l.0, *r.0) {
+            (SpatialExpKind::Pure(l), SpatialExpKind::Pure(r)) => {
+                SpatialExpKind::Pure(TypedPureExp {
+                    ty: Type::Bool,
+                    exp: Box::new(PureExpKind::Binary(BinOp::And, l, r)),
+                })
+            }
+            (l, r) => SpatialExpKind::Conj(SpatialExp(Box::new(l)), SpatialExp(Box::new(r))),
+        }))
     });
 
     Ok(typed::Declaration::Function(typed::Function {

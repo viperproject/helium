@@ -56,10 +56,11 @@ upper bounds.
 | *(no case)* | 11 smaller errors, listed below | 26 | 2 | 505 | |
 
 
-The pair `[A, B]` itself is supported in statements, loop invariants and method
-contracts since this table was measured. `inhale_exhale_expression.vpr` stays
-because it uses `perm` in a contract, which is still rejected. How many of the
-178 files remain blocked has not been measured again.
+The pair `[A, B]` itself is supported in statements, loop invariants, method
+contracts and function contracts (there without permissions in the precondition)
+since this table was measured. `inhale_exhale_expression.vpr` stays because it
+uses `perm` in a contract, which is still rejected. How many of the 178 files
+remain blocked has not been measured again.
 
 ### Not reduced
 

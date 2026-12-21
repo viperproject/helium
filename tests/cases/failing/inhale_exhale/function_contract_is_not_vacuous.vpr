@@ -1,0 +1,16 @@
+// Contradicting sides must make neither the body nor the call inconsistent.
+function one(x: Int): Int
+  requires [x == 1, x == 2]
+  ensures [result == 3, result == 1]
+
+function body(x: Int): Int
+  requires [x == 1, x == 2]
+  ensures false //~ ERROR: assertion failed
+{
+  x
+}
+
+method client() {
+  assert one(2) == 3
+  assert false //~ ERROR: assertion failed
+}

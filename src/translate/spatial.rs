@@ -56,8 +56,8 @@ impl SpatialMode {
 /// heap counter the body's emitted heap insts will use. `read_only` weakens
 /// every `acc` permission to a wildcard — set for a **function** precondition
 /// resource (a function only needs *some* positive share), not for a predicate
-/// body or a method contract. `pair_side` is set for a method contract with a
-/// pair `[A, B]`.
+/// body or a method contract. `pair_side` is set for a contract with a pair
+/// `[A, B]`.
 pub(crate) fn lower_spatial_never(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
@@ -126,8 +126,10 @@ pub(crate) fn lower_pure_precond_body(
     env: &HashMap<Spur, Val>,
     exp: &typed::SpatialExp<typed::HeapExt>,
     val_base: usize,
+    pair_side: Option<PairSide>,
 ) -> Result<vmir::FunctionBody, TranslationError> {
     let mut sink = Sink::new(val_base, 0);
+    sink.pair_side = pair_side;
     let bv = lower_assertion_bool(b, env, &mut sink, HeapVal::Empty, None, exp)?;
     Ok(vmir::FunctionBody {
         insts: sink.insts,

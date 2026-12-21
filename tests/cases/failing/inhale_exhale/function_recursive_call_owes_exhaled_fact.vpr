@@ -1,0 +1,6 @@
+// The recursive call proves `B` like any caller.
+function down(n: Int): Int
+  requires [true, n >= 0]
+{
+  n == 0 ? 0 : down(n - 1) //~ ERROR: assertion failed
+}

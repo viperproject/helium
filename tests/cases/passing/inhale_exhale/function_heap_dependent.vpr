@@ -1,0 +1,31 @@
+// A pure pair adds no permission to the precondition, so the snapshot the
+// caller fills is the one the unfolded body reads.
+field f: Int
+field g: Int
+
+function get(x: Ref): Int
+  requires acc(x.f) && [x.f != 0, true] && acc(x.g)
+  ensures [result >= x.g, true]
+{
+  10 \ x.f + x.g
+}
+
+function first(x: Ref): Int
+  requires acc(x.f) && [x.f > 0, x.f > 5] && acc(x.g)
+{
+  x.f
+}
+
+method reads_its_own_slots(x: Ref)
+  requires acc(x.f) && x.f == 22 && acc(x.g) && x.g == 3
+{
+  assert first(x) == 22
+  x.g := 4
+  assert first(x) == 22
+}
+
+method learns_inhaled_fact(x: Ref)
+  requires acc(x.f) && acc(x.g) && x.g == 3
+{
+  assert get(x) >= 3
+}

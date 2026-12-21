@@ -1,0 +1,23 @@
+// A recursive call is a call like any other: it owes `B` of the precondition
+// and learns `A` of the postcondition.
+function sum(n: Int): Int
+  requires [n >= 0, n >= 0]
+  ensures [result >= n, true]
+{
+  n == 0 ? 0 : n + sum(n - 1)
+}
+
+function count(n: Int): Int
+  requires n >= 0
+  ensures [result >= 0, result >= 0]
+{
+  n == 0 ? 0 : 1 + count(n - 1)
+}
+
+method client(n: Int)
+  requires n >= 0
+{
+  assert sum(0) == 0
+  assert sum(n) >= n
+  assert count(n) >= 0
+}

@@ -1,0 +1,7 @@
+// The body proves `B`, but the caller may only assume `A`.
+function id(x: Int): Int
+  ensures [true, result == 1]
+
+method client() {
+  assert id(3) == 1 //~ ERROR: assertion failed
+}

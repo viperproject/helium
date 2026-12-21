@@ -321,7 +321,7 @@ pub(crate) fn lower_method(
     if let Some(req_id) = b.method_requires(m.name.0) {
         let s = sink.emit_pure(vmir::Type::Snap(req_id), PureInst::Fresh);
         let mut req_args = param_vals.clone();
-        req_args.extend(b.method_caller_flag(m.name.0, false));
+        req_args.extend(b.caller_flag(m.name.0, false));
         current_heap = emit_resource_inhale(
             &mut sink,
             req_id,
@@ -722,7 +722,7 @@ pub(crate) fn lower_method(
                         for name in &ret_names {
                             ens_args.push(env.get(name).cloned().expect("return var bound"));
                         }
-                        ens_args.extend(b.method_caller_flag(m.name.0, false));
+                        ens_args.extend(b.caller_flag(m.name.0, false));
                         let perm = contract_perm(sink);
                         let mut call = ResourceCall {
                             resource: ens_id,
@@ -1340,7 +1340,7 @@ fn lower_method_call(
         } else {
             std::mem::take(&mut args)
         };
-        req_args.extend(b.method_caller_flag(call.name.0, true));
+        req_args.extend(b.caller_flag(call.name.0, true));
         let call = ResourceCall {
             resource,
             args: req_args,
@@ -1364,7 +1364,7 @@ fn lower_method_call(
         env.insert(*spur, v);
     }
     if let Some(ens_id) = ensures {
-        args.extend(b.method_caller_flag(call.name.0, true));
+        args.extend(b.caller_flag(call.name.0, true));
         args.extend(req_snap);
         heap = emit_resource_inhale(sink, ens_id, heap, args, vmir::Bind::Fresh);
     }

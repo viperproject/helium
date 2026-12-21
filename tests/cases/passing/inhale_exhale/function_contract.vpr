@@ -1,0 +1,36 @@
+// In a function, the body assumes the precondition's `A` and the caller proves
+// its `B`; the body proves the postcondition's `B` and the caller assumes its
+// `A`.
+function pre(x: Int): Int
+  requires [x != 0, true]
+{
+  10 \ x
+}
+
+function post(x: Int): Int
+  ensures [result == x, true]
+
+function trusted_post(x: Int): Int
+  ensures [result == x, true]
+{
+  0
+}
+
+function both(x: Int): Int
+  requires [x > 0, x > 5]
+  ensures [result > 5, result > 0]
+{
+  x
+}
+
+method pre_client() {
+  var a: Int := pre(0)
+}
+
+method post_client() {
+  assert post(3) == 3
+}
+
+method both_client() {
+  assert both(6) > 5
+}

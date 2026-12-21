@@ -796,6 +796,8 @@ fn lower_func_app<Ext: PureExt>(
     let heap_dep = contracts.is_some_and(|c| c.heap_dep);
     // Use-side precondition, and the call's actual argument list.
     let mut call_args = args.clone();
+    let mut req_args = args;
+    req_args.extend(b.caller_flag(call.name.0, true));
     if heap_dep {
         // Narrow the current value heap to the callee's precondition snapshot.
         // `Snap` implicitly asserts the precondition under the running pc.
@@ -810,14 +812,14 @@ fn lower_func_app<Ext: PureExt>(
             hctx.value,
             vmir::ResourceCall {
                 resource: req_id,
-                args: args.clone(),
+                args: req_args,
             },
             vmir::PermVal::write(),
         );
         call_args.push(s);
     } else if let Some(req_id) = requires {
         // Heap-free: assert `f#requires(args)` before the call.
-        let check = call_contract(sink, req_id, args.clone());
+        let check = call_contract(sink, req_id, req_args);
         sink.emit_assert(check);
     }
     // No use-site `assume f#ensures(..)`: the postcondition is delivered by the
@@ -1623,7 +1625,8 @@ impl PureExt for typed::FuncEnsuresExt {
 /// heap-dependent function `requires` is `None` (the precondition is assumed
 /// implicitly by the entry bound `inhale`) and `ensures` is `None` too (the
 /// snapshot-taking exit check is deferred). `params` are the function's
-/// parameter `Val`s (`Temp(0..n_params)`).
+/// parameter `Val`s (`Temp(0..n_params)`), `is_caller` the flag both contracts
+/// take if the function has a pair `[A, B]` (`MethodContracts::has_pair`).
 ///
 /// There is deliberately **no** use-site `assume ensures(..)`: postconditions
 /// are delivered by the verifier as guarded rewrites keyed on the function
@@ -1632,6 +1635,7 @@ pub(crate) struct FnContract {
     pub requires: Option<vmir::MemberId>,
     pub ensures: Option<vmir::MemberId>,
     pub params: Vec<Val>,
+    pub is_caller: Option<Val>,
     /// The trailing snapshot param of a heap-dependent function, appended to the
     /// exit `assert #ensures(params, result, s)`.
     pub snap: Option<Val>,
@@ -1670,7 +1674,8 @@ fn call_contract(sink: &mut Sink, func: vmir::MemberId, args: Vec<Val>) -> Val {
 }
 
 /// Lower a pure expression into a standalone [`vmir::FunctionBody`] (function
-/// body / contract-function definition). `val_base` is the first free pure-temp
+/// body / contract-function definition). `lower_exp` lowers the expression
+/// itself, reading from the heap it is given. `val_base` is the first free pure-temp
 /// counter (params, plus `result`/snapshot slots for a postcondition /
 /// heap-dependent function, occupy the lower temps); `heap` is the context heap
 /// the body reads from (`HeapVal::Empty` for a heap-free body). When `snap_entry` is `Some`, the
@@ -1679,11 +1684,8 @@ fn call_contract(sink: &mut Sink, func: vmir::MemberId, args: Vec<Val>) -> Val {
 /// heap replaces `heap` as the body's value/perm heap. When `contract` is
 /// `Some`, the body **assumes** `requires(params)` at entry and **asserts**
 /// `ensures(params ++ [body_result] ++ [snap])` at exit.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn lower_function_body<Ext: PureExt>(
-    b: &TranslationContext<'_>,
-    env: &HashMap<Spur, Val>,
-    exp: &typed::TypedPureExp<Ext>,
+pub(crate) fn lower_function_body(
+    lower_exp: impl FnOnce(&mut Sink, HeapVal) -> Result<Val, TranslationError>,
     val_base: usize,
     heap: HeapVal,
     contract: Option<FnContract>,
@@ -1712,24 +1714,20 @@ pub(crate) fn lower_function_body<Ext: PureExt>(
         }),
         None => heap,
     };
-    let hctx = HeapCtx {
-        value: heap,
-        perm: heap,
-        old: None,
-        in_quantifier: false,
-    };
     // Entry: assume the precondition. (Heap-dependent bodies skip this — the
     // the bound `inhale` above assumes the requires resource's bool implicitly.)
     if let Some(FnContract {
         requires: Some(req),
         params,
+        is_caller,
         ..
     }) = &contract
     {
-        let check = call_contract(&mut sink, *req, params.clone());
+        let args = params.iter().chain(is_caller).cloned().collect();
+        let check = call_contract(&mut sink, *req, args);
         sink.emit_assume(check);
     }
-    let res = lower(b, env, &mut sink, hctx, exp)?;
+    let res = lower_exp(&mut sink, heap)?;
     // Exit: assert the postcondition — the definition-side check, and (via the
     // verifier's facts export) the source of the post fact replayed at every
     // occurrence of the function. A heap-dependent function's `#ensures` takes
@@ -1738,12 +1736,14 @@ pub(crate) fn lower_function_body<Ext: PureExt>(
     if let Some(FnContract {
         ensures: Some(ens),
         params,
+        is_caller,
         snap,
         ..
     }) = &contract
     {
         let mut args = params.clone();
         args.push(res.clone());
+        args.extend(is_caller.clone());
         args.extend(snap.clone());
         sink.set_origin(vmir::Origin::FunctionPost);
         let check = call_contract(&mut sink, *ens, args);

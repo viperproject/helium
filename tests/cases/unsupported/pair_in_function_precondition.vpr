@@ -4,7 +4,7 @@ field f: Int
 field g: Int
 
 function get(x: Ref): Int
-  requires [acc(x.f) && acc(x.g), acc(x.g) && acc(x.f)] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` in a function contract
+  requires [acc(x.f) && acc(x.g), acc(x.g) && acc(x.f)] //~ ERROR: permission in an inhale-exhale expression `[A, B]` of a function precondition
 {
   x.f
 }
