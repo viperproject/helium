@@ -14,6 +14,7 @@ use crate::verify::egraph::Id;
 use crate::verify::{
     context::{Effort, VerifyContext},
     error::VerifyError,
+    heap::cond::{gate_bool_by_cube, meet},
     heap::interface::Value,
     heap::view::Shares,
     heap::{Chunk, ChunkPerm, Heap, LocationKind, Shape},
@@ -222,6 +223,20 @@ fn debit_wildcard_walk(
     needed: &ChunkPerm,
     pc_lits: &[(Id, Polarity)],
 ) -> (ChunkPerm, Option<VerifyError>) {
+    // A gate has one active arm. Every way to skip it keeps the same
+    // holding. Splitting on each literal would copy that holding once
+    // per skipped arm, multiplying the tree on successive debits.
+    if let ChunkPerm::Gate { when, then } = needed
+        && when.len() > 1
+    {
+        let Some(active) = meet(ctx, pc_lits, when) else {
+            return (held.clone(), None);
+        };
+        let (rest, err) = debit_wildcard_walk(ctx, held, then, &active);
+        let yes = expr!(ctx, true);
+        let guard = gate_bool_by_cube(ctx, yes, when);
+        return (ChunkPerm::select(ctx, guard, rest, held.clone()), err);
+    }
     match needed.shape() {
         // Nothing demanded on this arm: no obligation, no fact, no debit.
         Shape::Zero => (held.clone(), None),

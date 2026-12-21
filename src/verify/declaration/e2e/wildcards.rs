@@ -203,3 +203,22 @@ method client(this: Ref)
         "a full-permission unfold leaves nothing for the nested call, got {result:?}"
     );
 }
+
+#[test]
+fn nested_guards_keep_one_remainder_per_wildcard_debit() {
+    let n = 8;
+    let args: String = (0..n)
+        .map(|i| format!(", b{i}: Bool, c{i}: Bool"))
+        .collect();
+    let debits: String = (0..n)
+        .map(|i| format!("exhale b{i} ==> (!c{i} ==> acc(x.f, wildcard))\n"))
+        .collect();
+    let program = lower(&format!(
+        "field f: Int\nmethod m(x: Ref{args}) requires acc(x.f) {{ {debits} }}"
+    ));
+    crate::verify::stats::reset_stats();
+    verify_named_method(&program, "m").unwrap();
+    // Each debit may check all earlier remainders for positivity once.
+    let checks = crate::verify::stats::take_stats().prove_perm_positive_structural;
+    assert!(checks <= n * (n - 1) / 2, "{checks} positivity checks");
+}

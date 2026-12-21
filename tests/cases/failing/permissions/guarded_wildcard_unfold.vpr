@@ -12,3 +12,10 @@ method inactive(x: Ref, b: Bool)
 {
   assert b && (unfolding acc(Half(x), wildcard) in perm(x.f) > none) //~ ERROR: assertion failed
 }
+
+method spent(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  exhale b ==> (!c ==> acc(x.f, wildcard))
+  assert perm(x.f) == write //~ ERROR: assertion failed
+}

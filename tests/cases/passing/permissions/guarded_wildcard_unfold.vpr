@@ -16,3 +16,11 @@ method slot(x: Ref, b: Bool, c: Bool)
   assert b ==> (!c ==> (unfolding SomeShare(x) in perm(x.f) > 1/2))
   assert perm(x.f) == 1/2
 }
+
+method nestedDebit(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  exhale b ==> (!c ==> acc(x.f, wildcard))
+  assert b && !c ==> none < perm(x.f) && perm(x.f) < write
+  assert !b || c ==> perm(x.f) == write
+}
