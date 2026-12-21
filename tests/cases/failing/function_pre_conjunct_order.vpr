@@ -1,0 +1,13 @@
+// Counterpart of passing/functions/function_pre_short_circuit.vpr:
+// with the conjuncts swapped, `empty(x)` is evaluated before `valid(x)` is
+// known, so its precondition does not hold there.
+function valid(x: Int): Bool
+{ x >= 0 }
+
+function empty(x: Int): Bool
+  requires valid(x)
+{ x == 0 }
+
+function rm(x: Int): Int //~ NOTE: depends on `rm#requires`
+  requires !empty(x) && valid(x) //~ ERROR: assertion failed
+{ x - 1 }
