@@ -39,6 +39,9 @@ pub(crate) enum Table {
     Twin,
     /// `(function) -> 0`: an address function.
     Address,
+    /// `(<, a, b) -> 1 or 0`: the comparisons of the graph that are decided
+    /// lead from `a` up to `b`, so `a < b` (`1`) or at least `a <= b` (`0`).
+    Below,
     /// `(head, types, args..) -> class`, one table per number of arguments.
     App(usize),
     /// `(head, types, args..) -> generation`, for every row of `App`: the
@@ -50,7 +53,7 @@ pub(crate) enum Table {
 }
 
 /// Every table that is not stated per number of arguments.
-const FIXED: [Table; 11] = [
+const FIXED: [Table; 12] = [
     Table::Bin,
     Table::Ite,
     Table::Cast,
@@ -62,6 +65,7 @@ const FIXED: [Table; 11] = [
     Table::Post,
     Table::Twin,
     Table::Address,
+    Table::Below,
 ];
 
 impl Table {
@@ -78,6 +82,7 @@ impl Table {
             Table::Post => 8,
             Table::Twin => 9,
             Table::Address => 10,
+            Table::Below => 11,
             Table::App(n) => FIXED.len() + 2 * n,
             Table::Depth(n) => FIXED.len() + 2 * n + 1,
         }
@@ -96,6 +101,7 @@ impl Table {
             Table::Wanted => vec![false, false, true, false],
             Table::Unfold | Table::Post => vec![false; 3],
             Table::Twin | Table::Address => vec![false; 2],
+            Table::Below => vec![false, true, true, false],
             Table::App(n) => {
                 let mut cols = vec![false; 2];
                 cols.resize(n + 3, true);
@@ -118,21 +124,25 @@ pub(super) struct Tables {
     symbol: ColumnTy,
     merge_values: ExternalFunctionId,
     min: ExternalFunctionId,
+    stricter: ExternalFunctionId,
     slots: Vec<Option<(FunctionId, TableAction)>>,
 }
 
 impl Tables {
-    /// `merge_values` merges two class values, `min` two generations.
+    /// `merge_values` merges two class values, `min` two generations,
+    /// `stricter` two outputs of [`Table::Below`].
     pub(super) fn new(
         db: &mut Db,
         merge_values: ExternalFunctionId,
         min: ExternalFunctionId,
+        stricter: ExternalFunctionId,
     ) -> Self {
         let symbol = ColumnTy::Base(db.base_values_mut().register_type::<u32>());
         let mut tables = Self {
             symbol,
             merge_values,
             min,
+            stricter,
             slots: Vec::new(),
         };
         for table in FIXED {
@@ -155,6 +165,7 @@ impl Tables {
         let merge = match table {
             Table::Value => MergeFn::Primitive(self.merge_values, vec![MergeFn::Old, MergeFn::New]),
             Table::Depth(_) => MergeFn::Primitive(self.min, vec![MergeFn::Old, MergeFn::New]),
+            Table::Below => MergeFn::Primitive(self.stricter, vec![MergeFn::Old, MergeFn::New]),
             _ if matches!(schema.last(), Some(ColumnTy::Id)) => MergeFn::UnionId,
             // Facts about the program: stated once.
             _ => MergeFn::Old,

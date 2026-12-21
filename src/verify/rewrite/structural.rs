@@ -24,7 +24,7 @@ use crate::verify::egraph::{
 use crate::vmir::BinOp;
 
 /// Every rule `rewrite.drop_rules` can name.
-const RULES: [&str; 29] = [
+const RULES: [&str; 36] = [
     "fold-binary",
     "fold-cast",
     "binary-identity",
@@ -49,6 +49,13 @@ const RULES: [&str; 29] = [
     "sub-add-cancel-r",
     "sub-add-cancel-l",
     "lt-asymmetry",
+    "below-lt",
+    "below-le",
+    "below-then-lt",
+    "below-then-le",
+    "below-proves-lt",
+    "below-refutes-gt",
+    "le-antisymmetry",
     "eq-false-then",
     "eq-false-else",
     "contra-congruence",
@@ -442,6 +449,65 @@ pub(crate) fn install_structural(g: &mut EGraph) {
         r.check(p.is_lt, &[op]);
         let f = r.the(FALSE);
         r.union(&y, &f);
+    });
+
+    // `<` is a strict partial order, and `<=`, which is spelled `!(b < a)`, the
+    // partial order that goes with it. Every decided comparison is a step up:
+    // `a < b` from `a` to `b`, and a refuted `b < a` too, as `a <= b`.
+    // `Table::Below` is the transitive closure of the steps, a chain being
+    // strict if one of its steps is. It holds no terms: a chain decides the
+    // comparisons the graph has, and builds none for the pairs in between.
+    for (name, first, strict) in [
+        ("below-lt", true, true),
+        ("below-le", true, false),
+        ("below-then-lt", false, true),
+        ("below-then-le", false, false),
+    ] {
+        g.rule(Phase::Simplify, name, |r| {
+            let [a, b, c] = r.classes();
+            let [op, so_far] = r.symbols();
+            let step = if strict {
+                [op.clone(), b.clone(), c.clone(), r.the(TRUE)]
+            } else {
+                [op.clone(), c.clone(), b.clone(), r.the(FALSE)]
+            };
+            r.row(Table::Bin, &step);
+            let how = if strict { r.sym(1) } else { so_far.clone() };
+            if first {
+                r.check(p.is_lt, std::slice::from_ref(&op));
+                let how = r.sym(strict as u32);
+                r.insert(Table::Below, &[op, b, c, how]);
+            } else {
+                r.row(Table::Below, &[op.clone(), a.clone(), b, so_far]);
+                r.insert(Table::Below, &[op, a, c, how]);
+            }
+        });
+    }
+    g.rule(Phase::Simplify, "below-proves-lt", |r| {
+        let [a, b, x] = r.classes();
+        let op = r.symbol();
+        let strict = r.sym(1);
+        r.row(Table::Below, &[op.clone(), a.clone(), b.clone(), strict]);
+        r.row(Table::Bin, &[op, a, b, x.clone()]);
+        let t = r.the(TRUE);
+        r.union(&x, &t);
+    });
+    g.rule(Phase::Simplify, "below-refutes-gt", |r| {
+        let [a, b, x] = r.classes();
+        let [op, how] = r.symbols();
+        r.row(Table::Below, &[op.clone(), a.clone(), b.clone(), how]);
+        r.row(Table::Bin, &[op, b, a, x.clone()]);
+        let f = r.the(FALSE);
+        r.union(&x, &f);
+    });
+    // `a <= b` and `b <= a`.
+    g.rule(Phase::Simplify, "le-antisymmetry", |r| {
+        let [a, b] = r.classes();
+        let [op, how] = r.symbols();
+        let f = r.the(FALSE);
+        r.row(Table::Bin, &[op.clone(), a.clone(), b.clone(), f]);
+        r.row(Table::Below, &[op, a.clone(), b.clone(), how]);
+        r.union(&a, &b);
     });
 
     // ---- Disequality -------------------------------------------------------------
