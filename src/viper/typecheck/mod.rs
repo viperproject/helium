@@ -1104,9 +1104,10 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
     /// `Perm` (`*`: `Int×Int→Int`, `Perm×Perm`, `Int×Perm`, `Perm×Int→Perm`;
     /// `/`: also `Int×Int→Perm`). With `Int ⊑ Perm` that is "the result is at
     /// least the join of the operands", which a meet constraint cannot say, so
-    /// it is solved here, over preliminary solves, as two forced rules:
+    /// it is solved here, over preliminary solves, using these rules:
     ///
     /// - *promote*: a `Perm` operand makes the result `Perm`;
+    /// - multiplying two `Int`s always produces an `Int`;
     /// - *no demotion*: an `Int` result makes both operands `Int` (a `Perm`
     ///   operand then fails as the `Int`/`Perm` mismatch Silver reports),
     ///
@@ -1128,6 +1129,10 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             for a in &self.arith {
                 if !is(a.key, Real) && a.operands.iter().any(|&o| is(o, Real)) {
                     self.tc.impose(a.key.concretizes_explicit(Real))?;
+                    changed = true;
+                }
+                if a.mult && !is(a.key, Int) && a.operands.iter().all(|&o| is(o, Int)) {
+                    self.tc.impose(a.key.concretizes_explicit(Int))?;
                     changed = true;
                 }
                 if is(a.key, Int) {

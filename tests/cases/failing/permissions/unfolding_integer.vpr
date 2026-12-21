@@ -5,3 +5,9 @@ method m(x: Ref)
 {
   assert unfolding acc(P(x), 2) in true //~ ERROR: type mismatch: cannot unify `Int` and `Perm`
 }
+
+method product(x: Ref, n: Int)
+  requires acc(P(x)) && n == 1
+{
+  assert unfolding acc(P(x), n * n) in true //~ ERROR: type mismatch: cannot unify `Perm` and `Int`
+}
