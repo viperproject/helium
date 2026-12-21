@@ -78,6 +78,7 @@ impl<'a> FunctionTranslator<'a, Declared> {
                 requires,
                 ensures,
                 heap_dep,
+                has_pair: false,
                 rets: Vec::new(),
             },
         );
@@ -182,6 +183,7 @@ impl FunctionTranslator<'_, Metaed> {
                         0,
                         // Function precondition: weaken permissions to wildcard.
                         true,
+                        None,
                     )?;
                     definer.define_resource(
                         slot,

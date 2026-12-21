@@ -1,5 +1,3 @@
-// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
-//
 // `[acc(..), true]` hands out a permission nobody pays for: the body of `pre`
 // may write `x.f` although the caller holds nothing, and the caller of `post`
 // may write `x.f` although the body never had it.

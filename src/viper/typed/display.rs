@@ -472,6 +472,9 @@ macro_rules! impl_spatial_display {
                     SpatialExpKind::Conj(l, r) => {
                         write!(f, "({} && {})", self.with(l), self.with(r))
                     }
+                    SpatialExpKind::InhaleExhale(l, r) => {
+                        write!(f, "[{}, {}]", self.with(l), self.with(r))
+                    }
                     SpatialExpKind::Ternary { if_, then, else_ } => write!(
                         f,
                         "({} ? {} : {})",

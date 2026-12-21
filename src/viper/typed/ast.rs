@@ -222,6 +222,10 @@ pub enum SpatialExpKind<PureExt> {
     Acc(ResourceExp<PureExt>, TypedPureExp<PureExt>),
     /// Lifts a pure boolean expression into the spatial context.
     Pure(TypedPureExp<PureExt>),
+    /// `[A, B]`: `A` where the assertion is inhaled (or assumed), `B` where it is
+    /// exhaled (or asserted). Never inside a quantifier, nor in a predicate body
+    /// or a function contract: typechecking rejects those.
+    InhaleExhale(SpatialExp<PureExt>, SpatialExp<PureExt>),
 
     Forall(Box<QuantPerm<PureExt>>),
 }

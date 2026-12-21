@@ -7,7 +7,7 @@ use lasso::Spur;
 
 use crate::translate::pure_exp::{self, HeapCtx, OldHeaps, PureExt};
 use crate::translate::resource::lower_resource_addr;
-use crate::translate::sink::{PcKind, Sink};
+use crate::translate::sink::{PairSide, PcKind, Sink};
 use crate::translate::{TranslationContext, TranslationError, resource};
 use crate::viper::typed;
 use crate::vmir::{self, FALSE, HeapInst, HeapVal, PermVal, Polarity, PureInst, TRUE, Type, Val};
@@ -56,7 +56,8 @@ impl SpatialMode {
 /// heap counter the body's emitted heap insts will use. `read_only` weakens
 /// every `acc` permission to a wildcard — set for a **function** precondition
 /// resource (a function only needs *some* positive share), not for a predicate
-/// body or a method contract.
+/// body or a method contract. `pair_side` is set for a method contract with a
+/// pair `[A, B]`.
 pub(crate) fn lower_spatial_never(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
@@ -65,9 +66,11 @@ pub(crate) fn lower_spatial_never(
     initial_heap: HeapVal,
     heap_base: usize,
     read_only: bool,
+    pair_side: Option<PairSide>,
 ) -> Result<vmir::ResourceBody, TranslationError> {
     let mut sink = Sink::new(val_base, heap_base);
     sink.read_only = read_only;
+    sink.pair_side = pair_side;
     sink.in_resource_body = true;
     let (h, bv) = lower_spatial(
         b,
@@ -94,7 +97,22 @@ pub(crate) fn spatial_contains_acc<Ext>(exp: &typed::SpatialExp<Ext>) -> bool {
         S::Conj(l, r) => spatial_contains_acc(l) || spatial_contains_acc(r),
         S::Implies(_, r) => spatial_contains_acc(r),
         S::Ternary { then, else_, .. } => spatial_contains_acc(then) || spatial_contains_acc(else_),
+        S::InhaleExhale(l, r) => spatial_contains_acc(l) || spatial_contains_acc(r),
         S::Forall(_) => true,
+    }
+}
+
+/// Whether a spatial assertion contains an inhale-exhale pair `[A, B]`.
+pub(crate) fn spatial_contains_pair<Ext>(exp: &typed::SpatialExp<Ext>) -> bool {
+    use typed::SpatialExpKind as S;
+    match &*exp.0 {
+        S::InhaleExhale(..) => true,
+        S::Acc(..) | S::Pure(_) | S::Forall(_) => false,
+        S::Conj(l, r) => spatial_contains_pair(l) || spatial_contains_pair(r),
+        S::Implies(_, r) => spatial_contains_pair(r),
+        S::Ternary { then, else_, .. } => {
+            spatial_contains_pair(then) || spatial_contains_pair(else_)
+        }
     }
 }
 
@@ -124,8 +142,10 @@ pub(crate) fn lower_spatial_ensures(
     val_base: usize,
     initial_heap: HeapVal,
     snap_entry: Option<pure_exp::SnapEntry>,
+    pair_side: Option<PairSide>,
 ) -> Result<vmir::ResourceBody, TranslationError> {
     let mut sink = Sink::new(val_base, 0);
+    sink.pair_side = pair_side;
     sink.in_resource_body = true;
     // A two-state ensures opens with a bound `inhale` of `req(args)`:
     // reconstruct the method pre-state from the trailing snapshot parameter.
@@ -278,37 +298,77 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
         }
         S::Ternary { if_, then, else_ } => {
             let c = pure_exp::lower(b, env, sink, hctx, if_)?;
-            // Both arms add their gated chunks to the same timeline, in order:
-            // then onto `acc_heap`, else onto the then-result. No heap ternary;
-            // the else arm's negative polarity is applied by flipping ternary
-            // branches in `Sink::gate_perm`, not by materializing `!c`.
-            let (h_mid, b_t) =
-                sink.with_cond(c.clone(), Polarity::Positive, PcKind::Branch, |sink| {
-                    lower_spatial(b, env, sink, acc_heap, mode, old, then)
-                })?;
-            let (h_out, b_e) =
-                sink.with_cond(c.clone(), Polarity::Negative, PcKind::Branch, |sink| {
-                    lower_spatial(b, env, sink, h_mid, mode, old, else_)
-                })?;
-            let bv = match (b_t, b_e) {
-                (None, None) => None,
-                (Some(vt), None) => {
-                    Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, vt, TRUE)))
-                }
-                (None, Some(ve)) => {
-                    Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, TRUE, ve)))
-                }
-                (Some(vt), Some(ve)) => {
-                    Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, vt, ve)))
-                }
-            };
-            Ok((h_out, bv))
+            lower_spatial_split(b, env, sink, acc_heap, mode, old, c, then, else_)
         }
+        S::InhaleExhale(l, r) => match resolve_pair(sink, l, r) {
+            Pair::Side(side) => lower_spatial(b, env, sink, acc_heap, mode, old, side),
+            Pair::Split(c, then, else_) => {
+                lower_spatial_split(b, env, sink, acc_heap, mode, old, c, then, else_)
+            }
+        },
         S::Pure(p) => {
             let v = pure_exp::lower(b, env, sink, hctx, p)?;
             Ok((acc_heap, Some(v)))
         }
     }
+}
+
+/// What a pair `[A, B]` lowers to at this point, see [`PairSide`].
+enum Pair<'e, Ext> {
+    /// The one side this assertion stands for.
+    Side(&'e typed::SpatialExp<Ext>),
+    /// `cond ? then : else`: a contract, whose direction is a parameter.
+    Split(Val, &'e typed::SpatialExp<Ext>, &'e typed::SpatialExp<Ext>),
+}
+
+fn resolve_pair<'e, Ext>(
+    sink: &Sink,
+    inhaled: &'e typed::SpatialExp<Ext>,
+    exhaled: &'e typed::SpatialExp<Ext>,
+) -> Pair<'e, Ext> {
+    match sink.pair_side.as_ref() {
+        Some(PairSide::Inhale) => Pair::Side(inhaled),
+        Some(PairSide::Exhale) => Pair::Side(exhaled),
+        Some(PairSide::Contract {
+            is_caller,
+            inhaled_if,
+        }) => match inhaled_if {
+            Polarity::Positive => Pair::Split(is_caller.clone(), inhaled, exhaled),
+            Polarity::Negative => Pair::Split(is_caller.clone(), exhaled, inhaled),
+        },
+        None => panic!("typechecking admitted a pair `[A, B]` where its side is unknown"),
+    }
+}
+
+/// Lower `c ? then : else_` for an already lowered `c` (see [`lower_spatial`]).
+fn lower_spatial_split<Ext: PureExt>(
+    b: &TranslationContext<'_>,
+    env: &HashMap<Spur, Val>,
+    sink: &mut Sink,
+    acc_heap: HeapVal,
+    mode: SpatialMode,
+    old: Option<&OldHeaps>,
+    c: Val,
+    then: &typed::SpatialExp<Ext>,
+    else_: &typed::SpatialExp<Ext>,
+) -> Result<(HeapVal, Option<Val>), TranslationError> {
+    // Both arms add their gated chunks to the same timeline, in order:
+    // then onto `acc_heap`, else onto the then-result. No heap ternary;
+    // the else arm's negative polarity is applied by flipping ternary
+    // branches in `Sink::gate_perm`, not by materializing `!c`.
+    let (h_mid, b_t) = sink.with_cond(c.clone(), Polarity::Positive, PcKind::Branch, |sink| {
+        lower_spatial(b, env, sink, acc_heap, mode, old, then)
+    })?;
+    let (h_out, b_e) = sink.with_cond(c.clone(), Polarity::Negative, PcKind::Branch, |sink| {
+        lower_spatial(b, env, sink, h_mid, mode, old, else_)
+    })?;
+    let bv = match (b_t, b_e) {
+        (None, None) => None,
+        (Some(vt), None) => Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, vt, TRUE))),
+        (None, Some(ve)) => Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, TRUE, ve))),
+        (Some(vt), Some(ve)) => Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, vt, ve))),
+    };
+    Ok((h_out, bv))
 }
 
 /// Lower `acc(res, perm)` to its location and (pc-gated) permission. The caller
@@ -500,25 +560,14 @@ pub(crate) fn lower_assertion_bool<Ext: PureExt>(
         }
         S::Ternary { if_, then, else_ } => {
             let c = pure_exp::lower(b, env, sink, hctx, if_)?;
-            let bt = sink.with_cond(c.clone(), Polarity::Positive, PcKind::Branch, |sink| {
-                lower_assertion_bool(b, env, sink, heap, old, then)
-            })?;
-            let be = sink.with_cond(c.clone(), Polarity::Negative, PcKind::Branch, |sink| {
-                lower_assertion_bool(b, env, sink, heap, old, else_)
-            })?;
-            Ok(match (bt, be) {
-                (None, None) => None,
-                (Some(vt), None) => {
-                    Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, vt, TRUE)))
-                }
-                (None, Some(ve)) => {
-                    Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, TRUE, ve)))
-                }
-                (Some(vt), Some(ve)) => {
-                    Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, vt, ve)))
-                }
-            })
+            lower_assertion_split(b, env, sink, heap, old, c, then, else_)
         }
+        S::InhaleExhale(l, r) => match resolve_pair(sink, l, r) {
+            Pair::Side(side) => lower_assertion_bool(b, env, sink, heap, old, side),
+            Pair::Split(c, then, else_) => {
+                lower_assertion_split(b, env, sink, heap, old, c, then, else_)
+            }
+        },
         S::Pure(p) => Ok(Some(pure_exp::lower(b, env, sink, hctx, p)?)),
         // `forall xs :: c ==> acc(e.f, p)` as a boolean would be
         // `forall xs :: c ==> perm(e.f) >= p`, a heap read inside a quantifier
@@ -527,4 +576,30 @@ pub(crate) fn lower_assertion_bool<Ext: PureExt>(
             "quantified permission in assert/assume",
         )),
     }
+}
+
+/// Lower `c ? then : else_` for an already lowered `c` (see
+/// [`lower_assertion_bool`]).
+fn lower_assertion_split<Ext: PureExt>(
+    b: &TranslationContext<'_>,
+    env: &HashMap<Spur, Val>,
+    sink: &mut Sink,
+    heap: HeapVal,
+    old: Option<&OldHeaps>,
+    c: Val,
+    then: &typed::SpatialExp<Ext>,
+    else_: &typed::SpatialExp<Ext>,
+) -> Result<Option<Val>, TranslationError> {
+    let bt = sink.with_cond(c.clone(), Polarity::Positive, PcKind::Branch, |sink| {
+        lower_assertion_bool(b, env, sink, heap, old, then)
+    })?;
+    let be = sink.with_cond(c.clone(), Polarity::Negative, PcKind::Branch, |sink| {
+        lower_assertion_bool(b, env, sink, heap, old, else_)
+    })?;
+    Ok(match (bt, be) {
+        (None, None) => None,
+        (Some(vt), None) => Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, vt, TRUE))),
+        (None, Some(ve)) => Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, TRUE, ve))),
+        (Some(vt), Some(ve)) => Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, vt, ve))),
+    })
 }

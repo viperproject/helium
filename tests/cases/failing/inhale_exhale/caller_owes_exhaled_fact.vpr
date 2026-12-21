@@ -1,0 +1,7 @@
+// The caller must prove `B`; nothing excuses it because `A` is trivial.
+method m(x: Int)
+  requires [true, x > 0]
+
+method client() {
+  m(0) //~ ERROR: assertion failed
+}

@@ -65,6 +65,21 @@ pub(crate) fn mentions_acc(exp: &Exp) -> bool {
     find.0
 }
 
+/// Whether an expression contains an inhale-exhale pair `[A, B]` anywhere.
+/// `[A, B]` is an assertion whatever its sides are, so an `acc`-free expression
+/// that holds one is still not a pure fact.
+pub(crate) fn mentions_pair(exp: &Exp) -> bool {
+    struct FindPair(bool);
+    impl<'a> AstWalker<'a> for FindPair {
+        fn walk_bin_op(&mut self, op: &'a BinOp) {
+            self.0 |= matches!(op, BinOp::InhaleExhale);
+        }
+    }
+    let mut find = FindPair(false);
+    exp.walk(&mut find);
+    find.0
+}
+
 impl<'a> AstWalker<'a> for Scan {
     fn walk_exp_kind(&mut self, exp: &'a ExpKind) {
         match exp {
@@ -107,15 +122,6 @@ impl<'a> AstWalker<'a> for Scan {
             self.hit("epsilon");
         }
         c.walk_children(self);
-    }
-
-    fn walk_bin_op(&mut self, op: &'a BinOp) {
-        // `[A, B]`: the body is given `A` and the caller is charged `B`.
-        // Nothing here can hold the two apart.
-        if matches!(op, BinOp::InhaleExhale) {
-            self.hit("inhale-exhale expression `[A, B]`");
-        }
-        op.walk_children(self);
     }
 
     fn walk_import(&mut self, import: &'a Import) {

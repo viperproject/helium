@@ -1,0 +1,9 @@
+// `B` is exhaled before the first iteration.
+method m() {
+  var i: Int := 0
+  while (i < 10)
+    invariant [true, i > 0] //~ ERROR: assertion failed
+  {
+    i := 1
+  }
+}

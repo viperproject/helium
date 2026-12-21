@@ -1,0 +1,8 @@
+// We take a pair only as an assertion, never as a boolean (Silicon does): here
+// it would decide whether the permission exists.
+field f: Int
+
+method m(x: Ref, b: Bool)
+  requires [b, true] ==> acc(x.f) //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` outside an assertion
+{
+}

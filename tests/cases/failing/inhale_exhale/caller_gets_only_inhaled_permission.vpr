@@ -1,0 +1,15 @@
+// The body gives up `B`, but the caller receives only `A`.
+field f: Int
+
+method m(x: Ref)
+  requires acc(x.f)
+  ensures [true, acc(x.f)]
+{
+}
+
+method client(x: Ref)
+  requires acc(x.f)
+{
+  m(x)
+  x.f := 1 //~ ERROR: insufficient permission
+}

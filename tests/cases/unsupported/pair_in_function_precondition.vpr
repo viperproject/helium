@@ -1,0 +1,16 @@
+// The caller fills a function's snapshot and the unfolded body reads it, see
+// `pair_in_predicate_body.vpr` (Silicon issue #271).
+field f: Int
+field g: Int
+
+function get(x: Ref): Int
+  requires [acc(x.f) && acc(x.g), acc(x.g) && acc(x.f)] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` in a function contract
+{
+  x.f
+}
+
+method m(x: Ref) //~ NOTE: depends on `get`, which was not verified
+  requires acc(x.f) && x.f == 22 && acc(x.g) && x.g == 3
+{
+  assert get(x) == 3
+}

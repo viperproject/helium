@@ -1,0 +1,17 @@
+// `assume` takes `A`; an invariant on a label behaves like a `while`'s.
+method assumed(x: Int) {
+  assume [x > 0, false]
+  assert x > 0
+}
+
+method labelled(n: Int) {
+  var i: Int := 0
+  label head
+    invariant [i >= 0, true]
+  assert i >= 0
+  if (i < n) {
+    i := i - 1
+    goto head
+  }
+  assert i >= 0
+}

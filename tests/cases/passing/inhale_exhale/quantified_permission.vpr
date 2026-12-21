@@ -1,5 +1,3 @@
-// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
-//
 // Either side may be a quantified permission.
 field f: Int
 

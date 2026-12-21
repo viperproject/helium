@@ -12,6 +12,7 @@ use crate::viper::{
         MethodEnsuresExt, PredicateWithPerm, PureExpKind, ResourceExp, ResourceExpKind, SeqIndexOp,
         SpatialExp, SpatialExpKind, TrigNode, TriggerTerm, Type, TypedIdent, TypedPureExp, UnOp,
     },
+    unsupported::{mentions_acc, mentions_pair},
 };
 
 use annotations::InstDepth;
@@ -1261,6 +1262,13 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
     ) -> Result<(), TypeError> {
         use viper::BinOp as SBinOp;
 
+        // `constrain_spatial` handles a pair in assertion position.
+        if matches!(op, SBinOp::InhaleExhale) {
+            return Err(TypeError::Unsupported(
+                "inhale-exhale expression `[A, B]` outside an assertion",
+            ));
+        }
+
         let lk = self.constrain_pure(left)?;
         let rk = self.constrain_pure(right)?;
 
@@ -1592,7 +1600,8 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         // of its nodes gets a key. A quantified permission's pure leaf (e.g. a
         // pure `c ==> e` or `a && b`) is lowered whole by `flatten_qp`, not
         // walked like the spatial `==>` / `&&` below.
-        let pure = !crate::viper::unsupported::mentions_acc(exp);
+        // A pair `[A, B]` is an assertion even when both sides are pure.
+        let pure = !mentions_acc(exp) && !mentions_pair(exp);
         match exp.kind.as_mut() {
             _ if pure => {
                 let pure_key = self.constrain_pure(exp)?;
@@ -1632,8 +1641,13 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             // pure fact and falls through to `constrain_pure`, which also gives
             // the quantifier node itself the `Bool` key its lowering reads.
             ExpKind::Quantifier(QuantifierKind::Forall, bound_vars, triggers, body)
-                if crate::viper::unsupported::mentions_acc(body) =>
+                if mentions_acc(body) =>
             {
+                if mentions_pair(body) {
+                    return Err(TypeError::Unsupported(
+                        "inhale-exhale expression `[A, B]` inside a quantifier",
+                    ));
+                }
                 self.with_binders(bound_vars, triggers, |this| this.constrain_spatial(body))
             }
             _ => {
@@ -2044,7 +2058,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                     exp: Box::new(PureExpKind::Const(Literal::Bool(true))),
                 })
         };
-        if !crate::viper::unsupported::mentions_acc(exp) {
+        if !mentions_acc(exp) {
             let body = self.lower_pure::<A>(exp)?;
             let body = if conds.is_empty() {
                 body
@@ -2123,10 +2137,16 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 ))))
             }
 
-            ExpKind::BinOp(viper::BinOp::And | viper::BinOp::InhaleExhale, l, r) => {
+            ExpKind::BinOp(viper::BinOp::And, l, r) => {
                 let ls = self.lower_spatial::<Ext>(l)?;
                 let rs = self.lower_spatial::<Ext>(r)?;
                 Ok(SpatialExp(Box::new(SpatialExpKind::Conj(ls, rs))))
+            }
+
+            ExpKind::BinOp(viper::BinOp::InhaleExhale, l, r) => {
+                let ls = self.lower_spatial::<Ext>(l)?;
+                let rs = self.lower_spatial::<Ext>(r)?;
+                Ok(SpatialExp(Box::new(SpatialExpKind::InhaleExhale(ls, rs))))
             }
 
             ExpKind::BinOp(viper::BinOp::Implies, l, r) => {
@@ -2150,7 +2170,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
             // into one `QuantPerm` per `acc` (see `flatten_qp`), joined by
             // `Conj`. Unlike a pure `forall`, an empty trigger list is legal.
             ExpKind::Quantifier(QuantifierKind::Forall, bound_vars, triggers, body)
-                if crate::viper::unsupported::mentions_acc(body) =>
+                if mentions_acc(body) =>
             {
                 let bound: Vec<TypedIdent> = bound_vars
                     .iter()
@@ -2804,6 +2824,14 @@ fn typecheck_predicate(
     let mut ctx = LocalEnv::new(globals, interner);
     add_arg_locals(&mut ctx, &pred.signature.args)?;
 
+    // `fold` and `unfold` share one snapshot, so the two sides of a pair could
+    // not be told apart by it (Silicon issue #271).
+    if pred.body.as_ref().is_some_and(|b| mentions_pair(&b.0)) {
+        return Err(TypeError::Unsupported(
+            "inhale-exhale expression `[A, B]` in a predicate body",
+        ));
+    }
+
     let body = pred
         .body
         .as_mut()
@@ -2839,6 +2867,14 @@ fn typecheck_function(
     let mut ctx = LocalEnv::new(globals, interner);
     add_arg_locals(&mut ctx, &func.signature.args)?;
     ctx.check_type(func.signature.ret[0].ty())?;
+
+    if func.contract.precondition.iter().any(mentions_pair)
+        || func.contract.postcondition.iter().any(mentions_pair)
+    {
+        return Err(TypeError::Unsupported(
+            "inhale-exhale expression `[A, B]` in a function contract",
+        ));
+    }
 
     let requires = combine_spatial::<typed::HeapExt>(&mut func.contract.precondition, &ctx)?;
 

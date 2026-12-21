@@ -1,0 +1,6 @@
+// The body may assume `A`, not the `B` its callers prove.
+method m(x: Int)
+  requires [true, x > 0]
+{
+  assert x > 0 //~ ERROR: assertion failed
+}

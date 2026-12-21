@@ -1,5 +1,3 @@
-// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
-//
 // `[forall .., true]`: an assumed (here: trusted) quantified fact the other
 // side does not prove. `marco_benchmark` files state induction hypotheses and
 // sequence axioms this way.

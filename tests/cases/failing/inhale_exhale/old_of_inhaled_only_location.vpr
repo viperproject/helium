@@ -1,0 +1,10 @@
+// The caller never held `x.f`, so `old(x.f)` is not readable from its side.
+field f: Int
+
+method m(x: Ref)
+  requires [acc(x.f), true]
+  ensures [old(x.f) == 1, true] //~ ERROR: insufficient permission
+
+method client(x: Ref) { //~ NOTE: depends on `m#ensures`, which was not verified
+  m(x)
+}

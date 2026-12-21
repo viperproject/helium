@@ -1,5 +1,3 @@
-// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
-//
 // `[true, acc(..)]` charges a permission nobody receives. The `perm` checks pin
 // that `B` is not inhaled along with `A`: the body of `pre` and the caller of
 // `post` hold nothing, and the paying side really loses the permission.

@@ -1,21 +1,21 @@
-// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
+// KNOWN LIMITATION: "inhale-exhale expression `[A, B]` in a function contract".
 //
 // In a function, the body assumes the precondition's `A` and the caller proves
 // its `B`; the body proves the postcondition's `B` and the caller assumes its
 // `A`.
 function pre(x: Int): Int
-  requires [x != 0, true]
+  requires [x != 0, true] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` in a function contract
 {
   10 \ x
 }
 
 function post(x: Int): Int
-  ensures [result == x, true]
+  ensures [result == x, true] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` in a function contract
 
-method pre_client() {
+method pre_client() { //~ NOTE: depends on `pre`, which was not verified
   var a: Int := pre(0)
 }
 
-method post_client() {
+method post_client() { //~ NOTE: depends on `post`, which was not verified
   assert post(3) == 3
 }

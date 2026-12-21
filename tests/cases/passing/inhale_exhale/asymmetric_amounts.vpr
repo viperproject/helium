@@ -1,5 +1,3 @@
-// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
-//
 // Both sides of the pair hold permission, in different amounts, so the caller's
 // and the body's balance differ after the same call.
 field f: Int
