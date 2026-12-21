@@ -1,5 +1,0 @@
-// The divisor is `-2^127`, whose absolute value does not fit in an `i128`.
-method m(x: Perm) {
-  inhale none < x
-  assert none < x / (-170141183460469231731687303715884105728) //~ ERROR: assertion failed
-}

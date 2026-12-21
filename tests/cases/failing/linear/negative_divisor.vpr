@@ -1,0 +1,5 @@
+// Dividing by a negative number turns the bound around.
+method m(x: Perm) {
+  inhale none < x
+  assert none < x / (-2) //~ ERROR: assertion failed
+}

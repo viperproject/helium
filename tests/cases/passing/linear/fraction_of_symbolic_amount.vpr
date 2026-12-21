@@ -1,7 +1,7 @@
 // suite: no-z3
 // Prusti's lifetime tokens: hold `x` of a token, hand out `x/k` shares. Every
-// obligation is linear in the one atom `x`, decided from `none < x < write`
-// alone (`verify::linear`), so none of it needs Z3.
+// comparison has the one unknown `x`, so `none < x < write` decides it
+// (`verify::linear`) and none of it needs Z3.
 field f: Int
 
 predicate Tok(r: Ref) { true }
