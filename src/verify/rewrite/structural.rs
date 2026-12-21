@@ -440,6 +440,7 @@ pub(crate) fn install_structural(g: &mut EGraph) {
     }
     // `a < b` refutes `b < a`, where that is in the graph: the one order fact
     // that takes an assumed `none < p` to the `!(p < none)` a slot asks for.
+    // `below-refutes-gt` finds it too, one iteration later.
     g.rule(Phase::Simplify, "lt-asymmetry", |r| {
         let [a, b, y] = r.classes();
         let op = r.symbol();
@@ -457,30 +458,32 @@ pub(crate) fn install_structural(g: &mut EGraph) {
     // `Table::Below` is the transitive closure of the steps, a chain being
     // strict if one of its steps is. It holds no terms: a chain decides the
     // comparisons the graph has, and builds none for the pairs in between.
-    for (name, first, strict) in [
-        ("below-lt", true, true),
-        ("below-le", true, false),
-        ("below-then-lt", false, true),
-        ("below-then-le", false, false),
-    ] {
+    fn step(r: &mut Rule<'_>, op: &Term, a: &Term, b: &Term, strict: bool) {
+        let (l, rhs, holds) = if strict { (a, b, TRUE) } else { (b, a, FALSE) };
+        let holds = r.the(holds);
+        r.row(Table::Bin, &[op.clone(), l.clone(), rhs.clone(), holds]);
+    }
+    for (name, strict) in [("below-lt", true), ("below-le", false)] {
+        g.rule(Phase::Simplify, name, |r| {
+            let [a, b] = r.classes();
+            let op = r.symbol();
+            step(r, &op, &a, &b, strict);
+            r.check(p.is_lt, std::slice::from_ref(&op));
+            let how = r.sym(strict as u32);
+            r.insert(Table::Below, &[op, a, b, how]);
+        });
+    }
+    for (name, strict) in [("below-then-lt", true), ("below-then-le", false)] {
         g.rule(Phase::Simplify, name, |r| {
             let [a, b, c] = r.classes();
             let [op, so_far] = r.symbols();
-            let step = if strict {
-                [op.clone(), b.clone(), c.clone(), r.the(TRUE)]
-            } else {
-                [op.clone(), c.clone(), b.clone(), r.the(FALSE)]
-            };
-            r.row(Table::Bin, &step);
-            let how = if strict { r.sym(1) } else { so_far.clone() };
-            if first {
-                r.check(p.is_lt, std::slice::from_ref(&op));
-                let how = r.sym(strict as u32);
-                r.insert(Table::Below, &[op, b, c, how]);
-            } else {
-                r.row(Table::Below, &[op.clone(), a.clone(), b, so_far]);
-                r.insert(Table::Below, &[op, a, c, how]);
-            }
+            r.row(
+                Table::Below,
+                &[op.clone(), a.clone(), b.clone(), so_far.clone()],
+            );
+            step(r, &op, &b, &c, strict);
+            let how = if strict { r.sym(1) } else { so_far };
+            r.insert(Table::Below, &[op, a, c, how]);
         });
     }
     g.rule(Phase::Simplify, "below-proves-lt", |r| {
@@ -500,7 +503,7 @@ pub(crate) fn install_structural(g: &mut EGraph) {
         let f = r.the(FALSE);
         r.union(&x, &f);
     });
-    // `a <= b` and `b <= a`.
+    // `b <= a`, and a chain from `a` up to `b`: they are equal.
     g.rule(Phase::Simplify, "le-antisymmetry", |r| {
         let [a, b] = r.classes();
         let [op, how] = r.symbols();
