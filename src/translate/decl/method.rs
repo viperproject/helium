@@ -1081,11 +1081,14 @@ fn lower_stmt(
                 baseline,
                 labeled: &*labeled,
             };
-            if let Some(v) =
-                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)?
-            {
-                sink.with_heap(current_heap, |sink| sink.emit_refute(v));
-            }
+            let v = pure_exp::lower(
+                b,
+                env,
+                sink,
+                pure_exp::HeapCtx::same_with_old(current_heap, &old),
+                e,
+            )?;
+            sink.with_heap(current_heap, |sink| sink.emit_refute(v));
             Ok(current_heap)
         }
         S::Assume(e) => {
@@ -1093,11 +1096,8 @@ fn lower_stmt(
                 baseline,
                 labeled: &*labeled,
             };
-            if let Some(v) =
-                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)?
-            {
-                sink.emit_assume(v);
-            }
+            let v = spatial::lower_assumption(b, env, sink, current_heap, Some(&old), e)?;
+            sink.emit_assume(v);
             Ok(current_heap)
         }
         // Inhale: add the assertion's heap delta to the current heap and assume

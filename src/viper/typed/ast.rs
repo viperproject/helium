@@ -366,7 +366,7 @@ pub enum Statement {
     Assume(SpatialMethodExp),
     Assert(SpatialMethodExp),
     /// `refute A`: succeeds iff `A` is **not** provable in this state.
-    Refute(SpatialMethodExp),
+    Refute(PureMethodExp),
     Inhale(SpatialMethodExp),
     Exhale(SpatialMethodExp),
     If(PureMethodExp, StmtBlock, Option<StmtBlock>),
