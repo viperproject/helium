@@ -166,7 +166,7 @@ fn viper_name(ty: &ViperTcType, interner: &Interner) -> String {
         ViperTcType::Int => "`Int`".to_string(),
         ViperTcType::Real => "`Perm`".to_string(),
         ViperTcType::Ref => "`Ref`".to_string(),
-        ViperTcType::Numeric => "a number (`Int` or `Perm`)".to_string(),
+        ViperTcType::Numeric(_) => "a number (`Int` or `Perm`)".to_string(),
         ViperTcType::Domain(id, 0) => format!("`{}`", interner.resolve(&id.0)),
         ViperTcType::Domain(id, n) => format!(
             "`{}[{}]`",

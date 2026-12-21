@@ -270,9 +270,7 @@ impl<'g> LocalEnv<'g> {
         acc: &mut viper::AccExp,
     ) -> Result<PredicateWithPerm<Ext>, TypeError> {
         let mut c = ConstraintCtx::new(self, None);
-        c.constrain_resource(&mut acc.loc)?;
-        let pk = c.constrain_pure(&mut acc.perm)?;
-        c.tc.impose(pk.concretizes_explicit(ViperTcType::Real))?;
+        c.constrain_acc(acc)?;
         c.resolve_shared_destructors()?;
         c.resolve_arith()?;
         let table = c.tc.type_check().map_err(TypeError::from)?;
@@ -315,8 +313,7 @@ struct ConstraintCtx<'a, 'g> {
     /// key, result key): the owner is picked by
     /// `resolve_shared_destructors` once the receiver's type is known.
     shared_dtors: Vec<(Spur, TcKey, TcKey)>,
-    /// Every `*` and `/`, operands before the operation (post-order), for
-    /// `resolve_arith`.
+    /// Overloaded operations to check once the other types are known.
     arith: Vec<Arith>,
 }
 
@@ -852,8 +849,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             ExpKind::Field(base, field_name) => self.constrain_field(base, field_name, key)?,
 
             ExpKind::HeapUpdate(viper::HeapUpdateOp::Unfold, acc_exp, body) => {
-                self.constrain_resource(&mut acc_exp.loc)?;
-                self.constrain_pure(&mut acc_exp.perm)?;
+                self.constrain_acc(acc_exp)?;
                 let body_key = self.constrain_pure(body)?;
                 self.tc.impose(key.equate_with(body_key))?;
             }
@@ -1044,60 +1040,55 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         self.impose_type(key, &info.ty, &subst)
     }
 
-    /// Tie each `*` and `/` result to its operands by Viper's signatures,
-    /// which allow promoting an `Int` operand to `Perm` but never demoting a
-    /// `Perm` (`*`: `Int×Int→Int`, `Perm×Perm`, `Int×Perm`, `Perm×Int→Perm`;
-    /// `/`: also `Int×Int→Perm`). With `Int ⊑ Perm` that is "the result is at
-    /// least the join of the operands", which a meet constraint cannot say, so
-    /// it is solved here, over preliminary solves, as two forced rules:
-    ///
-    /// - *promote*: a `Perm` operand makes the result `Perm`;
-    /// - *no demotion*: an `Int` result makes both operands `Int` (a `Perm`
-    ///   operand then fails as the `Int`/`Perm` mismatch Silver reports),
-    ///
-    /// and, once neither applies, one default: a `*` result still open with an
-    /// `Int` operand and no `Perm` one is `Int` (Viper has no `Int×Int→Perm`
-    /// `*`). Any other open result keeps the `Numeric` default, `Perm`, so an
-    /// unconstrained `1/2` stays a fraction. Translation casts each `Int`
-    /// operand of a `Perm` result (`real_cast_if`). Every rule refines a key,
-    /// so the loop ends; a declaration without `*` or `/` pays nothing.
+    /// Find the least set of integer types consistent with Viper's overloads.
+    /// The remaining numeric types default to Perm. A forced integer that is
+    /// already a permission is a type error, reported by the normal solver.
     fn resolve_arith(&mut self) -> Result<(), TypeError> {
-        use ViperTcType::{Int, Real};
+        use ViperTcType::{Int, Numeric};
         if self.arith.is_empty() {
             return Ok(());
         }
-        loop {
-            let prelim = self.tc.clone().type_check_preliminary()?;
-            let is = |k: TcKey, t: ViperTcType| prelim.get(&k).is_some_and(|p| p.variant == t);
-            let mut changed = false;
-            for a in &self.arith {
-                if !is(a.key, Real) && a.operands.iter().any(|&o| is(o, Real)) {
-                    self.tc.impose(a.key.concretizes_explicit(Real))?;
-                    changed = true;
+        let types = self.tc.clone().type_check_preliminary()?;
+        // A type can be shared through a let, a sum, a generic call, etc.
+        // Revisit only the operations mentioning it when it becomes Int.
+        let mut uses: HashMap<TcKey, Vec<&Arith>> = HashMap::default();
+        for a in &self.arith {
+            for k in [a.key, a.operands[0], a.operands[1]] {
+                if let Numeric(id) = types[&k].variant {
+                    uses.entry(id).or_default().push(a);
                 }
-                if is(a.key, Int) {
-                    for &o in a.operands.iter().filter(|&&o| !is(o, Int)) {
-                        self.tc.impose(o.concretizes_explicit(Int))?;
-                        changed = true;
-                    }
-                }
-            }
-            if changed {
-                continue;
-            }
-            for a in self.arith.iter().filter(|a| a.mult) {
-                if is(a.key, ViperTcType::Numeric)
-                    && a.operands.iter().any(|&o| is(o, Int))
-                    && !a.operands.iter().any(|&o| is(o, Real))
-                {
-                    self.tc.impose(a.key.concretizes_explicit(Int))?;
-                    changed = true;
-                }
-            }
-            if !changed {
-                return Ok(());
             }
         }
+        let mut pending = self.arith.iter().collect_vec();
+        let mut integers = HashSet::default();
+        while let Some(a) = pending.pop() {
+            let int = |k| match types[&k].variant {
+                Int => true,
+                Numeric(id) => integers.contains(&id),
+                _ => false,
+            };
+            let [l, r] = a.operands;
+            // Both operations require integer operands for an integer
+            // result. Only division can turn two integers into a fraction,
+            // and an integer numerator requires an integer denominator.
+            let forced = if int(a.key) || (!a.mult && int(l)) {
+                &a.operands[..]
+            } else if a.mult && int(l) && int(r) {
+                std::slice::from_ref(&a.key)
+            } else {
+                continue;
+            };
+            for &k in forced {
+                match types[&k].variant {
+                    Int => continue,
+                    Numeric(id) if !integers.insert(id) => continue,
+                    Numeric(id) => pending.extend(&uses[&id]),
+                    _ => {}
+                }
+                self.tc.impose(k.concretizes_explicit(Int))?;
+            }
+        }
+        Ok(())
     }
 
     /// Pick the owner of each destructor in `shared_dtors` by its receiver's
@@ -1232,7 +1223,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             viper::UnOp::Neg => {
                 let inner_key = self.constrain_pure(inner)?;
                 self.tc
-                    .impose(inner_key.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(inner_key.concretizes_explicit(ViperTcType::Numeric(inner_key)))?;
                 self.tc.impose(key.equate_with(inner_key))?;
             }
             viper::UnOp::Perm => {
@@ -1278,18 +1269,18 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             }
             SBinOp::Lt | SBinOp::Le | SBinOp::Gt | SBinOp::Ge => {
                 self.tc
-                    .impose(lk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(lk.concretizes_explicit(ViperTcType::Numeric(lk)))?;
                 self.tc
-                    .impose(rk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(rk.concretizes_explicit(ViperTcType::Numeric(rk)))?;
                 self.tc.impose(lk.equate_with(rk))?;
                 self.tc
                     .impose(key.concretizes_explicit(ViperTcType::Bool))?;
             }
             SBinOp::Plus | SBinOp::Minus => {
                 self.tc
-                    .impose(lk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(lk.concretizes_explicit(ViperTcType::Numeric(lk)))?;
                 self.tc
-                    .impose(rk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(rk.concretizes_explicit(ViperTcType::Numeric(rk)))?;
                 self.tc.impose(key.is_sym_meet_of(lk, rk))?;
             }
             // `\` is integer division: strictly `Int`, unlike `/` below.
@@ -1304,11 +1295,11 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             // operands here and tied to them by `resolve_arith`.
             SBinOp::Mult | SBinOp::Div => {
                 self.tc
-                    .impose(lk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(lk.concretizes_explicit(ViperTcType::Numeric(lk)))?;
                 self.tc
-                    .impose(rk.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(rk.concretizes_explicit(ViperTcType::Numeric(rk)))?;
                 self.tc
-                    .impose(key.concretizes_explicit(ViperTcType::Numeric))?;
+                    .impose(key.concretizes_explicit(ViperTcType::Numeric(key)))?;
                 self.arith.push(Arith {
                     mult: matches!(op, SBinOp::Mult),
                     key,
@@ -1529,6 +1520,14 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         Ok(())
     }
 
+    fn constrain_acc(&mut self, acc: &mut viper::AccExp) -> Result<(), TypeError> {
+        self.constrain_resource(&mut acc.loc)?;
+        let amount = self.constrain_pure(&mut acc.perm)?;
+        self.tc
+            .impose(amount.concretizes_explicit(ViperTcType::Real))?;
+        Ok(())
+    }
+
     fn constrain_resource(&mut self, exp: &mut viper::Exp) -> Result<(), TypeError> {
         match exp.kind.as_mut() {
             viper::ExpKind::Field(base, _field_name) => {
@@ -1600,16 +1599,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                     .impose(pure_key.concretizes_explicit(ViperTcType::Bool))?;
                 Ok(())
             }
-            ExpKind::Acc(acc_exp) => {
-                self.constrain_resource(&mut acc_exp.loc)?;
-                // Viper's `acc(loc, Perm)`: a permission amount is a `Perm`.
-                // An `Int` subterm reaches it only through `*` or `/`, which
-                // promote it (`resolve_arith`).
-                let perm_key = self.constrain_pure(&mut acc_exp.perm)?;
-                self.tc
-                    .impose(perm_key.concretizes_explicit(ViperTcType::Real))?;
-                Ok(())
-            }
+            ExpKind::Acc(acc) => self.constrain_acc(acc),
             ExpKind::BinOp(viper::BinOp::And | viper::BinOp::InhaleExhale, l, r) => {
                 self.constrain_spatial(l)?;
                 self.constrain_spatial(r)
