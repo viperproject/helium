@@ -33,6 +33,7 @@ fn numbers(json: &str) -> Vec<(String, f64)> {
 fn schema_2_reports_one_time_per_rule() {
     let dir = env!("CARGO_MANIFEST_DIR");
     let out = Command::new(env!("CARGO_BIN_EXE_verify"))
+        .env_clear()
         .arg("--config")
         .arg(format!("{dir}/config.toml"))
         .arg("--json")
@@ -55,5 +56,91 @@ fn schema_2_reports_one_time_per_rule() {
             .iter()
             .any(|(name, _)| name == "forall-instantiate"),
         "{per_rule:?}"
+    );
+}
+
+#[test]
+fn command_line_overrides_environment_then_file() {
+    // The case needs Z3. The template enables it, the environment disables it.
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_verify"))
+            .args([
+                "--json",
+                "tests/cases/passing/unique/generic_through_case_split.vpr",
+            ])
+            .env_clear()
+            .env("HELIUM_Z3_ENABLED", "false")
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["--suite"]).status.success());
+    assert!(!run(&["--suite", "-Hz3.enabled=true"]).status.success());
+    let disabled = run(&["--config", "config.toml"]);
+    assert!(String::from_utf8_lossy(&disabled.stdout).contains("assertion failed"));
+    let enabled = run(&[
+        "--config",
+        "config.toml",
+        "-Hz3.enabled=false",
+        "-Hz3.enabled=true",
+    ]);
+    assert!(enabled.status.success());
+    let json = String::from_utf8(enabled.stdout).unwrap();
+    assert!(
+        field(&json, "overrides")
+            .starts_with(r#"["HELIUM_Z3_ENABLED=false","-Hz3.enabled=false","-Hz3.enabled=true"]"#)
+    );
+}
+
+#[test]
+fn both_commands_reject_bad_settings() {
+    for bin in [
+        env!("CARGO_BIN_EXE_verify"),
+        env!("CARGO_BIN_EXE_translate"),
+    ] {
+        for flags in [
+            &["-Hz3.enable=true"][..],
+            &["-Hz3.enabled=1", "-Hz3.enabled=true"],
+            &["-Hz3.rlimit=-1"],
+            &[
+                r#"-Hrewrite.drop_rules=["unknown-rule"]"#,
+                "-Hrewrite.drop_rules=[]",
+            ],
+        ] {
+            let out = Command::new(bin)
+                .env_clear()
+                .args([
+                    "--config",
+                    "config.toml",
+                    "tests/cases/passing/adt/tester_as_trigger.vpr",
+                ])
+                .args(flags)
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "{bin} accepted {flags:?}");
+            assert!(out.stdout.is_empty());
+        }
+    }
+}
+
+#[test]
+fn translate_applies_trigger_settings() {
+    let run = |arg: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_translate"))
+            .env_clear()
+            .args([
+                "--config",
+                "config.toml",
+                "tests/cases/passing/true_triggers/antecedent_learned_later.vpr",
+                arg,
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    assert_ne!(
+        run("-Htriggers.antecedent_triggers=true"),
+        run("-Htriggers.antecedent_triggers=false")
     );
 }

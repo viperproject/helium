@@ -1,9 +1,8 @@
-//! The options that change how a program is verified, read from a TOML file.
+//! The options that change how a program is verified.
 //!
-//! A binary loads the [`Config`] once ([`Config::load`]) and hands it to the
-//! pipeline, which passes it to translation and verification. Nothing below the
-//! binaries reads the file, so a test or a library caller gets exactly the
-//! `Config` it passes, whatever `helium.toml` is lying around.
+//! [`Config::load`] applies a TOML file to the defaults. The binaries then
+//! apply environment and command-line overrides before passing the [`Config`]
+//! to the pipeline. Library callers and tests control their own settings.
 //!
 //! What only *observes* a run (traces, dumps, logs, self-checks) is not here: it
 //! stays a `HELIUM_*` environment variable, read where it is used.
@@ -14,14 +13,13 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The file [`Config::load`] looks for in the current directory.
 pub const FILE_NAME: &str = "helium.toml";
 
 /// See the [module docs](self).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
     pub z3: Z3Config,
@@ -31,8 +29,7 @@ pub struct Config {
 }
 
 /// `[z3]`: the last rung of the prover.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Z3Config {
     /// Whether a goal every e-graph tier failed on goes to Z3. When off, the
@@ -54,8 +51,7 @@ impl Default for Z3Config {
 }
 
 /// `[triggers]`: how quantifier triggers are lowered.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct TriggerConfig {
     /// Whether a trigger term that is also an antecedent conjunct
@@ -75,8 +71,7 @@ impl Default for TriggerConfig {
 }
 
 /// `[prover]`: the e-graph tiers.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ProverConfig {
     /// Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`
@@ -98,8 +93,7 @@ impl Default for ProverConfig {
 }
 
 /// `[rewrite]`: the e-graph's rewrite rules.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RewriteConfig {
     /// Static rules to leave out, by name, for ablation studies. Dropping a rule
@@ -140,7 +134,7 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl Config {
-    /// The config a binary runs with, and the file it came from: `explicit`
+    /// The config before overrides and its source file. Use `explicit`
     /// (`--config`) if given, else [`FILE_NAME`] in the current directory if
     /// there is one, else the defaults (and `None`).
     pub fn load(explicit: Option<&Path>) -> Result<(Config, Option<PathBuf>), ConfigError> {
@@ -164,22 +158,27 @@ impl Config {
     fn parse(text: &str, path: &Path) -> Result<Config, ConfigError> {
         let config: Config =
             toml::from_str(text).map_err(|e| ConfigError::Parse(path.to_path_buf(), e))?;
-        if !config.rewrite.drop_rules.is_empty() {
+        config.validate(path)
+    }
+
+    /// Check rule names after deserialization. The source labels diagnostics.
+    pub fn validate(self, source: &Path) -> Result<Self, ConfigError> {
+        if !self.rewrite.drop_rules.is_empty() {
             let known = crate::verify::static_rule_names();
-            if let Some(name) = config
+            if let Some(name) = self
                 .rewrite
                 .drop_rules
                 .iter()
                 .find(|name| !known.contains(*name))
             {
                 return Err(ConfigError::UnknownRule {
-                    path: path.to_path_buf(),
+                    path: source.to_path_buf(),
                     name: name.clone(),
                     known,
                 });
             }
         }
-        Ok(config)
+        Ok(self)
     }
 
     /// The defaults with the Z3 rung off: what the e-graph tiers prove on their
