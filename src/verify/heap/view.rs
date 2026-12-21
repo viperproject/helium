@@ -836,7 +836,7 @@ fn value_at(ctx: &mut VerifyContext<'_>, holders: &[Share], ty: &Type, pc_lits: 
     // (`functions.rs_m_test04_get_t`, a predicate exhale 70 instructions on).
     let known = holders
         .iter()
-        .position(|h| h.positive(ctx, pc_lits, Effort::QuantifierFree));
+        .position(|h| h.positive(ctx, pc_lits, Effort::Probe));
     let (mut value, upto) = match known {
         Some(k) => (holders[k].value, k),
         None => (ctx.fresh_symbolic_value(ty.clone()), holders.len()),
