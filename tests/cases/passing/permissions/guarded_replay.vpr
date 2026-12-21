@@ -1,4 +1,5 @@
 field f: Int
+predicate Half(x: Ref) { acc(x.f, 1/2) }
 predicate Cell(x: Ref) { acc(x.f) }
 predicate Halves(x: Ref) { acc(x.f, 1/2) && acc(x.f, 1/2) }
 
@@ -29,4 +30,11 @@ method remaining(x: Ref, b: Bool, c: Bool)
   inhale acc(x.f, 1/2)
   assert !c ==> perm(x.f) > 1/2
   assert c ==> perm(x.f) == 1/2
+}
+
+method mergedDistinct(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && (b ==> Half(x)) && acc(y.f, 1/2)
+{
+  assert b ==> (unfolding Half(x) in x != y)
+  exhale b ==> (unfolding acc(Half(x), wildcard) in x != y)
 }

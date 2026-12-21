@@ -101,10 +101,6 @@ pub(super) fn assume_location_axioms(ctx: &mut VerifyContext<'_>, h: &Heap) {
         };
         let bound = ctx.add(Symbolic::Lit(Literal::Real(bound.clone())));
         let addr = ctx.egraph.find(chunk.addr);
-        // Keep one candidate per location. A gate has exactly one
-        // nonzero arm. Pairing every arm of two joined permissions would
-        // multiply the number of cases.
-        let start = shares.len();
         perm.for_each_leaf_under(&mut |amount, arm| {
             let Some(guard) = meet(ctx, &cube, arm) else {
                 return;
@@ -113,17 +109,17 @@ pub(super) fn assume_location_axioms(ctx: &mut VerifyContext<'_>, h: &Heap) {
             let fact = ctx.implication(le, guard.iter().rev().copied());
             let yes = expr!(ctx, true);
             ctx.union(fact, yes);
-            shares.push(BoundedShare {
-                group: kind.group,
-                addr,
-                bound,
-                amount,
-                guard,
-            });
         });
-        if shares.len() > start + 1 {
-            shares.truncate(start);
-        }
+        // Compare one total per location. A merged holder can own different
+        // amounts on different paths. Keep the choice in the amount instead
+        // of pairing every arm with every arm of the other location.
+        shares.push(BoundedShare {
+            group: kind.group,
+            addr,
+            bound,
+            amount: perm.to_id(ctx),
+            guard: cube,
+        });
     }
 
     for (i, a) in shares.iter().enumerate() {
