@@ -25,6 +25,11 @@ antecedent_triggers = true
 
 # The e-graph tiers of the prover.
 [prover]
+# Assume distinct positive-permission bindings name distinct locations on
+# inhale (Silicon's assumeInjectivityOnInhale). Enable only if the encoding
+# guarantees this. A false assumption can make later proofs vacuous.
+# Exhaling a quantified permission still requires a proof of injectivity.
+assume_injectivity_on_inhale = false
 # Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`.
 ite_decompose = true
 # Whether proven conditional goals are remembered in a set next to the e-graph

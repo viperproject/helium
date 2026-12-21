@@ -2327,8 +2327,8 @@ pub(crate) fn prepare_body(
 
 /// The chunk set a quantified permission denotes at this program point: its
 /// body plus the values its captured temps have in the live state and its heap
-/// reads resolved against the live heaps (`heap::resolve_reads`), to be
-/// checked whole when it is added or taken ([`QpCheck::Body`]).
+/// reads resolved against the live heaps (`heap::resolve_reads`). It starts
+/// with [`QpCheck::Body`]. Only production can opt into assuming injectivity.
 fn quant_spec_of(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,

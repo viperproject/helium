@@ -184,6 +184,9 @@ pub(crate) enum QpCheck {
     /// program here (an inhale, an exhale, a contract or resource body walked
     /// as code).
     Body,
+    /// Check definedness and non-negativity. The encoding guarantees
+    /// injectivity on this inhale, even when there is no inverse trigger.
+    InhaleAssumingInjectivity,
     /// Injectivity only: a footprint slot *consumed* at a call site. Its
     /// well-definedness and amount were proven for arbitrary arguments when
     /// the resource was checked, under its earlier conjuncts, which the consume
@@ -191,10 +194,9 @@ pub(crate) enum QpCheck {
     /// inverse axiom for a non-injective receiver would make that assertion
     /// vacuous.
     Injectivity,
-    /// Nothing: a footprint slot *produced* from a resource, whose certificate
-    /// proved all of it for arbitrary arguments under the body's earlier
-    /// conjuncts, which the produce assumes. Never valid for a consume (see
-    /// [`QpCheck::Injectivity`]).
+    /// A slot produced from a resource inherits its certificate under the
+    /// body's earlier conjuncts. The certificate can rely on the encoding's
+    /// injectivity premise. Never valid for a consume (see [`QpCheck::Injectivity`]).
     Established,
 }
 
@@ -380,6 +382,9 @@ impl Heap {
                 if spec.q.body.contains_wc_permission() {
                     spec.caps.wildcard = Some(mint_wildcard(ctx, &spec.q));
                 }
+                if spec.check == QpCheck::Body && ctx.config.prover.assume_injectivity_on_inhale {
+                    spec.check = QpCheck::InhaleAssumingInjectivity;
+                }
                 crate::verify::qp_trace::qp_set(ctx, "produce", &spec.q, &spec.caps, spec.check);
                 let set = quant_chunk_from_caps(ctx, &spec.q, spec.caps, pc, value, spec.check)?;
                 let heap = self.with_qp_chunk(&kind, set);
@@ -495,9 +500,8 @@ impl Heap {
         mode: ConsumeMode,
         pc: &[(Id, Polarity)],
     ) -> Result<SetDemand, VerifyError> {
-        assert_ne!(
-            spec.check,
-            QpCheck::Established,
+        assert!(
+            matches!(spec.check, QpCheck::Body | QpCheck::Injectivity),
             "a consumed chunk set must have its injectivity checked"
         );
         // A wildcard demand asks for a positive share
