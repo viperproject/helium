@@ -332,6 +332,13 @@ pub(in crate::verify::heap) fn prove_sufficient(
     pc_lits: &[(Id, Polarity)],
     effort: Effort,
 ) -> bool {
+    // Independent holders can have unrelated guards. Walking every
+    // combination of their arms costs a product of the branch counts.
+    // Keep the sum symbolic and leave that reasoning to the solver.
+    if held.0.len() > 1 {
+        let total = held.to_id(ctx);
+        return sufficient_leaf(ctx, total, needed, pc_lits, &mut Vec::new(), effort);
+    }
     prove_perm_leaves(ctx, held, pc_lits, &|ctx, h, pc, complete| {
         // Literals settle it outright, also for a partial sum.
         if let (Some(hr), Some(nr)) = (known_real(ctx, h), known_real(ctx, needed))
@@ -652,12 +659,9 @@ pub(in crate::verify::heap) fn perm_sub(
 /// [`perm_all_zero`] cannot see that the chunk is emptied under `c`. Aligning the
 /// arms gives `c ? (1/1 - 1/1) : (1/1 - 0/1)`, whose leaves fold to `c ? 0 : 1/1`.
 ///
-/// Alignment is [`ChunkPerm::restrict`]'s job, not ours: it takes the matching arm
-/// when the held perm branches on the same condition and carries the whole term in
-/// when it does not. So a held perm on an *unrelated* condition degrades to exactly
-/// [`perm_sub`]'s behaviour rather than being mishandled — the encoding stays correct
-/// and only the precision varies. This is the dual of [`perm_add_wildcard`]'s
-/// `Select` arms on the add side.
+/// Split a flat holding or align matching guards. With independent
+/// guards, splitting again would duplicate the entire holding at each
+/// debit. Keep the demand as one symbolic term in that case.
 pub(in crate::verify::heap) fn perm_sub_aligned(
     ctx: &mut VerifyContext<'_>,
     held: &ChunkPerm,
@@ -669,6 +673,12 @@ pub(in crate::verify::heap) fn perm_sub_aligned(
         // Demand is flat: nothing to align against, so this is `perm_sub`.
         Shape::Leaf { id: n, .. } => perm_sub(ctx, held, n),
         Shape::Branch { cond, then, els } => {
+            if let Shape::Branch { cond: other, .. } = held.shape()
+                && ctx.egraph.find(cond) != ctx.egraph.find(other)
+            {
+                let amount = needed.to_id(ctx);
+                return perm_sub(ctx, held, amount);
+            }
             let ht = ChunkPerm::restrict(ctx, cond, held.clone(), true);
             let he = ChunkPerm::restrict(ctx, cond, held.clone(), false);
             let t = perm_sub_aligned(ctx, &ht, &then);

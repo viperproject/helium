@@ -238,3 +238,30 @@ method negative(x: Ref) {
         ))
     );
 }
+
+#[test]
+fn conditional_alias_check_scales_with_the_number_of_holders() {
+    fn calls(n: usize) -> u64 {
+        let args: String = (0..n).map(|i| format!(", a{i}: Ref")).collect();
+        let shares: String = (0..n).map(|i| format!(" && acc(a{i}.f, 1/100)")).collect();
+        let program = lower(&format!(
+            r#"
+field f: Int
+method m(x: Ref, y: Ref, u: Ref, v: Ref{args})
+  requires acc(y.f, 1/4) && acc(u.f, 1/4) && acc(v.f, 1/4){shares}
+{{
+  assert (x == y && (x == u || x == v)) ==> acc(x.f, 1/2)
+}}
+"#
+        ));
+        crate::verify::stats::reset_stats();
+        verify_named_method(&program, "m").unwrap();
+        crate::verify::stats::take_stats().prove_calls
+    }
+
+    // Only y, u and v matter. Doubling the other locations must not
+    // cause a proof for every subset that could alias x.
+    let small = calls(2);
+    let large = calls(4);
+    assert!(small > 0 && large <= 2 * small, "{small} -> {large}");
+}

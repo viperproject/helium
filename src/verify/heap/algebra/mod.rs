@@ -42,6 +42,20 @@ mod tests {
     use crate::verify::test_support::{fresh_ctx, real, test_kind};
     use crate::vmir::Type;
 
+    #[test]
+    fn unrelated_debits_do_not_duplicate_the_held_tree() {
+        let interner = lasso::Rodeo::new();
+        let mut ctx = fresh_ctx(&interner);
+        let mut held = ChunkPerm::leaf(real(&mut ctx, 1, 1));
+        let quarter = ChunkPerm::leaf(real(&mut ctx, 1, 4));
+        for _ in 0..4 {
+            let guard = ctx.fresh_symbolic_value(Type::Bool);
+            let debit = ChunkPerm::gate(&ctx, &[(guard, Polarity::Positive)], quarter.clone());
+            held = perm_sub_aligned(&mut ctx, &held, &debit);
+            assert!(held.depth() <= 1);
+        }
+    }
+
     // A multi-arg bounded location (not Viper-reachable; only via direct VMIR):
     // two chunks of the same location whose perms sum > bound, with all args
     // forced equal, must contradict (the conjunction of arg-equalities collapses
