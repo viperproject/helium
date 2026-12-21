@@ -830,7 +830,7 @@ fn instance_of(
     q: &vmir::QuantChunks,
 ) -> QpInstance {
     let perm = eval_perm_structural(ctx, state, &q.body.perm);
-    let perm = match caps.scale {
+    let perm = match &caps.scale {
         Some(s) => perm.scaled(ctx, s),
         None => perm,
     };
