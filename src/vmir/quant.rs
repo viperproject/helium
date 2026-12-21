@@ -64,8 +64,9 @@ impl Forall {
         self.binder_base + self.bound.len()
     }
 
-    /// The enclosing temps this quantifier's triggers and body mention, in
-    /// first-appearance order — **triggers first**, so a trigger's variables get
+    /// The enclosing temps this quantifier's triggers and body mention, its
+    /// result included (a body may be just a captured value, `forall i :: b`),
+    /// in first-appearance order — **triggers first**, so a trigger's variables get
     /// the leading slots. This is the capture list, derived rather than stored:
     /// the verifier resolves each entry against the enclosing evaluation state to
     /// get the e-node's children.
@@ -74,7 +75,12 @@ impl Forall {
     /// `binder_base` — the two levels are filtered by the same rule, so an inner
     /// reference to an outer binder stops here rather than escaping further out.
     pub fn free_temps(&self) -> Vec<usize> {
-        free_temps_of(self.binder_base, &self.triggers, &self.body.insts, &[])
+        free_temps_of(
+            self.binder_base,
+            &self.triggers,
+            &self.body.insts,
+            std::slice::from_ref(&self.body.res),
+        )
     }
 
     /// The heap reads of this quantifier's own body, in instruction order (see
