@@ -6,8 +6,8 @@
 //! comparisons put on it decide the goal, or it is not decided here.
 //!
 //! The known comparisons ([`Known`]) are those the graph has decided, which always
-//! hold, and those of the path condition. Nothing is written to the graph, nothing is assumed
-//! and no case is split.
+//! hold, and those of the path condition. Nothing is written to the graph, nothing is
+//! assumed and no case is split.
 //!
 //! Incomplete by design. It does not chain comparisons: `i < j` and `j < n` do not give
 //! `i < n`. It uses an equality only once the graph has merged its two sides. The other
@@ -536,7 +536,7 @@ mod tests {
     }
 
     /// `a == 2`, which only the solver sees, squared 100 times: multiplied out, a number
-    /// of `2^100` digits.
+    /// of `2^100` bits.
     #[test]
     fn squared_again_and_again() {
         let mut g = graph();
