@@ -1,8 +1,9 @@
 //! The generation of a term: what its derivation from the input went through.
 //!
-//! A term of the input has generation [`INPUT`]. A quantifier instance is one
-//! step past the deepest term its trigger matched, and so is every term it
-//! builds. A generation records two things about the instances on the way:
+//! A term of the input has generation [`GenerationId::INPUT`]. A quantifier
+//! instance is one step past the deepest term its trigger matched, and so is
+//! every term it builds. A generation records two things about the instances on
+//! the way:
 //!
 //! - its **depth**, the longest chain of them;
 //! - for each [`TriggerSet`] that has a limit, how many of them were made by a
@@ -27,15 +28,26 @@
 //!   `Host::built_again`). Building again is what every instance does, and
 //!   under the least of each both trigger sets would match again each time.
 //!
-//! Generations are interned: the database and the host keep the `u32` id.
+//! Generations are interned: the database and the host keep the
+//! [`GenerationId`].
 
 use crate::dhash::HashMap;
 use crate::verify::lang::RecipeId;
 use indexmap::IndexSet;
 use rustc_hash::FxBuildHasher;
 
-/// The generation of a term of the input.
-pub(crate) const INPUT: u32 = 0;
+/// An interned generation.
+///
+/// Not `Ord`: ids are numbered as they are interned, so the lesser id is not the
+/// shallower generation. Compare and combine them through
+/// [`Symbols`](super::symbols::Symbols).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct GenerationId(pub(crate) u32);
+
+impl GenerationId {
+    /// The generation of a term of the input.
+    pub(crate) const INPUT: GenerationId = GenerationId(0);
+}
 
 /// One trigger set of a quantifier (a trigger group of its recipe): what a
 /// match is made by, and what the instance it makes is counted against.
@@ -68,7 +80,7 @@ pub(crate) struct Generations {
     known: IndexSet<Generation, FxBuildHasher>,
     /// [`Self::min`] (`false`) and [`Self::max`] (`true`) already done, by the
     /// operand ids in order.
-    combined: HashMap<(bool, u32, u32), u32>,
+    combined: HashMap<(bool, GenerationId, GenerationId), GenerationId>,
 }
 
 impl Default for Generations {
@@ -78,7 +90,7 @@ impl Default for Generations {
             depth: 0,
             through: Box::new([]),
         };
-        assert_eq!(known.insert_full(input).0, INPUT as usize);
+        assert_eq!(known.insert_full(input).0, GenerationId::INPUT.0 as usize);
         Self {
             known,
             combined: HashMap::default(),
@@ -87,21 +99,21 @@ impl Default for Generations {
 }
 
 impl Generations {
-    fn get(&self, id: u32) -> &Generation {
-        &self.known[id as usize]
+    fn get(&self, id: GenerationId) -> &Generation {
+        &self.known[id.0 as usize]
     }
 
-    fn intern(&mut self, generation: Generation) -> u32 {
-        self.known.insert_full(generation).0 as u32
+    fn intern(&mut self, generation: Generation) -> GenerationId {
+        GenerationId(self.known.insert_full(generation).0 as u32)
     }
 
     /// How many instances deep `id` is.
-    pub(crate) fn depth(&self, id: u32) -> u32 {
+    pub(crate) fn depth(&self, id: GenerationId) -> u32 {
         self.get(id).depth
     }
 
     /// How many instances made by `set` are on the way to `id`.
-    pub(crate) fn count(&self, id: u32, set: TriggerSet) -> u32 {
+    pub(crate) fn count(&self, id: GenerationId, set: TriggerSet) -> u32 {
         let through = &self.get(id).through;
         through
             .binary_search_by_key(&set, |&(s, _)| s)
@@ -110,7 +122,11 @@ impl Generations {
 
     /// The generation of an instance made from a match as deep as `id`, by
     /// `counted` if that set has a limit to count it against.
-    pub(crate) fn instance(&mut self, id: u32, counted: Option<TriggerSet>) -> u32 {
+    pub(crate) fn instance(
+        &mut self,
+        id: GenerationId,
+        counted: Option<TriggerSet>,
+    ) -> GenerationId {
         let Generation { depth, through } = self.get(id);
         let mut through = through.to_vec();
         if let Some(set) = counted {
@@ -127,7 +143,7 @@ impl Generations {
     }
 
     /// The generation as deep as `id` that went through no trigger set.
-    pub(crate) fn uncounted(&mut self, id: u32) -> u32 {
+    pub(crate) fn uncounted(&mut self, id: GenerationId) -> GenerationId {
         let depth = self.get(id).depth;
         self.intern(Generation {
             depth,
@@ -135,20 +151,29 @@ impl Generations {
         })
     }
 
+    /// Whether `a` is shallower than `b`: no deeper in depth or for any trigger
+    /// set, and not the same.
+    pub(crate) fn shallower(&self, a: GenerationId, b: GenerationId) -> bool {
+        let (x, y) = (self.get(a), self.get(b));
+        // A set that `a` did not go through is no deeper there.
+        a != b && x.depth <= y.depth && x.through.iter().all(|&(set, n)| n <= self.count(b, set))
+    }
+
     /// The least of two generations, in depth and for each trigger set: that of
     /// a term with both derivations.
-    pub(crate) fn min(&mut self, a: u32, b: u32) -> u32 {
+    pub(crate) fn min(&mut self, a: GenerationId, b: GenerationId) -> GenerationId {
         self.combine(false, a, b)
     }
 
     /// The greatest of two generations, in depth and for each trigger set: that
     /// of something that needs both terms.
-    pub(crate) fn max(&mut self, a: u32, b: u32) -> u32 {
+    pub(crate) fn max(&mut self, a: GenerationId, b: GenerationId) -> GenerationId {
         self.combine(true, a, b)
     }
 
-    fn combine(&mut self, greatest: bool, a: u32, b: u32) -> u32 {
-        let key = (greatest, a.min(b), a.max(b));
+    fn combine(&mut self, greatest: bool, a: GenerationId, b: GenerationId) -> GenerationId {
+        let (first, second) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+        let key = (greatest, first, second);
         if let Some(&done) = self.combined.get(&key) {
             return done;
         }
@@ -195,6 +220,8 @@ impl Generations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const INPUT: GenerationId = GenerationId::INPUT;
 
     fn set(recipe: usize, group: u32) -> TriggerSet {
         TriggerSet {
@@ -253,5 +280,29 @@ mod tests {
         assert_eq!((g.min(pq, pp), g.max(pq, pp)), (least, greatest));
         assert_eq!((g.min(pp, INPUT), g.max(pp, INPUT)), (INPUT, pp));
         assert_eq!((g.min(pp, pp), g.max(pp, pp)), (pp, pp));
+    }
+
+    /// Shallower is less in some respect and more in none, which is when the
+    /// least of the two is the first.
+    #[test]
+    fn shallower_is_no_deeper_in_any_respect() {
+        let mut g = Generations::default();
+        let (p, q) = (set(3, 0), set(7, 0));
+        let once = g.instance(INPUT, Some(p));
+        let twice = g.instance(once, Some(p));
+        let other = g.instance(INPUT, Some(q));
+        let both = g.instance(once, Some(q));
+        let uncounted = g.instance(INPUT, None);
+        assert!(g.shallower(once, twice) && !g.shallower(twice, once));
+        assert!(!g.shallower(once, other) && !g.shallower(other, once));
+        // As deep, but one went through more trigger sets.
+        assert!(g.shallower(uncounted, once) && !g.shallower(once, uncounted));
+
+        let all = [INPUT, once, twice, other, both, uncounted];
+        for a in all {
+            for b in all {
+                assert_eq!(g.shallower(a, b), a != b && g.min(a, b) == a);
+            }
+        }
     }
 }

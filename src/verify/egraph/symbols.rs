@@ -15,7 +15,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 use indexmap::{IndexMap, IndexSet};
 use rustc_hash::FxBuildHasher;
 
-use super::generation::{Generations, INPUT, TriggerSet};
+use super::generation::{GenerationId, Generations, TriggerSet};
 use crate::dhash::HashMap;
 use crate::verify::analysis::{AdtData, ClassValue, Data, UniqueConst};
 use crate::verify::lang::{FuncId, RecipeId};
@@ -484,34 +484,41 @@ impl Symbols {
 
     // ---- Compiled quantifiers and definitions -------------------------------
 
-    /// Whether `a` is shallower than `b`: no deeper in depth or for any
-    /// trigger set, and not the same.
-    pub(crate) fn generation_shallower(&self, a: u32, b: u32) -> bool {
-        a != b && self.generation_min(a, b) == a
+    /// [`Generations::shallower`].
+    pub(crate) fn generation_shallower(&self, a: GenerationId, b: GenerationId) -> bool {
+        // The common cases need no lock.
+        if a == b || b == GenerationId::INPUT {
+            return false;
+        }
+        a == GenerationId::INPUT || self.generations.read().expect(POISON).shallower(a, b)
     }
 
     /// [`Generations::min`].
-    pub(crate) fn generation_min(&self, a: u32, b: u32) -> u32 {
+    pub(crate) fn generation_min(&self, a: GenerationId, b: GenerationId) -> GenerationId {
         // The common cases need no lock.
-        if a == b || a == INPUT || b == INPUT {
-            return if a == b { a } else { INPUT };
+        if a == b || a == GenerationId::INPUT || b == GenerationId::INPUT {
+            return if a == b { a } else { GenerationId::INPUT };
         }
         self.generations.write().expect(POISON).min(a, b)
     }
 
     /// [`Generations::max`].
-    pub(crate) fn generation_max(&self, a: u32, b: u32) -> u32 {
-        if a == b || b == INPUT {
+    pub(crate) fn generation_max(&self, a: GenerationId, b: GenerationId) -> GenerationId {
+        if a == b || b == GenerationId::INPUT {
             return a;
         }
-        if a == INPUT {
+        if a == GenerationId::INPUT {
             return b;
         }
         self.generations.write().expect(POISON).max(a, b)
     }
 
     /// [`Generations::instance`].
-    pub(crate) fn instance_generation(&self, of: u32, counted: Option<TriggerSet>) -> u32 {
+    pub(crate) fn instance_generation(
+        &self,
+        of: GenerationId,
+        counted: Option<TriggerSet>,
+    ) -> GenerationId {
         self.generations
             .write()
             .expect(POISON)
@@ -519,17 +526,21 @@ impl Symbols {
     }
 
     /// [`Generations::uncounted`].
-    pub(crate) fn generation_uncounted(&self, of: u32) -> u32 {
+    pub(crate) fn generation_uncounted(&self, of: GenerationId) -> GenerationId {
         self.generations.write().expect(POISON).uncounted(of)
     }
 
     /// [`Generations::depth`].
-    pub(crate) fn generation_depth(&self, generation: u32) -> u32 {
+    pub(crate) fn generation_depth(&self, generation: GenerationId) -> u32 {
         self.generations.read().expect(POISON).depth(generation)
     }
 
     /// [`Generations::depth`] and [`Generations::count`] of `set`.
-    pub(crate) fn generation_depth_and_count(&self, of: u32, set: TriggerSet) -> (u32, u32) {
+    pub(crate) fn generation_depth_and_count(
+        &self,
+        of: GenerationId,
+        set: TriggerSet,
+    ) -> (u32, u32) {
         let generations = self.generations.read().expect(POISON);
         (generations.depth(of), generations.count(of, set))
     }

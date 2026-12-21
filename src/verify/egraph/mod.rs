@@ -564,7 +564,7 @@ impl EGraph {
                         arities.push(n);
                     }
                     let mut depth = row.clone();
-                    depth.push(Id(generation));
+                    depth.push(Id(generation.0));
                     rows.push((Table::Depth(n), depth));
                 }
                 row.push(self.host.find(id));
@@ -573,7 +573,7 @@ impl EGraph {
         }
         for (key, &generation) in &self.host.pending().shallower {
             let mut row = key.to_vec();
-            row.push(Id(generation));
+            row.push(Id(generation.0));
             rows.push((Table::Depth(key.len() - 2), row));
         }
         for n in arities {

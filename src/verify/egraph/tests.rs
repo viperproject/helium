@@ -7,7 +7,7 @@ use num::BigInt;
 use super::symbols::{Role, Symbols};
 use super::*;
 use crate::dhash::HashMap;
-use crate::verify::egraph::generation::{INPUT, TriggerSet};
+use crate::verify::egraph::generation::{GenerationId, TriggerSet};
 use crate::verify::lang::RecipeId;
 use crate::verify::quant::{Guard, QuantRecipe, RecipeTable};
 use crate::verify::rewrite::{
@@ -59,7 +59,7 @@ fn add_at(g: &mut EGraph, depth: u32, node: Symbolic) -> Id {
         group: 0,
     };
     let symbols = g.host.symbols();
-    let at = (0..depth).fold(INPUT, |at, _| {
+    let at = (0..depth).fold(GenerationId::INPUT, |at, _| {
         symbols.instance_generation(at, Some(elsewhere))
     });
     let outer = std::mem::replace(&mut g.host.building, at);
@@ -1048,7 +1048,10 @@ fn a_waiting_match_found_another_way_keeps_its_generation() {
     let [a] = fresh(&mut g);
     state(&mut g, rid, Box::new([]));
     for (func, set) in [(0, sets[0]), (2, sets[1])] {
-        let at = g.host.symbols().instance_generation(INPUT, Some(set));
+        let at = g
+            .host
+            .symbols()
+            .instance_generation(GenerationId::INPUT, Some(set));
         let outer = std::mem::replace(&mut g.host.building, at);
         g.add(app(func, &[a]));
         g.host.building = outer;

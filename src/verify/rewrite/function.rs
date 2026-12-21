@@ -24,6 +24,7 @@ use egglog_core_relations::ExternalFunctionId;
 use super::recipe::{Body, Guards, Operand, guards, operand};
 use super::{applied, as_deep_as};
 use crate::verify::cert::FunctionDefinition;
+use crate::verify::egraph::generation::GenerationId;
 use crate::verify::egraph::symbols::{HeadId, Symbols, TysId};
 use crate::verify::egraph::{Builder, EGraph, Id, Phase, Rows, Rule, Table, Term, action};
 use crate::verify::lang::FuncId;
@@ -158,15 +159,15 @@ fn takes<R: Rows>(
     head: Id,
     tys: Id,
     args: &[Id],
-    generation: Id,
+    generation: GenerationId,
 ) -> bool {
     let mut key = vec![tag, head, tys];
     key.extend(args.iter().map(|&a| b.host.find(a)));
     let before = b.host.taken_at(&key);
-    if before.is_some_and(|at| !(b.host.symbols()).generation_shallower(generation.0, at)) {
+    if before.is_some_and(|at| !(b.host.symbols()).generation_shallower(generation, at)) {
         return false;
     }
-    b.host.take_at(&key, generation.0);
+    b.host.take_at(&key, generation);
     true
 }
 
@@ -182,10 +183,11 @@ impl Actions {
                 let [def, head, tys, call, token, generation, args @ ..] = args else {
                     unreachable!()
                 };
+                let generation = GenerationId(generation.0);
                 let mut b = act.builder();
-                if takes(&mut b, UNFOLDED, *head, *tys, args, *generation) {
+                if takes(&mut b, UNFOLDED, *head, *tys, args, generation) {
                     let def = definition(b.host.symbols(), *def, args);
-                    as_deep_as(&mut b, *generation, |b| {
+                    as_deep_as(&mut b, generation, |b| {
                         def.unfold(b, *call, *token, args);
                         def.state_post(b, *token, args);
                     });
@@ -195,10 +197,11 @@ impl Actions {
                 let [def, head, tys, _call, token, generation, args @ ..] = args else {
                     unreachable!()
                 };
+                let generation = GenerationId(generation.0);
                 let mut b = act.builder();
-                if takes(&mut b, POSTED, *head, *tys, args, *generation) {
+                if takes(&mut b, POSTED, *head, *tys, args, generation) {
                     let def = definition(b.host.symbols(), *def, args);
-                    as_deep_as(&mut b, *generation, |b| {
+                    as_deep_as(&mut b, generation, |b| {
                         def.state_post(b, *token, args);
                     });
                 }
@@ -207,8 +210,9 @@ impl Actions {
                 let [twin, tys, call, generation, args @ ..] = args else {
                     unreachable!()
                 };
+                let generation = GenerationId(generation.0);
                 let mut b = act.builder();
-                as_deep_as(&mut b, *generation, |b| {
+                as_deep_as(&mut b, generation, |b| {
                     let twin = b.host.app(&b.rows, HeadId(twin.0), TysId(tys.0), args);
                     b.host.union(*call, twin);
                 });

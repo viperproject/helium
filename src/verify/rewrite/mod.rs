@@ -16,8 +16,9 @@ use std::sync::Arc;
 use egglog_bridge::EGraph as Db;
 use egglog_core_relations::ExternalFunctionId;
 
+use crate::verify::egraph::generation::GenerationId;
 use crate::verify::egraph::symbols::Symbols;
-use crate::verify::egraph::{Builder, Id, Rows, Rule, Table, Term};
+use crate::verify::egraph::{Builder, Rows, Rule, Table, Term};
 
 pub(crate) mod function;
 pub(crate) mod quantifier;
@@ -77,7 +78,7 @@ impl Prims {
                 let symbols = Arc::clone(symbols);
                 crate::verify::egraph::primitive(db, move |args| {
                     let [a, b] = crate::verify::egraph::words(args);
-                    Some(symbols.generation_min(a, b))
+                    Some(symbols.generation_min(GenerationId(a), GenerationId(b)).0)
                 })
             },
             structural: structural::Prims::register(db, symbols),
@@ -118,10 +119,10 @@ pub(super) fn applied(r: &mut Rule<'_>, mut row: Vec<Term>, class: Option<&Term>
 /// input however deep it was built.
 pub(super) fn as_deep_as<R: Rows>(
     b: &mut Builder<'_, R>,
-    generation: Id,
+    generation: GenerationId,
     build: impl FnOnce(&mut Builder<'_, R>),
 ) {
-    let deep = (b.host.symbols()).generation_max(b.host.building, generation.0);
+    let deep = (b.host.symbols()).generation_max(b.host.building, generation);
     let outer = std::mem::replace(&mut b.host.building, deep);
     build(b);
     b.host.building = outer;

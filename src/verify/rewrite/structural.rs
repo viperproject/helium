@@ -15,6 +15,7 @@ use egglog_bridge::EGraph as Db;
 use egglog_core_relations::ExternalFunctionId;
 
 use super::{applied, as_deep_as};
+use crate::verify::egraph::generation::GenerationId;
 use crate::verify::egraph::symbols::{HeadId, LitId, Role, Symbols, TysId, ValueId};
 use crate::verify::egraph::{
     EGraph, FALSE, Id, Phase, Rows as _, Rule, TRUE, Table, Term, action, bin_identity,
@@ -179,7 +180,7 @@ impl Prims {
                 for (&projection, &field) in projections.iter().zip(fields) {
                     let projection = symbols.func(projection);
                     let mut b = act.builder();
-                    as_deep_as(&mut b, *generation, |b| {
+                    as_deep_as(&mut b, GenerationId(generation.0), |b| {
                         let app = b.host.app(&b.rows, projection, TysId(tys.0), &[*x]);
                         b.host.union(app, field);
                     });

@@ -18,7 +18,7 @@ use hashbrown::HashTable;
 use indexmap::IndexMap;
 use rustc_hash::{FxBuildHasher, FxHasher};
 
-use super::generation::INPUT;
+use super::generation::GenerationId;
 use super::symbols::{Head, HeadId, LitId, Symbols, TysId, ValueId, builtin_literals};
 use super::{Id, Table};
 use crate::dhash::{HashMap, HashSet};
@@ -115,11 +115,11 @@ pub(super) struct Pending {
     /// flush is one term.
     index: HashTable<Id>,
     /// They come with the generation they were built at.
-    pub(super) nodes: Vec<(Id, u32)>,
+    pub(super) nodes: Vec<(Id, GenerationId)>,
     /// Applications that were built again at a lower generation, by the key
     /// of their row of [`Table::Depth`] (head, types, arguments), in the
     /// order they were first lowered: the generation to give the row.
-    pub(super) shallower: IndexMap<Box<[Id]>, u32, FxBuildHasher>,
+    pub(super) shallower: IndexMap<Box<[Id]>, GenerationId, FxBuildHasher>,
     pub(super) unions: Vec<[Id; 2]>,
     /// Values to merge into classes.
     pub(super) values: Vec<(Id, ValueId)>,
@@ -194,7 +194,7 @@ enum Binary {
     /// The negation of a class.
     Not(Id),
     /// A literal, of this generation.
-    Lit(LitId, u32),
+    Lit(LitId, GenerationId),
     /// The operation itself, encoded.
     Row([Id; 4]),
 }
@@ -217,13 +217,13 @@ pub(crate) struct Host {
     /// class are at least that deep; a trigger match goes by the generations of
     /// the terms themselves ([`Table::Depth`]).
     value: Vec<ValueId>,
-    generation: Vec<u32>,
+    generation: Vec<GenerationId>,
     /// Every id that stopped being a class root, in order.
     absorbed: Vec<Id>,
     /// Fresh values by their number.
     fresh: Vec<Option<Id>>,
     /// The generation of the instance being built, 0 outside one.
-    pub(crate) building: u32,
+    pub(crate) building: GenerationId,
     pending: Pending,
     /// Quantifiers built whose rules are not installed yet.
     new_recipes: Vec<RecipeId>,
@@ -236,7 +236,7 @@ pub(crate) struct Host {
     /// [`Self::first_time`]), and the generation each was taken at
     /// ([`Self::taken_at`]).
     done: KeySet,
-    done_at: Vec<u32>,
+    done_at: Vec<GenerationId>,
     /// Matches found but not instantiated yet. Each copy of a graph has its own:
     /// a branch that assumes a guard wakes the match for itself only.
     pub(crate) waiting: Waiting,
@@ -269,7 +269,7 @@ impl Host {
             generation: Vec::new(),
             absorbed: Vec::new(),
             fresh: Vec::new(),
-            building: 0,
+            building: GenerationId::INPUT,
             pending: Pending::default(),
             new_recipes: Vec::new(),
             known_recipes: HashSet::default(),
@@ -329,7 +329,7 @@ impl Host {
         self.value[self.find(id).index()]
     }
 
-    pub(crate) fn generation(&self, id: Id) -> u32 {
+    pub(crate) fn generation(&self, id: Id) -> GenerationId {
         self.generation[self.find(id).index()]
     }
 
@@ -414,7 +414,7 @@ impl Host {
     pub(crate) fn first_time(&mut self, key: &[Id]) -> bool {
         let first = self.done.insert(key);
         if first {
-            self.done_at.push(INPUT);
+            self.done_at.push(GenerationId::INPUT);
         }
         first
     }
@@ -422,12 +422,12 @@ impl Host {
     /// The generation the action `key` was last taken at, if it was taken.
     /// One taken from a match that has become shallower since is taken again
     /// ([`Self::built_again`]).
-    pub(crate) fn taken_at(&self, key: &[Id]) -> Option<u32> {
+    pub(crate) fn taken_at(&self, key: &[Id]) -> Option<GenerationId> {
         self.done.position(key).map(|i| self.done_at[i])
     }
 
     /// The action `key` is taken at `generation`.
-    pub(crate) fn take_at(&mut self, key: &[Id], generation: u32) {
+    pub(crate) fn take_at(&mut self, key: &[Id], generation: GenerationId) {
         match self.done.position(key) {
             Some(i) => self.done_at[i] = generation,
             None => {
@@ -500,7 +500,7 @@ impl Host {
 
     /// The generation of the term `words` if it is built now: as deep as its
     /// children, and as the instance being built.
-    fn generation_now(&self, words: &[Id]) -> u32 {
+    fn generation_now(&self, words: &[Id]) -> GenerationId {
         words[children_at(words)..]
             .iter()
             .map(|&c| self.generation(c))
@@ -542,7 +542,10 @@ impl Host {
         // lowering since the last flush, else the row, else the generation of
         // a term that is new since then and has no row yet.
         let own = (self.pending.shallower.get(key).copied())
-            .or_else(|| rows.get(Table::Depth(n), key).map(|row| row.0))
+            .or_else(|| {
+                rows.get(Table::Depth(n), key)
+                    .map(|row| GenerationId(row.0))
+            })
             .or_else(|| self.pending_generation(words));
         if own.is_none_or(|own| self.symbols.generation_shallower(now, own)) {
             self.pending.shallower.insert(key.into(), now);
@@ -551,7 +554,7 @@ impl Host {
 
     /// The generation the term `words` was built at, if it is new since the
     /// last flush.
-    fn pending_generation(&self, words: &[Id]) -> Option<u32> {
+    fn pending_generation(&self, words: &[Id]) -> Option<GenerationId> {
         let pending = &self.pending;
         let id = pending
             .index
@@ -661,7 +664,7 @@ impl Host {
 
     /// A literal that takes terms of `generation` to fold to: as deep as that,
     /// and as the instance being built.
-    fn lit_at(&mut self, rows: &impl Rows, lit: LitId, generation: u32) -> Id {
+    fn lit_at(&mut self, rows: &impl Rows, lit: LitId, generation: GenerationId) -> Id {
         let depth = self.symbols.generation_max(generation, self.building);
         let outer = std::mem::replace(&mut self.building, depth);
         let id = self.lit(rows, lit);

@@ -40,7 +40,7 @@ use smallvec::SmallVec;
 use super::recipe::{Body, Operand, Step, operand};
 use super::{MAX_GENERATION, applied};
 use crate::dhash::{HashMap, HashSet};
-use crate::verify::egraph::generation::{INPUT, TriggerSet};
+use crate::verify::egraph::generation::{GenerationId, TriggerSet};
 use crate::verify::egraph::symbols::{Head, HeadId, LitId, Symbols, TysId, ValueId};
 use crate::verify::egraph::{
     Builder, EGraph, FALSE, Host, Id, Node, Phase, Rows, Rule, TRUE, Table, Term, action,
@@ -182,9 +182,9 @@ impl Prims {
                 let recipe = symbols.recipe(rid);
                 let (seed, generations) = args.split_at(recipe.n_seed);
                 // The quantifier's own is among them.
-                let deepest = generations
-                    .iter()
-                    .fold(INPUT, |deepest, g| symbols.generation_max(deepest, g.0));
+                let deepest = generations.iter().fold(GenerationId::INPUT, |deepest, g| {
+                    symbols.generation_max(deepest, GenerationId(g.0))
+                });
                 let set = TriggerSet {
                     recipe: recipe.counted_as,
                     group: group.0,
@@ -429,7 +429,7 @@ impl Match<'_> {
     fn instantiate<R: Rows>(
         &self,
         b: &mut Builder<'_, R>,
-        generation: u32,
+        generation: GenerationId,
     ) -> Result<(), GuardReads> {
         let symbols = Arc::clone(b.host.symbols());
         let recipe = symbols.recipe(self.rid);
@@ -522,7 +522,7 @@ impl GuardReads {
 /// here, and looked at again every round.
 #[derive(Clone, Default)]
 pub(crate) struct Waiting {
-    matches: IndexMap<OwnedMatch, (u32, GuardReads), FxBuildHasher>,
+    matches: IndexMap<OwnedMatch, (GenerationId, GuardReads), FxBuildHasher>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -550,7 +550,13 @@ impl Waiting {
     /// A match found again becomes as shallow as it is found now, if that is
     /// no deeper in any respect. Of two that differ both ways the first
     /// stays, as for a term that is built again (`Host::built_again`).
-    fn add(&mut self, symbols: &Symbols, m: &Match<'_>, generation: u32, read: GuardReads) {
+    fn add(
+        &mut self,
+        symbols: &Symbols,
+        m: &Match<'_>,
+        generation: GenerationId,
+        read: GuardReads,
+    ) {
         let m = OwnedMatch {
             rid: m.rid,
             quantifier: m.quantifier,
