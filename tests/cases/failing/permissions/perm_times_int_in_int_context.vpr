@@ -6,5 +6,5 @@ field f: Int
 method m(x: Ref, n: Int)
   requires acc(x.f)
 {
-  x.f := write / 2 * n //~ ERROR: type mismatch: cannot unify `Int` and `Perm`
+  x.f := write / 2 * n //~ ERROR: type mismatch: cannot unify `Perm` and `Int`
 }

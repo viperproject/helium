@@ -758,11 +758,18 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         result
     }
 
-    /// Walk a pure expression, stamp its node with a fresh key, impose its rules, and
-    /// return that key so callers can relate it to their own.
+    /// Stamp each expression with its type key. A bound name has exactly
+    /// its binding's key, so an arithmetic constraint reaches the defining
+    /// expression even when the name is used many times.
     fn constrain_pure(&mut self, exp: &mut viper::Exp) -> Result<TcKey, TypeError> {
         use viper::ExpKind;
 
+        if let ExpKind::Ident(id) = exp.kind.as_ref()
+            && let Some(&key) = self.let_bindings.get(&id.id())
+        {
+            exp.ty = viper::InferenceType::Infer(key);
+            return Ok(key);
+        }
         let key = self.tc.new_term_key();
         exp.ty = viper::InferenceType::Infer(key);
         // The collection a literal builds, read before `exp.kind` is borrowed
@@ -782,14 +789,10 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
 
             ExpKind::Ident(ident) => {
                 let spur = ident.id();
-                if let Some(&binder_key) = self.let_bindings.get(&spur) {
-                    self.tc.impose(key.equate_with(binder_key))?;
-                } else {
-                    let local = self.env.locals.get(&spur).ok_or_else(|| {
-                        TypeError::UndefinedVariable(self.env.interner.resolve(&spur).to_string())
-                    })?;
-                    self.impose_type(key, &local.ty, &HashMap::default())?;
-                }
+                let local = self.env.locals.get(&spur).ok_or_else(|| {
+                    TypeError::UndefinedVariable(self.env.interner.resolve(&spur).to_string())
+                })?;
+                self.impose_type(key, &local.ty, &HashMap::default())?;
             }
 
             ExpKind::Result => {
@@ -1047,27 +1050,37 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
     /// an integer numerator still requires an integer denominator.
     fn resolve_arith(&mut self) -> Result<(), TypeError> {
         use ViperTcType::{Int, Real};
+        // Visit parents before operands so an integer context propagates
+        // down a whole expression without a solver pass per division.
+        self.arith.reverse();
         while !self.arith.is_empty() {
-            let prelim = self.tc.clone().type_check_preliminary()?;
-            let ty = |k: TcKey| &prelim[&k].variant;
+            let mut prelim = self.tc.clone().type_check_preliminary()?;
             let pending = std::mem::take(&mut self.arith);
             let count = pending.len();
             for a in pending {
                 let [l, r] = a.operands;
-                match (a.mult, ty(l), ty(r), ty(a.key)) {
-                    (true, Int, _, _) => self.tc.impose(a.key.equate_with(r))?,
-                    (true, _, Int, _) => self.tc.impose(a.key.equate_with(l))?,
-                    (false, Int, _, _) => self.tc.impose(r.concretizes_explicit(Int))?,
-                    (false, _, Real, _) => {
+                let ty = |k: TcKey| &prelim[&k].variant;
+                if *ty(a.key) == Int || (!a.mult && *ty(l) == Int) {
+                    for key in a.operands {
+                        let operand = prelim
+                            .get_mut(&key)
+                            .expect("arithmetic operand has a numeric constraint");
+                        if operand.variant != Int {
+                            self.tc.impose(key.concretizes_explicit(Int))?;
+                            operand.variant = Int;
+                        }
+                    }
+                    continue;
+                }
+                match (a.mult, ty(l), ty(r)) {
+                    (true, Int, _) => self.tc.impose(a.key.equate_with(r))?,
+                    (true, _, Int) => self.tc.impose(a.key.equate_with(l))?,
+                    (false, _, Real) => {
                         self.tc.impose(l.concretizes_explicit(Real))?;
                         self.tc.impose(a.key.concretizes_explicit(Real))?;
                     }
-                    (_, Real, _, _) | (_, _, Real, _) => {
+                    (_, Real, _) | (_, _, Real) => {
                         self.tc.impose(a.key.concretizes_explicit(Real))?
-                    }
-                    (_, _, _, Int) => {
-                        self.tc.impose(l.concretizes_explicit(Int))?;
-                        self.tc.impose(r.concretizes_explicit(Int))?;
                     }
                     _ => self.arith.push(a),
                 }

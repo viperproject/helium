@@ -9,3 +9,7 @@ method m(x: Ref) {
 method nested() {
   assert 1 / (1 / 2 * 2) == write //~ ERROR: side condition may not hold: divisor may be zero
 }
+
+method bound() {
+  assert let a == (1 / 2) in let b == (a / 2) in 1 / b == write //~ ERROR: side condition may not hold: divisor may be zero
+}
