@@ -838,12 +838,12 @@ fn lower_invariant(
     else {
         return Ok(heap);
     };
-    let mode = if exhale {
-        SpatialMode::Exhale { value_heap: heap }
+    let mut mode = if exhale {
+        SpatialMode::exhale(heap)
     } else {
         SpatialMode::Inhale
     };
-    let (h_out, bv) = spatial::lower_spatial(b, env, sink, heap, mode, Some(old), &conj)?;
+    let (h_out, bv) = spatial::lower_spatial(b, env, sink, heap, &mut mode, Some(old), &conj)?;
     if let Some(v) = bv {
         if exhale {
             sink.with_heap(heap, |sink| sink.emit_assert(v));
@@ -1037,7 +1037,7 @@ fn lower_stmt(
                             ty.clone(),
                             PureInst::Deref(current_heap, addr.clone()),
                         );
-                        sink.gate_value(v, old, ty)
+                        sink.gate_value(v, &old, ty)
                     };
                     Ok(sink.emit_heap_guarded(HeapInst::Assign(
                         current_heap,
@@ -1114,7 +1114,7 @@ fn lower_stmt(
                 env,
                 sink,
                 current_heap,
-                SpatialMode::Inhale,
+                &mut SpatialMode::Inhale,
                 Some(&old),
                 e,
             )?;
@@ -1136,9 +1136,7 @@ fn lower_stmt(
                 env,
                 sink,
                 current_heap,
-                SpatialMode::Exhale {
-                    value_heap: current_heap,
-                },
+                &mut SpatialMode::exhale(current_heap),
                 Some(&old),
                 e,
             )?;

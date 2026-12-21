@@ -21,16 +21,13 @@ pub(crate) struct OldHeaps<'a> {
     pub labeled: &'a HashMap<Spur, HeapVal>,
 }
 
-/// Heaps a pure expression reads from. `value` is used by field derefs and
-/// heap-dependent functions; `perm` is used by `perm(loc)`. They differ only on
-/// `exhale`, where value reads use the pre-exhale heap but `perm` tracks the
-/// running (subtracted) heap; elsewhere both are the same heap. `old`, when
-/// present, lets `old(...)` reach back to earlier heap states (method bodies
-/// only); `None` outside a method body.
+/// Field reads and function calls use the value heap. A scoped unfolding
+/// changes that heap locally. Once an exhale has visited a permission on
+/// this path, `perm` instead reads what remains after the transfers so far.
 #[derive(Clone, Copy)]
 pub(crate) struct HeapCtx<'a> {
     pub value: HeapVal,
-    pub perm: HeapVal,
+    pub residual: Option<(HeapVal, &'a Val)>,
     pub old: Option<&'a OldHeaps<'a>>,
     /// Set while lowering a `forall` body (pure or a quantified permission's).
     /// The body keeps the host's heaps: a field read lowers to a `Deref` of an
@@ -43,11 +40,29 @@ pub(crate) struct HeapCtx<'a> {
 }
 
 impl<'a> HeapCtx<'a> {
+    fn permission(self, sink: &mut Sink, addr: Val) -> Val {
+        match self.residual {
+            None | Some((_, &FALSE)) => {
+                sink.emit_pure(vmir::Type::Real, PureInst::Perm(self.value, addr))
+            }
+            Some((heap, &TRUE)) => sink.emit_pure(vmir::Type::Real, PureInst::Perm(heap, addr)),
+            Some((heap, active)) => {
+                let remaining =
+                    sink.emit_pure(vmir::Type::Real, PureInst::Perm(heap, addr.clone()));
+                let local = sink.emit_pure(vmir::Type::Real, PureInst::Perm(self.value, addr));
+                sink.emit_pure(
+                    vmir::Type::Real,
+                    PureInst::Ternary(active.clone(), remaining, local),
+                )
+            }
+        }
+    }
+
     /// Both reads from `heap`, with `old` reachable (method-body lowering).
     pub(crate) fn same_with_old(heap: HeapVal, old: &'a OldHeaps<'a>) -> Self {
         Self {
             value: heap,
-            perm: heap,
+            residual: None,
             old: Some(old),
             in_quantifier: false,
         }
@@ -876,11 +891,7 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
             // (the surrounding expression keeps reading the original `hctx`).
             let (call, perm) = lower_pred_call(b, env, sink, hctx, pwp)?;
             let h = emit_unfold_pair(b, sink, hctx.value, pwp.pred_call.name.0, call, perm);
-            let inner = HeapCtx {
-                value: h,
-                perm: h,
-                ..hctx
-            };
+            let inner = HeapCtx { value: h, ..hctx };
             lower(b, env, sink, inner, body)
         }
     }
@@ -1535,7 +1546,7 @@ impl PureExt for typed::MethodEnsuresExt {
                     sink,
                     HeapCtx {
                         value: heap,
-                        perm: heap,
+                        residual: None,
                         ..hctx
                     },
                     inner,
@@ -1577,7 +1588,7 @@ impl PureExt for typed::MethodBodyExt {
                     sink,
                     HeapCtx {
                         value: heap,
-                        perm: heap,
+                        residual: None,
                         ..hctx
                     },
                     inner,
@@ -1590,7 +1601,7 @@ impl PureExt for typed::MethodBodyExt {
                 }
                 let addr =
                     crate::translate::resource::lower_resource_addr(b, env, sink, hctx, res)?;
-                Ok(sink.emit_pure(ty, PureInst::Perm(hctx.perm, addr)))
+                Ok(hctx.permission(sink, addr))
             }
             typed::MethodBodyExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
         }
@@ -1714,7 +1725,7 @@ pub(crate) fn lower_function_body<Ext: PureExt>(
     };
     let hctx = HeapCtx {
         value: heap,
-        perm: heap,
+        residual: None,
         old: None,
         in_quantifier: false,
     };
@@ -1765,7 +1776,7 @@ pub(crate) fn lower_axiom_body(
     let mut sink = Sink::new(0, 0);
     let hctx = HeapCtx {
         value: HeapVal::Empty,
-        perm: HeapVal::Empty,
+        residual: None,
         old: None,
         in_quantifier: false,
     };

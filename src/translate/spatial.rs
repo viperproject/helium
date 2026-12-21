@@ -12,40 +12,47 @@ use crate::translate::{TranslationContext, TranslationError, resource};
 use crate::viper::typed;
 use crate::vmir::{self, FALSE, HeapInst, HeapVal, PermVal, Polarity, PureInst, TRUE, Type, Val};
 
-/// Direction and heap semantics of a spatial lowering.
-///
-/// - `Inhale`: `acc`s are **added** to the accumulation heap; both value and
-///   `perm` reads track that growing heap (also the mode for resource bodies).
-/// - `Exhale { value_heap }`: `acc`s are **subtracted** (left-to-right), so a
-///   later `perm` observes the reduced heap; `perm` reads thus track the
-///   shrinking accumulation heap, while value reads use the fixed pre-exhale
-///   `value_heap`.
-#[derive(Clone, Copy)]
+/// The heap grows on inhale. On exhale, value reads stay on the original
+/// heap and permission reads can observe the partially consumed heap.
 pub(crate) enum SpatialMode {
     Inhale,
-    Exhale { value_heap: HeapVal },
+    Exhale { value_heap: HeapVal, started: Val },
 }
 
 impl SpatialMode {
-    /// Heaps to read sub-expressions from, given the current accumulation heap.
-    /// `perm` always tracks `acc_heap`; values track it on inhale but use the
-    /// fixed pre-exhale heap on exhale. `old` (method bodies only) is carried
-    /// through so `old(...)` sub-expressions can reach earlier heaps.
-    fn heap_ctx<'a>(self, acc_heap: HeapVal, old: Option<&'a OldHeaps<'a>>) -> HeapCtx<'a> {
-        match self {
-            SpatialMode::Inhale => HeapCtx {
-                value: acc_heap,
-                perm: acc_heap,
-                old,
-                in_quantifier: false,
-            },
-            SpatialMode::Exhale { value_heap } => HeapCtx {
-                value: value_heap,
-                perm: acc_heap,
-                old,
-                in_quantifier: false,
-            },
+    pub(crate) fn exhale(value_heap: HeapVal) -> Self {
+        Self::Exhale {
+            value_heap,
+            started: FALSE,
         }
+    }
+
+    fn heap_ctx<'a>(&'a self, heap: HeapVal, old: Option<&'a OldHeaps<'a>>) -> HeapCtx<'a> {
+        let (value, residual) = match self {
+            Self::Inhale => (heap, None),
+            Self::Exhale {
+                value_heap,
+                started,
+            } => (*value_heap, Some((heap, started))),
+        };
+        HeapCtx {
+            value,
+            residual,
+            old,
+            in_quantifier: false,
+        }
+    }
+
+    fn transfer(&mut self, sink: &mut Sink, inst: HeapInst) -> HeapVal {
+        // A gated subtraction emits a new heap even on the skipped arm.
+        // Track whether an access ran, independently of its amount. An
+        // explicit zero-share access still starts the residual heap.
+        if let Self::Exhale { started, .. } = self
+            && *started != TRUE
+        {
+            *started = sink.gate_value(TRUE, started, Type::Bool);
+        }
+        sink.emit_heap_guarded(inst)
     }
 }
 
@@ -74,7 +81,7 @@ pub(crate) fn lower_spatial_never(
         env,
         &mut sink,
         initial_heap,
-        SpatialMode::Inhale,
+        &mut SpatialMode::Inhale,
         None,
         exp,
     )?;
@@ -160,7 +167,7 @@ pub(crate) fn lower_spatial_ensures(
         env,
         &mut sink,
         initial_heap,
-        SpatialMode::Inhale,
+        &mut SpatialMode::Inhale,
         old.as_ref(),
         exp,
     )?;
@@ -187,7 +194,7 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
     env: &HashMap<Spur, Val>,
     sink: &mut Sink,
     acc_heap: HeapVal,
-    mode: SpatialMode,
+    mode: &mut SpatialMode,
     old: Option<&OldHeaps>,
     exp: &typed::SpatialExp<Ext>,
 ) -> Result<(HeapVal, Option<Val>), TranslationError> {
@@ -222,7 +229,7 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
             // reaching it (and an inhale produces a pc-gated assumption). E.g.
             // in `p >= none && acc(x.f, p)` the threaded `p >= none` is what
             // makes `p >= 0` provable.
-            let h_out = sink.emit_heap_guarded(inst);
+            let h_out = mode.transfer(sink, inst);
             Ok((h_out, None))
         }
         S::Forall(qp) => {
@@ -237,7 +244,7 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
                 },
                 SpatialMode::Exhale { .. } => HeapInst::SubForall { base: acc_heap, q },
             };
-            Ok((sink.emit_heap_guarded(inst), None))
+            Ok((mode.transfer(sink, inst), None))
         }
         S::Conj(l, r) => {
             let (h_mid, b_l) = lower_spatial(b, env, sink, acc_heap, mode, old, l)?;
@@ -456,7 +463,7 @@ pub(crate) fn lower_assumption<Ext: PureExt>(
     use typed::SpatialExpKind as S;
     let hctx = HeapCtx {
         value: heap,
-        perm: heap,
+        residual: None,
         old,
         in_quantifier: false,
     };
