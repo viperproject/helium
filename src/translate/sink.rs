@@ -265,8 +265,18 @@ impl Sink {
     /// what left `perm_sub_aligned` dead and made `fold q(c, x)` fail while holding
     /// `acc(x.f)`.
     pub(crate) fn gate_perm(&mut self, perm: PermVal) -> PermVal {
-        let mut p = perm;
-        for (lit, pol) in self.branch_conds().into_iter().rev() {
+        self.gate_by(perm, self.branch_conds())
+    }
+
+    /// Scoped unfoldings produce a temporary heap. Its permission bounds
+    /// must also respect short-circuit conditions: the previous conjunct
+    /// is still an obligation when this heap is built.
+    pub(crate) fn scoped_perm(&mut self, perm: PermVal) -> PermVal {
+        self.gate_by(perm, self.guard().conds)
+    }
+
+    fn gate_by(&mut self, mut p: PermVal, guards: Vec<(Val, Polarity)>) -> PermVal {
+        for (lit, pol) in guards.into_iter().rev() {
             p = match pol {
                 Polarity::Positive => self.emit_perm(PermInst::Ite(lit, p, PermVal::none())),
                 Polarity::Negative => self.emit_perm(PermInst::Ite(lit, PermVal::none(), p)),

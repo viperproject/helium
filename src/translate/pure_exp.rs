@@ -890,6 +890,7 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
             // `Unfold`, evaluate `body` against the unfolded heap, then discard it
             // (the surrounding expression keeps reading the original `hctx`).
             let (call, perm) = lower_pred_call(b, env, sink, hctx, pwp)?;
+            let perm = sink.scoped_perm(perm);
             let h = emit_unfold_pair(b, sink, hctx.value, pwp.pred_call.name.0, call, perm);
             let inner = HeapCtx { value: h, ..hctx };
             lower(b, env, sink, inner, body)

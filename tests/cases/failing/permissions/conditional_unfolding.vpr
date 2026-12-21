@@ -25,3 +25,21 @@ method consume(x: Ref, b: Bool)
 {
   exhale (b ==> acc(x.f)) && (unfolding Cell(x) in perm(x.g) == write) //~ ERROR: assertion failed
 }
+
+method guardedUnfold(x: Ref, b: Bool)
+  requires (b ==> Cell(x)) && (!b ==> acc(x.g))
+{
+  assert b && (unfolding Cell(x) in perm(x.g) == write) //~ ERROR: assertion failed
+}
+
+method exhaleGuardedUnfold(x: Ref, b: Bool)
+  requires (b ==> Cell(x)) && (!b ==> acc(x.g))
+{
+  exhale b && (unfolding Cell(x) in perm(x.g) == write) //~ ERROR: assertion failed
+}
+
+method skippedUnfold(x: Ref)
+  requires acc(x.g)
+{
+  assert false && (unfolding Cell(x) in true) //~ ERROR: assertion failed
+}
