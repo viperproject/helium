@@ -20,7 +20,7 @@ use crate::{
         cert::{FunctionDefinition, ResourceDefinition},
         context::{Effort, VerifyContext},
         error::VerifyError,
-        heap::{ChunkPerm, Heap, LocationKind, Scale},
+        heap::{ChunkPerm, Heap, LocationKind},
         lang::Symbolic,
         stats,
         viz::Snapshotter,
@@ -636,7 +636,7 @@ fn walk_footprint(
     base: Heap,
     source: ValueSource,
     direction: Direction,
-    scale: Option<Scale>,
+    scale: Option<ReplayScale>,
     pc_lits: &[(Id, Polarity)],
     // The guard under which the body boolean is discharged (asserted for
     // `Consume`, assumed for `Produce`). Usually `pc_lits`; an `inhale` passes
@@ -690,14 +690,19 @@ fn walk_footprint(
                 // an `unfolding` at `wildcard`) or demands (consume:
                 // `fold acc(P(..), s)`) per binding is scaled by `qp_scale`:
                 // `None` where the walk's scale is provably `1`. A wildcard
-                // body's `W(l)` is scaled like a fixed amount: `s · W(l)` is
-                // again an unknown positive amount. A consume at a `wildcard`
-                // scale demands a positive share (`Heap::consume`).
-                let qp_scale = walk.scale.filter(|s| {
-                    if s.is_wildcard() {
+                // body's `W(l)` is scaled like a fixed amount. The product
+                // is positive only where the scale is positive. Consuming
+                // at a wildcard scale demands a positive share.
+                let qp_scale = walk.scale.as_ref().map(|s| &s.amount).filter(|s| {
+                    // Even if the caller's path implies a gate, the set
+                    // must still carry that gate outside the current path.
+                    let ChunkPerm::Leaf {
+                        id: pm,
+                        wild: false,
+                    } = **s
+                    else {
                         return true;
-                    }
-                    let pm = s.amount();
+                    };
                     match ctx.egraph.known(pm).as_ref() {
                         Some(Literal::Real(r)) => !num::One::is_one(r),
                         Some(Literal::Int(i)) => !num::One::is_one(i),
@@ -770,6 +775,13 @@ fn walk_footprint(
     })
 }
 
+/// The amount a resource is transferred at and, during certificate
+/// construction, the expression that says when this amount is positive.
+struct ReplayScale {
+    amount: ChunkPerm,
+    positive: Option<Val>,
+}
+
 /// The call-site inputs shared by every slot of one [`walk_footprint`] (see
 /// its parameters).
 struct SlotWalk<'a> {
@@ -780,7 +792,7 @@ struct SlotWalk<'a> {
     arg_recipes: Option<&'a [Val]>,
     source: &'a ValueSource,
     direction: &'a Direction,
-    scale: Option<Scale>,
+    scale: Option<ReplayScale>,
     pc_lits: &'a [(Id, Polarity)],
     frame_only: bool,
     /// The heap the walk started from.
@@ -940,7 +952,7 @@ fn walk_qp_slot(
     q: &Rc<vmir::QuantChunks>,
     caps_r: &[(usize, BodyRecipe)],
     // The set's `Captures::scale`.
-    scale: Option<Scale>,
+    scale: Option<&ChunkPerm>,
     values: &[Id],
     recipes: &[Option<Val>],
     heap: &mut Heap,
@@ -1003,8 +1015,8 @@ fn walk_qp_slot(
     let mut heap_of = |_: &mut VerifyContext<'_>, _: &_| Ok(reads_from.clone());
     let mut caps =
         crate::verify::heap::resolve_reads(ctx, q, caps, cap_recipes, &mut heap_of, w.pc_lits)?;
-    caps.scale = scale;
-    let member_caps = caps.clone();
+    caps.scale = scale.cloned();
+    let member_caps = w.frame_only.then(|| caps.clone());
 
     let mut frame = None;
     let value = match w.direction {
@@ -1051,7 +1063,7 @@ fn walk_qp_slot(
 
     // A function's precondition slot is its values on its footprint only
     // (`heap::restrict`); a predicate's is the map itself.
-    let (member_map, snap) = if w.frame_only {
+    let (member_map, snap) = if let Some(member_caps) = member_caps {
         let cap_ids = member_caps.cap_ids();
         let restriction =
             crate::verify::heap::restriction(ctx, w.resource, i, q, caps_r, &cap_ids)?;
@@ -1137,11 +1149,9 @@ fn arg_recipes(ctx: &VerifyContext<'_>, state: &EvalState, args: &[Val]) -> Opti
 /// member. `None` outside a certificate walk and when an operand has no
 /// recipe.
 ///
-/// A walk that scales the slot by `s` holds `s · p`, which is positive exactly
-/// where `p` is when `s` is positive (amounts are never negative): a
-/// `wildcard` scale (an `unfolding` in a function body) or a positive literal.
-/// Any other scale leaves the slot without a recipe, since naming the wrong
-/// positivity would let a summed value name the wrong slot.
+/// A scaled slot contributes a value only when both the scale and the
+/// slot's own permission are positive. The recipe must check both when
+/// selecting a value from multiple slots at the same address.
 fn slot_held_recipe(
     ctx: &mut VerifyContext<'_>,
     w: &SlotWalk<'_>,
@@ -1152,16 +1162,10 @@ fn slot_held_recipe(
         return None;
     }
     let args = w.arg_recipes?;
-    let scale_positive = w.scale.is_none_or(|s| match s {
-        Scale::Wildcard(_) => true,
-        Scale::Amount(pm) => matches!(
-            ctx.egraph.known(pm).as_ref(),
-            Some(vmir::Literal::Real(r)) if *r > num::BigRational::from(num::BigInt::from(0))
-        ),
-    });
-    if !scale_positive {
-        return None;
-    }
+    let scale = match &w.scale {
+        Some(s) => s.positive.as_ref()?,
+        None => &vmir::TRUE,
+    };
     let values: Vec<Val> = recipes.iter().cloned().collect::<Option<_>>()?;
     let rb = ctx.recipe.as_mut()?;
     let mut steps = Vec::new();
@@ -1172,8 +1176,15 @@ fn slot_held_recipe(
         crate::verify::quant::presence(&mut steps, first, perm_r, &perm_r.res, args, &values)
             .ok()?;
     rb.emit_steps(steps);
-    // No condition: present wherever the slot is (a `wildcard`, or `1/1`).
-    Some(present.unwrap_or(vmir::TRUE))
+    Some(match present {
+        None => scale.clone(),
+        Some(slot) if *scale == vmir::TRUE => slot,
+        Some(slot) => rb.emit(crate::verify::rewrite::AxiomPure::Ternary(
+            scale.clone(),
+            slot,
+            vmir::FALSE,
+        )),
+    })
 }
 
 /// The recipe of a term of a footprint slot (its address, a captured value of
@@ -1210,9 +1221,10 @@ fn apply_slot_perm(
     value: Value,
     heap: &mut Heap,
 ) -> Result<Id, VerifyError> {
-    let scaled = match w.scale {
-        Some(s) => perm.clone().scaled(ctx, s),
-        None => perm.clone(),
+    let perm_id = perm.to_id(ctx);
+    let scaled = match &w.scale {
+        Some(s) => perm.scaled(ctx, &s.amount),
+        None => perm,
     };
     let access = Access::Single {
         loc,
@@ -1233,7 +1245,6 @@ fn apply_slot_perm(
         Direction::Produce => heap.produce(ctx, access, value, w.pc_lits)?,
         Direction::Build => unreachable!("a built snapshot has no heap effect"),
     };
-    let perm_id = perm.to_id(ctx);
     Ok(expr!(ctx, (0 / 1) < r { perm_id }))
 }
 
@@ -1353,7 +1364,7 @@ fn eval_resource_op(
     let region = state.region(ctx);
     let base_h = get_heap(ctx, state, base, &region)?;
     let args: Vec<Id> = call.args.iter().map(|v| state.get_val(ctx, v)).collect();
-    let scale = eval_perm(ctx, state, perm);
+    let scale = eval_perm_structural(ctx, state, perm);
     // Inhale: produce fresh chunks, assume the bool guarded by `0 < scale`
     // (it carries no path condition — the branch lives in the perm scale).
     // Exhale: consume the held chunks, assert the bool under `pc`.
@@ -1382,7 +1393,8 @@ fn eval_resource_op(
             }
             _ => ValueSource::Fresh,
         };
-        let pos = expr!(ctx, (0 / 1) < r { scale });
+        let amount = scale.to_id(ctx);
+        let pos = expr!(ctx, (0 / 1) < r { amount });
         let mut guard = vec![(pos, Polarity::Positive)];
         // Fork model: arms run unguarded (the branch no longer rides in
         // the perm scale), so the block cube must guard the inhaled bool
@@ -1396,6 +1408,11 @@ fn eval_resource_op(
             Direction::Consume,
             pc_lits.clone(),
         )
+    };
+    let positive = if is_inhale && let Some(rb) = &mut ctx.recipe {
+        perm_recipe(state, perm).ok().map(|p| rb.emit_positive(&p))
+    } else {
+        None
     };
     let FootprintResult {
         heap: out,
@@ -1417,13 +1434,10 @@ fn eval_resource_op(
         // did. Scaling by the (unused) `1/1` operand would rebuild every
         // slot permission as `1 * p`, which is equal but not identical,
         // and identity is what the `old(f(x)) == f(x)` congruence needs.
-        if frame_only {
-            None
-        } else if state.perm_is_wild(perm) {
-            Some(Scale::Wildcard(scale))
-        } else {
-            Some(Scale::Amount(scale))
-        },
+        (!frame_only).then_some(ReplayScale {
+            amount: scale,
+            positive,
+        }),
         &pc_lits,
         &bool_guard,
         frame_only,

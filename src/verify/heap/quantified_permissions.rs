@@ -830,7 +830,7 @@ fn instance_of(
     q: &vmir::QuantChunks,
 ) -> QpInstance {
     let perm = eval_perm_structural(ctx, state, &q.body.perm);
-    let perm = match caps.scale {
+    let perm = match &caps.scale {
         Some(s) => perm.scaled(ctx, s),
         None => perm,
     };
@@ -1136,13 +1136,9 @@ pub(super) fn take_spread(
     Ok(out)
 }
 
-/// Subtracts the `exhaled` chunk from the `i`th chunk of `kind` in heap. Returns the heap with the subtraction
-/// This function just removes it, no checks are performed.
-///
-/// When the exhale takes everything the set still holds (the usual hand-off
-/// of a whole set to a loop or a callee), the set is dropped instead: it holds
-/// no permission, so nothing can be read through it, and later unions and
-/// reads do not have to look past it.
+/// Record a take already proved to fit. Drop the whole set only when
+/// nothing remains anywhere this heap can be used, including paths that
+/// skipped the take. The demand's own guard is part of its amount.
 pub(super) fn take_from_qp(
     ctx: &mut VerifyContext<'_>,
     heap: &Heap,
@@ -1151,7 +1147,16 @@ pub(super) fn take_from_qp(
     exhaled: QuantChunk,
 ) -> Heap {
     let held = &heap.qp_chunks_of(kind)[i];
-    if emptied_by(ctx, held, &exhaled) {
+    if set_within_set(
+        ctx,
+        held,
+        &heap.region,
+        &exhaled,
+        WildcardAsks::ItsAmount,
+        Effort::Probe,
+    )
+    .unwrap_or_else(|e| panic!("chunk set body failed to re-evaluate: {e:?}"))
+    {
         return heap.with_qp_chunk_removed(kind, i);
     }
     let mut exhaled = exhaled;
@@ -1160,25 +1165,6 @@ pub(super) fn take_from_qp(
     exhaled.value_map = Value::plain(held.value_map.id);
     let held = held.with_taken_by(ctx, &exhaled, Taken::Set(SetBody::clone(&exhaled)));
     heap.with_qp_chunk_replaced(kind, i, held)
-}
-
-/// Whether taking `exhaled` leaves `held` empty on the exhale's path: what
-/// `held` still holds is contained in `exhaled`. The other direction is what
-/// made `held` the covering set ([`find_covering_qp`]). Only the exhale's path
-/// matters, as the heap is dropped from only there on, so the containment is
-/// proven under both guards. A probe: on `false` the set stays, with the take
-/// recorded.
-fn emptied_by(ctx: &mut VerifyContext<'_>, held: &QuantChunk, exhaled: &QuantChunk) -> bool {
-    set_within_set(
-        ctx,
-        held,
-        &exhaled.eval_pc(),
-        exhaled,
-        WildcardAsks::ItsAmount,
-        Effort::Probe,
-    )
-    // The body evaluated once already, at its inhale.
-    .unwrap_or_else(|e| panic!("chunk set body failed to re-evaluate: {e:?}"))
 }
 
 /// The chunk set of `q` with its captured temps already resolved to `caps`:

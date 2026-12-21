@@ -21,16 +21,12 @@ pub(crate) struct OldHeaps<'a> {
     pub labeled: &'a HashMap<Spur, HeapVal>,
 }
 
-/// Heaps a pure expression reads from. `value` is used by field derefs and
-/// heap-dependent functions; `perm` is used by `perm(loc)`. They differ only on
-/// `exhale`, where value reads use the pre-exhale heap but `perm` tracks the
-/// running (subtracted) heap; elsewhere both are the same heap. `old`, when
-/// present, lets `old(...)` reach back to earlier heap states (method bodies
-/// only); `None` outside a method body.
+/// Value reads see local unfoldings of the original heap. Permission
+/// reads see those same unfoldings, less the shares already exhaled.
 #[derive(Clone, Copy)]
 pub(crate) struct HeapCtx<'a> {
     pub value: HeapVal,
-    pub perm: HeapVal,
+    perm: PermissionHeap<'a>,
     pub old: Option<&'a OldHeaps<'a>>,
     /// Set while lowering a `forall` body (pure or a quantified permission's).
     /// The body keeps the host's heaps: a field read lowers to a `Deref` of an
@@ -39,17 +35,104 @@ pub(crate) struct HeapCtx<'a> {
     /// a recipe (a recipe is rebuilt inside a rewrite rule, which can neither
     /// read the symbolic heap nor discharge an obligation). It gates the
     /// constructs that cannot be resolved that way yet: `unfolding` and `perm`.
-    pub in_quantifier: bool,
+    in_quantifier: bool,
+}
+
+/// An exhale spends the difference between `before` and `remaining`.
+/// This difference stays fixed throughout a pure expression, even inside
+/// nested unfoldings. A permission query also needs each opened predicate
+/// to have been available after the earlier transfers.
+#[derive(Clone, Copy)]
+struct PermissionHeap<'a> {
+    before: HeapVal,
+    remaining: HeapVal,
+    available: &'a Val,
+}
+
+impl PermissionHeap<'_> {
+    fn amount(self, sink: &mut Sink, local: HeapVal, addr: Val) -> Val {
+        use vmir::{BinOp::SubR, Type::Real};
+        if self.before == self.remaining {
+            return sink.emit_pure(Real, PureInst::Perm(local, addr));
+        }
+        let left = sink.emit_pure(Real, PureInst::Perm(self.remaining, addr.clone()));
+        if self.before == local {
+            return left;
+        }
+        let initial = sink.emit_pure(Real, PureInst::Perm(self.before, addr.clone()));
+        let spent = sink.emit_pure(Real, PureInst::Binary(SubR, initial, left));
+        let opened = sink.emit_pure(Real, PureInst::Perm(local, addr));
+        sink.emit_pure(Real, PureInst::Binary(SubR, opened, spent))
+    }
+
+    fn can_open(self, sink: &mut Sink, held: Val, p: Val) -> Val {
+        use vmir::{BinOp::LtR, Type::Bool};
+        let short = sink.emit_pure(Bool, PureInst::Binary(LtR, held, p));
+        sink.emit_pure(
+            Bool,
+            PureInst::Ternary(short, FALSE, self.available.clone()),
+        )
+    }
+}
+
+/// A scoped wildcard is one choice shared by the predicate debit and
+/// the body scale. Bound it by each positive holding. These constraints
+/// always admit a positive real, even when either holding is zero. The
+/// take and the check at `perm` still have to prove sufficiency.
+fn scoped_wildcard(sink: &mut Sink, held: Val, remaining: Val) -> Val {
+    use vmir::{BinOp::LtR, Type};
+    let share = sink.emit_pure(Type::Real, PureInst::Fresh);
+    let positive = sink.emit_pure(
+        Type::Bool,
+        PureInst::Binary(LtR, vmir::none(), share.clone()),
+    );
+    sink.emit_assume(positive);
+    let mut bound_share = |bound: Val| {
+        let present = sink.emit_pure(
+            Type::Bool,
+            PureInst::Binary(LtR, vmir::none(), bound.clone()),
+        );
+        let smaller = sink.emit_pure(Type::Bool, PureInst::Binary(LtR, share.clone(), bound));
+        sink.with_cond(present, Polarity::Positive, PcKind::Branch, |sink| {
+            sink.emit_assume(smaller)
+        });
+    };
+    if remaining != held {
+        bound_share(remaining);
+    }
+    bound_share(held);
+    share
 }
 
 impl<'a> HeapCtx<'a> {
-    /// Both reads from `heap`, with `old` reachable (method-body lowering).
-    pub(crate) fn same_with_old(heap: HeapVal, old: &'a OldHeaps<'a>) -> Self {
+    pub(crate) fn new(value: HeapVal, perm: HeapVal, old: Option<&'a OldHeaps<'a>>) -> Self {
         Self {
-            value: heap,
-            perm: heap,
-            old: Some(old),
+            value,
+            perm: PermissionHeap {
+                before: value,
+                remaining: perm,
+                available: &TRUE,
+            },
+            old,
             in_quantifier: false,
+        }
+    }
+
+    pub(crate) fn same_with_old(heap: HeapVal, old: &'a OldHeaps<'a>) -> Self {
+        Self::new(heap, heap, Some(old))
+    }
+
+    pub(crate) fn in_quantifier(self) -> Self {
+        Self {
+            in_quantifier: true,
+            ..self
+        }
+    }
+
+    fn at(self, heap: HeapVal) -> Self {
+        Self {
+            in_quantifier: self.in_quantifier,
+            ..Self::new(heap, heap, self.old)
         }
     }
 }
@@ -69,31 +152,12 @@ impl<'a> HeapCtx<'a> {
 /// here, asserted on the `fold` side -- which is why neither ordering can
 /// produce a boolean the other instruction was supposed to have justified.
 pub(crate) fn emit_unfold_pair(
-    b: &TranslationContext<'_>,
     sink: &mut Sink,
     base: HeapVal,
-    name: Spur,
+    addr: Val,
     call: ResourceCall,
     perm: vmir::PermVal,
 ) -> HeapVal {
-    // The predicate's address: an ordinary application of its own id, typed
-    // `&[group] Snap(P) @ unbounded` (see `resource::lower_resource_addr`).
-    let group = b.group_tag(name);
-    let addr_ty = vmir::Type::addr(
-        group,
-        vmir::Type::Snap(call.resource),
-        vmir::Bound::Unbounded,
-    );
-    let addr = sink.emit_pure(
-        addr_ty,
-        PureInst::FunctionCall(vmir::FunctionCall {
-            function: call.resource,
-            type_args: Vec::new(),
-            args: call.args.clone().into(),
-            // A predicate `@addr`, not a Viper `function`: nothing to unfold.
-            export: false,
-        }),
-    );
     let (h_sub, opt) = sink.emit_sub_yielding(base, addr, perm.clone());
     // The seam, named rather than implicit: `Sub` yields `Option<Snap(P)>`
     // because it discovers whether anything was there; the resource produce needs
@@ -117,29 +181,12 @@ pub(crate) fn emit_unfold_pair(
 /// `Exhale`'s yield and `Add`'s bind are both plain, because a consume of a
 /// resource at `perm > 0` cannot come up empty.
 pub(crate) fn emit_fold_pair(
-    b: &TranslationContext<'_>,
     sink: &mut Sink,
     base: HeapVal,
-    name: Spur,
+    addr: Val,
     call: ResourceCall,
     perm: vmir::PermVal,
 ) -> HeapVal {
-    let group = b.group_tag(name);
-    let addr_ty = vmir::Type::addr(
-        group,
-        vmir::Type::Snap(call.resource),
-        vmir::Bound::Unbounded,
-    );
-    let addr = sink.emit_pure(
-        addr_ty,
-        PureInst::FunctionCall(vmir::FunctionCall {
-            function: call.resource,
-            type_args: Vec::new(),
-            args: call.args.clone().into(),
-            // A predicate `@addr`, not a Viper `function`: nothing to unfold.
-            export: false,
-        }),
-    );
     let (h_ex, snap) = sink.emit_resource_exhale(base, call, perm.clone());
     sink.emit_heap_guarded(vmir::HeapInst::Add {
         base: h_ex,
@@ -149,7 +196,7 @@ pub(crate) fn emit_fold_pair(
     })
 }
 
-/// Lower a predicate-with-perm (`P(args)` + permission) into a self-framed
+/// Lower a predicate access to its address, its self-framed
 /// `ResourceCall` plus the permission (a source `wildcard` → [`PermVal::Wildcard`],
 /// otherwise the amount through the read-only policy — see [`Sink::perm_amount`];
 /// **not** pc-gated — the caller gates). Shared by `unfolding` expressions and
@@ -160,7 +207,7 @@ pub(crate) fn lower_pred_call<Ext: PureExt>(
     sink: &mut Sink,
     hctx: HeapCtx<'_>,
     pwp: &typed::PredicateWithPerm<Ext>,
-) -> Result<(ResourceCall, vmir::PermVal), TranslationError> {
+) -> Result<(Val, ResourceCall, vmir::PermVal), TranslationError> {
     let name = pwp.pred_call.name.0;
     if !b.name_map.contains_key(&name) {
         return Err(TranslationError::UnknownIdent(
@@ -183,11 +230,12 @@ pub(crate) fn lower_pred_call<Ext: PureExt>(
         let perm_val = lower_perm(b, env, sink, hctx, &pwp.perm)?;
         sink.perm_amount(perm_val)
     };
+    let addr = crate::translate::resource::addr_call(b, sink, name, args.clone())?;
     let call = ResourceCall {
         resource: pred_id,
         args,
     };
-    Ok((call, perm))
+    Ok((addr, call, perm))
 }
 
 /// Lower a permission amount. The typechecker makes every amount a `Perm`
@@ -871,16 +919,27 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
             "`unfolding` inside a quantifier",
         )),
         H::Unfolding(pwp, body) => {
-            // `unfolding acc(P(args), perm) in body`: a scoped unfold. Emit an
-            // `Unfold`, evaluate `body` against the unfolded heap, then discard it
-            // (the surrounding expression keeps reading the original `hctx`).
-            let (call, perm) = lower_pred_call(b, env, sink, hctx, pwp)?;
-            let h = emit_unfold_pair(b, sink, hctx.value, pwp.pred_call.name.0, call, perm);
-            let inner = HeapCtx {
-                value: h,
-                perm: h,
-                ..hctx
-            };
+            let (addr, call, mut amount) = lower_pred_call(b, env, sink, hctx, pwp)?;
+            let mut inner = hctx;
+            // Only method expressions can inspect permissions. Contract
+            // and function bodies use the resource's own wildcard policy.
+            if sink.in_method_body && amount.is_wildcard() {
+                let held =
+                    sink.emit_pure(vmir::Type::Real, PureInst::Perm(hctx.value, addr.clone()));
+                let left = hctx.perm.amount(sink, hctx.value, addr.clone());
+                amount = vmir::PermVal::Amount(scoped_wildcard(sink, held, left));
+            }
+            let available;
+            if hctx.perm.before != hctx.perm.remaining {
+                let vmir::PermVal::Amount(p) = &amount else {
+                    unreachable!("method unfoldings have an explicit amount before gating")
+                };
+                let left = hctx.perm.amount(sink, hctx.value, addr.clone());
+                available = hctx.perm.can_open(sink, left, p.clone());
+                inner.perm.available = &available;
+            }
+            let p = sink.scoped_perm(amount);
+            inner.value = emit_unfold_pair(sink, hctx.value, addr, call, p);
             lower(b, env, sink, inner, body)
         }
     }
@@ -1087,10 +1146,7 @@ fn lower_forall<Ext: PureExt>(
     // the binders) occupy `Val::Temp(0..binder_base + n)`.
     let mut inner = Sink::new(binder_base + n, 0);
     let nested = hctx.in_quantifier;
-    let hctx = HeapCtx {
-        in_quantifier: true,
-        ..hctx
-    };
+    let hctx = hctx.in_quantifier();
     let res = lower(b, &inner_env, &mut inner, hctx, &q.body)?;
     let body = vmir::FunctionBody {
         insts: inner.insts,
@@ -1529,17 +1585,7 @@ impl PureExt for typed::MethodEnsuresExt {
                     "`old` in method ensures needs a precondition framing it",
                 ))?;
                 let heap = old.baseline;
-                lower(
-                    b,
-                    env,
-                    sink,
-                    HeapCtx {
-                        value: heap,
-                        perm: heap,
-                        ..hctx
-                    },
-                    inner,
-                )
+                lower(b, env, sink, hctx.at(heap), inner)
             }
             typed::MethodEnsuresExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
         }
@@ -1571,17 +1617,7 @@ impl PureExt for typed::MethodBodyExt {
                         TranslationError::UnknownIdent(b.interner.resolve(l).to_string())
                     })?,
                 };
-                lower(
-                    b,
-                    env,
-                    sink,
-                    HeapCtx {
-                        value: heap,
-                        perm: heap,
-                        ..hctx
-                    },
-                    inner,
-                )
+                lower(b, env, sink, hctx.at(heap), inner)
             }
             // perm(loc): query the permission held at `loc` in the perm heap.
             typed::MethodBodyExt::Perm(res) => {
@@ -1590,7 +1626,10 @@ impl PureExt for typed::MethodBodyExt {
                 }
                 let addr =
                     crate::translate::resource::lower_resource_addr(b, env, sink, hctx, res)?;
-                Ok(sink.emit_pure(ty, PureInst::Perm(hctx.perm, addr)))
+                if *hctx.perm.available != TRUE {
+                    sink.emit_assert(hctx.perm.available.clone());
+                }
+                Ok(hctx.perm.amount(sink, hctx.value, addr))
             }
             typed::MethodBodyExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
         }
@@ -1712,12 +1751,7 @@ pub(crate) fn lower_function_body<Ext: PureExt>(
         }),
         None => heap,
     };
-    let hctx = HeapCtx {
-        value: heap,
-        perm: heap,
-        old: None,
-        in_quantifier: false,
-    };
+    let hctx = HeapCtx::new(heap, heap, None);
     // Entry: assume the precondition. (Heap-dependent bodies skip this — the
     // the bound `inhale` above assumes the requires resource's bool implicitly.)
     if let Some(FnContract {
@@ -1763,12 +1797,7 @@ pub(crate) fn lower_axiom_body(
     exp: &typed::TypedPureExp<typed::AxiomExt>,
 ) -> Result<vmir::FunctionBody, TranslationError> {
     let mut sink = Sink::new(0, 0);
-    let hctx = HeapCtx {
-        value: HeapVal::Empty,
-        perm: HeapVal::Empty,
-        old: None,
-        in_quantifier: false,
-    };
+    let hctx = HeapCtx::new(HeapVal::Empty, HeapVal::Empty, None);
     let res = lower(b, env, &mut sink, hctx, exp)?;
     Ok(vmir::FunctionBody {
         insts: sink.insts,

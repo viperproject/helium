@@ -1214,27 +1214,14 @@ fn lower_fold_unfold(
 ) -> Result<HeapVal, TranslationError> {
     let old = pure_exp::OldHeaps { baseline, labeled };
     let hctx = pure_exp::HeapCtx::same_with_old(current_heap, &old);
-    let (call, perm) = pure_exp::lower_pred_call(b, env, sink, hctx, pwp)?;
+    let (addr, call, perm) = pure_exp::lower_pred_call(b, env, sink, hctx, pwp)?;
     let perm = sink.gate_perm(perm);
-    if is_fold {
-        Ok(pure_exp::emit_fold_pair(
-            b,
-            sink,
-            current_heap,
-            pwp.pred_call.name.0,
-            call,
-            perm,
-        ))
+    let emit = if is_fold {
+        pure_exp::emit_fold_pair
     } else {
-        Ok(pure_exp::emit_unfold_pair(
-            b,
-            sink,
-            current_heap,
-            pwp.pred_call.name.0,
-            call,
-            perm,
-        ))
-    }
+        pure_exp::emit_unfold_pair
+    };
+    Ok(emit(sink, current_heap, addr, call, perm))
 }
 
 fn lower_method_call(

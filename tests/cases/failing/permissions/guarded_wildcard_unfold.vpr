@@ -1,0 +1,21 @@
+field f: Int
+predicate Half(x: Ref) { acc(x.f, 1/2) }
+
+method partial(x: Ref, b: Bool)
+  requires acc(x.f, 1/2) && Half(x)
+{
+  assert b ==> (unfolding acc(Half(x), wildcard) in perm(x.f) == write) //~ ERROR: assertion failed
+}
+
+method inactive(x: Ref, b: Bool)
+  requires (b ==> Half(x)) && (!b ==> acc(x.f))
+{
+  assert b && (unfolding acc(Half(x), wildcard) in perm(x.f) > none) //~ ERROR: assertion failed
+}
+
+method spent(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  exhale b ==> (!c ==> acc(x.f, wildcard))
+  assert perm(x.f) == write //~ ERROR: assertion failed
+}

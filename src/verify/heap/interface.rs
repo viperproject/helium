@@ -53,7 +53,7 @@ use crate::verify::heap::quantified_permissions::{
 };
 use crate::verify::heap::value::{Map, Scalar};
 use crate::verify::heap::view::{HolderAt, Shares};
-use crate::verify::heap::{Chunk, ChunkPerm, Heap, LocationKind, Scale};
+use crate::verify::heap::{Chunk, ChunkPerm, Heap, LocationKind};
 use crate::verify::lang::FuncId;
 use crate::verify::origin::Obligation;
 use crate::verify::quant::Resolved;
@@ -128,7 +128,7 @@ pub(crate) struct Captures {
     /// `fold`, at an amount `s` other than `1` of a predicate whose body holds
     /// it: its amount at a binding is `s · p(xs)`. `None` is `1`. A demand at
     /// a `wildcard` scale is a wildcard take ([`Self::wildcard`]).
-    pub(crate) scale: Option<Scale>,
+    pub(crate) scale: Option<ChunkPerm>,
 }
 
 impl FromIterator<(usize, Id)> for Captures {
@@ -509,8 +509,8 @@ impl Heap {
         // what the covering set held (`Captures::wildcard`). A body at a
         // `wildcard` scale (`fold acc(P(..), wildcard)`) is one too: `scaled`
         // marks its every leaf wild, and the take is bounded the same way.
-        let wild =
-            spec.q.body.contains_wc_permission() || spec.caps.scale.is_some_and(Scale::is_wildcard);
+        let wild = spec.q.body.contains_wc_permission()
+            || spec.caps.scale.as_ref().is_some_and(ChunkPerm::has_wild);
         let kind = spec.kind();
         // The exhaled set's values are the covering set's (an exhale changes
         // no value), known only once one is found below; until then it

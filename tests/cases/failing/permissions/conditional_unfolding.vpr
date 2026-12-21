@@ -1,0 +1,70 @@
+field f: Int
+field g: Int
+predicate Cell(x: Ref) { acc(x.g) }
+
+method zero(x: Ref)
+  requires Cell(x)
+{
+  assert acc(x.f, none) && (unfolding Cell(x) in perm(x.g) == none) //~ ERROR: assertion failed
+}
+
+method restore(x: Ref)
+  requires acc(x.f) && Cell(x)
+{
+  assert acc(x.f) && (unfolding Cell(x) in perm(x.f) == write) //~ ERROR: assertion failed
+}
+
+method doubleUse(x: Ref)
+  requires Cell(x)
+{
+  exhale Cell(x) && (unfolding Cell(x) in perm(x.g) == write) //~ ERROR: assertion failed
+}
+
+method guardedUnfold(x: Ref, b: Bool)
+  requires (b ==> Cell(x)) && (!b ==> acc(x.g))
+{
+  assert b && (unfolding Cell(x) in perm(x.g) == write) //~ ERROR: assertion failed
+}
+
+method exhaleGuardedUnfold(x: Ref, b: Bool)
+  requires (b ==> Cell(x)) && (!b ==> acc(x.g))
+{
+  exhale b && (unfolding Cell(x) in perm(x.g) == write) //~ ERROR: assertion failed
+}
+
+method skippedUnfold(x: Ref)
+  requires acc(x.g)
+{
+  assert false && (unfolding Cell(x) in true) //~ ERROR: assertion failed
+}
+
+predicate Half(x: Ref) { acc(x.g, 1/2) }
+
+method conditionalSet(x: Ref, xs: Set[Ref], b: Bool)
+  requires Half(x) && (forall y: Ref :: y in xs ==> acc(y.g, 1/2)) && x in xs
+{
+  assert (b ==> (forall y: Ref :: y in xs ==> acc(y.g, 1/2))) && (unfolding Half(x) in perm(x.g) == 1/2) //~ ERROR: assertion failed
+}
+
+method skippedSet(x: Ref, xs: Set[Ref])
+  requires (forall y: Ref :: y in xs ==> acc(y.g, 1/2)) && x in xs
+{
+  exhale (false ==> (forall y: Ref :: y in xs ==> acc(y.g, 1/2))) && perm(x.g) == none //~ ERROR: assertion failed
+}
+
+method hiddenByOuter(x: Ref)
+  requires Cell(x)
+{
+  assert Cell(x) && (unfolding Cell(x) in perm(x.g) == none) //~ ERROR: assertion failed
+}
+
+method noWildcard(x: Ref)
+{
+  assert unfolding acc(Cell(x), wildcard) in true //~ ERROR: insufficient permission
+}
+
+method spentWildcard(x: Ref)
+  requires Cell(x)
+{
+  assert Cell(x) && (unfolding acc(Cell(x), wildcard) in perm(x.g) > none) //~ ERROR: assertion failed
+}

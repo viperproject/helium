@@ -1,0 +1,105 @@
+field f: Int
+field g: Int
+predicate Cell(x: Ref) { acc(x.g) }
+predicate Box(x: Ref) { Cell(x) }
+
+method conditional(x: Ref, b: Bool)
+  requires acc(x.f) && Cell(x)
+{
+  assert (b ==> acc(x.f)) &&
+    (unfolding Cell(x) in perm(x.g) == write && perm(x.f) == (b ? none : write))
+  assert acc(x.f) && Cell(x)
+  exhale (b ==> acc(x.f)) &&
+    (unfolding Cell(x) in perm(x.g) == write && perm(x.f) == (b ? none : write))
+  assert perm(x.f) == (b ? none : write)
+  assert perm(x.g) == none && perm(Cell(x)) == write
+}
+
+method zero(x: Ref)
+  requires Cell(x)
+{
+  assert unfolding Cell(x) in perm(x.g) == write
+  assert acc(x.f, none) && (unfolding Cell(x) in perm(x.g) == write)
+}
+
+method nested(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f) && Box(x)
+{
+  assert (b ==> (c ==> acc(x.f, 1/2))) &&
+    (unfolding Box(x) in unfolding Cell(x) in
+       perm(x.g) == write && perm(x.f) == (b && c ? 1/2 : write))
+}
+
+method split(x: Ref)
+  requires Cell(x)
+{
+  exhale acc(Cell(x), 1/2) &&
+    (unfolding acc(Cell(x), 1/2) in perm(x.g) == 1/2 && perm(Cell(x)) == none)
+  assert perm(Cell(x)) == 1/2
+}
+
+method valueAfterTake(x: Ref)
+  requires Cell(x)
+{
+  exhale Cell(x) && (unfolding Cell(x) in x.g == old(unfolding Cell(x) in x.g))
+}
+
+method conditionalRead(x: Ref, b: Bool)
+  requires Cell(x)
+{
+  assert (b ==> Cell(x)) && (unfolding Cell(x) in !b ==> perm(x.g) == write)
+}
+
+method wildcardAfterTake(x: Ref)
+  requires Cell(x)
+{
+  exhale acc(Cell(x), 1/2) && (unfolding acc(Cell(x), wildcard) in perm(x.g) > none)
+  assert perm(Cell(x)) == 1/2
+}
+
+predicate Half(x: Ref) { acc(x.g, 1/2) }
+
+method conditionalSet(x: Ref, xs: Set[Ref], b: Bool)
+  requires Half(x) && (forall y: Ref :: y in xs ==> acc(y.g, 1/2)) && x in xs
+{
+  exhale (b ==> (forall y: Ref :: y in xs ==> acc(y.g, 1/2))) &&
+    (unfolding Half(x) in perm(x.g) == (b ? 1/2 : write))
+  assert perm(x.g) == (b ? none : 1/2)
+}
+
+method sharedWildcard(x: Ref, b: Bool)
+  requires Cell(x)
+{
+  assert acc(x.f, none) && (unfolding acc(Cell(x), wildcard) in
+    (b ? perm(x.g) : perm(x.g)) == perm(x.g))
+}
+
+method previousHeap(x: Ref)
+  requires Cell(x)
+{
+  assert Cell(x) && (unfolding Cell(x) in old(perm(x.g)) == none)
+}
+
+predicate Wrapped(x: Ref) { acc(Cell(x), wildcard) }
+
+method nestedWildcard(x: Ref)
+  requires Wrapped(x)
+{
+  assert (false ==> acc(x.f)) &&
+    (unfolding Wrapped(x) in unfolding acc(Cell(x), perm(Cell(x))) in perm(x.g) > none)
+}
+
+method wildcardBalance(x: Ref)
+  requires Cell(x)
+{
+  assert unfolding acc(Cell(x), wildcard) in perm(x.g) + perm(Cell(x)) == write
+  assert acc(Cell(x), 1/2) &&
+    (unfolding acc(Cell(x), wildcard) in perm(x.g) + perm(Cell(x)) == 1/2)
+}
+
+method alias(x: Ref, y: Ref, b: Bool)
+  requires acc(Cell(x), 1/2) && acc(Cell(y), 1/2)
+{
+  assert (b ==> acc(Cell(x), 1/2)) &&
+    (unfolding acc(Cell(x), wildcard) in x == y ==> perm(x.g) > none)
+}

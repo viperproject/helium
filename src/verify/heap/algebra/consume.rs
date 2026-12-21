@@ -14,6 +14,7 @@ use crate::verify::egraph::Id;
 use crate::verify::{
     context::{Effort, VerifyContext},
     error::VerifyError,
+    heap::cond::{gate_bool_by_cube, meet},
     heap::interface::Value,
     heap::view::Shares,
     heap::{Chunk, ChunkPerm, Heap, LocationKind, Shape},
@@ -35,9 +36,6 @@ fn nothing_taken(ctx: &mut VerifyContext<'_>, kind: &LocationKind) -> Value {
 /// means asking about an **e-class**, which
 /// congruence can put other nodes into -- the same lesson the produce side learned
 /// when positivity had to be read off operand trees rather than off the fused leaf.
-///
-/// The produce side keeps [`contains_wildcard`]: there the two summands come out
-/// of the heap, and their provenance is genuinely gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::verify::heap) enum Demand {
     /// A fixed amount: prove `held >= needed`.
@@ -222,6 +220,20 @@ fn debit_wildcard_walk(
     needed: &ChunkPerm,
     pc_lits: &[(Id, Polarity)],
 ) -> (ChunkPerm, Option<VerifyError>) {
+    // A gate has one active arm. Every way to skip it keeps the same
+    // holding. Splitting on each literal would copy that holding once
+    // per skipped arm, multiplying the tree on successive debits.
+    if let ChunkPerm::Gate { when, then } = needed
+        && when.len() > 1
+    {
+        let Some(active) = meet(ctx, pc_lits, when) else {
+            return (held.clone(), None);
+        };
+        let (rest, err) = debit_wildcard_walk(ctx, held, then, &active);
+        let yes = expr!(ctx, true);
+        let guard = gate_bool_by_cube(ctx, yes, when);
+        return (ChunkPerm::select(ctx, guard, rest, held.clone()), err);
+    }
     match needed.shape() {
         // Nothing demanded on this arm: no obligation, no fact, no debit.
         Shape::Zero => (held.clone(), None),

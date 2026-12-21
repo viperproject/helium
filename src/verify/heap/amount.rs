@@ -283,10 +283,10 @@ impl Builder {
         set: &QuantChunk,
         pc: &[Lit],
     ) -> Result<E, VerifyError> {
-        if let Some(s) = set.caps.scale
+        if let Some(s) = &set.caps.scale
             && set.taken.is_empty()
         {
-            let s = s.amount();
+            let s = s.to_id(ctx);
             let pos = expr!(ctx, (0 / 1) < r { s });
             if ctx.prove_under_pc(
                 pos,
@@ -305,9 +305,10 @@ impl Builder {
     /// location, scaled by its scale.
     fn body(&mut self, ctx: &mut VerifyContext<'_>, set: &QuantChunk) -> Result<E, VerifyError> {
         let body = self.unscaled(ctx, set)?;
-        Ok(match set.caps.scale {
+        Ok(match &set.caps.scale {
             Some(s) => {
-                let s = self.arg(ctx, s.amount(), None);
+                let amount = s.to_id(ctx);
+                let s = self.arg(ctx, amount, None);
                 Self::bin(BinOp::MulR, s, body)
             }
             None => body,

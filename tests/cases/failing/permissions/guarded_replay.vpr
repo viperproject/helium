@@ -1,0 +1,26 @@
+field f: Int
+predicate Half(x: Ref) { acc(x.f, 1/2) }
+predicate Cell(x: Ref) { acc(x.f) }
+
+method skipped(x: Ref, y: Ref, b: Bool)
+  requires (b ==> Cell(x)) && acc(y.f)
+{
+  assert b ==> (unfolding Cell(x) in x != y)
+  assert x != y //~ ERROR: assertion failed
+}
+
+method depleted(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f, 1/2)
+{
+  exhale b ==> acc(x.f, wildcard)
+  exhale c ==> acc(x.f, perm(x.f))
+  inhale acc(x.f, 1/2)
+  assert perm(x.f) > 1/2 //~ ERROR: assertion failed
+}
+
+method mergedDistinct(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && (b ==> Half(x)) && acc(y.f, 1/2)
+{
+  assert b ==> (unfolding Half(x) in x != y)
+  assert x != y //~ ERROR: assertion failed
+}

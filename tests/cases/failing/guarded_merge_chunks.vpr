@@ -55,12 +55,14 @@ method two_arms_then_inhale(x: Ref, y: Ref, b: Bool)
 
 // The consolidating flavour: `inhale x == y` merges the two address classes, so
 // `find_chunk_consolidated` folds both guarded chunks before the inhale is added.
+// Leave room for that half on the else arm. With full shares on both arms,
+// x == y would make the final inhale inconsistent on every path.
 method consolidated_aliases(x: Ref, y: Ref, b: Bool)
 {
     if (b) {
         inhale acc(x.f, write)
     } else {
-        inhale acc(y.f, write)
+        inhale acc(y.f, 1/2)
     }
     inhale x == y
     inhale acc(x.f, 1/2)

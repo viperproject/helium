@@ -32,20 +32,11 @@ impl SpatialMode {
     /// fixed pre-exhale heap on exhale. `old` (method bodies only) is carried
     /// through so `old(...)` sub-expressions can reach earlier heaps.
     fn heap_ctx<'a>(self, acc_heap: HeapVal, old: Option<&'a OldHeaps<'a>>) -> HeapCtx<'a> {
-        match self {
-            SpatialMode::Inhale => HeapCtx {
-                value: acc_heap,
-                perm: acc_heap,
-                old,
-                in_quantifier: false,
-            },
-            SpatialMode::Exhale { value_heap } => HeapCtx {
-                value: value_heap,
-                perm: acc_heap,
-                old,
-                in_quantifier: false,
-            },
-        }
+        let value = match self {
+            Self::Inhale => acc_heap,
+            Self::Exhale { value_heap } => value_heap,
+        };
+        HeapCtx::new(value, acc_heap, old)
     }
 }
 
@@ -390,10 +381,7 @@ fn lower_quant_chunks<Ext: PureExt>(
     // Body permission temps are local to the body, so its counter starts at 0.
     let mut inner = Sink::new(binder_base + n, 0);
     inner.read_only = sink.read_only;
-    let hctx = HeapCtx {
-        in_quantifier: true,
-        ..hctx
-    };
+    let hctx = hctx.in_quantifier();
     let cond = pure_exp::lower(b, &inner_env, &mut inner, hctx, &q.cond)?;
     // The location and the amount are lowered under `cond`, as a branch: their
     // side conditions are guarded by it (it rides in their insts' `pc`), and
@@ -454,12 +442,7 @@ pub(crate) fn lower_assumption<Ext: PureExt>(
     exp: &typed::SpatialExp<Ext>,
 ) -> Result<Val, TranslationError> {
     use typed::SpatialExpKind as S;
-    let hctx = HeapCtx {
-        value: heap,
-        perm: heap,
-        old,
-        in_quantifier: false,
-    };
+    let hctx = HeapCtx::new(heap, heap, old);
     match &*exp.0 {
         // acc(loc, p)  ==>  perm(loc) >= p  ==  not(perm(loc) < p)
         S::Acc(res, perm) => {

@@ -125,44 +125,16 @@ impl MergeTrace {
 /// - `Select` is a genuine two-sided branch: a control-flow **join** whose arms
 ///   hold different amounts, or a gated `acc` with a non-zero else arm.
 ///
-/// Recursive operations over the tree should not match on `Gate` themselves:
-/// [`ChunkPerm::shape`] presents it as the branch on its outermost literal.
-/// What a resource body's permissions are multiplied by: the amount the
-/// resource is unfolded, inhaled or exhaled at.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Scale {
-    /// A fixed amount: `1/2`, a symbolic `p`.
-    Amount(Id),
-    /// A `wildcard`, evaluated to a fresh positive amount. Every leaf it scales
-    /// is wildcard-derived, whatever its own amount was, so a later take from
-    /// it debits a fresh smaller share rather than a fixed amount.
-    Wildcard(Id),
-}
-
-impl Scale {
-    /// The amount's term (the fresh positive amount, for a `wildcard`).
-    pub(crate) fn amount(self) -> Id {
-        match self {
-            Scale::Amount(id) | Scale::Wildcard(id) => id,
-        }
-    }
-
-    pub(crate) fn is_wildcard(self) -> bool {
-        matches!(self, Scale::Wildcard(_))
-    }
-}
-
+/// Use [`ChunkPerm::shape`] to branch on one literal at a time. Scaling
+/// and wildcard debits keep a whole gate together so every way to miss
+/// the guard shares the same inactive arm.
 #[derive(Debug, Clone)]
 pub enum ChunkPerm {
     Zero,
     Leaf {
         id: Id,
-        /// Whether this amount **came from** a `wildcard` — origin, not sign. A
-        /// `1/2` is positive too, and must not trigger [`perm_add_wildcard`]'s
-        /// fresh-share rule; a `wildcard` must, however its class const-folds.
-        /// Carried structurally because the e-graph cannot answer it: congruence
-        /// puts wildcard-bearing terms into a literal's class, and by the time the
-        /// merge side sees two amounts their provenance is otherwise gone.
+        /// A wildcard and a fixed fraction may end up in the same
+        /// e-class. Their debit rules still depend on their origin.
         wild: bool,
     },
     Gate {
@@ -199,8 +171,7 @@ impl ChunkPerm {
         ChunkPerm::Leaf { id, wild: false }
     }
 
-    /// A leaf minted from a `wildcard` (or from a term one flowed into). Selects
-    /// the fresh-share rule on the produce side; see the `wild` field.
+    /// Preserve wildcard provenance for debits even when the amount equals a fixed fraction.
     pub(crate) fn wild_leaf(id: Id) -> Self {
         ChunkPerm::Leaf { id, wild: true }
     }
@@ -264,31 +235,39 @@ impl ChunkPerm {
         }
     }
 
-    /// Scale every leaf by `scale`, preserving the branch structure.
-    ///
-    /// Distributing rather than wrapping (`ite(c, s*t, s*e)` over
-    /// `s * ite(c, t, e)`) is what keeps the tree intact through an
-    /// `unfolding`'s or `unfold`'s multiplier. The two are equal but not
-    /// identical; `mul-one-real-l` puts them in one class once `ctx.reduce()`
-    /// runs, which is why the common `1/1` scale costs nothing.
-    pub(crate) fn scaled(self, ctx: &mut VerifyContext<'_>, scale: Scale) -> ChunkPerm {
-        match self {
-            ChunkPerm::Zero => ChunkPerm::Zero,
-            ChunkPerm::Leaf { id, wild } => ChunkPerm::Leaf {
-                id: ctx.add(Symbolic::Binary(
-                    crate::vmir::BinOp::MulR,
-                    [scale.amount(), id],
-                )),
-                wild: wild || scale.is_wildcard(),
+    /// Multiply a footprint slot by its resource permission. Keep the
+    /// gates on both operands so a wildcard contributes a positive share
+    /// only on the arms where the slot and the resource are present.
+    pub(crate) fn scaled(&self, ctx: &mut VerifyContext<'_>, scale: &Self) -> Self {
+        match (self, scale) {
+            (Self::Zero, _) | (_, Self::Zero) => Self::Zero,
+            (
+                Self::Leaf { id, wild },
+                Self::Leaf {
+                    id: factor,
+                    wild: wc,
+                },
+            ) => Self::Leaf {
+                id: ctx.add(Symbolic::Binary(crate::vmir::BinOp::MulR, [*factor, *id])),
+                wild: *wild || *wc,
             },
-            ChunkPerm::Gate { when, then } => {
-                let t = then.scaled(ctx, scale);
-                ChunkPerm::gate(ctx, &when, t)
+            (_, Self::Gate { when, then }) => {
+                let product = self.scaled(ctx, then);
+                Self::gate(ctx, when, product)
             }
-            ChunkPerm::Select { cond, then, els } => {
+            (_, Self::Select { cond, then, els }) => {
+                let t = self.scaled(ctx, then);
+                let e = self.scaled(ctx, els);
+                Self::select(ctx, *cond, t, e)
+            }
+            (Self::Gate { when, then }, _) => {
+                let product = then.scaled(ctx, scale);
+                Self::gate(ctx, when, product)
+            }
+            (Self::Select { cond, then, els }, _) => {
                 let t = then.scaled(ctx, scale);
                 let e = els.scaled(ctx, scale);
-                ChunkPerm::select(ctx, cond, t, e)
+                Self::select(ctx, *cond, t, e)
             }
         }
     }

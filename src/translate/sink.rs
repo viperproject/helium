@@ -10,15 +10,11 @@ use crate::vmir::{
     Polarity, PureInst, ResourceCall, Type, Val, none,
 };
 
-/// Why a condition sits on the path-condition stack. Both kinds gate the
-/// **side conditions** of the instructions under them (they go on the emitted
-/// `pc`), but only a `Branch` gates **permission amounts**:
-/// - `Branch` — a case split (`b ==> ..`, `c ? .. : ..`); the dead arm needs 0
-///   permission, so the perm is wrapped `b ? p : 0`.
-/// - `Fact` — the left operand of a separating conjunction `A && B`; an
-///   *assertion* that aborts if false, so `B`'s permissions stay ungated (no
-///   spurious `A ? p : 0`).
-
+/// A branch gates ordinary transfers because a skipped arm owes nothing.
+/// A fact, such as the left conjunct of `A && B`, is an obligation in its
+/// own right. Ordinary transfers in `B` can rely on it. Scoped unfoldings
+/// also gate their temporary permissions by facts, so the temporary heap
+/// cannot make a failed obligation inconsistent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PcKind {
     Branch,
@@ -265,8 +261,18 @@ impl Sink {
     /// what left `perm_sub_aligned` dead and made `fold q(c, x)` fail while holding
     /// `acc(x.f)`.
     pub(crate) fn gate_perm(&mut self, perm: PermVal) -> PermVal {
-        let mut p = perm;
-        for (lit, pol) in self.branch_conds().into_iter().rev() {
+        self.gate_by(perm, self.branch_conds())
+    }
+
+    /// Scoped unfoldings produce a temporary heap. Its permission bounds
+    /// must also respect short-circuit conditions: the previous conjunct
+    /// is still an obligation when this heap is built.
+    pub(crate) fn scoped_perm(&mut self, perm: PermVal) -> PermVal {
+        self.gate_by(perm, self.guard().conds)
+    }
+
+    fn gate_by(&mut self, mut p: PermVal, guards: Vec<(Val, Polarity)>) -> PermVal {
+        for (lit, pol) in guards.into_iter().rev() {
             p = match pol {
                 Polarity::Positive => self.emit_perm(PermInst::Ite(lit, p, PermVal::none())),
                 Polarity::Negative => self.emit_perm(PermInst::Ite(lit, PermVal::none(), p)),
