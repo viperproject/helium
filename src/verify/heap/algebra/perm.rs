@@ -696,7 +696,7 @@ pub(in crate::verify::heap) fn perm_all_zero(ctx: &VerifyContext<'_>, perm: &Chu
 /// This is the one place the Σ-ite summary is materialized **eagerly**, because it
 /// is the one place the user asked for the permission *value* rather than for a
 /// consume to succeed. Heap operations reach for the summary only as a fallback
-/// ([`heap_subtract_inner`]), matching Silicon's split between greedy chunk
+/// ([`heap_subtract`]), matching Silicon's split between greedy chunk
 /// matching and `--exhaleMode=1`.
 pub(in crate::verify::heap) fn perm_value(ctx: &mut VerifyContext<'_>, total: &PermSum) -> Id {
     // `perm(loc)` is asked for as a *value*, so the branch structure has to be

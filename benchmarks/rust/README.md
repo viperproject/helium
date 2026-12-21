@@ -61,8 +61,8 @@ Every program here that calls a helper taking `&mut` — most of them — failed
 
 1. **Unconditional call.** The reborrow's address term meets the held chunk's address
    only after a **full** saturation, while the miss retry ran the terminating reductions
-   only. Fixed in `heap_subtract_inner`; the retry sits after the provably-zero check so
-   only a would-fail obligation pays (retrying at every miss cost 36x).
+   only. On a miss, `heap_subtract` now retries after saturation before checking
+   for an empty demand or asking which other addresses could alias the target.
    Pinned by `tests/cases/passing/permissions/mut_reborrow_call.vpr`.
 
 2. **Call inside a branch arm.** The arm's reborrow mints its own ref, and

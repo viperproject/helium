@@ -1,0 +1,6 @@
+field f: Int
+
+method possiblyActive(x: Ref, b: Bool)
+{
+  assert b ==> acc(x.f) //~ ERROR: insufficient permission
+}

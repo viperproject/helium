@@ -1,0 +1,17 @@
+field f: Int
+
+method absent(x: Ref, b: Bool, p: Perm)
+  requires !b && p == none
+{
+  assert b ==> acc(x.f)
+  assert acc(x.f, p)
+  exhale b ==> acc(x.f)
+  exhale acc(x.f, p)
+}
+
+method implied(x: Ref, n: Int)
+  requires 0 < n && n < 2
+{
+  assert n != 1 ==> acc(x.f)
+  exhale n != 1 ==> acc(x.f)
+}
