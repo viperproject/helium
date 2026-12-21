@@ -5,7 +5,10 @@ use crate::verify::heap::cond::gate_bool_by_cube;
 use crate::verify::heap::holder::Cell;
 use crate::verify::{
     context::VerifyContext,
-    heap::{Chunk, ChunkPerm, Cube, Heap, LocationKind, cond::meet},
+    heap::{
+        Chunk, Heap, LocationKind,
+        cond::{Lit, meet},
+    },
     lang::Symbolic,
 };
 use crate::vmir::{Bound, Literal, Polarity};
@@ -46,11 +49,6 @@ use crate::vmir::{Bound, Literal, Polarity};
 /// genuinely held" only when the fractions are gated. Ungated, it equated the
 /// values of two chunks that are never held at the same time.
 ///
-/// The total of two amounts stays one leaf, never a [`ChunkPerm::Select`]: a
-/// `Select`'s arms are *alternatives* (the bound axiom is assumed per leaf,
-/// correctly), while these two are *summands* and only their sum is bounded. A
-/// concrete leaf is an `AddR` (which const-folds); a wildcard-bearing one is a
-/// fresh share carrying facts — see [`perm_add_wildcard`].
 fn merge_chunks(
     ctx: &mut VerifyContext<'_>,
     addr: Id,
@@ -77,209 +75,72 @@ fn merge_chunks(
     merged
 }
 
-/// A location chunk extracted from a heap for the location axioms: its
-/// permission, the location group tag, its canonical address, its bound, and the
-/// **presence guard** the first four are only meaningful under.
-///
-/// # The one place that deliberately holds an ungated amount
-///
-/// [`Chunk`] keeps its amount and presence private precisely so the two cannot drift apart
-/// ([`Chunk::gated_perm`]). This struct is the deliberate exception: both axioms
-/// need the amount *structural* — the bound is assumed per `Leaf` and
-/// non-aliasing sums two bare leaves — so folding the guard into the amount here
-/// would defeat them. The gating instead happens on the **fact**, in
-/// [`assume_location_axioms`], via the `cubes` meet computed there.
-///
-/// That is a coupling across ~130 lines, and it is load-bearing: skipping it made
-/// `if (b) { inhale acc(x.f) } else { inhale acc(y.f) }` prove `x != y`
-/// (`tests/cases/failing/guarded_nonaliasing_two_arms.vpr`). Anything reading
-/// `LocationChunk::perm` must pair it with the corresponding entry of `cubes`.
-struct LocationChunk {
-    /// Kept **structural** — a bounded location's axiom is assumed per leaf, and
-    /// non-aliasing only fires for bare (`Leaf`) perms, so a join `Select` never
-    /// materializes as an `ite` in the graph.
-    perm: ChunkPerm,
+/// A share and the full condition under which it is held. Keeping them
+/// together prevents a conditional share from ruling out aliases on a
+/// path where the share is absent.
+struct BoundedShare {
     group: lasso::Spur,
-    /// The canonical address e-class. Non-aliasing is stated over *locations*,
-    /// never over decomposed address arguments — see [`assume_location_axioms`].
     addr: Id,
-    bound: Bound,
-    /// The chunk's presence verbatim: the flat cube under which this chunk is present
-    /// at all. `perm` is the **ungated** amount, so every axiom stated about it
-    /// has to be gated by this cube — see [`assume_location_axioms`].
-    guard: Cube,
+    bound: Id,
+    amount: Id,
+    guard: Vec<Lit>,
 }
 
-/// Extract the location chunks of `h`: for each chunk whose canonical address has
-/// an `Addr{group,bound,..}` type (recovered by `infer_type`, so **computed**
-/// addresses count too), record its perm, group, bound, and — for a direct
-/// `@addr` application — its value-arg e-classes (used by the non-aliasing axiom).
-fn location_chunks(ctx: &VerifyContext<'_>, h: &Heap) -> Vec<LocationChunk> {
-    let mut out = Vec::new();
-    for (kind, chunk) in h.entries() {
-        // group/bound come straight from the chunk's location kind (VMIR-sourced) —
-        // no inference. The address is the chunk's own identity, so unlike the
-        // old argument decomposition there is nothing to recover and nothing that
-        // can be missing.
-        let (perm, presence) = chunk.amount_and_presence();
-        out.push(LocationChunk {
-            perm: perm.clone(),
-            group: kind.group,
-            bound: kind.bound.clone(),
-            addr: ctx.egraph.find(chunk.addr),
-            guard: presence.clone(),
-        });
-    }
-    out
-}
-
-/// Emit the location axioms over `h` after a consolidation. Both are e-graph
-/// facts the engine *resolves itself* (no Rust-side const-fold queries):
-/// - **bound:** a `Bounded(b)` cell holds `perm ≤ b` — `union((b < perm) ?
-///   false : true, true)`; a permission folding to `> b` unions `false == true`,
-///   making the unit inconsistent so any goal is dischargeable.
-/// - **non-aliasing:** two chunks of the *same* bounded location satisfy
-///   `(permᵢ + permⱼ > b) ⟹ ¬(args equal)`, encoded as
-///   `union(conj, (b < sum) ? false : conj)` where `conj = a0==b0 && a1==b1 …`.
-///   When `b < sum` folds true the `ite` collapses `conj` to `false`. For arity
-///   1 this is the single-`Eq` collapse (drives `a0 != a1`); for higher arity it
-///   sets the whole conjunction false.
-///
-/// Unbounded locations (predicates) never participate.
-///
-/// # Both axioms are stated under the chunks' presence guards
-///
-/// `Chunk.perm` is the **ungated** amount: since the guard-hoisted merge a
-/// conditionally-held chunk keeps a bare `Leaf` amount and carries its
-/// conditionality in its presence, so reading the amount raw reports a
-/// conditional footprint as fully held (the same hazard `View::point_shares`
-/// documents). Neither axiom is valid off-guard:
-/// - the bound would constrain an amount at a location that is not held there,
-///   and an off-guard residual folding above `b` makes the whole unit
-///   inconsistent — i.e. proves everything;
-/// - non-aliasing would derive `addrᵢ ≠ addrⱼ` for two chunks that are never
-///   held at once. Two complementary one-sided chunks of a single join
-///   (`[c+]`/`[c−]`, `1/1` each) sum above the bound on paper while the program
-///   holds at most one of them, so `if (b) { inhale acc(x.f) } else { inhale
-///   acc(y.f) }` proved `x != y` — unsound, and it verified from `b186cbb`
-///   (the guard hoist) until this gating, because the pre-hoist `?:0` encoding
-///   left such a chunk's perm a `Select`, which the `as_leaf()` filter below
-///   skipped for cost reasons. See `tests/cases/failing/guarded_nonaliasing.vpr`.
-///
-/// So the guard is folded into the fact rather than assumed around it: the bound
-/// becomes `guard ⇒ perm ≤ b` and non-aliasing fires on `gt ∧ guardᵢ ∧ guardⱼ`.
-/// Both stay valid on *every* path, so the unconditional `union` — and with it
-/// the collapse mechanics both axioms rely on — is unchanged, and no
-/// [`VerifyContext::assume_guarded`] implication chain is built. With empty guards this is byte-identical to the pre-gating
-/// encoding, so the unconditional hot path pays nothing.
+/// Bound each active amount, then rule out aliases whose combined shares
+/// would exceed the location bound. Both facts also depend on the heap's
+/// region and the holder's presence, even during a join.
 pub(super) fn assume_location_axioms(ctx: &mut VerifyContext<'_>, h: &Heap) {
-    let chunks = location_chunks(ctx, h);
-    if chunks.is_empty() {
-        return;
-    }
-    let true_ = expr!(ctx, true);
-
-    // The cube each chunk is actually present under: the heap's region (it only
-    // exists there) meet the chunk's own presence. Not the walker's ambient cube,
-    // which is empty in a join phase, where a merge and a loop head's invariant
-    // inhale build their heaps. A contradiction means the chunk is unreachable
-    // here, so it states nothing.
-    let cubes: Vec<Option<Vec<(Id, Polarity)>>> = chunks
-        .iter()
-        .map(|c| c.guard.within(ctx, &h.region))
-        .collect();
-
-    // Bound: perm ≤ b at each bounded location — assumed **per leaf** of the
-    // (possibly branch-structured) perm, so a join `Select` never materializes.
-    // A literal leaf (`1/1`, `0`) folds the axiom to a tautology (no node kept).
-    for (c, cube) in chunks.iter().zip(&cubes) {
-        let Bound::Bounded(b) = &c.bound else {
+    let mut shares = Vec::new();
+    for (kind, chunk) in h.entries() {
+        let Bound::Bounded(bound) = &kind.bound else {
             continue;
         };
-        let Some(cube) = cube else { continue };
-        let b = ctx.add(Symbolic::Lit(Literal::Real(b.clone())));
-        // Each leaf carries the `Select` conditions that reach it: a leaf states the
-        // permission only *under its own arm*, so the fact is gated by the chunk's
-        // presence cube AND that arm cube. Gating by the chunk cube alone is sound
-        // only while every leaf independently respects the bound — an invariant the
-        // sum sites (`merge_chunks`, `union_heaps`) preserve by flattening a total
-        // into one opaque `AddR`, and which arm-gating here is what would let them
-        // stop doing.
-        let mut leaves: Vec<(Id, Vec<(Id, Polarity)>)> = Vec::new();
-        c.perm
-            .for_each_leaf_under(&mut |l, arm| leaves.push((l, arm.to_vec())));
-        for (leaf, arm) in leaves {
-            let le = expr!(ctx, not({ b } < r { leaf }));
-            // `cube ∧ arm ⇒ leaf ≤ b`; with both empty `implication` returns `le`
-            // itself, so the unconditional hot path is the old `union(le, true_)`.
-            let Some(gate) = meet(ctx, cube, &arm) else {
-                // Arm contradicts the chunk's presence cube — that leaf describes no
-                // reachable state and states nothing.
-                continue;
+        let (perm, presence) = chunk.amount_and_presence();
+        let Some(cube) = presence.within(ctx, &h.region) else {
+            continue;
+        };
+        let bound = ctx.add(Symbolic::Lit(Literal::Real(bound.clone())));
+        let addr = ctx.egraph.find(chunk.addr);
+        // Keep one candidate per location. A gate has exactly one
+        // nonzero arm. Pairing every arm of two joined permissions would
+        // multiply the number of cases.
+        let start = shares.len();
+        perm.for_each_leaf_under(&mut |amount, arm| {
+            let Some(guard) = meet(ctx, &cube, arm) else {
+                return;
             };
-            let fact = ctx.implication(le, gate.iter().rev().copied());
-            ctx.union(fact, true_);
+            let le = expr!(ctx, not({ bound } < r { amount }));
+            let fact = ctx.implication(le, guard.iter().rev().copied());
+            let yes = expr!(ctx, true);
+            ctx.union(fact, yes);
+            shares.push(BoundedShare {
+                group: kind.group,
+                addr,
+                bound,
+                amount,
+                guard,
+            });
+        });
+        if shares.len() > start + 1 {
+            shares.truncate(start);
         }
     }
 
-    // Non-aliasing, stated over **locations**: two chunks of the same bounded
-    // group whose perms sum above the bound must sit at different addresses.
-    //
-    //     permᵢ + permⱼ > b  ⟹  addrᵢ ≠ addrⱼ
-    //
-    // encoded as `union(eq, ite(gt, false, eq))` — when `gt` folds true the `ite`
-    // collapses `eq` to `false`.
-    //
-    // Stated over the address (the chunk's own identity) rather than over the
-    // decomposed `@addr` arguments: those args are recoverable only for a *direct*
-    // application, and a missing-args conjunction is empty, i.e. `true` — which
-    // made the axiom read `true == false` as soon as two `1/1` field chunks summed
-    // above the bound, rendering the whole unit inconsistent.
-    //
-    // Where the two addresses are already the same e-class this does derive
-    // `false` — correctly: `1/1` of `x.f` plus `1/1` of `y.f` with `x == y` is
-    // `2/1` at one location, so that state is unreachable.
-    //
-    // Only fires for bare (`Leaf`) perms — a branch-structured perm would need
-    // the sum materialized; skipping only loses a disequality, and the merged heap
-    // holds one leaf-perm chunk per location. Purely a cost filter: conditional
-    // presence is handled by the guard meet below, not by this skip.
-    for i in 0..chunks.len() {
-        for j in (i + 1)..chunks.len() {
-            if chunks[i].group != chunks[j].group {
+    for (i, a) in shares.iter().enumerate() {
+        for b in &shares[i + 1..] {
+            if a.group != b.group {
                 continue;
             }
-            let Bound::Bounded(b) = &chunks[i].bound else {
+            let Some(guard) = meet(ctx, &a.guard, &b.guard) else {
                 continue;
             };
-            let (Some(pi), Some(pj)) = (chunks[i].perm.as_leaf(), chunks[j].perm.as_leaf()) else {
-                continue;
-            };
-            // The two amounts are held simultaneously only where BOTH presence
-            // cubes hold. Disjoint cubes (the complementary one-sided chunks of one
-            // join) mean the pair never coexists, so their sum describes no
-            // reachable state and no disequality may be drawn from it at all.
-            let (Some(ci), Some(cj)) = (&cubes[i], &cubes[j]) else {
-                continue;
-            };
-            let Some(guard) = meet(ctx, ci, cj) else {
-                continue;
-            };
-            let b = ctx.add(Symbolic::Lit(Literal::Real(b.clone())));
-            let gt = expr!(ctx, { b } < r({ pi } + r { pj }));
-            // Fold the joint guard into the trigger, preserving the
-            // `union(eq, ite(gt, false, eq))` collapse shape — the equation stays
-            // valid on every path, so the union may stay unconditional.
-            let gt = gate_bool_by_cube(ctx, gt, &guard);
-            // Both operand orders — the `!=` goal's `Eq` order is source-dependent.
-            for (x, y) in [
-                (chunks[i].addr, chunks[j].addr),
-                (chunks[j].addr, chunks[i].addr),
-            ] {
+            let excess = expr!(ctx, { a.bound } < r({ a.amount } + r { b.amount }));
+            let excess = gate_bool_by_cube(ctx, excess, &guard);
+            // Compare whole addresses (including computed ones) in either
+            // operand order. Off the joint guard, equality stays unconstrained.
+            for (x, y) in [(a.addr, b.addr), (b.addr, a.addr)] {
                 let eq = expr!(ctx, { x } == { y });
-                // `gt ==> addr_x != addr_y`: when `gt` folds true the `ite`
-                // collapses `eq` to `false`.
-                let imp = expr!(ctx, if {gt} then false else {eq});
+                let imp = expr!(ctx, if {excess} then false else {eq});
                 ctx.union(eq, imp);
             }
         }
