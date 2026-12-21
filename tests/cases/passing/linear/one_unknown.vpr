@@ -1,0 +1,36 @@
+// suite: no-z3
+// Goals that follow from the bounds of one unknown.
+
+method shifted(x: Int) {
+  inhale 0 <= x && x < 10
+  assert x + 1 <= 10
+  assert 0 < 2 * x + 1
+  assert -x < 1
+}
+
+method rounded(x: Int) {
+  inhale 2 * x < 5
+  assert x <= 2
+  assert 3 * x < 7
+}
+
+method through_a_sum(x: Int, y: Int) {
+  inhale x + y < 10
+  assert x + y < 11
+}
+
+method fractions(p: Perm) {
+  inhale none < p && p < write
+  assert p / 6 < p
+  assert none < p - p / 6
+  assert p - p / 6 < write
+}
+
+method under_a_path_condition(x: Int) {
+  if (x < 10) {
+    assert x < 20
+    if (3 <= x) {
+      assert 2 < x
+    }
+  }
+}

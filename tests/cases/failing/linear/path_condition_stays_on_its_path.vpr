@@ -1,0 +1,29 @@
+// A goal proved from the path condition holds on that path only.
+method branch(x: Int) {
+  if (x < 10) {
+    assert x < 20
+  }
+  assert x < 20 //~ ERROR: assertion failed
+}
+
+method nested(x: Int, b: Bool) {
+  if (b) {
+    if (x < 10) {
+      assert x < 20
+    }
+    assert x < 20 //~ ERROR: assertion failed
+  }
+}
+
+method implication(x: Int) {
+  assert x < 10 ==> x < 20
+  assert x < 20 //~ ERROR: assertion failed
+}
+
+method other_branch(x: Int) {
+  if (x < 10) {
+    assert x < 20
+  } else {
+    assert x < 20 //~ ERROR: assertion failed
+  }
+}

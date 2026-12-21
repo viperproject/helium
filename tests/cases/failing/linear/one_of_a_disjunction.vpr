@@ -1,0 +1,15 @@
+// Either half of a disjunction may be the one that fails.
+method disjunction(x: Int, b: Bool) {
+  inhale x < 5 || b
+  assert x < 6 //~ ERROR: assertion failed
+}
+
+method not_both(x: Int, b: Bool) {
+  inhale !(5 <= x && b)
+  assert x < 6 //~ ERROR: assertion failed
+}
+
+method implication(x: Int, b: Bool) {
+  inhale b ==> x < 5
+  assert x < 6 //~ ERROR: assertion failed
+}
