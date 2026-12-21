@@ -1143,8 +1143,8 @@ fn lower_stmt(
                 e,
             )?;
             if let Some(v) = bv {
-                // The exhale's boolean is over the pre-exhale state, so it is
-                // checked in `current_heap` (not the reduced `h_out`).
+                // Check in the original heap. Each `perm` read already
+                // refers to the remainder at the point where it occurred.
                 sink.with_heap(current_heap, |sink| sink.emit_assert(v));
             }
             Ok(if matches!(stmt, S::Assert(_)) {
