@@ -41,7 +41,7 @@ use crate::verify::heap::quantified_permissions::qp_perm_at;
 use crate::verify::heap::value::Map;
 use crate::verify::heap::{Chunk, ChunkPerm, Heap, LocationKind, QuantChunk, Shape, Taken};
 use crate::verify::lang::Symbolic;
-use crate::vmir::{BinOp, Literal, Polarity, Type, Val};
+use crate::vmir::{BinOp, Literal, Polarity, Val};
 
 /// A heap bound to the path condition of the state it is read in. Built by
 /// [`Heap::view`]; every question about who holds a location is asked of one,
@@ -67,7 +67,6 @@ pub(super) enum HolderAt {
 }
 
 /// What one holder holds at an address (see [`View::shares`]).
-#[derive(Clone)]
 pub(super) struct Share {
     /// Its amount at the address, gated by everything that conditions it: what
     /// it contributes to the location's total.
@@ -81,31 +80,11 @@ pub(super) struct Share {
     /// aliases under. A debit from it and an agreement with it hold only there.
     when: Cube,
     pub(super) value: Id,
-    /// What is already settled about `perm` being positive here, so that
-    /// [`Share::positive`] does not ask again (see [`Positivity`]).
-    positivity: Positivity,
     source: ShareSource,
     pub(super) at: HolderAt,
 }
 
-/// Whether a [`Share`]'s amount is positive under the pc of its [`Shares`],
-/// as far as it is known.
-///
-/// A failed positivity question is not recorded: [`View::shares`] only probes
-/// its sole chunk (e-graph tiers, no Z3), so a miss there says nothing about
-/// what Z3 would answer, and a repeat of a failed Z3 query is answered by the
-/// prover's own negative memo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Positivity {
-    /// Not known: [`Share::positive`] proves it.
-    Open,
-    /// Known positive: the sole chunk a read resolved to, or the one holder a
-    /// take of a positive amount proved covers it.
-    Proven,
-}
-
 /// The holder behind a [`Share`], with its recipe provenance (certificate walks).
-#[derive(Clone)]
 enum ShareSource {
     /// A single chunk, as it is debited; the recipe is its value's own.
     Chunk(Chunk),
@@ -184,8 +163,7 @@ impl<'a> View<'a> {
                 crate::verify::origin::Obligation::PermPositive,
             ) {
                 let hold = c.perm_under(ctx, self.pc);
-                let mut share = chunk_share(c, perm, hold, when);
-                share.positivity = Positivity::Proven;
+                let share = chunk_share(c, perm, hold, when);
                 return Ok(Shares {
                     kind: kind.clone(),
                     shares: vec![share],
@@ -317,7 +295,6 @@ fn chunk_share(c: &Chunk, perm: ChunkPerm, hold: ChunkPerm, when: Cube) -> Share
         hold,
         when,
         value: c.stored_value(),
-        positivity: Positivity::Open,
         source: ShareSource::Chunk(c.clone()),
         at: HolderAt::Chunk(c.addr),
     }
@@ -343,7 +320,6 @@ fn set_amount(
         perm,
         when: Cube::empty(),
         value,
-        positivity: Positivity::Open,
         source: ShareSource::Set(set.value_map.recipe.clone()),
         at: HolderAt::Set(i),
     })
@@ -475,12 +451,7 @@ impl Shares {
             ) {
                 return Err(VerifyError::InsufficientPermission);
             }
-            // `held ≥ needed > 0`: the holder holds a positive share.
-            let mut covered = self.clone_shares();
-            if demand_positive(ctx, needed) {
-                covered.shares[0].positivity = Positivity::Proven;
-            }
-            let value = covered.resolve(ctx, None);
+            let value = self.taken_value(ctx, demand_positive(ctx, needed));
             let out = match &s.source {
                 ShareSource::Chunk(c) => {
                     let rest = c.map_perm(|held| perm_sub_aligned(ctx, held, needed));
@@ -497,6 +468,7 @@ impl Shares {
             return Ok((out, value));
         }
 
+        let positive = demand_positive(ctx, needed);
         let needed = needed.to_id(ctx);
         let total = self.total();
         if !prove_sufficient(ctx, &total, needed, pc, effort) {
@@ -513,7 +485,7 @@ impl Shares {
             }
             return Err(VerifyError::InsufficientPermission);
         }
-        let value = self.resolve(ctx, None);
+        let value = self.taken_value(ctx, positive);
         let mut out = out;
         let mut remaining = needed;
         for s in &self.shares {
@@ -585,23 +557,24 @@ impl Shares {
         if matches!(debit, ChunkPerm::Zero) {
             return Ok((out, self.resolve(ctx, None)));
         }
-        let mut covered = self.clone_shares();
-        if debit.as_leaf().is_some() {
-            // Demanded on every path, so the set was shown to hold some there.
-            covered.shares[0].positivity = Positivity::Proven;
-        }
-        let value = covered.resolve(ctx, None);
+        let value = self.taken_value(ctx, debit.as_leaf().is_some());
         let what = Taken::Single { addr, perm: debit };
         Ok((take_from_set(ctx, out, &self.kind, s.at, what), value))
     }
 
-    fn clone_shares(&self) -> Shares {
-        Shares {
-            kind: self.kind.clone(),
-            shares: self.shares.clone(),
-            pc: self.pc.clone(),
-            sole: self.sole,
+    /// A successful positive take proves that at least one holder contributes.
+    /// A certificate still needs an individual witness when several could do so.
+    fn taken_value(&self, ctx: &mut VerifyContext<'_>, positive: bool) -> Value {
+        if positive && let [s] = &self.shares[..] {
+            return Value {
+                id: s.value,
+                recipe: holder_recipe(ctx, &self.kind, s, None),
+            };
         }
+        if positive && ctx.recipe.is_none() && !self.is_empty() {
+            return Value::plain(value_at(ctx, self, Coverage::Positive));
+        }
+        self.resolve(ctx, None)
     }
 
     /// [`Shares::value`] for a consume: a fresh value when nothing is known to
@@ -691,12 +664,7 @@ impl Shares {
             return None;
         }
         if ctx.recipe.is_none() {
-            return Some(Value::plain(value_at(
-                ctx,
-                holders,
-                &self.kind.value,
-                pc_lits,
-            )));
+            return Some(Value::plain(value_at(ctx, self, Coverage::Unknown)));
         }
         let k = holders
             .iter()
@@ -712,19 +680,14 @@ impl Shares {
 }
 
 impl Share {
-    /// Whether this share is positive under `pc`: known, or proven per leaf
-    /// with `effort`.
     fn positive(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit], effort: Effort) -> bool {
-        match self.positivity {
-            Positivity::Proven => true,
-            Positivity::Open => prove_perm_positive(
-                ctx,
-                &PermSum::of(&self.perm),
-                pc,
-                effort,
-                crate::verify::origin::Obligation::PermPositive,
-            ),
-        }
+        prove_perm_positive(
+            ctx,
+            &PermSum::of(&self.perm),
+            pc,
+            effort,
+            crate::verify::origin::Obligation::PermPositive,
+        )
     }
 }
 
@@ -817,32 +780,38 @@ fn take_from_set(
     out.with_qp_chunk_replaced(kind, i, set)
 }
 
-/// The value at a location from its `holders`. A location has one value, so
-/// any two holders with a positive share there agree; that is assumed here,
-/// under the pc. The value is the first holder's whose share is known positive,
-/// behind an `ite` on each holder before it that may be positive; fresh when no
-/// holder is known positive.
-fn value_at(ctx: &mut VerifyContext<'_>, holders: &[Share], ty: &Type, pc_lits: &[Lit]) -> Id {
-    let perms = assume_pairwise(ctx, holders, pc_lits);
-    let positive: Vec<Id> = perms
-        .iter()
-        .map(|&p| expr!(ctx, (0 / 1) < r { p }))
-        .collect();
-    // Without the program's quantifiers: most holders asked here are drained
-    // ones, positive on no path, for which the quantified retry runs to
-    // `unknown`. Not a plain probe: a holder not known positive stays behind its
-    // own `ite` guard, which is sound but leaves the value an `ite` chain where
-    // the proof would name it, and later obligations on that value then fail
-    // (`functions.rs_m_test04_get_t`, a predicate exhale 70 instructions on).
+enum Coverage {
+    Positive,
+    Unknown,
+}
+
+/// Select the first positive holder. When the total is known positive,
+/// the last holder covers the paths on which all earlier shares are zero.
+fn value_at(ctx: &mut VerifyContext<'_>, shares: &Shares, coverage: Coverage) -> Id {
+    let holders = &shares.shares;
+    let perms = assume_pairwise(ctx, holders, &shares.pc);
+    // Keep an individual witness whenever possible. Its value may be
+    // usable in a later proof even when the corresponding guard won't fold.
+    // Once the earlier holders are ruled out, a positive take already
+    // proves that the last one supplies the value.
+    let last = match coverage {
+        Coverage::Positive => holders.len().checked_sub(1),
+        Coverage::Unknown => None,
+    };
     let known = holders
         .iter()
-        .position(|h| h.positive(ctx, pc_lits, Effort::QuantifierFree));
+        .enumerate()
+        .position(|(i, h)| last == Some(i) || h.positive(ctx, &shares.pc, Effort::QuantifierFree));
     let (mut value, upto) = match known {
         Some(k) => (holders[k].value, k),
-        None => (ctx.fresh_symbolic_value(ty.clone()), holders.len()),
+        None => (
+            ctx.fresh_symbolic_value(shares.kind.value.clone()),
+            holders.len(),
+        ),
     };
     for i in (0..upto).rev() {
-        value = ctx.add(Symbolic::Ite([positive[i], holders[i].value, value]));
+        let positive = expr!(ctx, (0 / 1) < r { perms[i] });
+        value = ctx.add(Symbolic::Ite([positive, holders[i].value, value]));
     }
     value
 }

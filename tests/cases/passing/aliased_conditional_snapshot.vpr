@@ -1,0 +1,15 @@
+// suite: no-z3
+field f: Int
+predicate P(x: Ref) { acc(x.f) }
+method m(x: Ref, y: Ref, z: Ref, b: Bool)
+    requires acc(x.f)
+{
+    x.f := 5
+    fold P(x)
+    if (b) { exhale acc(P(x), 3/4) } else { exhale acc(P(x), 7/8) }
+    inhale forall a: Ref :: a == y ==> acc(P(a), 1/2)
+    if (x == z && z == y) {
+        unfold acc(P(y), 5/8)
+        assert y.f == 5
+    }
+}
