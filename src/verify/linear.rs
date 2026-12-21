@@ -39,10 +39,9 @@ use crate::vmir::{BinOp, Literal};
 /// facts near them, and any other goes on to the other tiers and to Z3. Of 1,627
 /// goals it proved in a sample of the benchmark suites, the dearest took 1,399.
 const FUEL: usize = 3_000;
-/// How many `&&` and `!` a goal is read through. Each level tries every term of a
-/// class, and classes can be cyclic, so some bound is needed; goals are negated
-/// comparisons or a conjunction of a few. A deeper one goes on to the other tiers,
-/// which take it apart themselves.
+/// How many `&&` and `!` a goal is read through, which bounds the recursion. Goals are
+/// negated comparisons or a conjunction of a few. A deeper one goes on to the other
+/// tiers, which take it apart themselves.
 const DEPTH: u32 = 6;
 
 /// A coefficient. Fixed width, because this runs on every goal. A number that does not
@@ -154,6 +153,7 @@ pub(crate) fn proves(g: &EGraph, goal: Id, about: &[[Id; 2]]) -> bool {
     let mut p = Problem {
         g,
         ints: HashSet::default(),
+        read: HashSet::default(),
     };
     // Each case is to be refuted.
     let mut cases = Vec::new();
@@ -335,6 +335,8 @@ struct Problem<'g> {
     g: &'g EGraph,
     /// Classes that are integers: operands and results of integer operators.
     ints: HashSet<Id>,
+    /// What [`Self::negations`] has read: a class, and the truth it was read for.
+    read: HashSet<(Id, bool)>,
 }
 
 /// What the arithmetic terms of a class say about it.
@@ -402,6 +404,10 @@ impl<'g> Problem<'g> {
 
     /// The cases to refute for `goal` to be `want`, or `false` if it has no
     /// arithmetic reading.
+    ///
+    /// A class is read once: many terms can share one, and it can contain itself, so
+    /// reading it wherever it comes up would be exponential in `depth`. A goal that
+    /// needs it a second time counts as having no reading.
     fn negations(
         &mut self,
         goal: Id,
@@ -413,7 +419,7 @@ impl<'g> Problem<'g> {
         if g.truth(goal) == Some(want) {
             return true;
         }
-        if depth == 0 || g.truth(goal).is_some() {
+        if depth == 0 || g.truth(goal).is_some() || !self.read.insert((g.find(goal), want)) {
             return false;
         }
         for n in g.members(goal) {
@@ -626,7 +632,7 @@ impl<'g> Problem<'g> {
             } else {
                 (-form.c).floor()
             };
-            form.c = -most;
+            form.c = fits(-most)?;
             strict = false;
         }
         Some(Fact { form, strict })
@@ -832,6 +838,7 @@ mod tests {
         let p = Problem {
             g: &g,
             ints: [x, y].into_iter().collect(),
+            read: HashSet::default(),
         };
         let wide = Form {
             c: int(0),
@@ -848,6 +855,31 @@ mod tests {
         let normal = p.normal(fact(small)).expect("fits");
         assert_eq!(normal.form.terms, [(x, int(3)), (y, int(2))]);
         assert_eq!((normal.form.c, normal.strict), (int(0), false));
+    }
+
+    /// `goal == (x < i && goal)` for many `i`: conjunctions that lead back to their own
+    /// class. The goal follows from the last member, but needs itself for the others.
+    #[test]
+    fn goal_with_many_terms() {
+        let mut g = graph();
+        let [goal, a, b, c] = fresh(&mut g);
+        for _ in 0..200 {
+            let [x, i] = fresh(&mut g);
+            let less = bin(&mut g, BinOp::LtI, x, i);
+            let both = g.add(Symbolic::Ite([less, goal, FALSE]));
+            g.union(goal, both);
+        }
+        g.rebuild();
+        assert!(!proves(&g, goal, &[]));
+
+        for [a, b] in [[a, b], [b, c]] {
+            let less = bin(&mut g, BinOp::LtI, a, b);
+            g.union(less, TRUE);
+        }
+        let less = bin(&mut g, BinOp::LtI, a, c);
+        g.union(goal, less);
+        g.rebuild();
+        assert!(proves(&g, goal, &[]));
     }
 
     /// A running sum of bounded parts: each step needs only the one before it.

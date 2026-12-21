@@ -134,8 +134,8 @@ pub struct ProverConfig {
     /// (`VerifyContext::prove_by_ite_decomposition`).
     pub ite_decompose: bool,
     /// Whether an arithmetic goal is tried by linear arithmetic over the
-    /// comparisons the e-graph has decided (`verify::linear`), before saturation
-    /// and again before the SMT solver.
+    /// comparisons the e-graph has decided (`verify::linear`): before saturation
+    /// and, with `ite_decompose`, again before the SMT solver.
     pub linear: bool,
     /// Whether proven conditional goals are remembered in a set next to the
     /// e-graph rather than merged into its `true` class. Keeps the graph
