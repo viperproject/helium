@@ -270,9 +270,7 @@ impl<'g> LocalEnv<'g> {
         acc: &mut viper::AccExp,
     ) -> Result<PredicateWithPerm<Ext>, TypeError> {
         let mut c = ConstraintCtx::new(self, None);
-        c.constrain_resource(&mut acc.loc)?;
-        let pk = c.constrain_pure(&mut acc.perm)?;
-        c.tc.impose(pk.concretizes_explicit(ViperTcType::Real))?;
+        c.constrain_acc(acc)?;
         c.resolve_shared_destructors()?;
         c.resolve_arith()?;
         let table = c.tc.type_check().map_err(TypeError::from)?;
@@ -910,8 +908,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             ExpKind::Field(base, field_name) => self.constrain_field(base, field_name, key)?,
 
             ExpKind::HeapUpdate(viper::HeapUpdateOp::Unfold, acc_exp, body) => {
-                self.constrain_resource(&mut acc_exp.loc)?;
-                self.constrain_pure(&mut acc_exp.perm)?;
+                self.constrain_acc(acc_exp)?;
                 let body_key = self.constrain_pure(body)?;
                 self.tc.impose(key.equate_with(body_key))?;
             }
@@ -1587,6 +1584,14 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         Ok(())
     }
 
+    fn constrain_acc(&mut self, acc: &mut viper::AccExp) -> Result<(), TypeError> {
+        self.constrain_resource(&mut acc.loc)?;
+        let amount = self.constrain_pure(&mut acc.perm)?;
+        self.tc
+            .impose(amount.concretizes_explicit(ViperTcType::Real))?;
+        Ok(())
+    }
+
     fn constrain_resource(&mut self, exp: &mut viper::Exp) -> Result<(), TypeError> {
         match exp.kind.as_mut() {
             viper::ExpKind::Field(base, _field_name) => {
@@ -1658,16 +1663,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                     .impose(pure_key.concretizes_explicit(ViperTcType::Bool))?;
                 Ok(())
             }
-            ExpKind::Acc(acc_exp) => {
-                self.constrain_resource(&mut acc_exp.loc)?;
-                // Viper's `acc(loc, Perm)`: a permission amount is a `Perm`.
-                // An `Int` subterm reaches it only through `*` or `/`, which
-                // promote it (`resolve_arith`).
-                let perm_key = self.constrain_pure(&mut acc_exp.perm)?;
-                self.tc
-                    .impose(perm_key.concretizes_explicit(ViperTcType::Real))?;
-                Ok(())
-            }
+            ExpKind::Acc(acc) => self.constrain_acc(acc),
             ExpKind::BinOp(viper::BinOp::And | viper::BinOp::InhaleExhale, l, r) => {
                 self.constrain_spatial(l)?;
                 self.constrain_spatial(r)

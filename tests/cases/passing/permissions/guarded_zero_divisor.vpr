@@ -1,0 +1,9 @@
+// suite: no-z3
+field f: Int
+
+method m(x: Ref, b: Bool)
+  requires !b
+{
+  inhale acc(x.f, b ? 1 / 0 : 1 / 2)
+  assert perm(x.f) == 1 / 2
+}

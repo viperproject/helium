@@ -1,0 +1,6 @@
+// suite: no-z3
+field f: Int
+
+method m(x: Ref) {
+  inhale acc(x.f, 1 / 0) //~ ERROR: side condition may not hold: divisor may be zero
+}
