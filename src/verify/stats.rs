@@ -145,6 +145,9 @@ pub struct VerifyStats {
     pub prove_dead_block: u64,
     pub prove_goal_true: u64,
     pub prove_memo: u64,
+    /// Goals tried, and settled, by the `linear` tier.
+    pub linear_tried: u64,
+    pub prove_linear: u64,
     pub prove_saturate: u64,
     pub prove_probe: u64,
     /// Goals discharged by the last tier — non-forking `ite`-goal decomposition
@@ -200,6 +203,8 @@ pub struct GraphTiming {
     pub probe: f64,
     /// Building a block scratch: the ground clone plus the cube unions/rebuild.
     pub scratch_clone: f64,
+    /// `verify::linear`, which only reads the live graph.
+    pub linear: f64,
 }
 
 /// [`GraphTiming`] wrapper, `Eq`-transparent like [`TimingTrend`].
@@ -405,6 +410,8 @@ impl VerifyStats {
             prove_saturate,
             prove_probe,
             prove_ite_decompose,
+            linear_tried,
+            prove_linear,
             prove_perm_positive_structural,
             prove_z3_skipped,
             prove_refuted,
@@ -445,6 +452,8 @@ impl VerifyStats {
             ("prove_saturate", n(prove_saturate)),
             ("prove_probe", n(prove_probe)),
             ("prove_ite_decompose", n(prove_ite_decompose)),
+            ("linear_tried", n(linear_tried)),
+            ("prove_linear", n(prove_linear)),
             (
                 "prove_perm_positive_structural",
                 n(prove_perm_positive_structural),
@@ -469,6 +478,7 @@ impl VerifyStats {
                     ("scratch", Json::from(graph_timing.0.scratch)),
                     ("probe", Json::from(graph_timing.0.probe)),
                     ("scratch_clone", Json::from(graph_timing.0.scratch_clone)),
+                    ("linear", Json::from(graph_timing.0.linear)),
                 ]),
             ),
             (

@@ -1,0 +1,4 @@
+method m(x: Int, y: Int) {
+  inhale 0 <= x && x < 10 && 0 <= y && y < 10
+  assert x + y < 18 //~ ERROR: assertion failed
+}

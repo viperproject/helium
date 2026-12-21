@@ -8,6 +8,7 @@
 //! outer type keeps that coordination.
 
 use crate::verify::context::graph_utils::{self, ProbeGraph};
+use crate::verify::linear::{self, Proof};
 use crate::verify::smt_rung::{self, Foralls};
 use crate::{
     verify::{
@@ -92,12 +93,15 @@ impl<'a> VerifyContext<'a> {
     ///    obligations (`0 < 1/1`) are the bulk of the stream.
     /// 4. `memo` — the implication itself is already `true` (a prior identical
     ///    obligation merged it, or it is trivial), or sits in `proven_imps`.
-    /// 5. `saturate` — saturate the live graph (only **unconditional** facts
+    /// 5. `linear` — the goal follows from the bounds of one unknown, by the
+    ///    comparisons the live graph has decided and those of the path condition
+    ///    ([`crate::verify::linear`]). Only reads the graph, so before saturating it.
+    /// 6. `saturate` — saturate the live graph (only **unconditional** facts
     ///    live there) and re-check. No clone.
-    /// 6. `probe` — the only tier that clones: the block scratch, or (functions
+    /// 7. `probe` — the only tier that clones: the block scratch, or (functions
     ///    and resources, which have no CFG) a ground clone with the path condition
     ///    assumed and saturated.
-    /// 7. `ite_decompose` — non-forking `ite`-goal decomposition on that probe,
+    /// 8. `ite_decompose` — non-forking `ite`-goal decomposition on that probe,
     ///    see [`Self::prove_by_ite_decomposition`]. The last resort: there is
     ///    **no case split**, so a goal needing genuine reasoning-by-cases over
     ///    an opaque condition is reported unproven.
@@ -107,7 +111,7 @@ impl<'a> VerifyContext<'a> {
     /// implication and telescoped there — see [`Self::prove_via_scratch`].
     ///
     /// On success the implication is merged with `true` in the live graph so the
-    /// next identical obligation hits `memo`. (Tiers 1–5 already have it merged.)
+    /// next identical obligation hits `memo`. (Tiers 1–4 and 6 already have it merged.)
     ///
     /// A PC literal that already folds to the opposite boolean means the path is
     /// unsatisfiable, so the goal holds vacuously and we short-circuit — which also
@@ -161,6 +165,18 @@ impl<'a> VerifyContext<'a> {
             return true;
         }
 
+        match self.prove_linear(goal, pc_lits) {
+            Some(Proof::Always) => {
+                self.record_proven(goal, true_, true);
+                return true;
+            }
+            Some(Proof::UnderPc) => {
+                self.record_under_cube(goal, imp, pc_lits);
+                return true;
+            }
+            None => {}
+        }
+
         // `saturate`: saturate the live graph and re-check (no clone). Saturation
         // can also expose a contradiction, so re-check inconsistency too.
         self.saturate();
@@ -190,23 +206,7 @@ impl<'a> VerifyContext<'a> {
                 proven = self.prove_by_smt(goal, pc_lits, effort, obligation);
             }
             if proven {
-                // Export under the **full** path condition. `pc_lits` is only the
-                // instruction's delta; the block's cube is ambient — assumed by the
-                // scratch, absent from `imp`. Recording `imp` would publish a verdict
-                // that only holds under the cube as if it held under the delta alone,
-                // and for an empty delta that is the bare goal: a dead arm's
-                // `assert false` merged `false` with `true` in ground and poisoned
-                // every later block. Guarded by the cube it is exactly the fact the
-                // arm licenses (`¬b ⇒ false`), true even where the cube is unsat.
-                let cube = std::mem::take(&mut self.current_cube);
-                let (full_imp, full_empty) = if cube.is_empty() {
-                    (imp, pc_lits.is_empty())
-                } else {
-                    let lits: Vec<_> = cube.iter().chain(pc_lits).rev().copied().collect();
-                    (self.implication(goal, lits.into_iter()), false)
-                };
-                self.current_cube = cube;
-                self.record_proven(full_imp, true_, full_empty);
+                self.record_under_cube(goal, imp, pc_lits);
             }
             return proven;
         }
@@ -532,6 +532,43 @@ impl<'a> VerifyContext<'a> {
             self.union(imp, true_);
             self.egraph.rebuild();
         }
+    }
+
+    /// Record `goal` as proven under the **full** path condition, the block's cube and
+    /// `pc_lits`; `imp` is `pc_lits ⇒ goal`. `pc_lits` is only the instruction's
+    /// delta: the cube is ambient, and absent from `imp`. Recording `imp` would publish
+    /// a verdict that only holds under the cube as if it held under the delta alone,
+    /// and for an empty delta that is the bare goal: a dead arm's `assert false` merged
+    /// `false` with `true` in ground and poisoned every later block. Guarded by the
+    /// cube it is exactly the fact the arm licenses (`¬b ⇒ false`), true even where the
+    /// cube is unsat.
+    fn record_under_cube(&mut self, goal: Id, imp: Id, pc_lits: &[(Id, Polarity)]) {
+        let cube = std::mem::take(&mut self.current_cube);
+        let (full_imp, full_empty) = if cube.is_empty() {
+            (imp, pc_lits.is_empty())
+        } else {
+            let lits: Vec<_> = cube.iter().chain(pc_lits).rev().copied().collect();
+            (self.implication(goal, lits.into_iter()), false)
+        };
+        self.current_cube = cube;
+        self.record_proven(full_imp, TRUE, full_empty);
+    }
+
+    /// The `linear` tier ([`linear::prove`]), under the block's cube and `pc_lits`. A
+    /// pure read: recording the verdict is the caller's.
+    fn prove_linear(&self, goal: Id, pc_lits: &[(Id, Polarity)]) -> Option<Proof> {
+        if !self.config.prover.linear {
+            return None;
+        }
+        let t = std::time::Instant::now();
+        let pc = self.current_cube.iter().chain(pc_lits).copied();
+        let proof = linear::prove(&self.egraph, goal, pc);
+        stats::bump(|s| {
+            s.linear_tried += 1;
+            s.prove_linear += u64::from(proof.is_some());
+            s.graph_timing.0.linear += t.elapsed().as_secs_f64();
+        });
+        proof
     }
 
     /// Tier 3.5 — **non-forking `ite`-goal decomposition**. When the goal's
