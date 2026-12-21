@@ -3595,6 +3595,33 @@ domain D { function f(i: Int): Bool  axiom q { forall x: Int :: {x == x} f(x) } 
     }
 
     #[test]
+    fn old_call_triggers_keep_context_and_pattern_restrictions() {
+        let check = |clause: &str, trigger: &str| {
+            run_pipeline(&format!(
+                "field f: Int
+                 function g(i: Int): Int
+                 function k(i: Int, j: Int): Int
+                 method m(r: Ref) {clause} forall i: Int :: {{ {trigger} }} g(i) > 0"
+            ))
+            .unwrap_err()
+        };
+        assert!(matches!(
+            check("requires", "old(g(i))").as_slice(),
+            [TypeError::IllegalOldUsage]
+        ));
+        assert!(matches!(
+            check("ensures", "old(g(0))").as_slice(),
+            [TypeError::TriggerNotCovering(_)]
+        ));
+        for trigger in ["old(k(i, r.f))", "old(g(i + 1))", "g(old(g(i)))"] {
+            assert!(matches!(
+                check("ensures", trigger).as_slice(),
+                [TypeError::TriggerBadSubterm]
+            ));
+        }
+    }
+
+    #[test]
     fn trigger_with_arithmetic_subterm_rejected() {
         // Interpreted operators cannot be e-matched, at any depth.
         let result = run_pipeline(
