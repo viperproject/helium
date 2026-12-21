@@ -1,4 +1,4 @@
-//! Where a prover query comes from, recorded for the Z3 rung (`z3::prove`).
+//! Where a prover query comes from, recorded for the SMT rung (`smt_rung::prove`).
 //!
 //! An origin has three parts, which together say why a goal had to be proven:
 //!
@@ -110,7 +110,7 @@ impl Obligation {
 
 /// The ambient part of an origin: where the verifier is. The unit kind and the
 /// construct key the stats; the names and the instruction text are only for the
-/// query log (`z3::log`), and are rendered only while it is on.
+/// query log (`smt_rung::log`), and are rendered only while it is on.
 #[derive(Clone, Debug)]
 pub(crate) struct Site {
     pub(crate) unit: UnitKind,
@@ -161,7 +161,7 @@ pub(crate) fn begin_unit(unit: UnitKind, name: &str) -> UnitScope {
 /// The method walk entered a block phase. `label` is only rendered while the
 /// query log is on.
 pub(crate) fn at_block(label: impl FnOnce() -> String) {
-    let label = crate::verify::z3::log::enabled().then(label);
+    let label = crate::verify::smt_rung::log::enabled().then(label);
     with_site(|site| {
         site.block = label;
         site.inst = None;
@@ -172,7 +172,7 @@ pub(crate) fn at_block(label: impl FnOnce() -> String) {
 /// The walk reached instruction `idx`, lowered from `construct`. `text` is only
 /// rendered while the query log is on.
 pub(crate) fn at_inst(construct: Origin, idx: usize, text: impl FnOnce() -> String) {
-    let text = crate::verify::z3::log::enabled().then(text);
+    let text = crate::verify::smt_rung::log::enabled().then(text);
     with_site(|site| {
         site.construct = construct;
         site.inst = Some((idx, text));

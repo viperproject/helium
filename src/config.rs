@@ -22,30 +22,82 @@ pub const FILE_NAME: &str = "helium.toml";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
-    pub z3: Z3Config,
+    pub smt: SmtConfig,
     pub triggers: TriggerConfig,
     pub prover: ProverConfig,
     pub rewrite: RewriteConfig,
 }
 
-/// `[z3]`: the last rung of the prover.
+/// `[smt]`: the last rung of the prover.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
-pub struct Z3Config {
-    /// Whether a goal every e-graph tier failed on goes to Z3. When off, the
-    /// rung answers "not proven", so only the e-graph tiers decide.
+pub struct SmtConfig {
+    /// Whether a goal every e-graph tier failed on goes to the SMT solver. When
+    /// off, the rung answers "not proven", so only the e-graph tiers decide.
     pub enabled: bool,
-    /// Z3's resource limit per check; a check that runs out is "not proven".
-    /// The default is about 2 s on the benchmark suite. `0` is Z3's own
-    /// spelling of "no limit".
-    pub rlimit: u32,
+    /// The solver such a goal goes to.
+    pub solver: SmtSolver,
+    /// The solver's resource limit per check; a check that runs out is "not
+    /// proven". `0` means no limit. The units are the solver's own, so left out
+    /// it is [`SmtSolver::default_rlimit`]; read it with
+    /// [`SmtConfig::rlimit`].
+    pub rlimit: Option<u32>,
 }
 
-impl Default for Z3Config {
+impl SmtConfig {
+    /// The resource limit per check: the one given, else the solver's default.
+    pub fn rlimit(&self) -> u32 {
+        self.rlimit.unwrap_or(self.solver.default_rlimit())
+    }
+}
+
+/// The SMT solvers Helium can use (`verify::smt` has one backend for each).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmtSolver {
+    #[default]
+    Z3,
+    /// Only in a build with the Cargo feature `cvc5`.
+    Cvc5,
+}
+
+impl SmtSolver {
+    /// Whether this build has the solver's backend.
+    pub fn is_available(self) -> bool {
+        match self {
+            SmtSolver::Z3 => true,
+            SmtSolver::Cvc5 => cfg!(feature = "cvc5"),
+        }
+    }
+
+    /// The resource limit per check when the config gives none.
+    pub const fn default_rlimit(self) -> u32 {
+        match self {
+            // About 2 s on the benchmark suite.
+            SmtSolver::Z3 => 1_500_000,
+            // The least of the limits tried at which cvc5 loses none of the
+            // proofs Z3 finds at its default on the test cases and benchmarks
+            // (65k loses one). More only makes failing queries slower.
+            SmtSolver::Cvc5 => 100_000,
+        }
+    }
+}
+
+impl fmt::Display for SmtSolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SmtSolver::Z3 => "z3",
+            SmtSolver::Cvc5 => "cvc5",
+        })
+    }
+}
+
+impl Default for SmtConfig {
     fn default() -> Self {
-        Z3Config {
+        SmtConfig {
             enabled: true,
-            rlimit: 1_500_000,
+            solver: SmtSolver::Z3,
+            rlimit: None,
         }
     }
 }
@@ -113,6 +165,11 @@ pub enum ConfigError {
     Io(PathBuf, std::io::Error),
     /// Not TOML, an unknown key, or a value of the wrong type or range.
     Parse(PathBuf, toml::de::Error),
+    /// `smt.solver` names a solver this build was compiled without.
+    SolverNotBuilt {
+        path: PathBuf,
+        solver: SmtSolver,
+    },
     /// `rewrite.drop_rules` names a rule that is not a static rule.
     UnknownRule {
         path: PathBuf,
@@ -126,6 +183,11 @@ impl fmt::Display for ConfigError {
         match self {
             ConfigError::Io(path, e) => write!(f, "cannot read {}: {e}", path.display()),
             ConfigError::Parse(path, e) => write!(f, "{}: {e}", path.display()),
+            ConfigError::SolverNotBuilt { path, solver } => write!(
+                f,
+                "{}: smt.solver: this build has no {solver}; rebuild with `--features {solver}`",
+                path.display()
+            ),
             ConfigError::UnknownRule { path, name, known } => write!(
                 f,
                 "{}: rewrite.drop_rules: no rule `{name}` (rules: {})",
@@ -166,8 +228,15 @@ impl Config {
         config.validate(path)
     }
 
-    /// Check rule names after deserialization. The source labels diagnostics.
+    /// Check what deserialization cannot: that this build has the solver, and
+    /// the rule names. The source labels diagnostics.
     pub fn validate(self, source: &Path) -> Result<Self, ConfigError> {
+        if !self.smt.solver.is_available() {
+            return Err(ConfigError::SolverNotBuilt {
+                path: source.to_path_buf(),
+                solver: self.smt.solver,
+            });
+        }
         if !self.rewrite.drop_rules.is_empty() {
             let known = crate::verify::static_rule_names();
             if let Some(name) = self
@@ -186,20 +255,28 @@ impl Config {
         Ok(self)
     }
 
-    /// The defaults with the Z3 rung off: what the e-graph tiers prove on their
+    /// Every key with a value, as TOML. Unlike the serialized defaults this has
+    /// `smt.rlimit`, which is unset by default and which TOML then leaves out.
+    pub fn every_key() -> toml::Table {
+        let mut config = Config::default();
+        config.smt.rlimit = Some(config.smt.rlimit());
+        toml::Table::try_from(config).expect("Config serializes to TOML")
+    }
+
+    /// The defaults with the SMT rung off: what the e-graph tiers prove on their
     /// own.
-    pub fn without_z3() -> Config {
+    pub fn without_smt() -> Config {
         Config {
-            z3: Z3Config {
+            smt: SmtConfig {
                 enabled: false,
-                ..Z3Config::default()
+                ..SmtConfig::default()
             },
             ..Config::default()
         }
     }
 
     /// The settings the case suite verifies the file at `path` with: the
-    /// defaults, with the Z3 rung off if the case has a `// suite: no-z3`
+    /// defaults, with the SMT rung off if the case has a `// suite: no-z3`
     /// line. Such a case records what the e-graph tiers decide on their own,
     /// so Z3 cannot mask a change to them. A file that cannot be read gets
     /// the defaults, and verifying it reports the error.
@@ -207,7 +284,7 @@ impl Config {
         let no_z3 = std::fs::read_to_string(path)
             .is_ok_and(|source| source.lines().any(|line| line.trim() == "// suite: no-z3"));
         if no_z3 {
-            Config::without_z3()
+            Config::without_smt()
         } else {
             Config::default()
         }
@@ -225,24 +302,25 @@ mod tests {
     #[test]
     fn missing_keys_keep_their_defaults() {
         assert_eq!(parse("").unwrap(), Config::default());
-        let config = parse("[z3]\nenabled = false\n").unwrap();
-        assert_eq!(config, Config::without_z3());
-        assert_eq!(config.z3.rlimit, 1_500_000);
+        let config = parse("[smt]\nenabled = false\n").unwrap();
+        assert_eq!(config, Config::without_smt());
+        assert_eq!(config.smt.rlimit(), 1_500_000);
     }
 
     #[test]
     fn every_key_is_read() {
         let config = parse(
-            "[z3]\nenabled = false\nrlimit = 7\n\
+            "[smt]\nenabled = false\nsolver = \"z3\"\nrlimit = 7\n\
              [triggers]\nantecedent_triggers = false\n\
              [prover]\nassume_injectivity_on_inhale = true\nite_decompose = false\noob_memo = true\n\
              [rewrite]\ndrop_rules = [\"contra-congruence\"]\n",
         )
         .unwrap();
         let want = Config {
-            z3: Z3Config {
+            smt: SmtConfig {
                 enabled: false,
-                rlimit: 7,
+                solver: SmtSolver::Z3,
+                rlimit: Some(7),
             },
             triggers: TriggerConfig {
                 antecedent_triggers: false,
@@ -263,12 +341,13 @@ mod tests {
     #[test]
     fn mistakes_are_errors() {
         for text in [
-            "[z3]\nenable = false",
-            "[z4]\nenabled = false",
-            "[z3]\nrlimit = \"many\"",
-            "[z3]\nrlimit = -1",
-            "[z3]\nrlimit = 5000000000",
-            "[z3]\nenabled = 0",
+            "[smt]\nenable = false",
+            "[z3]\nenabled = false",
+            "[smt]\nrlimit = \"many\"",
+            "[smt]\nrlimit = -1",
+            "[smt]\nrlimit = 5000000000",
+            "[smt]\nenabled = 0",
+            "[smt]\nsolver = \"z4\"",
         ] {
             assert!(
                 matches!(parse(text), Err(ConfigError::Parse(..))),
@@ -282,6 +361,36 @@ mod tests {
     }
 
     #[test]
+    fn the_default_rlimit_follows_the_solver() {
+        let smt = |solver, rlimit| SmtConfig {
+            solver,
+            rlimit,
+            ..SmtConfig::default()
+        };
+        assert_eq!(smt(SmtSolver::Z3, None).rlimit(), 1_500_000);
+        assert_eq!(smt(SmtSolver::Cvc5, None).rlimit(), 100_000);
+        assert_eq!(smt(SmtSolver::Cvc5, Some(7)).rlimit(), 7);
+        assert_eq!(smt(SmtSolver::Cvc5, Some(0)).rlimit(), 0);
+    }
+
+    /// Asking for a solver the build lacks must not silently run another one.
+    #[test]
+    fn cvc5_needs_its_feature() {
+        let parsed = parse("[smt]\nsolver = \"cvc5\"");
+        if cfg!(feature = "cvc5") {
+            assert_eq!(parsed.unwrap().smt.solver, SmtSolver::Cvc5);
+        } else {
+            assert!(matches!(
+                parsed,
+                Err(ConfigError::SolverNotBuilt {
+                    solver: SmtSolver::Cvc5,
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
     fn an_explicit_file_must_exist() {
         let missing = Path::new("no/such/helium.toml");
         assert!(matches!(
@@ -290,7 +399,8 @@ mod tests {
         ));
     }
 
-    /// `config.toml` has every key, each at its real default.
+    /// `config.toml` has every key, each at its real default. `smt.rlimit` is
+    /// commented out, since its default depends on the solver.
     #[test]
     fn the_template_is_complete_and_current() {
         let template = include_str!("../config.toml");
@@ -299,5 +409,9 @@ mod tests {
             toml::Table::try_from(Config::default()).unwrap()
         );
         assert_eq!(parse(template).unwrap(), Config::default());
+        for solver in [SmtSolver::Z3, SmtSolver::Cvc5] {
+            let line = format!("# rlimit = {}  # {solver}", solver.default_rlimit());
+            assert!(template.lines().any(|l| l == line), "no line `{line}`");
+        }
     }
 }

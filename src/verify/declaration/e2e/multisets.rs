@@ -210,7 +210,7 @@ method subset_count(a: Multiset[Int], b: Multiset[Int], x: Int)
 "#;
     let program = lower(input);
     for method in ["singleton", "empty", "union_count", "subset_count"] {
-        let result = verify_named_method_with(&program, method, &crate::Config::without_z3());
+        let result = verify_named_method_with(&program, method, &crate::Config::without_smt());
         assert!(result.is_ok(), "{method}: expected Ok, got {result:?}");
     }
 }

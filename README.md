@@ -90,7 +90,7 @@ Useful option:
 cargo run --bin verify -- --breakdown tests/cases/passing/field.vpr
 ```
 
-This prints the verification status of each member and, with `--breakdown`, the slowest verification steps, rule timings, and the time the Z3 rung spent building and solving its problems. The Z3 rung is on by default; turn it off in the [configuration](#configuration) to see what the e-graph tiers prove on their own.
+This prints the verification status of each member and, with `--breakdown`, the slowest verification steps, rule timings, and the time the SMT rung spent building and solving its problems. The SMT rung is on by default; turn it off in the [configuration](#configuration) to see what the e-graph tiers prove on their own.
 
 For tools, `--json` prints one JSON object instead (statuses, phase timings, per-member times, all verifier counters, peak memory, the build's git commit), and `--viper-metrics` prints shape metrics of the parsed program without verifying:
 
@@ -104,10 +104,10 @@ cargo run --release --bin verify -- --viper-metrics tests/cases/passing/field.vp
 `verify` and `translate` start with the defaults and apply settings in this order.
 
 1. The file given with `--config <path>`, or `helium.toml` in the current directory if present.
-2. Environment variables named after a setting, such as `HELIUM_Z3_ENABLED=false`. Only known settings are read.
+2. Environment variables named after a setting, such as `HELIUM_SMT_ENABLED=false`. Only known settings are read.
 3. One `-Hsection.key=value` per override. Later flags take precedence.
 
-Values use TOML syntax, including arrays. For example, `HELIUM_Z3_ENABLED=false verify -Hz3.enabled=true -Hz3.rlimit=500000 file.vpr` enables Z3 for one run. Use single quotes in the shell to pass an array such as `'-Hrewrite.drop_rules=["contra-congruence"]'`.
+Values use TOML syntax, including arrays. For example, `HELIUM_SMT_ENABLED=false verify -Hsmt.enabled=true -Hsmt.rlimit=500000 file.vpr` enables the SMT solver for one run. Use single quotes in the shell to pass an array such as `'-Hrewrite.drop_rules=["contra-congruence"]'`.
 
 Unknown keys in files or flags, bad types and unknown rule names are errors. `verify` reports overrides on stderr or in the JSON `overrides` array. `--suite` ignores the file and environment and rejects explicit settings. Standalone `--viper-metrics` without `--json` only parses the input and skips configuration entirely.
 

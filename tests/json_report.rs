@@ -69,27 +69,49 @@ fn command_line_overrides_environment_then_file() {
                 "tests/cases/passing/unique/generic_through_case_split.vpr",
             ])
             .env_clear()
-            .env("HELIUM_Z3_ENABLED", "false")
+            .env("HELIUM_SMT_ENABLED", "false")
             .args(flags)
             .output()
             .unwrap()
     };
     assert!(run(&["--suite"]).status.success());
-    assert!(!run(&["--suite", "-Hz3.enabled=true"]).status.success());
+    assert!(!run(&["--suite", "-Hsmt.enabled=true"]).status.success());
     let disabled = run(&["--config", "config.toml"]);
     assert!(String::from_utf8_lossy(&disabled.stdout).contains("assertion failed"));
     let enabled = run(&[
         "--config",
         "config.toml",
-        "-Hz3.enabled=false",
-        "-Hz3.enabled=true",
+        "-Hsmt.enabled=false",
+        "-Hsmt.enabled=true",
     ]);
     assert!(enabled.status.success());
     let json = String::from_utf8(enabled.stdout).unwrap();
     assert!(
-        field(&json, "overrides")
-            .starts_with(r#"["HELIUM_Z3_ENABLED=false","-Hz3.enabled=false","-Hz3.enabled=true"]"#)
+        field(&json, "overrides").starts_with(
+            r#"["HELIUM_SMT_ENABLED=false","-Hsmt.enabled=false","-Hsmt.enabled=true"]"#
+        )
     );
+}
+
+/// `smt.rlimit` is unset by default, but the environment can still set it.
+#[test]
+fn environment_sets_the_resource_limit() {
+    let run = |rlimit: &str| {
+        Command::new(env!("CARGO_BIN_EXE_verify"))
+            .args([
+                "--json",
+                "--config",
+                "config.toml",
+                "tests/cases/passing/adt/tester_as_trigger.vpr",
+            ])
+            .env_clear()
+            .env("HELIUM_SMT_RLIMIT", rlimit)
+            .output()
+            .unwrap()
+    };
+    let json = String::from_utf8(run("500000").stdout).unwrap();
+    assert!(field(&json, "overrides").starts_with(r#"["HELIUM_SMT_RLIMIT=500000"]"#));
+    assert!(!run("-1").status.success());
 }
 
 #[test]
@@ -99,9 +121,10 @@ fn both_commands_reject_bad_settings() {
         env!("CARGO_BIN_EXE_translate"),
     ] {
         for flags in [
-            &["-Hz3.enable=true"][..],
-            &["-Hz3.enabled=1", "-Hz3.enabled=true"],
-            &["-Hz3.rlimit=-1"],
+            &["-Hsmt.enable=true"][..],
+            &["-Hsmt.enabled=1", "-Hsmt.enabled=true"],
+            &["-Hsmt.rlimit=-1"],
+            &[r#"-Hsmt.solver="z4""#],
             &[
                 r#"-Hrewrite.drop_rules=["unknown-rule"]"#,
                 "-Hrewrite.drop_rules=[]",

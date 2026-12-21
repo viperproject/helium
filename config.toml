@@ -6,13 +6,17 @@
 # unknown key or a bad value is an error.
 
 # The last rung of the prover: goals that every e-graph tier failed on.
-[z3]
-# Whether such a goal goes to Z3. When false it counts as not proven, so only the
-# e-graph tiers decide.
+[smt]
+# Whether such a goal goes to the SMT solver. When false it counts as not proven,
+# so only the e-graph tiers decide.
 enabled = true
-# Z3's resource limit per check; a check that runs out counts as not proven.
-# The default is about 2 s on the benchmark suite. 0 means no limit.
-rlimit = 1500000
+# The solver: "z3" or "cvc5". cvc5 needs a build with `--features cvc5`.
+solver = "z3"
+# The solver's resource limit per check; a check that runs out counts as not
+# proven. 0 means no limit. The units are the solver's own, so each solver has its
+# own default, used when this key is left out:
+# rlimit = 1500000  # z3
+# rlimit = 100000  # cvc5
 
 # How quantifier triggers are lowered.
 [triggers]

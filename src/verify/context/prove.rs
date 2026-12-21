@@ -8,7 +8,7 @@
 //! outer type keeps that coordination.
 
 use crate::verify::context::graph_utils::{self, ProbeGraph};
-use crate::verify::z3::Foralls;
+use crate::verify::smt_rung::{self, Foralls};
 use crate::{
     verify::{
         context::{
@@ -187,7 +187,7 @@ impl<'a> VerifyContext<'a> {
                     stats::bump(|s| s.prove_refuted += 1);
                     return false;
                 }
-                proven = self.prove_by_z3(goal, pc_lits, effort, obligation);
+                proven = self.prove_by_smt(goal, pc_lits, effort, obligation);
             }
             if proven {
                 // Export under the **full** path condition. `pc_lits` is only the
@@ -222,7 +222,7 @@ impl<'a> VerifyContext<'a> {
         {
             let probe = ProbeGraph::clone_of(&self.egraph);
             let proven = self.prove_by_ite_decomposition(probe, goal, Rung::Saturated, false)
-                || self.prove_by_z3(goal, pc_lits, effort, obligation);
+                || self.prove_by_smt(goal, pc_lits, effort, obligation);
             if proven {
                 self.record_proven(imp, true_, pc_lits.is_empty());
             }
@@ -251,7 +251,7 @@ impl<'a> VerifyContext<'a> {
             // adds arithmetic and real case splits.
             probe.find(goal) == probe.find(TRUE)
                 || self.prove_by_ite_decomposition(probe, goal, Rung::Saturated, false)
-                || self.prove_by_z3(goal, pc_lits, effort, obligation)
+                || self.prove_by_smt(goal, pc_lits, effort, obligation)
         };
 
         // Persist the result so future identical obligations hit the `memo` tier.
@@ -689,16 +689,15 @@ impl<'a> VerifyContext<'a> {
         }
     }
 
-    /// The Z3 rung ([`z3::prove`](crate::verify::z3::prove)), as far as `effort`
-    /// allows.
-    fn prove_by_z3(
+    /// The SMT rung ([`smt_rung::prove`]), as far as `effort` allows.
+    fn prove_by_smt(
         &mut self,
         goal: Id,
         pc_lits: &[(Id, Polarity)],
         effort: Effort,
         obligation: Obligation,
     ) -> bool {
-        if !self.config.z3.enabled {
+        if !self.config.smt.enabled {
             return false;
         }
         let foralls = match effort {
@@ -712,7 +711,7 @@ impl<'a> VerifyContext<'a> {
         // The block's cube is ambient (assumed by the scratch, not in `pc_lits`),
         // so it has to be added here for its guarded facts to apply.
         let pc: Vec<_> = self.current_cube().iter().chain(pc_lits).copied().collect();
-        crate::verify::z3::prove(self, goal, &pc, foralls, obligation)
+        smt_rung::prove(self, goal, &pc, foralls, obligation)
     }
 
     /// Which held chunk addresses coincide with `addr` in the **block scratch** —
@@ -796,9 +795,9 @@ impl<'a> VerifyContext<'a> {
         let live = std::mem::replace(&mut self.egraph, copy);
         let scratch = self.scratch.take();
         let in_block = std::mem::replace(&mut self.in_block, false);
-        let solver_state = crate::verify::z3::enter_scratch(self);
+        let solver_state = smt_rung::enter_scratch(self);
         let out = f(self);
-        crate::verify::z3::leave_scratch(self, solver_state);
+        smt_rung::leave_scratch(self, solver_state);
         self.in_block = in_block;
         self.scratch = scratch;
         self.egraph = live;

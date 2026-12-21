@@ -19,12 +19,14 @@ impl Settings {
         let mut settings = toml::Table::try_from(config).expect("Config serializes to TOML");
         let mut sources = Vec::new();
         // Look up only config keys. Other HELIUM_* variables control tracing.
-        for (section, values) in &mut settings {
-            for (key, slot) in values.as_table_mut().unwrap() {
+        for (section, keys) in &Config::every_key() {
+            let values = settings[section].as_table_mut().unwrap();
+            for key in keys.as_table().unwrap().keys() {
                 let name = format!("HELIUM_{section}_{key}").to_ascii_uppercase();
                 if let Some(raw) = std::env::var_os(&name) {
                     let raw = raw.to_str().ok_or_else(|| format!("{name} is not UTF-8"))?;
-                    *slot = raw.parse().map_err(|e| format!("{name}: {e}"))?;
+                    let value = raw.parse().map_err(|e| format!("{name}: {e}"))?;
+                    values.insert(key.clone(), value);
                     sources.push(format!("{name}={raw}"));
                 }
             }

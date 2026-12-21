@@ -10,7 +10,7 @@
 // the goal, assumes the condition `x==y` (the positive `c ⟹ e` direction),
 // re-saturates the single surviving arm, and closes it — `prove_tier35: 1`,
 // `prove_tier4: 0`. With `prover.ite_decompose = false` and
-// `z3.enabled = false` in `helium.toml` this no longer verifies.
+// `smt.enabled = false` in `helium.toml` this no longer verifies.
 domain D {
   function f(x: Int): Int
 }

@@ -408,7 +408,7 @@ method m(a: Int, b: Int, c: Int) {
 }
 "#,
     );
-    let result = verify_named_method_with(&program, "m", &crate::Config::without_z3());
+    let result = verify_named_method_with(&program, "m", &crate::Config::without_smt());
     assert!(result.is_ok(), "expected Ok, got {result:?}");
 }
 
@@ -426,6 +426,6 @@ method m(s: Seq[Int], n: Int, k: Int) {
 }
 "#,
     );
-    let result = verify_named_method_with(&program, "m", &crate::Config::without_z3());
+    let result = verify_named_method_with(&program, "m", &crate::Config::without_smt());
     assert!(result.is_ok(), "expected Ok, got {result:?}");
 }
