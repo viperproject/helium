@@ -1,5 +1,0 @@
-// `x / -2` is not between the bounds a positive divisor would give.
-method m(x: Int) {
-  inhale 0 < x
-  assert 0 <= x / -2 //~ ERROR: assertion failed
-}

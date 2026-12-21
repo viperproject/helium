@@ -36,10 +36,14 @@ pub(crate) fn prove(
     pc: impl Iterator<Item = (Id, Polarity)>,
 ) -> Option<Proof> {
     // The goal needs one of these, and each needs one bound of its unknown.
-    let mut goals = Vec::new();
+    let mut goals: Vec<Comparison> = Vec::new();
+    // Many terms can negate one class: every decided condition, if `goal` is `false`.
+    let mut negated_classes = HashSet::default();
     for n in g.members(goal) {
         goals.extend(less_than(n, true));
-        if let Some(c) = negated(g, n) {
+        if let Some(c) = negated(g, n)
+            && negated_classes.insert(g.find(c))
+        {
             goals.extend(g.members(c).filter_map(|n| less_than(n, false)));
         }
     }
@@ -530,6 +534,22 @@ mod tests {
         g.rebuild();
         assert!(always(&g, goal));
         assert!(!always(&g, wrong));
+    }
+
+    /// The goal `false` when thousands of conditions are known: its class has the
+    /// negation of each, and all those conditions are one class.
+    #[test]
+    fn false_with_many_negations() {
+        let mut g = graph();
+        let zero = g.add(Symbolic::Lit(Literal::Int(0.into())));
+        for _ in 0..5_000 {
+            let [x] = fresh(&mut g);
+            let negative = bin(&mut g, BinOp::LtI, x, zero);
+            g.add(Symbolic::Ite([negative, FALSE, TRUE]));
+            g.union(negative, TRUE);
+        }
+        g.rebuild();
+        assert!(!always(&g, FALSE));
     }
 
     /// `!(a || !b)` gives both `!a` and `b`, though no rule has run.
