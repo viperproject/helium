@@ -640,7 +640,7 @@ impl Shares {
 
     /// The sum of the shares: everything held at the address.
     /// Newest chunk first: older ones tend to be drained, and a proof over the sum
-    /// stops at the first addend that covers it (`prove_perm_leaves`).
+    /// stops at the first addend that covers it on every path (`perm::unsettled`).
     pub(super) fn total(&self) -> PermSum {
         PermSum(self.shares.iter().rev().map(|s| s.perm.clone()).collect())
     }

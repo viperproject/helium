@@ -47,11 +47,11 @@ pub(in crate::verify::heap) fn chunk_share_at(
         } else {
             // Structural, not folded into the term. Gating the amount as
             // `ite(eq, held, 0)` collapses the whole summary to one flat
-            // leaf, and `prove_perm_leaves` then has nothing to split on:
+            // leaf, and the proof about the sum then has no arms to see:
             // sufficiency has to be shown against
             // `ite(a==c, p, 0) + ite(b==c, q, 0)` with every alias gate
-            // still open. Kept as a gate, `prove_perm_leaves` splits on it,
-            // and each path is proven under its own gate polarities.
+            // still open. Kept as a gate, an arm that covers the demand
+            // alone is settled structurally (`perm::unsettled`).
             let cube = vec![(eq, Polarity::Positive)];
             (
                 ChunkPerm::select(ctx, eq, held, ChunkPerm::Zero),

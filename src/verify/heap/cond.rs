@@ -98,7 +98,7 @@ impl Cube {
 }
 
 /// Whether `cube` mentions `lit` (same class, same polarity).
-fn contains(ctx: &VerifyContext<'_>, cube: &[Lit], (id, pol): Lit) -> bool {
+pub(crate) fn contains(ctx: &VerifyContext<'_>, cube: &[Lit], (id, pol): Lit) -> bool {
     let c = ctx.egraph.find(id);
     cube.iter()
         .any(|&(i, p)| p == pol && ctx.egraph.find(i) == c)
