@@ -586,6 +586,8 @@ fn verify_named_function(program: &vmir::Program, name: &str) -> Result<(), Veri
     // Re-verify the target itself so a failing target returns its `Err` (the
     // fixpoint helper swallowed it).
     fn_certs.remove(&id);
+    // The graph units start from unfolds the target by now: start a new one.
+    alloc.program_base = None;
     verify_function(
         program, config, name, id, f, &certs, &fn_certs, None, &mut alloc,
     )

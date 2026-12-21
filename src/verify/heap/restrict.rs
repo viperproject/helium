@@ -25,8 +25,8 @@
 //!
 //! The function and its definition are global (the [`FuncRegistry`]), since a
 //! certificate built in one unit and a call in another must name a slot alike;
-//! every unit assumes every definition minted before it
-//! ([`assume_restriction_defs`]), and a unit that mints one assumes it then.
+//! every unit starts from a graph that states every definition minted before it
+//! (`declaration::grow_base`), and a unit that mints one assumes it then.
 //!
 //! A slot is left **bare** when the definition cannot be stated: its body reads
 //! the heap or calls a heap-dependent function (its captures would include
@@ -107,13 +107,20 @@ pub(crate) fn member_map(
     }
 }
 
-/// Assume the definition of every restriction minted so far: closed and true
-/// on every path. At a unit's start, and after a walk on a scratch graph that
-/// may have minted one there (`quant::ReadResolver::finish`).
+/// Assume the definition of every restriction minted so far. After a walk on a
+/// scratch graph that may have minted one there (`quant::ReadResolver::finish`).
 pub(crate) fn assume_restriction_defs(ctx: &mut VerifyContext<'_>) {
     for def in ctx.alloc.restriction_defs() {
-        assume_definition(ctx, def, &[]);
+        assume_restriction_def(ctx, def);
     }
+}
+
+/// Assume one definition of a restriction function: closed and true on every path.
+pub(crate) fn assume_restriction_def(
+    ctx: &mut VerifyContext<'_>,
+    def: crate::verify::lang::RecipeId,
+) {
+    assume_definition(ctx, def, &[]);
 }
 
 /// Decide how snapshots name a slot of `q` (see the module docs), minting its

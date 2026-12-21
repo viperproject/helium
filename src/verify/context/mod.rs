@@ -75,7 +75,7 @@ pub(crate) struct VerifyContext<'a> {
     /// no union upkeep is needed. (A `FuncApp`'s type needs no oracle: it is
     /// its function's signature, [`Self::func_ret_type`].)
     pub(crate) fresh_types: HashMap<u32, Type>,
-    /// Verified non-recursive function bodies, keyed by `MemberId`. `unit_context`
+    /// Verified non-recursive function bodies, keyed by `MemberId`. `grow_base`
     /// reads this to let each of them unfold (see `rewrite::install_unfold`). `None` in isolated contexts (unit tests)
     /// that never evaluate a `FunctionCall`.
     pub(crate) fn_certs: Option<&'a HashMap<MemberId, crate::verify::rewrite::PublishedDef>>,
@@ -131,8 +131,8 @@ pub(crate) struct VerifyContext<'a> {
     pub(crate) smt: SmtTranslation,
 }
 
-/// The program-wide start of every unit's context: the axioms that hold in
-/// every unit, assumed and saturated once, with the fresh values and types their
+/// The program-wide start of every unit's context: the facts that hold in
+/// every unit from here on, each assumed once, with the fresh values and types their
 /// evaluation minted. Taken out of the context that built it
 /// ([`VerifyContext::into_axiom_base`]) and cloned into each unit's
 /// ([`VerifyContext::start_from`]); ids carry over, since a clone keeps them.
@@ -141,6 +141,28 @@ pub(crate) struct AxiomBase {
     egraph: EGraph,
     fresh_counter: u32,
     fresh_types: HashMap<u32, Type>,
+}
+
+/// The [`AxiomBase`] the next unit starts from, and which of the facts that
+/// become known as units are verified it already holds
+/// (`declaration::grow_base`).
+pub(crate) struct ProgramBase {
+    pub(crate) axioms: AxiomBase,
+    /// The functions it lets unfold.
+    pub(crate) functions: crate::dhash::HashSet<MemberId>,
+    /// The definitions of restriction functions it states (`heap::restrict`).
+    pub(crate) restrictions: crate::dhash::HashSet<crate::verify::lang::RecipeId>,
+}
+
+impl ProgramBase {
+    /// A base of the program's axioms alone.
+    pub(crate) fn new(axioms: AxiomBase) -> Self {
+        Self {
+            axioms,
+            functions: Default::default(),
+            restrictions: Default::default(),
+        }
+    }
 }
 
 /// `(terms, classes, terms in the true class)`, for tracing.

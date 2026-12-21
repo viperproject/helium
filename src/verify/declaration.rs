@@ -18,7 +18,7 @@ use crate::vmir::CollKind;
 use crate::{
     verify::{
         cert::{FunctionDefinition, ResourceDefinition},
-        context::{Effort, VerifyContext},
+        context::{Effort, ProgramBase, VerifyContext},
         error::VerifyError,
         heap::{ChunkPerm, Heap, LocationKind, Scale},
         lang::Symbolic,
@@ -1868,8 +1868,9 @@ fn decls_use_coll(
 /// assumed and saturated **once per program**, by the first unit, and every
 /// unit starts from a clone of it
 /// ([`AxiomBase`](crate::verify::context::AxiomBase)). Sound because each of
-/// its facts follows from the axioms alone, which every unit assumes. The part
-/// that grows as units are verified ([`assume_unit_axioms`]) is added per unit.
+/// its facts follows from the axioms alone, which every unit assumes. What
+/// becomes known as units are verified ([`grow_base`]) is added to that base by
+/// the next unit, once, and not by every unit to its own clone.
 fn unit_context<'a>(
     program: &'a vmir::Program,
     config: &'a crate::Config,
@@ -1878,22 +1879,22 @@ fn unit_context<'a>(
     alloc: &'a mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<VerifyContext<'a>, VerifyError> {
     let (interner, decls, groups) = (&program.interner, &program.decls, &program.groups);
-    let base = match alloc.axiom_base.take() {
+    let base = match alloc.program_base.take() {
         Some(base) => base,
         None => {
             let mut base = VerifyContext::new(interner, decls, groups, config, &mut *alloc);
             ground_timed(|| assume_program_axioms(&mut base, program))?;
             base.saturate();
-            base.into_axiom_base()
+            ProgramBase::new(base.into_axiom_base())
         }
     };
     Ok(ground_timed(|| {
-        let state = base.clone();
-        alloc.axiom_base = Some(base);
+        let base = grow_base(base, program, config, certs, fn_certs, alloc);
+        let state = base.axioms.clone();
+        alloc.program_base = Some(base);
         let mut ctx = VerifyContext::start_from(state, interner, decls, groups, config, alloc);
         ctx.fn_certs = Some(fn_certs);
         ctx.certs = Some(certs);
-        assume_unit_axioms(&mut ctx, program);
         ctx
     }))
 }
@@ -2005,59 +2006,100 @@ fn assume_program_axioms(
     Ok(())
 }
 
-/// The axioms that grow as units are verified: the definitions of the
-/// restriction functions earlier units minted, and the unfold rules of the
-/// functions verified so far. Added by every unit on top of its clone of the
-/// [`AxiomBase`](crate::verify::context::AxiomBase).
-fn assume_unit_axioms(ctx: &mut VerifyContext<'_>, program: &vmir::Program) {
-    // The definitions of the restriction functions earlier units minted
-    // (`heap::restrict`): closed, true on every path. A certificate or a
-    // call here may name one.
-    crate::verify::heap::assume_restriction_defs(ctx);
-    if !decls_qp_kinds(&program.decls).is_empty() {
+/// Add to `base` what became known since the last unit started: the definitions
+/// of the restriction functions minted, and the unfold rules of the functions
+/// verified. Every later unit assumes all of them, and none is ever taken back,
+/// so each is stated once per program. The members of a recursive group get
+/// their certificates only when the whole group is verified, so no unit starts
+/// from a base that unfolds the function it verifies.
+fn grow_base<'a>(
+    base: ProgramBase,
+    program: &'a vmir::Program,
+    config: &'a crate::Config,
+    certs: &'a HashMap<MemberId, ResourceDefinition>,
+    fn_certs: &'a HashMap<MemberId, PublishedDef>,
+    alloc: &'a mut crate::verify::func_registry::FuncRegistry,
+) -> ProgramBase {
+    let ProgramBase {
+        axioms,
+        mut functions,
+        mut restrictions,
+    } = base;
+    let mut new_restrictions = alloc.restriction_defs();
+    new_restrictions.retain(|&def| restrictions.insert(def));
+    // Sorted: `fn_certs` is a `HashMap`, whose iteration order varies per
+    // process, and their order decides which of several equivalent unfoldings
+    // saturation reaches first — hence the peak-node count. Without this the
+    // `verification_cost_matches_baseline` gate reads a different number on
+    // every run.
+    let mut new_functions: Vec<_> = fn_certs
+        .iter()
+        .filter(|&(&id, _)| functions.insert(id))
+        .map(|(&id, &def)| (id, def))
+        .collect();
+    new_functions.sort_unstable_by_key(|&(id, _)| id);
+    assert_eq!(
+        functions.len(),
+        fn_certs.len(),
+        "the program's base unfolds a function without a certificate"
+    );
+    if new_restrictions.is_empty() && new_functions.is_empty() {
+        return ProgramBase {
+            axioms,
+            functions,
+            restrictions,
+        };
+    }
+
+    let (interner, decls, groups) = (&program.interner, &program.decls, &program.groups);
+    let mut ctx = VerifyContext::start_from(axioms, interner, decls, groups, config, alloc);
+    ctx.fn_certs = Some(fn_certs);
+    ctx.certs = Some(certs);
+    // The definitions of the restriction functions (`heap::restrict`): closed,
+    // true on every path. A certificate or a call in a later unit may name one.
+    if !new_restrictions.is_empty() {
+        for def in new_restrictions {
+            crate::verify::heap::assume_restriction_def(&mut ctx, def);
+        }
         ctx.egraph.rebuild();
     }
     // Every already-verified function certificate unfolds. `analyze` guarantees a
-    // function only calls functions verified earlier, so every function this unit
+    // function only calls functions verified earlier, so every function a unit
     // could reference already has a cert in `fn_certs`. A definition is a row the
     // unfold rule joins with: the rule rebuilds the recipe's body lazily (add-only)
     // when a `FuncApp(f, ..)` occurrence is seen during saturation (see
     // `rewrite::function`).
-    if let Some(fn_certs) = ctx.fn_certs {
-        // Sorted: `fn_certs` is a `HashMap`, whose iteration order varies per
-        // process, and their order decides which of several equivalent unfoldings
-        // saturation reaches first — hence the peak-node count. Without this the
-        // `verification_cost_matches_baseline` gate reads a different number on
-        // every run.
-        let mut certs: Vec<_> = fn_certs.iter().collect();
-        certs.sort_unstable_by_key(|&(&id, _)| id);
-        for (&id, &def) in certs {
-            let name = ctx.member_name(id);
-            let func = crate::verify::func_registry::func_id_for_member(id);
-            // The uniform `f%pre` presence trigger gates every body-unfold: the
-            // rule fires only where a `FuncApp(f%pre, args)` node was minted (a
-            // value-position call, or a propagation step in an unfolded body).
-            //
-            // A **contract** function (`#requires` / `#ensures`) is no different —
-            // what distinguishes it is only *where it occurs*. A `#requires` occurs
-            // as a call (the entry `assume`, a call-site obligation), so the
-            // `FunctionCall` arm mints its token like any other callee's. A
-            // `#ensures` occurs only inside a post, which reaches a caller through
-            // [`post_fact`] and never through a call — so its token is released by
-            // the export instead ([`PostRecipe::token`]).
-            //
-            // A cert exists only for a function with a body or a postcondition
-            // (`verify_function`, `contract_post_definition`), so none is opaque.
-            let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(id, &name) else {
-                unreachable!("function `{name}` has a cert, so it is not opaque")
-            };
-            // A recursive function's post fact also triggers on its limited
-            // twin `f'` — that is what delivers the postcondition at a
-            // recursive unroll (the twin has no unfold rule by design). Behind
-            // the same `f%pre` token, which the unrolled body propagates for its
-            // recursive call.
-            crate::verify::rewrite::install_unfold(&mut ctx.egraph, func, pre_token, def);
-        }
+    for (id, def) in new_functions {
+        let name = ctx.member_name(id);
+        let func = crate::verify::func_registry::func_id_for_member(id);
+        // The uniform `f%pre` presence trigger gates every body-unfold: the
+        // rule fires only where a `FuncApp(f%pre, args)` node was minted (a
+        // value-position call, or a propagation step in an unfolded body).
+        //
+        // A **contract** function (`#requires` / `#ensures`) is no different —
+        // what distinguishes it is only *where it occurs*. A `#requires` occurs
+        // as a call (the entry `assume`, a call-site obligation), so the
+        // `FunctionCall` arm mints its token like any other callee's. A
+        // `#ensures` occurs only inside a post, which reaches a caller through
+        // [`post_fact`] and never through a call — so its token is released by
+        // the export instead ([`PostRecipe::token`]).
+        //
+        // A cert exists only for a function with a body or a postcondition
+        // (`verify_function`, `contract_post_definition`), so none is opaque.
+        let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(id, &name) else {
+            unreachable!("function `{name}` has a cert, so it is not opaque")
+        };
+        // A recursive function's post fact also triggers on its limited
+        // twin `f'` — that is what delivers the postcondition at a
+        // recursive unroll (the twin has no unfold rule by design). Behind
+        // the same `f%pre` token, which the unrolled body propagates for its
+        // recursive call.
+        crate::verify::rewrite::install_unfold(&mut ctx.egraph, func, pre_token, def);
+    }
+    ProgramBase {
+        axioms: ctx.into_axiom_base(),
+        functions,
+        restrictions,
     }
 }
 
