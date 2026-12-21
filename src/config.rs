@@ -14,14 +14,13 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The file [`Config::load`] looks for in the current directory.
 pub const FILE_NAME: &str = "helium.toml";
 
 /// See the [module docs](self).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
     pub z3: Z3Config,
@@ -31,8 +30,7 @@ pub struct Config {
 }
 
 /// `[z3]`: the last rung of the prover.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Z3Config {
     /// Whether a goal every e-graph tier failed on goes to Z3. When off, the
@@ -54,8 +52,7 @@ impl Default for Z3Config {
 }
 
 /// `[triggers]`: how quantifier triggers are lowered.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct TriggerConfig {
     /// Whether a trigger term that is also an antecedent conjunct
@@ -75,8 +72,7 @@ impl Default for TriggerConfig {
 }
 
 /// `[prover]`: the e-graph tiers.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ProverConfig {
     /// Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`
@@ -98,8 +94,7 @@ impl Default for ProverConfig {
 }
 
 /// `[rewrite]`: the e-graph's rewrite rules.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct RewriteConfig {
     /// Static rules to leave out, by name, for ablation studies. Dropping a rule
@@ -164,22 +159,27 @@ impl Config {
     fn parse(text: &str, path: &Path) -> Result<Config, ConfigError> {
         let config: Config =
             toml::from_str(text).map_err(|e| ConfigError::Parse(path.to_path_buf(), e))?;
-        if !config.rewrite.drop_rules.is_empty() {
+        config.validate(path)
+    }
+
+    /// Check rule names after deserialization. The source labels diagnostics.
+    pub fn validate(self, source: &Path) -> Result<Self, ConfigError> {
+        if !self.rewrite.drop_rules.is_empty() {
             let known = crate::verify::static_rule_names();
-            if let Some(name) = config
+            if let Some(name) = self
                 .rewrite
                 .drop_rules
                 .iter()
                 .find(|name| !known.contains(*name))
             {
                 return Err(ConfigError::UnknownRule {
-                    path: path.to_path_buf(),
+                    path: source.to_path_buf(),
                     name: name.clone(),
                     known,
                 });
             }
         }
-        Ok(config)
+        Ok(self)
     }
 
     /// The defaults with the Z3 rung off: what the e-graph tiers prove on their

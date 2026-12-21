@@ -101,7 +101,15 @@ cargo run --release --bin verify -- --viper-metrics tests/cases/passing/field.vp
 
 ## Configuration
 
-Options that change how a program is verified live in a TOML file. `verify` and `translate` read the file given with `--config <path>`, else `helium.toml` in the current directory if there is one, else use the defaults. Every key is optional; an unknown key, a bad value or an unknown rule name is an error.
+`verify` and `translate` start with the defaults and apply settings in this order.
+
+1. The file given with `--config <path>`, or `helium.toml` in the current directory if present.
+2. Environment variables named after a setting, such as `HELIUM_Z3_ENABLED=false`. Only known settings are read.
+3. One `-Hsection.key=value` per override. Later flags take precedence.
+
+Values use TOML syntax, including arrays. For example, `HELIUM_Z3_ENABLED=false verify -Hz3.enabled=true -Hz3.rlimit=500000 file.vpr` enables Z3 for one run. Use single quotes in the shell to pass an array such as `'-Hrewrite.drop_rules=["contra-congruence"]'`.
+
+Unknown keys in files or flags, bad types and unknown rule names are errors. `verify` reports overrides on stderr or in the JSON `overrides` array. `--suite` ignores the file and environment and rejects explicit settings.
 
 [`config.toml`](config.toml) is a template that lists and explains every key at its default. Copy it to `helium.toml` and edit it, or pass it with `--config`.
 

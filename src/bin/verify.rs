@@ -1,6 +1,6 @@
 //! Parse + typecheck + translate + verify.
 //!
-//! Usage: `cargo run --bin verify -- [--suite | --config <helium.toml>] [--breakdown] [--json]
+//! Usage: `cargo run --bin verify -- [--suite | [--config <helium.toml>] [-Hsection.key=value]...] [--breakdown] [--json]
 //! [--viper-metrics] cases/foo.vpr`
 //!
 //! `--config` names the config file ([`helium::config`]); without it,
@@ -8,6 +8,9 @@
 //! defaults. A file that was used is named on stderr, or as `config` in the
 //! `--json` output. A config that cannot be read or has a mistake in it is an
 //! error, reported before anything is verified.
+//!
+//! `HELIUM_SECTION_KEY` and then `-Hsection.key=value` override the file.
+//! These are reported on stderr or in the JSON `overrides` array.
 //!
 //! `--suite` verifies the file as the case suite does ([`Config::for_suite`]),
 //! whatever `helium.toml` says.
@@ -36,16 +39,15 @@
 //! rejected, or a file that could not be parsed at all. 0 only when every unit
 //! of the file verified. `--viper-metrics` alone exits 1 only on a parse error.
 
+mod cli;
+
+use clap::Parser;
 use helium::json::Json;
 use helium::pipeline::{MemberResult, PhaseTimings, PipelineError};
 use helium::verify::VerifyStats;
 use helium::viper::metrics::ViperMetrics;
 use helium::{Config, peak_memory, pipeline, viper_parser};
-use std::{
-    path::{Path, PathBuf},
-    process::ExitCode,
-    time::Duration,
-};
+use std::{path::Path, process::ExitCode, time::Duration};
 
 /// What `--version` prints; the `helium-build` prefix makes it greppable.
 const VERSION: &str = concat!(
@@ -75,65 +77,43 @@ type Outcome = Result<
     PipelineError,
 >;
 
+#[derive(Parser)]
+#[command(version = VERSION)]
 struct Args {
     file: String,
-    config: Option<PathBuf>,
+    #[command(flatten)]
+    settings: cli::Settings,
+    /// Reproduce the case suite, ignoring local settings.
+    #[arg(long, conflicts_with_all = ["config", "overrides"])]
     suite: bool,
+    /// Print per-member, rule and solver timings.
+    #[arg(short, long)]
     breakdown: bool,
+    /// Emit a machine-readable verification report.
+    #[arg(long)]
     json: bool,
+    /// Report program metrics. Without --json, skip verification.
+    #[arg(long = "viper-metrics")]
     metrics: bool,
 }
 
-fn parse_args() -> Option<Args> {
-    let (mut file, mut breakdown, mut json, mut metrics) = (None, false, false, false);
-    let mut config = None;
-    let mut suite = false;
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--suite" => suite = true,
-            "--config" => config = Some(PathBuf::from(args.next()?)),
-            "--breakdown" | "-b" => breakdown = true,
-            "--json" => json = true,
-            "--viper-metrics" => metrics = true,
-            _ => file = Some(arg),
-        }
-    }
-    if suite && config.is_some() {
-        return None;
-    }
-    Some(Args {
-        file: file?,
-        config,
-        suite,
-        breakdown,
-        json,
-        metrics,
-    })
-}
-
 fn main() -> ExitCode {
-    if std::env::args()
-        .skip(1)
-        .any(|a| a == "--version" || a == "-V")
-    {
-        println!("{VERSION}");
-        return ExitCode::SUCCESS;
-    }
-    let Some(args) = parse_args() else {
-        eprintln!(
-            "usage: verify [--suite | --config <helium.toml>] [--breakdown] [--json] [--viper-metrics] \
-             <file.vpr> | --version"
-        );
-        return ExitCode::FAILURE;
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        // Keep the build identifier identical to the one embedded in the binary.
+        Err(e) if e.kind() == clap::error::ErrorKind::DisplayVersion => {
+            println!("{VERSION}");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => e.exit(),
     };
     if args.metrics && !args.json {
         return report_metrics(&args.file);
     }
-    let (config, config_path) = if args.suite {
-        (Config::for_suite(Path::new(&args.file)), None)
+    let (config, config_path, overrides) = if args.suite {
+        (Config::for_suite(Path::new(&args.file)), None, Vec::new())
     } else {
-        match Config::load(args.config.as_deref()) {
+        match args.settings.load() {
             Ok(loaded) => loaded,
             Err(e) => {
                 eprintln!("[CONFIG-ERROR] {e}");
@@ -143,10 +123,13 @@ fn main() -> ExitCode {
     };
     let outcome = pipeline::run_file_timed(Path::new(&args.file), &config);
     if args.json {
-        report_json(&args, config_path.as_deref(), &outcome)
+        report_json(&args, config_path.as_deref(), overrides, &outcome)
     } else {
         if let Some(path) = config_path {
             eprintln!("[CONFIG] {}", path.display());
+        }
+        for setting in overrides {
+            eprintln!("[CONFIG] {setting}");
         }
         report_text(&outcome, args.breakdown)
     }
@@ -193,13 +176,24 @@ fn report_metrics(file: &str) -> ExitCode {
 }
 
 /// `--json`: one JSON object on stdout (see the module docs).
-fn report_json(args: &Args, config: Option<&Path>, outcome: &Outcome) -> ExitCode {
+fn report_json(
+    args: &Args,
+    config: Option<&Path>,
+    overrides: Vec<String>,
+    outcome: &Outcome,
+) -> ExitCode {
     let mut out = build_info();
     out.push(("file", Json::from(args.file.as_str())));
     out.push((
         "config",
         Json::opt(config, |p| Json::from(p.display().to_string())),
     ));
+    if !overrides.is_empty() {
+        out.push((
+            "overrides",
+            Json::Arr(overrides.into_iter().map(Json::from).collect()),
+        ));
+    }
     let clean = match outcome {
         Err(e) => {
             out.push(("ok", Json::Bool(false)));

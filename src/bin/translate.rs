@@ -1,7 +1,7 @@
 //! Parse a Viper file, typecheck it, lower to VMIR, and print the resulting
 //! `vmir::Program`.
 //!
-//! Usage: `cargo run --bin translate -- cases/foo.vpr [--derived] [--config <helium.toml>]`
+//! Usage: `cargo run --bin translate -- cases/foo.vpr [--derived] [--config <helium.toml>] [-Hsection.key=value]...`
 //!
 //! The config file is found as for `verify`; of its keys only
 //! `triggers.antecedent_triggers` changes the translation.
@@ -10,28 +10,30 @@
 //! location and snapshot) — which are *not* stored in plain VMIR but computed on
 //! demand via `Resource::derive_location` / `derive_snapshot`.
 
+mod cli;
+
+use clap::Parser;
+use helium::translate;
 use helium::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
     walk::AstWalkable,
 };
-use helium::{Config, translate};
 use std::{error::Error, fs, path::PathBuf};
 
+#[derive(Parser)]
+struct Args {
+    file: PathBuf,
+    /// Include derived locations and snapshots.
+    #[arg(long)]
+    derived: bool,
+    #[command(flatten)]
+    settings: cli::Settings,
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
-    const USAGE: &str = "usage: translate <file.vpr> [--derived] [--config <helium.toml>]";
-    let (mut file, mut derived, mut config) = (None, false, None);
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--derived" => derived = true,
-            "--config" => config = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
-            flag if flag.starts_with("--") => {}
-            _ => file = Some(arg),
-        }
-    }
-    let file = file.ok_or(USAGE)?;
-    let (config, _) = Config::load(config.as_deref()).map_err(|e| e.to_string())?;
-    let input = fs::read_to_string(file)?;
+    let args = Args::parse();
+    let (config, _, _) = args.settings.load()?;
+    let input = fs::read_to_string(args.file)?;
 
     let mut program = viper_parser::vpr_program(&input)?;
 
@@ -53,7 +55,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         translate::translate(&typed, &config).map_err(|e| format!("translation failed: {e:?}"))?;
 
     println!("{}", vmir);
-    if derived {
+    if args.derived {
         println!("\n; --- derived members ---");
         print!("{}", vmir.derived_dump());
     }
