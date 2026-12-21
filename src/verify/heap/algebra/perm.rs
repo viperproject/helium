@@ -200,26 +200,35 @@ impl PermSum {
 
     /// The sum as one term, linear in the size of the addends.
     pub(in crate::verify::heap) fn to_id(&self, ctx: &mut VerifyContext<'_>) -> Id {
-        let ids: Vec<Id> = self.0.iter().map(|p| p.to_id(ctx)).collect();
-        ids.into_iter()
-            .reduce(|a, b| ctx.add(Symbolic::Binary(BinOp::AddR, [a, b])))
-            .unwrap_or_else(|| expr!(ctx, 0 / 1))
+        sum_id(ctx, None, &self.0)
     }
+}
+
+fn add_amount(ctx: &mut VerifyContext<'_>, sum: Option<Id>, amount: Id) -> Id {
+    match sum {
+        Some(x) => ctx.add(Symbolic::Binary(BinOp::AddR, [x, amount])),
+        None => amount,
+    }
+}
+
+fn sum_id(ctx: &mut VerifyContext<'_>, mut sum: Option<Id>, addends: &[ChunkPerm]) -> Id {
+    for p in addends {
+        let amount = p.to_id(ctx);
+        sum = Some(add_amount(ctx, sum, amount));
+    }
+    sum.unwrap_or_else(|| expr!(ctx, 0 / 1))
 }
 
 /// What [`prove_perm_leaves`] asks of a path: `ok(ctx, amount, pc, complete)`.
 type PathAsk<'a> = dyn Fn(&mut VerifyContext<'_>, Id, &[Lit], bool) -> bool + 'a;
 
-/// Prove `ok` of the sum of the addends `held` on every path through their
-/// branches: a branch pushes its condition into the pc and requires both arms.
-/// This is the CFG case split done through the pc — no `ite` node, no `lt-ite`,
-/// no goal-directed split, and (crucially) no perm-tower bloat in the live graph.
-///
+/// Check the sum of the held permissions, closing paths early when a
+/// prefix suffices. Keep the remaining sum symbolic if more than one
+/// path would need it.
 /// `ok` must be **monotone** in the amount. Every addend is non-negative, so a
 /// path whose addends so far already satisfy it is closed there, whatever the
-/// rest contribute. It is asked with `complete = false` for such a partial sum,
-/// and once per path with `complete = true`, where an infeasible path is
-/// discharged by its literals.
+/// rest contribute. A partial sum uses `complete = false`. A full sum uses
+/// `complete = true` and can cover several paths in one symbolic check.
 fn prove_perm_leaves(
     ctx: &mut VerifyContext<'_>,
     held: &PermSum,
@@ -245,17 +254,28 @@ fn walk_sum(
     let last = rest.is_empty();
     let mut cases = Vec::new();
     addend_cases(ctx, first, pc, last, &mut cases);
-    cases.into_iter().all(|(pc, amount)| {
-        let Some(amount) = amount else {
-            return walk_sum(ctx, rest, sum, &pc, ok);
-        };
-        let sum = match sum {
-            Some(sum) => ctx.add(Symbolic::Binary(BinOp::AddR, [sum, amount])),
-            None => amount,
-        };
-        // After the last addend the complete sum is asked right away.
-        (!last && ok(ctx, sum, &pc, false)) || walk_sum(ctx, rest, Some(sum), &pc, ok)
-    })
+    // A holder can often cover the demand by itself. Continue down the
+    // one remaining path (usually the closed gate). If several paths need
+    // the suffix, keep their choices symbolic instead of visiting that
+    // suffix once per combination of guards.
+    let mut pending = None;
+    for (arm, amount) in cases {
+        let added = amount.map(|a| add_amount(ctx, sum, a));
+        let partial = added.or(sum);
+        if last {
+            let total = partial.unwrap_or_else(|| expr!(ctx, 0 / 1));
+            if !ok(ctx, total, &arm, true) {
+                return false;
+            }
+        } else if !added.is_some_and(|p| ok(ctx, p, &arm, false)) {
+            if pending.is_some() {
+                let total = sum_id(ctx, sum, addends);
+                return ok(ctx, total, pc, true);
+            }
+            pending = Some((arm, partial));
+        }
+    }
+    pending.is_none_or(|(arm, partial)| walk_sum(ctx, rest, partial, &arm, ok))
 }
 
 /// What one addend can contribute under `pc`: each amount (`None`: nothing) with
@@ -324,7 +344,8 @@ pub(super) fn known_real(ctx: &VerifyContext<'_>, id: Id) -> Option<num::BigRati
     }
 }
 
-/// `held ≥ needed` over a structured `held`, per leaf (no `Select` in the graph).
+/// Prove `held ≥ needed` from a sufficient prefix when possible.
+/// If several branches need the remaining sum, check it symbolically.
 pub(in crate::verify::heap) fn prove_sufficient(
     ctx: &mut VerifyContext<'_>,
     held: &PermSum,
@@ -332,13 +353,6 @@ pub(in crate::verify::heap) fn prove_sufficient(
     pc_lits: &[(Id, Polarity)],
     effort: Effort,
 ) -> bool {
-    // Independent holders can have unrelated guards. Walking every
-    // combination of their arms costs a product of the branch counts.
-    // Keep the sum symbolic and leave that reasoning to the solver.
-    if held.0.len() > 1 {
-        let total = held.to_id(ctx);
-        return sufficient_leaf(ctx, total, needed, pc_lits, &mut Vec::new(), effort);
-    }
     prove_perm_leaves(ctx, held, pc_lits, &|ctx, h, pc, complete| {
         // Literals settle it outright, also for a partial sum.
         if let (Some(hr), Some(nr)) = (known_real(ctx, h), known_real(ctx, needed))

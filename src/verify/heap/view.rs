@@ -412,16 +412,13 @@ impl Shares {
     /// value of what was taken; `Err(InsufficientPermission)` when they are not
     /// shown to hold enough under the pc, and then nothing has been changed.
     ///
-    /// - **One holder, outright at the address** — `held ≥ needed` is proven
-    ///   aligned with both amounts' branch structure, and exactly `needed` is
-    ///   taken. A single chunk's remainder is aligned against the demand's arms
-    ///   too, so a guarded consume cancels per arm (`c ? 0 : 1/1`) rather than
-    ///   leaving `1/1 - (c ? 1/1 : 0/1)` in every leaf.
-    /// - **Otherwise** — the total is proven to cover `needed`, per path (a holder
-    ///   present on one arm only contributes a branch on its literal, and each leaf
-    ///   is discharged with it in the pc: flattening to one goal was the whole of
-    ///   the `&mut`-reborrow incompleteness). The debit is then **distributed**
-    ///   greedily, in order: each holder gives `min(it holds, still needed)` gated
+    /// - **One holder, outright at the address** — prove `held ≥ needed` and
+    ///   take exactly `needed`. Match shared guards so the debit can cancel
+    ///   per arm. Keep a debit with an independent guard symbolic.
+    /// - **Otherwise** — check whether a prefix of the holders suffices.
+    ///   If several paths need the remaining shares, check their sum once
+    ///   symbolically. Then distribute the debit greedily, in order.
+    ///   Each holder gives `min(it holds, still needed)` gated
     ///   by its `when`, and the demand is retired by that gated amount, so a
     ///   holder that does not sit at the address gives up nothing and retires
     ///   nothing. No holder is merged — where `when` fails the locations are
