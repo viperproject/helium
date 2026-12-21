@@ -1099,58 +1099,41 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         self.impose_type(key, &info.ty, &subst)
     }
 
-    /// Tie each `*` and `/` result to its operands by Viper's signatures,
-    /// which allow promoting an `Int` operand to `Perm` but never demoting a
-    /// `Perm` (`*`: `Int×Int→Int`, `Perm×Perm`, `Int×Perm`, `Perm×Int→Perm`;
-    /// `/`: also `Int×Int→Perm`). With `Int ⊑ Perm` that is "the result is at
-    /// least the join of the operands", which a meet constraint cannot say, so
-    /// it is solved here, over preliminary solves, using these rules:
-    ///
-    /// - *promote*: a `Perm` operand makes the result `Perm`;
-    /// - multiplying two `Int`s always produces an `Int`;
-    /// - *no demotion*: an `Int` result makes both operands `Int` (a `Perm`
-    ///   operand then fails as the `Int`/`Perm` mismatch Silver reports),
-    ///
-    /// and, once neither applies, one default: a `*` result still open with an
-    /// `Int` operand and no `Perm` one is `Int` (Viper has no `Int×Int→Perm`
-    /// `*`). Any other open result keeps the `Numeric` default, `Perm`, so an
-    /// unconstrained `1/2` stays a fraction. Translation casts each `Int`
-    /// operand of a `Perm` result (`real_cast_if`). Every rule refines a key,
-    /// so the loop ends; a declaration without `*` or `/` pays nothing.
+    /// Multiplication of integers stays integral. Division of integers may
+    /// produce a fraction. Either operation promotes to `Perm` if an operand
+    /// is a permission, and an `Int` result requires two integer operands.
+    /// Leave other numeric results open so `1/2 * n * n` can stay fractional.
     fn resolve_arith(&mut self) -> Result<(), TypeError> {
         use ViperTcType::{Int, Real};
         if self.arith.is_empty() {
             return Ok(());
         }
         loop {
-            let prelim = self.tc.clone().type_check_preliminary()?;
-            let is = |k: TcKey, t: ViperTcType| prelim.get(&k).is_some_and(|p| p.variant == t);
+            let mut prelim = self.tc.clone().type_check_preliminary()?;
             let mut changed = false;
             for a in &self.arith {
-                if !is(a.key, Real) && a.operands.iter().any(|&o| is(o, Real)) {
-                    self.tc.impose(a.key.concretizes_explicit(Real))?;
-                    changed = true;
-                }
-                if a.mult && !is(a.key, Int) && a.operands.iter().all(|&o| is(o, Int)) {
-                    self.tc.impose(a.key.concretizes_explicit(Int))?;
-                    changed = true;
-                }
-                if is(a.key, Int) {
+                let is = |k: TcKey, t: ViperTcType| prelim.get(&k).is_some_and(|p| p.variant == t);
+                let result = if a.operands.iter().any(|&o| is(o, Real)) {
+                    Real
+                } else if a.mult && a.operands.iter().all(|&o| is(o, Int)) {
+                    Int
+                } else if is(a.key, Int) {
                     for &o in a.operands.iter().filter(|&&o| !is(o, Int)) {
                         self.tc.impose(o.concretizes_explicit(Int))?;
                         changed = true;
                     }
-                }
-            }
-            if changed {
-                continue;
-            }
-            for a in self.arith.iter().filter(|a| a.mult) {
-                if is(a.key, ViperTcType::Numeric)
-                    && a.operands.iter().any(|&o| is(o, Int))
-                    && !a.operands.iter().any(|&o| is(o, Real))
-                {
-                    self.tc.impose(a.key.concretizes_explicit(Int))?;
+                    continue;
+                } else {
+                    continue;
+                };
+                if prelim[&a.key].variant != result {
+                    self.tc.impose(a.key.concretizes_explicit(result.clone()))?;
+                    // Operands precede their parent. Forward each forced result
+                    // now so a chain of products needs only one upward pass.
+                    prelim
+                        .get_mut(&a.key)
+                        .expect("arithmetic result has a numeric constraint")
+                        .variant = result;
                     changed = true;
                 }
             }

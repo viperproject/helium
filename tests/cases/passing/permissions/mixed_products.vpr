@@ -1,0 +1,13 @@
+field f: Int
+
+method chain(x: Ref, n: Int)
+  requires n == 2 && acc(x.f, 1 / 4 * n * n)
+{
+  x.f := 0
+}
+
+method square(x: Ref, n: Int)
+  requires n == 2 && acc(x.f, (1 / 2 * n) * (1 / 2 * n))
+{
+  x.f := 0
+}
