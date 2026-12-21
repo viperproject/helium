@@ -56,6 +56,7 @@ pub(crate) struct Z3Translation {
     /// [`sync_facts`]).
     consts: Vec<Option<Dynamic>>,
     solver: Solver,
+    scratch: Option<ScratchScope>,
 }
 
 /// A query Z3 failed: its goal's class and its whole path condition, each by
@@ -139,6 +140,7 @@ impl Z3Translation {
             failed: FailedQueries::default(),
             consts: Vec::new(),
             solver: new_solver(rlimit),
+            scratch: None,
         }
     }
 }
@@ -204,41 +206,56 @@ fn fork_solver(ctxt: &mut VerifyContext) -> Solver {
     std::mem::replace(&mut ctxt.z3translator.solver, fork)
 }
 
-/// The live solver and the translator state that names e-graph ids, saved while
-/// a throwaway graph stands in for the live one
-/// (`VerifyContext::with_scratch_graph`).
+/// A scratch graph can answer a question without ever reaching Z3.
+/// Keep the parent's solver and translation in place until the first
+/// query needs to add facts from this graph.
 pub(crate) struct ScratchScope {
+    live_ids: usize,
+    saved: Option<Saved>,
+}
+
+struct Saved {
     solver: Solver,
     max_node_id: usize,
     max_merges_is: usize,
     class_types: HashMap<Id, Type>,
-    program_foralls: Vec<usize>,
-    coll_axiom_nodes: Vec<usize>,
+    program_foralls: usize,
+    coll_axiom_nodes: usize,
     coll_axiom_instances: crate::dhash::HashSet<(usize, Box<[Type]>)>,
     unique_sorts_asserted: crate::dhash::HashSet<Type>,
-    /// The live graph's id count: the clone's ids start here.
-    live_ids: usize,
 }
 
-/// Switch to a throwaway solver before the live graph is swapped for a throwaway
-/// clone. The clone hands out ids past the live graph's, and those ids are handed out
-/// again once the live graph is back, for different terms. Everything Z3 learns
-/// about them has to go with the clone.
-pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
-    let solver = fork_solver(ctxt);
+/// Return the enclosing scope, which may itself still be waiting for
+/// its first query.
+pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> Option<ScratchScope> {
     ctxt.z3translator.failed = FailedQueries::default();
-    let tr = &ctxt.z3translator;
-    ScratchScope {
+    ctxt.z3translator.scratch.replace(ScratchScope {
+        live_ids: ctxt.egraph.len(),
+        saved: None,
+    })
+}
+
+fn isolate_scratch(ctxt: &mut VerifyContext) {
+    if !ctxt
+        .z3translator
+        .scratch
+        .as_ref()
+        .is_some_and(|s| s.saved.is_none())
+    {
+        return;
+    }
+    let solver = fork_solver(ctxt);
+    let tr = &mut ctxt.z3translator;
+    tr.scratch.as_mut().expect("entered scratch").saved = Some(Saved {
         solver,
         max_node_id: tr.max_node_id,
         max_merges_is: tr.max_merges_is,
         class_types: tr.class_types.clone(),
-        program_foralls: tr.program_foralls.clone(),
-        coll_axiom_nodes: tr.coll_axiom_nodes.clone(),
+        program_foralls: tr.program_foralls.len(),
+        coll_axiom_nodes: tr.coll_axiom_nodes.len(),
         coll_axiom_instances: tr.coll_axiom_instances.clone(),
         unique_sorts_asserted: tr.unique_sorts_asserted.clone(),
-        live_ids: ctxt.egraph.len(),
-    }
+    });
 }
 
 /// Drop what Z3 learned on the throwaway graph: its solver, the
@@ -247,24 +264,25 @@ pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
 /// quantifier lists and the asserted axiom instances go back to the live
 /// graph's: the clone's ids are reused, and an instance asserted inside the
 /// scope went with its solver.
-pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, scope: ScratchScope) {
+pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, parent: Option<ScratchScope>) {
     let tr = &mut ctxt.z3translator;
-    tr.solver = scope.solver;
+    let active = std::mem::replace(&mut tr.scratch, parent).expect("entered scratch");
     tr.failed = FailedQueries::default();
+    // A nested query can name an id minted here even if this scope
+    // itself never queried Z3. Its id may be reused after we return.
+    tr.consts.truncate(active.live_ids);
+    let Some(scope) = active.saved else { return };
+    tr.solver = scope.solver;
     if tr.max_node_id != scope.max_node_id || tr.max_merges_is != scope.max_merges_is {
         stats::bump(|s| s.z3_timing.0.scratch_scopes += 1);
     }
     tr.max_node_id = scope.max_node_id;
     tr.max_merges_is = scope.max_merges_is;
     tr.class_types = scope.class_types;
-    tr.program_foralls = scope.program_foralls;
-    tr.coll_axiom_nodes = scope.coll_axiom_nodes;
+    tr.program_foralls.truncate(scope.program_foralls);
+    tr.coll_axiom_nodes.truncate(scope.coll_axiom_nodes);
     tr.coll_axiom_instances = scope.coll_axiom_instances;
     tr.unique_sorts_asserted = scope.unique_sorts_asserted;
-    // A live id that got its constant inside the scope keeps it: the
-    // constant still names that id, and a link equation it later causes (see
-    // `sync_facts`) is merely redundant.
-    tr.consts.truncate(scope.live_ids);
 }
 
 /// `solver.assert(fact)`, timed as `z3_timing.assert` and counted as a fact.
@@ -380,6 +398,7 @@ const COLL_AXIOM_WEIGHT: u32 = 10;
 /// skips it from now on), so an equation for it would say nothing. On the
 /// benchmarks that is nearly every merge, a third of all facts.
 fn sync_facts(ctxt: &mut VerifyContext) {
+    isolate_scratch(ctxt);
     assert_global_unique_sorts(ctxt);
     let start = ctxt.z3translator.max_node_id;
     let end = ctxt.egraph.len();
@@ -1612,6 +1631,39 @@ fn declare_datatypes(ctxt: &mut VerifyContext, root: &Type) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_query_does_not_publish_scratch_ids_or_facts() {
+        let interner = lasso::Rodeo::default();
+        let mut ctx = crate::verify::test_support::fresh_ctx(&interner);
+        let id = ctx.with_scratch_graph(|outer| {
+            let id = outer.fresh_symbolic_value(Type::Bool);
+            let negated = outer.with_scratch_graph(|inner| {
+                sync_facts(inner);
+                let fact = build_goal(inner, id);
+                inner.z3translator.solver.assert(&fact);
+                sync_facts(inner);
+                let negated = [!fact];
+                assert_eq!(
+                    inner.z3translator.solver.check_assumptions(&negated),
+                    z3::SatResult::Unsat
+                );
+                negated
+            });
+            assert!(outer.z3translator.scratch.as_ref().unwrap().saved.is_none());
+            // Query the restored solver directly so the outer scope exits
+            // without ever having to save a solver of its own.
+            assert_eq!(
+                outer.z3translator.solver.check_assumptions(&negated),
+                z3::SatResult::Sat
+            );
+            id
+        });
+        assert!(ctx.z3translator.consts.len() <= id.index());
+        assert_eq!(ctx.fresh_symbolic_value(Type::Int), id);
+        sync_facts(&mut ctx);
+        assert_eq!(ctx.z3translator.solver.check(), z3::SatResult::Sat);
+    }
 
     /// Z3 only warns on stderr about a parameter it does not know, so check
     /// that every one of Silicon's options took.

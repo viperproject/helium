@@ -405,12 +405,9 @@ impl Shares {
     ///   drives every holder to its true remainder, so a later consume needs no
     ///   second alias probe.
     ///
-    /// The value is [`Shares::value`] of these holders, resolved *before* the
-    /// debit: each holder's value counts only where its share is positive, under
-    /// the pc. A holder that sits at the address but is empty on this path (a
-    /// pc-gated debit's residue) contributes nothing, so its stale value never
-    /// becomes the location's. When the one outright holder covers a demand
-    /// known positive, its share is known positive too and no proof is spent.
+    /// [`Shares::taken_value`] uses the shares before the debit. Only a
+    /// positive share can supply the value. For a known positive demand,
+    /// if every earlier share is zero the last holder must contribute.
     ///
     /// A single chunk emptied on every branch (const-fold, not a proof: heap
     /// hygiene must stay O(1), and keeping an empty chunk is sound) is dropped;
