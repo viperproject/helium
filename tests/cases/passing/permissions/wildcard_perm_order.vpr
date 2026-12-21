@@ -1,21 +1,10 @@
-// A wildcard produce/exhale states an ORDER fact about the resulting amount, not
-// just its sign.
-//
-// An inhale keeps the exact sum and records the ordering contributed by
-// the positive summand. A wildcard exhale leaves a fresh positive share
-// smaller than the original one.
-//
-// Verified against Silicon 1.1-SNAPSHOT (cec06e49+) 2026-08-18; both methods are
-// non-vacuous there and here (`assert false` rejected).
-//
-// See `wildcard_overinhale_is_inconsistent.vpr` for the third consequence of the
-// same facts, and `tests/cases/known_limitations/wildcard_sum_sufficiency.vpr`
-// for the boundary these facts deliberately stop at.
+// Adding a wildcard increases the exact sum. Exhaling one leaves
+// a positive remainder smaller than the original share.
+// See also wildcard_overinhale_is_inconsistent.vpr and
+// wildcard_sum_sufficiency.vpr in this directory.
 
 field f: Int
 
-// Produce: the amount grew. `1/2 < 1/2 + w` needs `w > 0`, which the mint states,
-// plus monotonicity of `+`, which nothing could supply over an `AddR` leaf.
 method m_produce_grew(x: Ref) {
     inhale acc(x.f, 1/2)
     inhale acc(x.f, wildcard)

@@ -125,8 +125,9 @@ impl MergeTrace {
 /// - `Select` is a genuine two-sided branch: a control-flow **join** whose arms
 ///   hold different amounts, or a gated `acc` with a non-zero else arm.
 ///
-/// Recursive operations over the tree should not match on `Gate` themselves:
-/// [`ChunkPerm::shape`] presents it as the branch on its outermost literal.
+/// Use [`ChunkPerm::shape`] to branch on one literal at a time. Scaling
+/// and wildcard debits keep a whole gate together so every way to miss
+/// the guard shares the same inactive arm.
 #[derive(Debug, Clone)]
 pub enum ChunkPerm {
     Zero,

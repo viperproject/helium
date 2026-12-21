@@ -1,21 +1,6 @@
-// A permission SUM involving a wildcard is positive, so a read through it frames.
-//
-// `design/wildcards` [20] gap 1, fixed 2026-08-17. The e-graph has no real-order
-// arithmetic, so `merge_chunks` built an opaque `AddR` total and said nothing
-// about it: `0 < 1/2 + w` was underivable even with `0 < w` assumed at mint, and
-// the field read below failed. `merge_chunks` now routes a wildcard-bearing sum
-// through `perm_add_wildcard`, which hands back a fresh share whose positivity
-// comes with the mint — sound because one summand is structurally positive and
-// the other's non-negativity is the chunk-permission invariant (`Combine`'s
-// `perm >= 0` obligation).
-//
-// `m_bare` is the control: a wildcard in an EMPTY location, where the permission
-// is `w` alone and the mint-time fact already carried the read. That is the shape
-// every wildcard in the Prusti corpus has, which is why the corpus stayed green
-// through the whole gap.
-//
-// Negative control: `tests/cases/failing/wildcard_sum_gated.vpr`, where the
-// wildcard is only conditionally present and the sum must NOT be assumed positive.
+// A wildcard is positive. Adding a nonnegative share keeps the sum
+// positive, so each read below is framed. With a conditional wildcard,
+// that reasoning applies only where the wildcard is held.
 
 field f: Int
 
@@ -43,11 +28,7 @@ method m_wild_plus_wild(x: Ref)
   var v: Int := x.f
 }
 
-// The give-back shape: hold 1/1, exhale a wildcard (remainder `1/1 - w1`, whose
-// positivity is assumed only under the pc), then inhale a wildcard back on top.
-// `SubR` is deliberately NOT treated as non-negative by `perm_known_positive` — a
-// remainder is a fact about a path, not about the term — so this passes on the
-// OTHER summand: `w2` is positive, and `1/1 - w1` needs only the invariant.
+// A debit followed by a new wildcard still leaves enough to read.
 method m_giveback(x: Ref)
   requires acc(x.f, write)
 {

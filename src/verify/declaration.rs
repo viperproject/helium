@@ -690,9 +690,9 @@ fn walk_footprint(
                 // an `unfolding` at `wildcard`) or demands (consume:
                 // `fold acc(P(..), s)`) per binding is scaled by `qp_scale`:
                 // `None` where the walk's scale is provably `1`. A wildcard
-                // body's `W(l)` is scaled like a fixed amount: `s · W(l)` is
-                // again an unknown positive amount. A consume at a `wildcard`
-                // scale demands a positive share (`Heap::consume`).
+                // body's `W(l)` is scaled like a fixed amount. The product
+                // is positive only where the scale is positive. Consuming
+                // at a wildcard scale demands a positive share.
                 let qp_scale = walk.scale.as_ref().map(|s| &s.amount).filter(|s| {
                     // Even if the caller's path implies a gate, the set
                     // must still carry that gate outside the current path.
@@ -1016,7 +1016,7 @@ fn walk_qp_slot(
     let mut caps =
         crate::verify::heap::resolve_reads(ctx, q, caps, cap_recipes, &mut heap_of, w.pc_lits)?;
     caps.scale = scale.cloned();
-    let member_caps = caps.clone();
+    let member_caps = w.frame_only.then(|| caps.clone());
 
     let mut frame = None;
     let value = match w.direction {
@@ -1063,7 +1063,7 @@ fn walk_qp_slot(
 
     // A function's precondition slot is its values on its footprint only
     // (`heap::restrict`); a predicate's is the map itself.
-    let (member_map, snap) = if w.frame_only {
+    let (member_map, snap) = if let Some(member_caps) = member_caps {
         let cap_ids = member_caps.cap_ids();
         let restriction =
             crate::verify::heap::restriction(ctx, w.resource, i, q, caps_r, &cap_ids)?;
