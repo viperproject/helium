@@ -1,0 +1,83 @@
+// suite: no-z3
+//
+// A term the program states is a term of the input, whenever it is stated,
+// and what follows from it is as deep as if it had been stated first. Each
+// `after_*` method below builds something from a term while that term is
+// still an instance's own, and states the term afterwards: the instance, the
+// unfolding of the call or the fields of the construction are then built
+// again from the shallower term. Its `alone_*` twin is the same proof
+// without the statement that makes the first instance.
+
+domain Chain {
+  function f(x: Int): Int
+  function g(x: Int): Int
+  function k(x: Int): Int
+  axiom p { forall x: Int :: { f(x) } f(x) == f(g(x)) }
+  axiom q { forall x: Int :: { f(x) } f(x) == f(k(x)) }
+}
+
+// The first assertion makes the instance of `q` at `g(a)` while `f(g(a))` is
+// one instance of `p` deep, so `f(k(g(a)))` is built deeper still. The second
+// states `f(g(a))`: `f(k(g(a)))` is one instance deep from then on, and `p` is
+// instantiated on it.
+method after_an_instance(a: Int) {
+  assert f(a) == f(k(a))
+  assert f(g(a)) == f(g(k(g(a))))
+}
+
+method alone_instance(a: Int) {
+  assert f(g(a)) == f(g(k(g(a))))
+}
+
+function s(x: Int): Int
+function h(x: Int): Int
+function unfolds(x: Int): Int { h(x) }
+function z(x: Int): Int
+
+// An instance of the first quantifier builds `unfolds(s(a))`, whose unfolding
+// builds `h(s(a))` one instance deep. The last assertion states the call: what
+// it unfolds to is of the input from then on, and the quantifier is
+// instantiated on it. The assertion about `z(a)` only makes the graph
+// saturate in between.
+method after_an_unfolding(a: Int)
+  requires forall x: Int :: { h(x) } h(x) == unfolds(s(x))
+  requires forall x: Int :: { z(x) } z(x) == 0
+{
+  var y: Int := h(a)
+  assert z(a) == 0
+  assert unfolds(s(a)) == unfolds(s(s(a)))
+}
+
+method alone_unfolding(a: Int)
+  requires forall x: Int :: { h(x) } h(x) == unfolds(s(x))
+  requires forall x: Int :: { z(x) } z(x) == 0
+{
+  assert z(a) == 0
+  assert unfolds(s(a)) == unfolds(s(s(a)))
+}
+
+adt List { Nil() Cons(head: Int, tail: List) }
+
+domain Longer {
+  function known(l: List): Bool
+  function longer(l: List): List
+  axiom grow {
+    forall l: List :: { l.tail } known(l) && longer(l) == Cons(0, l)
+  }
+}
+
+// The first assertion makes the instance of `grow` at `a`, which builds
+// `Cons(0, a)`, and with it `Cons(0, a).tail`, one instance deep. Then the
+// program states the construction: its tail is of the input from then on,
+// and `grow` is instantiated on it.
+method after_a_construction(a: List) {
+  var t: List := a.tail
+  assert known(a)
+  var c: List := Cons(0, a)
+  assert known(c)
+}
+
+method alone_construction(a: List) {
+  var c: List := Cons(0, a)
+  assert known(c)
+}

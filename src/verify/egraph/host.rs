@@ -15,11 +15,13 @@
 use std::sync::Arc;
 
 use hashbrown::HashTable;
-use rustc_hash::FxHasher;
+use indexmap::IndexMap;
+use rustc_hash::{FxBuildHasher, FxHasher};
 
+use super::generation::GenerationId;
 use super::symbols::{Head, HeadId, LitId, Symbols, TysId, ValueId, builtin_literals};
 use super::{Id, Table};
-use crate::dhash::HashSet;
+use crate::dhash::{HashMap, HashSet};
 use crate::verify::lang::{RecipeId, Symbolic};
 use crate::verify::rewrite::Waiting;
 use crate::vmir::BinOp;
@@ -113,7 +115,11 @@ pub(super) struct Pending {
     /// flush is one term.
     index: HashTable<Id>,
     /// They come with the generation they were built at.
-    pub(super) nodes: Vec<(Id, u32)>,
+    pub(super) nodes: Vec<(Id, GenerationId)>,
+    /// Applications that were built again at a lower generation, by the key
+    /// of their row of [`Table::Depth`] (head, types, arguments), in the
+    /// order they were first lowered: the generation to give the row.
+    pub(super) shallower: IndexMap<Box<[Id]>, GenerationId, FxBuildHasher>,
     pub(super) unions: Vec<[Id; 2]>,
     /// Values to merge into classes.
     pub(super) values: Vec<(Id, ValueId)>,
@@ -121,12 +127,16 @@ pub(super) struct Pending {
 
 impl Pending {
     pub(super) fn is_empty(&self) -> bool {
-        self.nodes.is_empty() && self.unions.is_empty() && self.values.is_empty()
+        self.nodes.is_empty()
+            && self.shallower.is_empty()
+            && self.unions.is_empty()
+            && self.values.is_empty()
     }
 
     fn clear(&mut self) {
         self.index.clear();
         self.nodes.clear();
+        self.shallower.clear();
         self.unions.clear();
         self.values.clear();
     }
@@ -168,6 +178,13 @@ impl KeySet {
             .insert_unique(hash(key), i, |&i| hash(Self::key(words, ends, i)));
         true
     }
+
+    /// Which key `key` is, in the order they were added.
+    fn position(&self, key: &[Id]) -> Option<usize> {
+        self.index
+            .find(hash(key), |&i| Self::key(&self.words, &self.ends, i) == key)
+            .map(|&i| i as usize)
+    }
 }
 
 /// What a binary operation is spelled as ([`Host::normalize_bin`]).
@@ -176,8 +193,8 @@ enum Binary {
     Class(Id),
     /// The negation of a class.
     Not(Id),
-    /// A literal, as deep as this operand.
-    Lit(LitId, Id),
+    /// A literal, of this generation.
+    Lit(LitId, GenerationId),
     /// The operation itself, encoded.
     Row([Id; 4]),
 }
@@ -195,25 +212,31 @@ pub(crate) struct Host {
     class: Vec<Id>,
     /// The members of a class, as a ring.
     next: Vec<Id>,
-    /// Per class root: what is known about its value, and how many quantifier
-    /// instantiations deep its shallowest term is. New terms over the class are
-    /// at least that deep; a trigger match goes by the generations of the terms
-    /// themselves ([`Table::Depth`]).
+    /// Per class root: what is known about its value, and the least generation
+    /// of its terms ([`generation`](super::generation)). New terms over the
+    /// class are at least that deep; a trigger match goes by the generations of
+    /// the terms themselves ([`Table::Depth`]).
     value: Vec<ValueId>,
-    generation: Vec<u32>,
+    generation: Vec<GenerationId>,
     /// Every id that stopped being a class root, in order.
     absorbed: Vec<Id>,
     /// Fresh values by their number.
     fresh: Vec<Option<Id>>,
     /// The generation of the instance being built, 0 outside one.
-    pub(crate) building: u32,
+    pub(crate) building: GenerationId,
     pending: Pending,
     /// Quantifiers built whose rules are not installed yet.
     new_recipes: Vec<RecipeId>,
     known_recipes: HashSet<RecipeId>,
+    /// For each quantifier stated here
+    /// ([`RecipeTable::quantifier`](crate::verify::quant::RecipeTable::quantifier)):
+    /// the recipe this graph saw it as first.
+    stated: HashMap<RecipeId, RecipeId>,
     /// Instances already built and other one-time actions (see
-    /// [`Self::first_time`]).
+    /// [`Self::first_time`]), and the generation each was taken at
+    /// ([`Self::taken_at`]).
     done: KeySet,
+    done_at: Vec<GenerationId>,
     /// Matches found but not instantiated yet. Each copy of a graph has its own:
     /// a branch that assumes a guard wakes the match for itself only.
     pub(crate) waiting: Waiting,
@@ -246,11 +269,13 @@ impl Host {
             generation: Vec::new(),
             absorbed: Vec::new(),
             fresh: Vec::new(),
-            building: 0,
+            building: GenerationId::INPUT,
             pending: Pending::default(),
             new_recipes: Vec::new(),
             known_recipes: HashSet::default(),
+            stated: HashMap::default(),
             done: KeySet::default(),
+            done_at: Vec::new(),
             waiting: Waiting::default(),
             scratch: false,
         }
@@ -267,6 +292,13 @@ impl Host {
 
     pub(super) fn take_new_recipes(&mut self) -> Vec<RecipeId> {
         std::mem::take(&mut self.new_recipes)
+    }
+
+    /// Note that the quantifier `quantifier` is stated here as `recipe`.
+    /// Returns the recipe this graph saw it as first, if that is another.
+    pub(super) fn state_as(&mut self, quantifier: RecipeId, recipe: RecipeId) -> Option<RecipeId> {
+        let first = *self.stated.entry(quantifier).or_insert(recipe);
+        (first != recipe).then_some(first)
     }
 
     // ---- Reading ------------------------------------------------------------
@@ -297,7 +329,7 @@ impl Host {
         self.value[self.find(id).index()]
     }
 
-    pub(crate) fn generation(&self, id: Id) -> u32 {
+    pub(crate) fn generation(&self, id: Id) -> GenerationId {
         self.generation[self.find(id).index()]
     }
 
@@ -377,13 +409,32 @@ impl Host {
     }
 
     /// Whether this is the first time `key` is asked about: for actions that need
-    /// not be repeated.
+    /// not be repeated. Recorded as taken from the input, so that
+    /// [`Self::taken_at`] never calls for one of these again.
     pub(crate) fn first_time(&mut self, key: &[Id]) -> bool {
-        self.done.insert(key)
+        let first = self.done.insert(key);
+        if first {
+            self.done_at.push(GenerationId::INPUT);
+        }
+        first
     }
 
-    pub(crate) fn was_done(&self, key: &[Id]) -> bool {
-        self.done.contains(key)
+    /// The generation the action `key` was last taken at, if it was taken.
+    /// One taken from a match that has become shallower since is taken again
+    /// ([`Self::built_again`]).
+    pub(crate) fn taken_at(&self, key: &[Id]) -> Option<GenerationId> {
+        self.done.position(key).map(|i| self.done_at[i])
+    }
+
+    /// The action `key` is taken at `generation`.
+    pub(crate) fn take_at(&mut self, key: &[Id], generation: GenerationId) {
+        match self.done.position(key) {
+            Some(i) => self.done_at[i] = generation,
+            None => {
+                self.done.insert(key);
+                self.done_at.push(generation);
+            }
+        }
     }
 
     // ---- Unions -------------------------------------------------------------
@@ -414,7 +465,9 @@ impl Host {
             }
         }
         self.next.swap(keep.index(), gone.index());
-        let shallower = self.generation[gone.index()].min(self.generation[keep.index()]);
+        let shallower = self
+            .symbols
+            .generation_min(self.generation[gone.index()], self.generation[keep.index()]);
         self.generation[keep.index()] = shallower;
         self.absorbed.push(gone);
         let value = self
@@ -445,12 +498,75 @@ impl Host {
 
     // ---- Building terms -------------------------------------------------------
 
-    fn mint(&mut self, words: &[Id], value: ValueId) -> Id {
-        let id = Id::from(self.len());
-        let depth = words[children_at(words)..]
+    /// The generation of the term `words` if it is built now: as deep as its
+    /// children, and as the instance being built.
+    fn generation_now(&self, words: &[Id]) -> GenerationId {
+        words[children_at(words)..]
             .iter()
             .map(|&c| self.generation(c))
-            .fold(self.building, u32::max);
+            .fold(self.building, |a, b| self.symbols.generation_max(a, b))
+    }
+
+    /// The term `words`, of class `class`, is built again. It becomes as
+    /// shallow as it is built now, whoever builds it: the program, an
+    /// instance or the unfolding of a call.
+    ///
+    /// A term the program states is a term of the input from here on, as
+    /// shallow as its children: otherwise a term an instance happened to
+    /// build first would stay as deep as that instance, and what is proved
+    /// would depend on what was proved before. What follows from such a term
+    /// follows it: its row of [`Table::Depth`] changes, the rules that read
+    /// it are found again, and what was built from the term when it was
+    /// deeper is built again and lowers what it builds in turn: an instance
+    /// or the unfolding of a call ([`Self::taken_at`]), and the fields of a
+    /// construction. So a term is as deep as the instances from a stated
+    /// term to it, in whatever order the program stated them, as it is for a
+    /// solver that is given the terms afresh for every query.
+    ///
+    /// Only to a generation that is no deeper in any respect. The least of
+    /// two that differ both ways (one through this trigger set, one through
+    /// that) is the generation of neither derivation, and under it both sets
+    /// would match again. Of two such derivations the first decides how deep
+    /// the term is (`known_limitations/quantifiers`).
+    fn built_again(&mut self, rows: &impl Rows, words: &[Id], class: Id) {
+        let now = self.generation_now(words);
+        let at = &mut self.generation[class.index()];
+        if self.symbols.generation_shallower(now, *at) {
+            *at = now;
+        }
+        let Some((Table::App(n), skip)) = table_of(words) else {
+            return;
+        };
+        let key = &words[skip..];
+        // What the term's row says once everything pending is flushed: a
+        // lowering since the last flush, else the row, else the generation of
+        // a term that is new since then and has no row yet.
+        let own = (self.pending.shallower.get(key).copied())
+            .or_else(|| {
+                rows.get(Table::Depth(n), key)
+                    .map(|row| GenerationId(row.0))
+            })
+            .or_else(|| self.pending_generation(words));
+        if own.is_none_or(|own| self.symbols.generation_shallower(now, own)) {
+            self.pending.shallower.insert(key.into(), now);
+        }
+    }
+
+    /// The generation the term `words` was built at, if it is new since the
+    /// last flush.
+    fn pending_generation(&self, words: &[Id]) -> Option<GenerationId> {
+        let pending = &self.pending;
+        let id = pending
+            .index
+            .find(hash(words), |&id| self.encoding(id) == words)?;
+        // Terms are numbered as they are built.
+        let at = pending.nodes.binary_search_by_key(id, |&(id, _)| id).ok()?;
+        Some(pending.nodes[at].1)
+    }
+
+    fn mint(&mut self, words: &[Id], value: ValueId) -> Id {
+        let id = Id::from(self.len());
+        let depth = self.generation_now(words);
         self.words.extend_from_slice(words);
         self.starts.push(self.words.len() as u32);
         self.class.push(id);
@@ -498,7 +614,10 @@ impl Host {
 
     fn build(&mut self, rows: &impl Rows, words: &[Id], value: ValueId) -> Id {
         match self.lookup(rows, words) {
-            Some(id) => id,
+            Some(id) => {
+                self.built_again(rows, words, id);
+                id
+            }
             None => self.mint(words, value),
         }
     }
@@ -526,7 +645,10 @@ impl Host {
         }
         let words = [Id(LIT), Id(lit.0)];
         match self.lookup(rows, &words) {
-            Some(id) => id,
+            Some(id) => {
+                self.built_again(rows, &words, id);
+                id
+            }
             None => {
                 let value = self.symbols.literal_value(lit);
                 self.mint(&words, value)
@@ -537,7 +659,13 @@ impl Host {
     /// A literal some term of class `of` folds to: as deep as that class, and as
     /// the instance being built.
     pub(crate) fn lit_of(&mut self, rows: &impl Rows, lit: LitId, of: Id) -> Id {
-        let depth = self.generation(of).max(self.building);
+        self.lit_at(rows, lit, self.generation(of))
+    }
+
+    /// A literal that takes terms of `generation` to fold to: as deep as that,
+    /// and as the instance being built.
+    fn lit_at(&mut self, rows: &impl Rows, lit: LitId, generation: GenerationId) -> Id {
+        let depth = self.symbols.generation_max(generation, self.building);
         let outer = std::mem::replace(&mut self.building, depth);
         let id = self.lit(rows, lit);
         self.building = outer;
@@ -548,7 +676,7 @@ impl Host {
         match self.normalize_bin(op, l, r) {
             Binary::Class(id) => id,
             Binary::Not(b) => self.not(rows, b),
-            Binary::Lit(lit, of) => self.lit_of(rows, lit, of),
+            Binary::Lit(lit, generation) => self.lit_at(rows, lit, generation),
             Binary::Row(words) => self.build(rows, &words, ValueId::UNKNOWN),
         }
     }
@@ -566,12 +694,10 @@ impl Host {
             return Binary::Not(r);
         }
         if let Some(lit) = self.symbols.fold_binary(op, self.value(l), self.value(r)) {
-            let deeper = if self.generation(l) < self.generation(r) {
-                r
-            } else {
-                l
-            };
-            return Binary::Lit(lit, deeper);
+            let needs = self
+                .symbols
+                .generation_max(self.generation(l), self.generation(r));
+            return Binary::Lit(lit, needs);
         }
         Binary::Row([Id(BIN), Id(op_code(op)), l, r])
     }
@@ -618,6 +744,7 @@ impl Host {
         words.extend([Id(APP), Id(head.0), Id(tys.0)]);
         words.extend(args.iter().map(|&a| self.find(a)));
         if let Some(id) = self.lookup(rows, &words) {
+            self.built_again(rows, &words, id);
             return id;
         }
         let value = self.symbols.initial_value(head, tys);

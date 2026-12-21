@@ -3,7 +3,9 @@
 // heap's address lookup must see the whole chain.
 domain H {
   function h(i: Int): Ref
-  axiom step { forall i: Int :: { h(i) } h(i) == h(i + 1) }
+  // A matching loop, and following it in the e-graph is the point: no limit
+  // on its trigger set.
+  axiom step { @helium.depth("inf") forall i: Int :: { h(i) } h(i) == h(i + 1) }
 }
 
 field v: Int

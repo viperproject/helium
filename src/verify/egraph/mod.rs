@@ -13,6 +13,7 @@
 //!
 //! The rules are in [`crate::verify::rewrite`].
 
+pub(crate) mod generation;
 mod host;
 pub(crate) mod symbols;
 mod tables;
@@ -30,7 +31,7 @@ use egglog_core_relations::{
 use egglog_numeric_id::NumericId as _;
 
 use crate::verify::analysis::ClassValue;
-use crate::verify::lang::{FuncId, Symbolic};
+use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::{rewrite, stats};
 use crate::vmir::{Literal, Type};
 
@@ -313,6 +314,11 @@ impl EGraph {
         self.settled = None;
     }
 
+    /// [`Host::state_as`].
+    pub(crate) fn state_as(&mut self, quantifier: RecipeId, recipe: RecipeId) -> Option<RecipeId> {
+        self.host.state_as(quantifier, recipe)
+    }
+
     /// Make sure applications to `n` arguments have their tables, and with them
     /// the rules that are stated per number of arguments.
     pub(crate) fn ensure_arity(&mut self, n: usize) {
@@ -558,12 +564,17 @@ impl EGraph {
                         arities.push(n);
                     }
                     let mut depth = row.clone();
-                    depth.push(Id(generation));
+                    depth.push(Id(generation.0));
                     rows.push((Table::Depth(n), depth));
                 }
                 row.push(self.host.find(id));
                 rows.push((table, row));
             }
+        }
+        for (key, &generation) in &self.host.pending().shallower {
+            let mut row = key.to_vec();
+            row.push(Id(generation.0));
+            rows.push((Table::Depth(key.len() - 2), row));
         }
         for n in arities {
             self.ensure_arity(n);

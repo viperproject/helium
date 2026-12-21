@@ -14,6 +14,8 @@ use std::sync::Arc;
 use egglog_bridge::EGraph as Db;
 use egglog_core_relations::ExternalFunctionId;
 
+use super::{applied, as_deep_as};
+use crate::verify::egraph::generation::GenerationId;
 use crate::verify::egraph::symbols::{HeadId, LitId, Role, Symbols, TysId, ValueId};
 use crate::verify::egraph::{
     EGraph, FALSE, Id, Phase, Rows as _, Rule, TRUE, Table, Term, action, bin_identity,
@@ -163,7 +165,7 @@ impl Prims {
                 act.host.refine(x, ValueId(value.0));
             }),
             accessors: action(db, |act, args| {
-                let [head, tys, fields @ .., x] = args else {
+                let [head, tys, generation, fields @ .., x] = args else {
                     unreachable!()
                 };
                 let symbols = Arc::clone(act.host.symbols());
@@ -177,9 +179,11 @@ impl Prims {
                 );
                 for (&projection, &field) in projections.iter().zip(fields) {
                     let projection = symbols.func(projection);
-                    let b = act.builder();
-                    let app = b.host.app(&b.rows, projection, TysId(tys.0), &[*x]);
-                    b.host.union(app, field);
+                    let mut b = act.builder();
+                    as_deep_as(&mut b, GenerationId(generation.0), |b| {
+                        let app = b.host.app(&b.rows, projection, TysId(tys.0), &[*x]);
+                        b.host.union(app, field);
+                    });
                     act.insert(Table::Field, &[Id(projection.0), *tys, *x, field]);
                 }
             }),
@@ -550,13 +554,22 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
 
     // A construction `x = C(a..)` gets its fields, `C.i(x) == a_i`. This is also
     // injectivity: two constructions in one class share the term `C.i(x)`.
+    //
+    // The fields are as deep as the construction itself, and not as its
+    // class, which is of the input once the construction equals a term of the
+    // program: a quantifier that builds a construction and matches one of its
+    // fields would go on for ever (`as_deep_as`). The rule is found again when
+    // the construction becomes shallower (`Host::built_again`), and building
+    // the fields again makes them as shallow.
     g.rule(Phase::Reduce, "accessor", |r| {
         let args: Vec<Term> = (0..n).map(|_| r.class()).collect();
         let x = r.class();
         let [head, tys] = r.symbols();
-        app(r, &head, &tys, &args, &x);
+        let mut key = vec![head.clone(), tys.clone()];
+        key.extend_from_slice(&args);
+        let generation = applied(r, key, Some(&x));
         r.check(p.is_ctor, std::slice::from_ref(&head));
-        let mut row = vec![head, tys];
+        let mut row = vec![head, tys, generation];
         row.extend(args);
         row.push(x);
         r.run(p.accessors, &row);

@@ -1,0 +1,33 @@
+// suite: no-z3
+//
+// KNOWN LIMITATION: "assertion failed" in `after_the_other`, without Z3.
+//
+// A term that is built again becomes as shallow as its builder, if that is
+// no deeper in any respect. Where two quantifiers build one term, one through
+// this trigger set and one through that, neither is, and the first decides.
+// Both `p` at `f(a)` and `q` at `u(a)` build `f(g(a))`. The proof needs `p` at
+// `f(g(a))`, which is within the limit of `p` on the way through `q` and past
+// it on the way through `p`. In `after_the_other` the program states `f(a)`
+// as well, `p` builds `f(g(a))` first, and `p` is not instantiated on it
+// again. `alone` is the same proof without `f(a)`.
+//
+// A term keeps the generation of one derivation. The least of the two, set
+// by set, would let both quantifiers match again and was measured: two files
+// took 2.2 and 3.7 times as long. Z3 proves the assertion here.
+
+domain Chain {
+  function f(x: Int): Int
+  function g(x: Int): Int
+  function u(x: Int): Int
+  axiom p { forall x: Int :: { f(x) } f(x) == f(g(x)) }
+  axiom q { forall x: Int :: { u(x) } u(x) == f(g(x)) }
+}
+
+method after_the_other(a: Int) {
+  var y: Int := f(a)
+  assert u(a) == f(g(g(a))) //~ ERROR: assertion failed
+}
+
+method alone(a: Int) {
+  assert u(a) == f(g(g(a)))
+}

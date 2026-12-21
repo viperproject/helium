@@ -194,12 +194,12 @@ impl BlockScratch {
 
     /// Repeat a ground `add` of `node`, which produced ground id `ground_id`.
     pub(super) fn mirror_add(&mut self, ground: &Graph, ground_id: Id, node: Symbolic) {
-        // Key on the id `add` returned, raw — see the `find` note in `import`.
-        if self.map.contains_key(&ground_id) {
-            return;
-        }
+        // Stated again here too, even if the id is known: `add` of a term
+        // that exists returns its class, and stating a term makes it a term
+        // of the input (`Host::built_again`), in the scratch as in the ground.
         let s = self.add_ground_node(ground, node);
-        self.map.insert(ground_id, s);
+        // Key on the id `add` returned, raw — see the `find` note in `import`.
+        self.map.entry(ground_id).or_insert(s);
     }
 
     /// Repeat a ground `union(a, b)`. A conflict under the cube folds to

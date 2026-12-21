@@ -19,6 +19,7 @@
 
 use crate::dhash::HashMap;
 use crate::verify::egraph::Id;
+use nonmax::NonMaxU32;
 use std::sync::Arc;
 
 use typed_index_collections::TiVec;
@@ -104,6 +105,11 @@ impl QuantRecipe {
 /// sets, or a quantifier silently instantiates on a trigger its author never wrote.
 /// Alpha-equivalence and program-point independence are free: canonicalization has
 /// already made binders and captures positional.
+///
+/// The limits of its trigger sets are not part of the key: they say how deep
+/// a quantifier is instantiated, not which one it is. Recipes that share a key
+/// differ only in limits, their own or those of a nested quantifier, which the
+/// key names by [`RecipeTable::quantifier`].
 #[derive(PartialEq, Eq, Hash)]
 struct RecipeKey {
     n_caps: usize,
@@ -115,11 +121,31 @@ struct RecipeKey {
     res: Val,
 }
 
+/// The limit of a trigger set of the program that states none
+/// ([`vmir::InstDepth::Default`]): on the way to any term, one instance made by
+/// a match of that set. See [`RecipeTable::limits`].
+///
+/// One is what the measurements allow. A program's quantifiers feed each
+/// other: at two, eight loop invariants over one sequence, with a sortedness
+/// invariant triggered on `{s[i], s[j]}`, took a file from 0.2 GB past 3 GB. At
+/// one, the files measured lost no verdict to the limit: a proof that needs a
+/// set twice in a row (a chain through one axiom) is left to Z3, or states
+/// its depth.
+pub(crate) const DEFAULT_SET_LIMIT: SetLimit = Some(NonMaxU32::ONE);
+
+/// The limit of a trigger set, `None` if it has none.
+pub(crate) type SetLimit = Option<NonMaxU32>;
+
 #[derive(Default)]
 pub(crate) struct RecipeTable {
     recipes: TiVec<RecipeId, QuantRecipe>,
-    /// Dedup index: canonicalized recipe ⟹ id.
-    by_key: HashMap<RecipeKey, RecipeId>,
+    /// [`Self::limits`], for every recipe.
+    limits: TiVec<RecipeId, Box<[SetLimit]>>,
+    /// [`Self::quantifier`], for every recipe.
+    quantifier: TiVec<RecipeId, RecipeId>,
+    /// Dedup index: canonicalized recipe ⟹ its ids, one per choice of limits,
+    /// the first first.
+    by_key: HashMap<RecipeKey, Vec<RecipeId>>,
     /// Lookup index for the eval walk: the syntactic `forall` ⟹ its recipe and its
     /// derived capture list ([`vmir::Forall::free_temps`], in the *enclosing* temp
     /// space). A `vmir::Forall` is `Hash + Eq`, so no id bookkeeping is needed on
@@ -140,6 +166,65 @@ impl RecipeTable {
         &self.recipes[id]
     }
 
+    /// For each trigger group of `id`: how long a chain of instances made by
+    /// matches of that group may be. A match of a term that has that many on
+    /// the way to it is deferred like one past
+    /// [`MAX_GENERATION`](crate::verify::rewrite::MAX_GENERATION), which
+    /// bounds every instance whatever its limit.
+    ///
+    /// It keeps a quantifier that feeds itself from multiplying. An instance
+    /// of "every value is one of the `k` constructors" builds `k` values and
+    /// matches each again, `k^d` instances `d` deep; a limit of one builds the
+    /// first `k`.
+    ///
+    /// - A quantifier of the program has what it states (`@helium.depth`),
+    ///   else [`DEFAULT_SET_LIMIT`].
+    /// - A quantifier the heap states for one of the program's
+    ///   ([`Self::push_fresh`]) has the default too: it follows a quantifier
+    ///   of the program, and multiplies as it does.
+    /// - The built-in axioms of collections and of value maps have none. Their
+    ///   instances take a term apart (`(s ++ t)[i]` into `s[i]` and `t[i - |s|]`),
+    ///   so a chain is as long as the term is deep, and cutting it would send
+    ///   every read through two writes to Z3.
+    pub(crate) fn limits(&self, id: RecipeId) -> &[SetLimit] {
+        &self.limits[id]
+    }
+
+    /// The quantifier `id` is a recipe of, named by the first recipe with
+    /// its body and triggers, whatever the limits. A `forall` is the same
+    /// quantifier whatever depths it states, so the e-graph keeps the nodes
+    /// of these recipes in one class (`rewrite::install_quantifier`) and
+    /// counts their instances as this one's
+    /// ([`TriggerSet`](crate::verify::egraph::generation::TriggerSet)): stated
+    /// with two limits, a trigger set has the larger.
+    pub(crate) fn quantifier(&self, id: RecipeId) -> RecipeId {
+        self.quantifier[id]
+    }
+
+    /// Add `recipe`, the only one of its quantifier, every trigger group of
+    /// it with `limit`.
+    fn push(&mut self, recipe: QuantRecipe, limit: SetLimit) -> RecipeId {
+        let limits = vec![limit; recipe.groups.len()].into();
+        self.push_limited(recipe, limits, None)
+    }
+
+    /// Add `recipe`, a recipe of the quantifier that `quantifier` is the
+    /// first recipe of (of its own, if `None`).
+    fn push_limited(
+        &mut self,
+        recipe: QuantRecipe,
+        limits: Box<[SetLimit]>,
+        quantifier: Option<RecipeId>,
+    ) -> RecipeId {
+        debug_assert_eq!(recipe.groups.len(), limits.len());
+        let id = self.recipes.push_and_get_key(recipe);
+        let pushed = self.limits.push_and_get_key(limits);
+        debug_assert_eq!(id, pushed);
+        let pushed = self.quantifier.push_and_get_key(quantifier.unwrap_or(id));
+        debug_assert_eq!(id, pushed);
+        id
+    }
+
     /// The recipes of the built-in axioms of the collection `kind`, compiled
     /// into the table on the first call, their witnesses applications of
     /// `skolems`. Each is a closed quantifier (no captures) whose collection
@@ -151,15 +236,15 @@ impl RecipeTable {
         skolems: &crate::verify::builtin_axioms::Skolems,
         antecedent_triggers: bool,
     ) -> Vec<RecipeId> {
-        let slot = &mut self.coll_axioms[kind as usize];
-        if slot.is_none() {
-            let ids = crate::verify::builtin_axioms::recipes(kind, skolems, antecedent_triggers)
-                .into_iter()
-                .map(|r| self.recipes.push_and_get_key(r))
-                .collect();
-            *slot = Some(ids);
+        if self.coll_axioms[kind as usize].is_none() {
+            let recipes =
+                crate::verify::builtin_axioms::recipes(kind, skolems, antecedent_triggers);
+            let ids = recipes.into_iter().map(|r| self.push(r, None)).collect();
+            self.coll_axioms[kind as usize] = Some(ids);
         }
-        slot.clone().expect("just compiled")
+        self.coll_axioms[kind as usize]
+            .clone()
+            .expect("just compiled")
     }
 
     /// The axioms of `kind`'s value map, its functions `f`, compiled into the
@@ -174,7 +259,7 @@ impl RecipeTable {
         }
         let ids: Vec<RecipeId> = crate::verify::builtin_axioms::value_map::recipes(kind, f)
             .into_iter()
-            .map(|r| self.recipes.push_and_get_key(r))
+            .map(|r| self.push(r, None))
             .collect();
         self.value_map_axioms.insert(kind.clone(), ids.clone());
         ids
@@ -184,7 +269,7 @@ impl RecipeTable {
     /// inverse axiom of a quantified permission, which names freshly minted
     /// inverse functions and so can never equal an existing recipe.
     pub(crate) fn push_fresh(&mut self, recipe: QuantRecipe) -> RecipeId {
-        self.recipes.push_and_get_key(recipe)
+        self.push(recipe, DEFAULT_SET_LIMIT)
     }
 
     /// Whether `id` is one of the built-in collection axioms' recipes.
@@ -205,8 +290,14 @@ impl RecipeTable {
     /// A table of the one recipe `recipe`, for applier tests.
     #[cfg(test)]
     pub(crate) fn of(recipe: QuantRecipe) -> (Self, RecipeId) {
+        Self::of_limited(recipe, None)
+    }
+
+    /// [`Self::of`], with `limit` on every trigger group.
+    #[cfg(test)]
+    pub(crate) fn of_limited(recipe: QuantRecipe, limit: SetLimit) -> (Self, RecipeId) {
         let mut table = Self::default();
-        let id = table.recipes.push_and_get_key(recipe);
+        let id = table.push(recipe, limit);
         (table, id)
     }
 
@@ -315,6 +406,15 @@ fn intern(
         &q.body.insts,
     )?;
     let res = c.rename(&q.body.res);
+    let limits: Box<[SetLimit]> = c
+        .depths
+        .iter()
+        .map(|depth| match depth {
+            vmir::InstDepth::Default => DEFAULT_SET_LIMIT,
+            vmir::InstDepth::Limit(n) => Some(*n),
+            vmir::InstDepth::Unbounded => None,
+        })
+        .collect();
     let (n_caps, insts, groups) = (c.n_caps(), c.insts, c.groups);
     let mut generics = crate::dhash::HashSet::default();
     forall_generics(q, true, &mut generics);
@@ -324,19 +424,37 @@ fn intern(
     let mut own_tys: Vec<usize> = own.into_iter().collect();
     own_tys.sort_unstable();
 
+    let keyed = |inst: &AxiomInst| match inst {
+        AxiomInst::Forall {
+            recipe,
+            type_args,
+            caps,
+        } => AxiomInst::Forall {
+            recipe: table.quantifier(*recipe),
+            type_args: type_args.clone(),
+            caps: caps.clone(),
+        },
+        other => other.clone(),
+    };
     let key = RecipeKey {
         n_caps,
         bound: q.bound.clone(),
         n_tys,
         own_tys: own_tys.clone(),
         groups: groups.clone(),
-        insts: insts.clone(),
+        insts: insts.iter().map(keyed).collect(),
         res: res.clone(),
     };
-    let id = match table.by_key.get(&key) {
-        Some(&id) => id,
+    let recipes = table.by_key.get(&key).map_or(&[][..], Vec::as_slice);
+    let first = recipes.first().copied();
+    let found = recipes
+        .iter()
+        .copied()
+        .find(|&id| *table.limits(id) == *limits && table.get(id).insts == insts);
+    let id = match found {
+        Some(id) => id,
         None => {
-            let id = table.recipes.push_and_get_key(QuantRecipe {
+            let recipe = QuantRecipe {
                 n_caps,
                 bound: q.bound.clone(),
                 n_tys,
@@ -345,8 +463,9 @@ fn intern(
                 insts,
                 res,
                 guard: None,
-            });
-            table.by_key.insert(key, id);
+            };
+            let id = table.push_limited(recipe, limits, first);
+            table.by_key.entry(key).or_default().push(id);
             id
         }
     };
@@ -573,6 +692,8 @@ pub(crate) struct Canonical {
     next: usize,
     pub(crate) insts: Vec<AxiomInst>,
     pub(crate) groups: Vec<Vec<PreparedTrigger>>,
+    /// What each of `groups` states about its instances' depth.
+    pub(crate) depths: Vec<vmir::InstDepth>,
 }
 
 impl Canonical {
@@ -691,6 +812,7 @@ impl Canonical {
             dropped: Vec::new(),
             insts: Vec::new(),
             groups: Vec::new(),
+            depths: Vec::new(),
         };
         // The steps, as body temps from `binder_base + n_bound` on, in order:
         // a read captured by value aliases its capture and drops its step; a
@@ -802,6 +924,7 @@ impl Canonical {
             })
         };
         let mut groups = Vec::with_capacity(triggers.len());
+        let mut depths = Vec::with_capacity(triggers.len());
         for g in triggers {
             let group: Vec<PreparedTrigger> = g
                 .terms
@@ -819,6 +942,7 @@ impl Canonical {
             // coverage of every group that reads no binder-dependent value).
             if covers(&group, n_bound) {
                 groups.push(group);
+                depths.push(g.depth);
             } else {
                 crate::verify::qp_trace::note(|| {
                     "trigger group dropped: a field read resolved to one value,                      losing a binder"
@@ -827,6 +951,7 @@ impl Canonical {
             }
         }
         c.groups = groups;
+        c.depths = depths;
         Ok(c)
     }
 

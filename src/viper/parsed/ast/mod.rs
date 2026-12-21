@@ -36,6 +36,10 @@ impl Annotations {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.0.iter().any(|a| a.key == key)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

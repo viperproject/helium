@@ -306,6 +306,8 @@ pub enum AxiomExt {
 pub struct Forall<Ext> {
     pub bound: Vec<TypedIdent>,
     pub triggers: Vec<Vec<TriggerTerm<Ext>>>,
+    /// What each of `triggers` states about its instances (`@helium.depth`).
+    pub depths: Vec<crate::viper::annotations::InstDepth>,
     pub body: TypedPureExp<Ext>,
 }
 

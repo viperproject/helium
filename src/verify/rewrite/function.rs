@@ -22,7 +22,9 @@ use egglog_bridge::EGraph as Db;
 use egglog_core_relations::ExternalFunctionId;
 
 use super::recipe::{Body, Guards, Operand, guards, operand};
+use super::{applied, as_deep_as};
 use crate::verify::cert::FunctionDefinition;
+use crate::verify::egraph::generation::GenerationId;
 use crate::verify::egraph::symbols::{HeadId, Symbols, TysId};
 use crate::verify::egraph::{Builder, EGraph, Id, Phase, Rows, Rule, Table, Term, action};
 use crate::verify::lang::FuncId;
@@ -135,10 +137,11 @@ impl PublishedDef {
 }
 
 pub(crate) struct Actions {
-    /// `(definition, head, types, call, token, args..)`.
+    /// `(definition, head, types, call, token, generation, args..)`, where
+    /// `generation` is the call's own (its `Table::Depth` row).
     unfold: ExternalFunctionId,
     post: ExternalFunctionId,
-    /// `(twin, types, call, args..)`.
+    /// `(twin, types, call, generation, args..)`.
     twin: ExternalFunctionId,
 }
 
@@ -146,11 +149,26 @@ pub(crate) struct Actions {
 const UNFOLDED: Id = Id(u32::MAX - 1);
 const POSTED: Id = Id(u32::MAX - 2);
 
-/// Whether `head[tys](args)` gets the treatment `tag` for the first time.
-fn first_time<R: Rows>(b: &mut Builder<'_, R>, tag: Id, head: Id, tys: Id, args: &[Id]) -> bool {
+/// Whether the call `head[tys](args)`, of generation `generation`, gets the
+/// treatment `tag`: for the first time, or again because the call is
+/// shallower than when it got it, so that what it builds is too
+/// (`Host::built_again`).
+fn takes<R: Rows>(
+    b: &mut Builder<'_, R>,
+    tag: Id,
+    head: Id,
+    tys: Id,
+    args: &[Id],
+    generation: GenerationId,
+) -> bool {
     let mut key = vec![tag, head, tys];
     key.extend(args.iter().map(|&a| b.host.find(a)));
-    b.host.first_time(&key)
+    let before = b.host.taken_at(&key);
+    if before.is_some_and(|at| !(b.host.symbols()).generation_shallower(generation, at)) {
+        return false;
+    }
+    b.host.take_at(&key, generation);
+    true
 }
 
 impl Actions {
@@ -162,32 +180,42 @@ impl Actions {
         };
         Self {
             unfold: action(db, move |act, args| {
-                let [def, head, tys, call, token, args @ ..] = args else {
+                let [def, head, tys, call, token, generation, args @ ..] = args else {
                     unreachable!()
                 };
+                let generation = GenerationId(generation.0);
                 let mut b = act.builder();
-                if first_time(&mut b, UNFOLDED, *head, *tys, args) {
+                if takes(&mut b, UNFOLDED, *head, *tys, args, generation) {
                     let def = definition(b.host.symbols(), *def, args);
-                    def.unfold(&mut b, *call, *token, args);
-                    def.state_post(&mut b, *token, args);
+                    as_deep_as(&mut b, generation, |b| {
+                        def.unfold(b, *call, *token, args);
+                        def.state_post(b, *token, args);
+                    });
                 }
             }),
             post: action(db, move |act, args| {
-                let [def, head, tys, _, token, args @ ..] = args else {
+                let [def, head, tys, _call, token, generation, args @ ..] = args else {
                     unreachable!()
                 };
+                let generation = GenerationId(generation.0);
                 let mut b = act.builder();
-                if first_time(&mut b, POSTED, *head, *tys, args) {
-                    definition(b.host.symbols(), *def, args).state_post(&mut b, *token, args);
+                if takes(&mut b, POSTED, *head, *tys, args, generation) {
+                    let def = definition(b.host.symbols(), *def, args);
+                    as_deep_as(&mut b, generation, |b| {
+                        def.state_post(b, *token, args);
+                    });
                 }
             }),
             twin: action(db, |act, args| {
-                let [twin, tys, call, args @ ..] = args else {
+                let [twin, tys, call, generation, args @ ..] = args else {
                     unreachable!()
                 };
-                let b = act.builder();
-                let twin = b.host.app(&b.rows, HeadId(twin.0), TysId(tys.0), args);
-                b.host.union(*call, twin);
+                let generation = GenerationId(generation.0);
+                let mut b = act.builder();
+                as_deep_as(&mut b, generation, |b| {
+                    let twin = b.host.app(&b.rows, HeadId(twin.0), TysId(tys.0), args);
+                    b.host.union(*call, twin);
+                });
             }),
         }
     }
@@ -197,11 +225,18 @@ impl Actions {
 pub(super) fn install_arity(g: &mut EGraph, n: usize) {
     let prims = g.prims();
     let p = &prims.function;
-    let call = |r: &mut Rule<'_>, head: &Term, tys: &Term, args: &[Term], x: &Term| {
+    let app = |r: &mut Rule<'_>, head: &Term, tys: &Term, args: &[Term], x: &Term| {
         let mut row = vec![head.clone(), tys.clone()];
         row.extend_from_slice(args);
         row.push(x.clone());
         r.row(Table::App(n), &row);
+    };
+    // The call `head[tys](args)` of class `x`. Its own generation: a rule is
+    // found again when the call becomes shallower.
+    let call = |r: &mut Rule<'_>, head: &Term, tys: &Term, args: &[Term], x: &Term| {
+        let mut key = vec![head.clone(), tys.clone()];
+        key.extend_from_slice(args);
+        applied(r, key, Some(x))
     };
     for (name, table, act) in [
         ("function-unfold", Table::Unfold, p.unfold),
@@ -212,10 +247,10 @@ pub(super) fn install_arity(g: &mut EGraph, n: usize) {
             let [x, token] = r.classes();
             let args: Vec<Term> = (0..n).map(|_| r.class()).collect();
             r.row(table, &[f.clone(), pre.clone(), def.clone()]);
-            call(r, &f, &tys, &args, &x);
+            let generation = call(r, &f, &tys, &args, &x);
             let no_tys = r.sym(TysId::NONE.0);
-            call(r, &pre, &no_tys, &args, &token);
-            let mut row = vec![def, f, tys, x, token];
+            app(r, &pre, &no_tys, &args, &token);
+            let mut row = vec![def, f, tys, x, token, generation];
             row.extend(args);
             r.run(act, &row);
         });
@@ -230,8 +265,8 @@ pub(super) fn install_arity(g: &mut EGraph, n: usize) {
         let x = r.class();
         let args: Vec<Term> = (0..n).map(|_| r.class()).collect();
         r.row(Table::Twin, &[f.clone(), twin.clone()]);
-        call(r, &f, &tys, &args, &x);
-        let mut row = vec![twin, tys, x];
+        let generation = call(r, &f, &tys, &args, &x);
+        let mut row = vec![twin, tys, x, generation];
         row.extend(args);
         r.run(p.twin, &row);
     });
