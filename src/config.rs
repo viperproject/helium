@@ -133,9 +133,9 @@ pub struct ProverConfig {
     /// Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`
     /// (`VerifyContext::prove_by_ite_decomposition`).
     pub ite_decompose: bool,
-    /// Whether a comparison is first tried from the bounds of one unknown, by the
-    /// comparisons already known (`verify::linear`), before the e-graph is saturated
-    /// for it.
+    /// Whether to first try to decide a comparison from the known bounds of one
+    /// unknown (`p / 6 < p` from `0 < p`), before the e-graph is saturated for it
+    /// (`verify::linear`).
     pub linear: bool,
     /// Whether proven conditional goals are remembered in a set next to the
     /// e-graph rather than merged into its `true` class. Keeps the graph

@@ -36,8 +36,8 @@ antecedent_triggers = true
 assume_injectivity_on_inhale = false
 # Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`.
 ite_decompose = true
-# Whether a comparison is first tried from the bounds of one unknown, by the
-# comparisons already known, before the e-graph is saturated for it.
+# Whether to first try to decide a comparison from the known bounds of one unknown
+# (`p / 6 < p` from `0 < p`), before the e-graph is saturated for it.
 linear = true
 # Whether proven conditional goals are remembered in a set next to the e-graph
 # rather than merged into its `true` class. Keeps the graph smaller, but a goal
