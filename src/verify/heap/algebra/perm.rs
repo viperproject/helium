@@ -1,5 +1,6 @@
 //! Permission amounts: arithmetic over [`ChunkPerm`] and the proofs about it (sufficient, positive, write).
 
+use crate::dhash::HashMap;
 use crate::verify::egraph::{Id, Node};
 use crate::verify::heap::cond::{Lit, meet, negate_cube};
 use crate::verify::{
@@ -16,11 +17,8 @@ use crate::vmir::{BinOp, Bound, Literal, Polarity};
 /// positive factors; an `ite` when **both** arms are. `SubR` is deliberately
 /// absent: a remainder `held − w` is positive only under the pc that assumed it,
 /// which is a fact about a path, not about the term.
-///
-/// The visited set only breaks cycles — ids are removed on the way out, so a
-/// shared subterm is not poisoned by an in-progress ancestor.
 fn perm_known_positive(ctx: &VerifyContext<'_>, id: Id) -> bool {
-    perm_sign(ctx, id, true, &mut crate::dhash::HashSet::default())
+    perm_sign(ctx, id, true, &mut HashMap::default())
 }
 
 /// Whether `0 < id` is already a **proven** fact in the graph, by pure lookup: the
@@ -47,12 +45,16 @@ fn perm_sign(
     ctx: &VerifyContext<'_>,
     id: Id,
     strict: bool,
-    seen: &mut crate::dhash::HashSet<(Id, bool)>,
+    memo: &mut HashMap<(Id, bool), bool>,
 ) -> bool {
     let id = ctx.egraph.find(id);
-    if !seen.insert((id, strict)) {
-        return false;
+    // A sum can reuse the same permission on both sides at every level.
+    // Visit each sign question once per proof. A back edge cannot justify
+    // its own sign, so it sees "unproved" until the visit completes.
+    if let Some(&known) = memo.get(&(id, strict)) {
+        return known;
     }
+    memo.insert((id, strict), false);
     // A known literal settles the class outright, whatever nodes it holds.
     let out = match ctx.egraph.known(id) {
         Some(Literal::Real(r)) => {
@@ -60,27 +62,27 @@ fn perm_sign(
             if strict { r > zero } else { r >= zero }
         }
         // A wildcard is minted with `0 < w` unioned into true.
-        _ if strict && positivity_known(ctx, id) => true,
+        _ if positivity_known(ctx, id) => true,
         // Any node witnessing the sign settles it: all nodes of a class are equal.
         _ => ctx.egraph.members(id).any(|n| match n {
             Node::Ite([_, t, e]) => {
-                perm_sign(ctx, t, strict, seen) && perm_sign(ctx, e, strict, seen)
+                perm_sign(ctx, t, strict, memo) && perm_sign(ctx, e, strict, memo)
             }
             Node::Bin(BinOp::AddR, [x, y]) => {
                 if strict {
-                    (perm_sign(ctx, x, true, seen) && perm_sign(ctx, y, false, seen))
-                        || (perm_sign(ctx, y, true, seen) && perm_sign(ctx, x, false, seen))
+                    (perm_sign(ctx, x, true, memo) && perm_sign(ctx, y, false, memo))
+                        || (perm_sign(ctx, y, true, memo) && perm_sign(ctx, x, false, memo))
                 } else {
-                    perm_sign(ctx, x, false, seen) && perm_sign(ctx, y, false, seen)
+                    perm_sign(ctx, x, false, memo) && perm_sign(ctx, y, false, memo)
                 }
             }
             Node::Bin(BinOp::MulR, [x, y]) => {
-                perm_sign(ctx, x, strict, seen) && perm_sign(ctx, y, strict, seen)
+                perm_sign(ctx, x, strict, memo) && perm_sign(ctx, y, strict, memo)
             }
             _ => false,
         }),
     };
-    seen.remove(&(id, strict));
+    memo.insert((id, strict), out);
     out
 }
 
@@ -648,7 +650,7 @@ pub(in crate::verify::heap) fn perm_value(ctx: &mut VerifyContext<'_>, total: &P
     // once, where the value is built. The fact is unconditional, so it may rest on no
     // path condition: the walk starts from none, and that every addend is non-negative
     // (which it stops early on) is read off the structure too.
-    if perm_sign(ctx, id, false, &mut crate::dhash::HashSet::default())
+    if perm_sign(ctx, id, false, &mut HashMap::default())
         && prove_perm_leaves(ctx, total, &[], &|ctx, h, _, _| perm_known_positive(ctx, h))
     {
         let pos = expr!(ctx, (0 / 1) < r { id });
@@ -656,4 +658,31 @@ pub(in crate::verify::heap) fn perm_value(ctx: &mut VerifyContext<'_>, total: &P
         ctx.union(pos, t);
     }
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::verify::test_support::fresh_ctx;
+    use crate::vmir::Type;
+
+    #[test]
+    fn sign_proofs_reuse_shared_sums() {
+        let interner = lasso::Rodeo::new();
+        let mut ctx = fresh_ctx(&interner);
+        let share = ctx.fresh_symbolic_value(Type::Real);
+        let mut sum = share;
+        for _ in 0..16 {
+            sum = ctx.add(Symbolic::Binary(BinOp::AddR, [sum, sum]));
+        }
+        let mut memo = HashMap::default();
+        assert!(!perm_sign(&ctx, sum, true, &mut memo));
+        assert_eq!(memo.len(), 17);
+
+        let positive = expr!(&mut ctx, (0 / 1) < r { share });
+        let yes = expr!(&mut ctx, true);
+        ctx.union(positive, yes);
+        ctx.egraph.rebuild();
+        assert!(perm_known_positive(&ctx, sum));
+    }
 }
