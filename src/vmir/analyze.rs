@@ -63,11 +63,20 @@ pub enum AnalysisError {
     /// those), so nothing may carry one across a block boundary. Carries the
     /// member name and the offending `p` index.
     PermTempEscapesBlock(String, usize),
+    /// A snapshot is available exactly when the exhaled resource is self-framed.
+    InvalidExhaleOutputs(MemberId, crate::vmir::ExhaleOutputs),
 }
 
 impl std::fmt::Display for AnalysisError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InvalidExhaleOutputs(target, outputs) => {
+                write!(
+                    f,
+                    "invalid exhale outputs {outputs:?} for member {}",
+                    target.0
+                )
+            }
             Self::CircularDependency(names) => {
                 write!(f, "circular resource dependency: {}", names.join(" -> "))
             }
@@ -100,8 +109,8 @@ pub fn analyze(program: Program) -> Result<AnalyzedProgram, AnalysisError> {
             return Err(AnalysisError::CircularDependency(names));
         }
     }
-    for (id, decl) in program.decls.iter_enumerated() {
-        check_perm_locality(decl, || program.name(id).to_string())?;
+    for id in program.decls.keys() {
+        check_instructions(&program, id)?;
     }
     dump_callgraph(&dep_graph, &program);
     Ok(AnalyzedProgram {
@@ -111,18 +120,9 @@ pub fn analyze(program: Program) -> Result<AnalyzedProgram, AnalysisError> {
     })
 }
 
-/// Check that every `PermVal::Temp` is defined **earlier in the same block**.
-///
-/// Permission temps are numbered per declaration (one sink), so "same block" is
-/// "index at or after the count of perm insts preceding this block". The
-/// def-before-use half also rules out a cycle, which is why a permission can
-/// never feed itself.
-///
-/// The remaining permission invariants need no check: a `PermVal` is reachable
-/// only from a `PermInst` arm or a heap instruction's `perm` field, because those
-/// are the only places the Rust types admit one. That is the point of giving
-/// permissions their own namespace rather than a `Val` type tag.
-fn check_perm_locality(decl: &Declaration, name: impl Fn() -> String) -> Result<(), AnalysisError> {
+/// Check that exhale binders agree with their resource and each permission
+/// temporary is defined earlier in its own block.
+fn check_instructions(program: &Program, member: MemberId) -> Result<(), AnalysisError> {
     use crate::vmir::{HeapInst, PermInst, PermVal};
 
     // `(first p index of this block, count after this phase)`, threaded across
@@ -132,13 +132,14 @@ fn check_perm_locality(decl: &Declaration, name: impl Fn() -> String) -> Result<
         insts: &[Inst],
         block_base: usize,
         count: &mut usize,
-        name: &impl Fn() -> String,
+        program: &Program,
+        member: MemberId,
     ) -> Result<(), AnalysisError> {
         for inst in insts {
             let check = |pv: &PermVal| match pv {
-                PermVal::Temp(i) if *i < block_base || *i >= *count => {
-                    Err(AnalysisError::PermTempEscapesBlock(name(), *i))
-                }
+                PermVal::Temp(i) if *i < block_base || *i >= *count => Err(
+                    AnalysisError::PermTempEscapesBlock(program.name(member).to_string(), *i),
+                ),
                 _ => Ok(()),
             };
             match &inst.kind {
@@ -150,31 +151,53 @@ fn check_perm_locality(decl: &Declaration, name: impl Fn() -> String) -> Result<
                 InstKind::Heap(
                     HeapInst::Add { perm, .. }
                     | HeapInst::Sub { perm, .. }
-                    | HeapInst::Inhale { perm, .. }
-                    | HeapInst::Exhale { perm, .. },
+                    | HeapInst::Inhale { perm, .. },
                 ) => check(perm)?,
+                InstKind::Heap(
+                    hi @ HeapInst::Exhale {
+                        call,
+                        outputs,
+                        perm,
+                        ..
+                    },
+                ) => {
+                    check(perm)?;
+                    if !matches!(program.decls.get(call.resource),
+                        Some(Declaration::Resource(r)) if r.is_self_framed() == hi.yields_val())
+                    {
+                        return Err(AnalysisError::InvalidExhaleOutputs(call.resource, *outputs));
+                    }
+                }
+                // Each quantifier has its own instruction stream and temporary numbering.
+                InstKind::Pure(_, PureInst::Forall(q)) => {
+                    phase(&q.body.insts, 0, &mut 0, program, member)?
+                }
+                InstKind::Heap(HeapInst::AddForall { q, .. } | HeapInst::SubForall { q, .. }) => {
+                    phase(&q.body.insts, 0, &mut 0, program, member)?
+                }
                 _ => {}
             }
         }
         Ok(())
     }
 
-    match decl {
+    match &program.decls[member] {
         Declaration::Method(m) => {
             let mut count = 0usize;
             for blk in &m.blocks {
                 let base = count;
-                phase(&blk.join, base, &mut count, &name)?;
-                phase(&blk.body, base, &mut count, &name)?;
+                phase(&blk.join, base, &mut count, program, member)?;
+                phase(&blk.body, base, &mut count, program, member)?;
             }
         }
         // Every other body is a single straight-line stream — one block.
         Declaration::Function(f) => {
             if let Some(b) = &f.body {
-                phase(&b.insts, 0, &mut 0, &name)?;
+                phase(&b.insts, 0, &mut 0, program, member)?;
             }
         }
-        Declaration::Resource(r) => phase(&r.body.insts, 0, &mut 0, &name)?,
+        Declaration::Resource(r) => phase(&r.body.insts, 0, &mut 0, program, member)?,
+        Declaration::Axiom(a) => phase(&a.body.insts, 0, &mut 0, program, member)?,
         _ => {}
     }
     Ok(())
@@ -424,22 +447,8 @@ mod tests {
         })
     }
 
-    fn method_calling(res: MemberId) -> Declaration {
-        let call = ResourceCall {
-            resource: res,
-            args: vec![],
-        };
-        let inst: Inst = Inst {
-            pc: PathConds::default(),
-            heap: None,
-            origin: crate::vmir::Origin::Body,
-            kind: InstKind::Heap(HeapInst::Inhale {
-                bind: crate::vmir::Bind::Fresh,
-                base: HeapVal::Empty,
-                call,
-                perm: crate::vmir::PermVal::write(),
-            }),
-        };
+    fn method_with(op: HeapInst) -> Declaration {
+        let inst = Inst::new(PathConds::default(), InstKind::Heap(op));
         Declaration::Method(Method {
             name: lasso::Spur::try_from_usize(0).unwrap(),
             blocks: vec![Block {
@@ -478,6 +487,34 @@ mod tests {
     }
 
     #[test]
+    fn exhale_outputs_must_match_the_resource() {
+        use crate::vmir::ExhaleOutputs::{Heap, HeapAndSnapshot, Snapshot};
+        let req = MemberId(0);
+        let ens = MemberId(1);
+        for (resource, outputs) in [(req, Heap), (ens, HeapAndSnapshot), (ens, Snapshot)] {
+            let caller = method_with(HeapInst::Exhale {
+                base: HeapVal::Empty,
+                call: ResourceCall {
+                    resource,
+                    args: vec![],
+                },
+                perm: crate::vmir::PermVal::write(),
+                outputs,
+            });
+            let p = program(
+                &["requires", "ensures", "caller"],
+                vec![
+                    resource_requiring(None),
+                    resource_requiring(Some(req)),
+                    caller,
+                ],
+            );
+            assert!(matches!(analyze(p),
+                Err(AnalysisError::InvalidExhaleOutputs(id, found)) if (id, found) == (resource, outputs)));
+        }
+    }
+
+    #[test]
     fn circular_resources_rejected() {
         // A requires B, B requires A.
         let a = MemberId(0);
@@ -507,7 +544,15 @@ mod tests {
                 resource_requiring(Some(b)),
                 resource_requiring(Some(c)),
                 resource_requiring(None),
-                method_calling(a),
+                method_with(HeapInst::Inhale {
+                    bind: crate::vmir::Bind::Fresh,
+                    base: HeapVal::Empty,
+                    call: ResourceCall {
+                        resource: a,
+                        args: vec![],
+                    },
+                    perm: crate::vmir::PermVal::write(),
+                }),
             ],
         );
         let analyzed = analyze(prog).expect("acyclic");

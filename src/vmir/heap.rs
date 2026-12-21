@@ -128,7 +128,19 @@ impl Display for VmirDisplay<'_, &PermInst> {
     }
 }
 
-/// Heap instructions. All heap instructions produce new heaps.
+/// Exhale binders determine whether the operation consumes the footprint.
+/// Dropping an unused heap binder would turn a consume into a frame check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExhaleOutputs {
+    /// Consume a two-state resource.
+    Heap,
+    /// Consume a self-framed resource and capture the values taken.
+    HeapAndSnapshot,
+    /// Check a function's footprint and capture its values, preserving the heap.
+    Snapshot,
+}
+
+/// Every heap instruction produces a heap temporary except a frame check.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HeapInst {
     /// `h := base + <loc> @ <perm> with <bind>`. Adds the single location
@@ -157,7 +169,7 @@ pub enum HeapInst {
         /// something the caller did not know -- but only the desugared `unfold`
         /// wants it, as `Option<T>` (`None` iff nothing was removed). Elsewhere
         /// the binder is `_` and no `Val` is pushed, so temp numbering is
-        /// unchanged. Output arity, exactly like `Exhale::frame_only`.
+        /// unchanged. See also [`ExhaleOutputs`].
         yields_value: bool,
     },
 
@@ -171,11 +183,8 @@ pub enum HeapInst {
         q: Box<QuantChunks>,
     },
 
-    /// `h[, s] := base inhale <call> @ <perm>`. Add the resource's delta (scaled by
-    /// `perm`) to `base` **and assume** its boolean condition. When the callee is
-    /// **self-framed** the inst additionally yields a pure `Val` `s : Snap(callee)`
-    /// — the snapshot of the just-inhaled resource (see [`HeapInst::snap_yield`]),
-    /// passed on as the trailing snapshot argument of a two-state resource call.
+    /// Add the scaled footprint and assume its condition.
+    /// The caller supplies the values through `bind`.
     Inhale {
         base: HeapVal,
         /// Where the produced footprint's values come from. `Fresh` havocs each
@@ -186,20 +195,9 @@ pub enum HeapInst {
         call: ResourceCall,
         perm: PermVal,
     },
-    /// `h[, s] := base exhale <call> @ <perm>`. Subtract the resource's delta (scaled by
-    /// `perm`) from `base` **and assert** its boolean condition. Yields a snapshot
-    /// `Val` exactly like `Inhale` (values = the consumed caller chunk values).
+    /// Check the scaled footprint and assert its condition.
     Exhale {
-        /// When `true` this exhale is a **frame check**: it proves the callee's
-        /// footprint is held and asserts its boolean, but produces **no heap** --
-        /// the binder is written `_`. Functions frame, they don't consume.
-        ///
-        /// This is an output-arity property, not a mode flag: the instruction
-        /// declares which of its results are wanted, and the evaluator reads that
-        /// rather than being told by a side channel. It must never be *derived*
-        /// (by liveness, say) and no pass may introduce it -- blanking a merely
-        /// unused heap binder would silently turn a consume into a frame check.
-        frame_only: bool,
+        outputs: ExhaleOutputs,
         base: HeapVal,
         call: ResourceCall,
         perm: PermVal,
@@ -245,25 +243,15 @@ pub enum HeapInst {
 }
 
 impl HeapInst {
-    /// The resource whose snapshot this instruction *additionally* yields as a
-    /// pure `Val` (bumping the `Val` counter): an `Inhale`/`Exhale` of a
-    /// **self-framed** resource produces `s : Snap(callee)` alongside the new
-    /// heap. Two-state callees (and every other heap inst) yield none. Derived
-    /// from the callee declaration — not stored on the inst.
-    /// Whether this instruction pushes a pure `Val`: a snapshot-yielding
-    /// resource op, or a value-yielding `Sub`. Display and temp numbering both
-    /// key off this, so they cannot disagree with the evaluator about arity.
-    pub fn yields_val(
-        &self,
-        decls: &typed_index_collections::TiVec<MemberId, crate::vmir::Declaration>,
-    ) -> bool {
+    /// Whether this instruction occupies a value temporary.
+    pub fn yields_val(&self) -> bool {
         matches!(
             self,
             HeapInst::Sub {
                 yields_value: true,
                 ..
             }
-        ) || self.snap_yield(decls).is_some()
+        ) || self.snap_yield().is_some()
     }
 
     /// The base heap and resource call of a **frame-only** exhale: a
@@ -272,7 +260,7 @@ impl HeapInst {
     pub fn frame_exhale(&self) -> Option<(HeapVal, &ResourceCall)> {
         match self {
             HeapInst::Exhale {
-                frame_only: true,
+                outputs: ExhaleOutputs::Snapshot,
                 base,
                 call,
                 ..
@@ -281,43 +269,13 @@ impl HeapInst {
         }
     }
 
-    /// Whether this instruction produces a heap. Everything does except a
-    /// **frame-only** exhale, whose binder is `_` (see
-    /// [`HeapInst::Exhale::frame_only`]). Output arity is part of an
-    /// instruction's shape, so this drives both the display and the temp
-    /// numbering rather than being stored alongside them.
     pub fn produces_heap(&self) -> bool {
-        !matches!(
-            self,
-            HeapInst::Exhale {
-                frame_only: true,
-                ..
-            }
-        )
+        self.frame_exhale().is_none()
     }
 
-    /// The extra pure `Val` this instruction yields, and its type.
-    ///
-    ///  - `Inhale`/`Exhale` of a **self-framed** callee → `Snap(callee)`, plain.
-    ///  - `Sub` → `Option<T>`, where `T` is the held value type of `loc`: the
-    ///    instruction *discovers* whether the location held anything, and `None`
-    ///    reports that it did not. This is the one position where optionality
-    ///    belongs, because it is the one place presence is discovered rather than
-    ///    supplied — `Add`'s `bind` and both resource ops hand a value over.
-    ///  - everything else → none.
-    ///
-    /// Derived, never stored, like [`HeapInst::snap_yield`] which it generalizes.
-    /// `val_ty` resolves an operand's VMIR type; both callers already track it
-    /// (the translator in its `Sink`, the verifier in `EvalState::val_types`).
-    ///
-    /// The `Sub` arm's consumer is the desugared `unfold` (`Sub` + `Inhale`),
-    /// which is the only site that sets `yields_value`. Every other `Sub` leaves
-    /// the binder `_` and pushes no `Val`, so temp numbering is unaffected.
-    pub fn val_yield(
-        &self,
-        decls: &typed_index_collections::TiVec<MemberId, crate::vmir::Declaration>,
-        val_ty: impl Fn(&Val) -> Option<Type>,
-    ) -> Option<Type> {
+    /// A yielding subtraction discovers the optional value at its address.
+    /// A snapshot exhale returns the resource's snapshot directly.
+    pub fn val_yield(&self, val_ty: impl Fn(&Val) -> Option<Type>) -> Option<Type> {
         match self {
             HeapInst::Sub {
                 loc,
@@ -328,22 +286,17 @@ impl HeapInst {
                 Some(Type::Option(Box::new(held)))
             }
             HeapInst::Sub { .. } => None,
-            _ => self.snap_yield(decls).map(Type::Snap),
+            _ => self.snap_yield().map(Type::Snap),
         }
     }
 
-    pub fn snap_yield(
-        &self,
-        decls: &typed_index_collections::TiVec<MemberId, crate::vmir::Declaration>,
-    ) -> Option<MemberId> {
+    pub fn snap_yield(&self) -> Option<MemberId> {
         match self {
-            // `Inhale` yields nothing: its value source arrives through `bind`,
-            // so there is no snapshot left for it to hand back. A caller that
-            // needs the handle mints one and binds the inhale to it.
-            HeapInst::Exhale { call, .. } => match &decls[call.resource] {
-                crate::vmir::Declaration::Resource(r) if r.is_self_framed() => Some(call.resource),
-                _ => None,
-            },
+            HeapInst::Exhale {
+                outputs: ExhaleOutputs::HeapAndSnapshot | ExhaleOutputs::Snapshot,
+                call,
+                ..
+            } => Some(call.resource),
             _ => None,
         }
     }
@@ -467,7 +420,6 @@ mod tests {
     use super::*;
     use crate::vmir::{Bound, PermVal};
     use lasso::Rodeo;
-    use typed_index_collections::TiVec;
 
     fn addr_ty(value: Type) -> Type {
         let mut groups: Rodeo<lasso::Spur> = Rodeo::new();
@@ -482,14 +434,13 @@ mod tests {
     /// one place presence is discovered rather than supplied.
     #[test]
     fn sub_yields_option_of_the_held_value_type() {
-        let decls: TiVec<MemberId, crate::vmir::Declaration> = TiVec::new();
         let inst = HeapInst::Sub {
             base: HeapVal::Empty,
             loc: Val::Temp(0),
             perm: PermVal::write(),
             yields_value: true,
         };
-        let got = inst.val_yield(&decls, |_| Some(addr_ty(Type::Int)));
+        let got = inst.val_yield(|_| Some(addr_ty(Type::Int)));
         assert_eq!(got, Some(Type::Option(Box::new(Type::Int))));
     }
 
@@ -497,7 +448,6 @@ mod tests {
     /// desugared `unfold` able to hand the snapshot to its paired `inhale`.
     #[test]
     fn sub_on_a_predicate_location_yields_option_of_its_snapshot() {
-        let decls: TiVec<MemberId, crate::vmir::Declaration> = TiVec::new();
         let pred = MemberId(7);
         let inst = HeapInst::Sub {
             base: HeapVal::Empty,
@@ -505,7 +455,7 @@ mod tests {
             perm: PermVal::write(),
             yields_value: true,
         };
-        let got = inst.val_yield(&decls, |_| Some(addr_ty(Type::Snap(pred))));
+        let got = inst.val_yield(|_| Some(addr_ty(Type::Snap(pred))));
         assert_eq!(got, Some(Type::Option(Box::new(Type::Snap(pred)))));
     }
 
@@ -513,14 +463,13 @@ mod tests {
     /// yields nothing.
     #[test]
     fn add_yields_nothing() {
-        let decls: TiVec<MemberId, crate::vmir::Declaration> = TiVec::new();
         let inst = HeapInst::Add {
             base: HeapVal::Empty,
             loc: Val::Temp(0),
             perm: PermVal::write(),
             bind: Bind::Fresh,
         };
-        assert_eq!(inst.val_yield(&decls, |_| Some(addr_ty(Type::Int))), None);
+        assert_eq!(inst.val_yield(|_| Some(addr_ty(Type::Int))), None);
     }
 
     /// A bind renders as `with <source>`, and the `Fresh` case is never silent.

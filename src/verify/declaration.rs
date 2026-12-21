@@ -382,7 +382,6 @@ fn eval_heap_inst(
 /// effectful variants (`Assume`/`Assert`/`Refute`) are not produced here.
 fn eval_resource_body_inst(
     ctx: &mut VerifyContext<'_>,
-    program: &vmir::Program,
     state: &mut EvalState,
     inst: &Inst,
     certs: &HashMap<MemberId, ResourceDefinition>,
@@ -403,9 +402,10 @@ fn eval_resource_body_inst(
         // may appear in a contract body. Non-consuming, so it is legal here where
         // a consuming resource op is not.
         InstKind::Heap(HeapInst::Exhale {
-            frame_only: true, ..
+            outputs: vmir::ExhaleOutputs::Snapshot,
+            ..
         }) => {
-            eval_resource_op(ctx, program, state, inst, certs)?;
+            eval_resource_op(ctx, state, inst, certs)?;
         }
         // The entry of a two-state resource body: reconstruct the pre-state
         // heap from the snapshot parameter (implicitly assuming the precondition
@@ -461,7 +461,6 @@ fn eval_resource_body_inst(
 
 fn eval_method_inst(
     ctx: &mut VerifyContext<'_>,
-    program: &vmir::Program,
     state: &mut EvalState,
     inst: &Inst,
     certs: &HashMap<MemberId, ResourceDefinition>,
@@ -472,12 +471,6 @@ fn eval_method_inst(
             let (id, recipe) = eval_pure_inst(ctx, state, ty, pi, &pc_lits, Some(&inst.pc))?;
             state.push_val(id, ty.clone(), recipe);
         }
-        // `base inhale <resource>(args) perm`: produce the resource's footprint
-        // (fresh values), scaled by `perm`, into `base` and **assume** its
-        // boolean; `base exhale ...` consumes the footprint from `base` and
-        // **asserts** it. A self-framed callee additionally yields the snapshot
-        // of its footprint as a pure `Val` (the pre-state handle a two-state call
-        // receives). Both route through `walk_footprint`.
         // The consume half of a desugared `unfold`: yields what it removed.
         InstKind::Heap(HeapInst::Sub {
             yields_value: true, ..
@@ -485,7 +478,7 @@ fn eval_method_inst(
             eval_sub_yield(ctx, state, inst, &inst.pc)?;
         }
         InstKind::Heap(HeapInst::Inhale { .. } | HeapInst::Exhale { .. }) => {
-            eval_resource_op(ctx, program, state, inst, certs)?;
+            eval_resource_op(ctx, state, inst, certs)?;
         }
         InstKind::Heap(hi) => {
             let heap = eval_heap_inst(ctx, state, hi, &inst.pc)?;
@@ -1328,18 +1321,11 @@ fn eval_sub_yield(
     Ok(())
 }
 
-/// Evaluate a resource `inhale` / `exhale`. `base inhale R(args) p` produces the
-/// resource's footprint into `base` and **assumes** its boolean; `base exhale ..`
-/// consumes it and **asserts** it. A self-framed callee additionally yields the
-/// snapshot of its footprint as a pure `Val`.
-///
-/// Shared by the method walk and the resource/function-body walks: a
-/// **frame-only** exhale (a heap-dependent function call's implicit precondition
-/// check) occurs inside contract and function bodies, where a *consuming*
-/// resource op would rightly be rejected.
+/// Inhale produces the footprint and assumes its condition. Exhale checks
+/// both. Its [`vmir::ExhaleOutputs`] determine whether it consumes the
+/// footprint, returns a snapshot, or does both.
 fn eval_resource_op(
     ctx: &mut VerifyContext<'_>,
-    program: &vmir::Program,
     state: &mut EvalState,
     inst: &Inst,
     certs: &HashMap<MemberId, ResourceDefinition>,
@@ -1362,13 +1348,7 @@ fn eval_resource_op(
     // subtraction chain (so aliased slots require their sum) whose result
     // is discarded, and a bare-wildcard slot takes the presence path
     // rather than materializing a wildcard permission.
-    let frame_only = matches!(
-        hi,
-        HeapInst::Exhale {
-            frame_only: true,
-            ..
-        }
-    );
+    let frame_only = hi.frame_exhale().is_some();
     let pc_lits = collect_pc_lits(ctx, state, &inst.pc);
     let region = state.region(ctx);
     let base_h = get_heap(ctx, state, base, &region)?;
@@ -1451,7 +1431,7 @@ fn eval_resource_op(
     if hi.produces_heap() {
         state.push_heap(out);
     }
-    if let Some(res_id) = hi.snap_yield(&program.decls) {
+    if let Some(res_id) = hi.snap_yield() {
         let s = build_snapshot(ctx, res_id, members.clone());
         // A certificate walk mirrors the snapshot member by member (see
         // [`snapshot_recipe`]). Only a frame-only exhale (a function's
@@ -2365,7 +2345,6 @@ fn quant_spec_of(
 /// one the body kind uses.
 type EvalFn = fn(
     &mut VerifyContext<'_>,
-    &vmir::Program,
     &mut EvalState,
     &Inst,
     &HashMap<MemberId, ResourceDefinition>,
@@ -2463,7 +2442,7 @@ fn walk_body(
                 }
             }
         }
-        let evaluated = eval(ctx, program, state, inst, certs);
+        let evaluated = eval(ctx, state, inst, certs);
         crate::verify::qp_trace::flush_instances(ctx);
         // A framing decided for this instruction never serves a later one.
         state.framed_read.take();

@@ -142,21 +142,23 @@ method add(this: Ref, other: Ref) returns (res: Ref)
     assert!(saw_addr_call, "read#requires must address number");
     assert!(saw_acc, "read#requires must contain an acc");
 
-    // The `add` body's method contracts lower to resource inhale/exhale
-    // instructions: an `exhale` of `add#requires` (implicit assert) and an
-    // `inhale` of `add#ensures` (implicit assume). No standalone
-    // Assert/Assume/ResourceCall remain.
     let add_id = p.id("add").expect("missing add method");
     let vmir::Declaration::Method(add) = &p.decls[add_id] else {
         panic!("add must be a Method");
     };
     let kinds: Vec<_> = add.iter_insts().map(|i| &i.kind).collect();
-    assert!(
-        kinds
-            .iter()
-            .any(|k| matches!(k, vmir::InstKind::Heap(vmir::HeapInst::Exhale { .. }))),
-        "add body must contain an exhale (requires)"
-    );
+    // Both calls to `read` consume a precondition and save its snapshot.
+    // `assign` has no precondition. The final exhale checks `add#ensures`
+    // against the pre-state and yields only a heap.
+    let outputs: Vec<_> = kinds
+        .iter()
+        .filter_map(|k| match k {
+            vmir::InstKind::Heap(vmir::HeapInst::Exhale { outputs, .. }) => Some(*outputs),
+            _ => None,
+        })
+        .collect();
+    use vmir::ExhaleOutputs::{Heap, HeapAndSnapshot};
+    assert_eq!(outputs, [HeapAndSnapshot, HeapAndSnapshot, Heap]);
     assert!(
         kinds
             .iter()
@@ -999,7 +1001,7 @@ method m(y: Ref)
         matches!(
             &i.kind,
             vmir::InstKind::Heap(vmir::HeapInst::Exhale {
-                frame_only: true,
+                outputs: vmir::ExhaleOutputs::Snapshot,
                 call,
                 ..
             }) if call.resource == req_id

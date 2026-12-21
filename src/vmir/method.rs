@@ -1,5 +1,5 @@
 use crate::vmir::display::VmirDisplay;
-use crate::vmir::{Declaration, HeapVal, Inst, InstKind, MemberId, PathConds, Val};
+use crate::vmir::{HeapVal, Inst, InstKind, PathConds, Val};
 use derive_more::{From, Into};
 use lasso::Spur;
 use std::fmt::{self, Display, Formatter};
@@ -111,12 +111,8 @@ impl Method {
 // DISPLAY INFRASTRUCTURE
 // ======================
 
-/// Count the value/heap/permission temps an instruction slice produces, to
-/// advance the running `eN`/`hN`/`pN` display counters across blocks. Mirrors the
-/// inst-walker (`vmir/inst.rs`): a `Pure` inst yields a value temp; a `Heap` inst
-/// yields a heap temp, plus a value temp when it is snapshot-yielding; a `Perm`
-/// inst yields a permission temp.
-fn count_temps(insts: &[Inst], decls: &TiVec<MemberId, Declaration>) -> (usize, usize, usize) {
+/// Advance the display counters across blocks in VMIR order.
+fn count_temps(insts: &[Inst]) -> (usize, usize, usize) {
     let mut vals = 0;
     let mut heaps = 0;
     let mut perms = 0;
@@ -127,7 +123,7 @@ fn count_temps(insts: &[Inst], decls: &TiVec<MemberId, Declaration>) -> (usize, 
                 if hi.produces_heap() {
                     heaps += 1;
                 }
-                if hi.yields_val(decls) {
+                if hi.yields_val() {
                     vals += 1;
                 }
             }
@@ -168,7 +164,7 @@ impl<'a> Display for VmirDisplay<'a, &'a Method> {
                     "{}",
                     self.with_nested((e_idx, h_idx, p_idx, &blk.join[..]))
                 )?;
-                let (dv, dh, dp) = count_temps(&blk.join, self.decls);
+                let (dv, dh, dp) = count_temps(&blk.join);
                 e_idx += dv;
                 h_idx += dh;
                 p_idx += dp;
@@ -179,7 +175,7 @@ impl<'a> Display for VmirDisplay<'a, &'a Method> {
                 "{}",
                 self.with_nested((e_idx, h_idx, p_idx, &blk.body[..]))
             )?;
-            let (dv, dh, dp) = count_temps(&blk.body, self.decls);
+            let (dv, dh, dp) = count_temps(&blk.body);
             e_idx += dv;
             h_idx += dh;
             p_idx += dp;

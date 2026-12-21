@@ -14,7 +14,7 @@ pub mod display;
 
 pub use ty::Type;
 
-pub use heap::{Assign, Bind, HeapInst, HeapVal, PermInst, PermVal};
+pub use heap::{Assign, Bind, ExhaleOutputs, HeapInst, HeapVal, PermInst, PermVal};
 pub use pure::{
     BinOp, CollKind, CollOp, FALSE, Literal, MapOp, MultisetOp, NULL, PureInst, SeqOp, SetOp, TRUE,
     Val, none, write,

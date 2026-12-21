@@ -140,10 +140,7 @@ pub(crate) fn emit_fold_pair(
             export: false,
         }),
     );
-    let resource = call.resource;
-    let (h_ex, snap) = sink.emit_resource_exhale(base, call, perm.clone(), true);
-    let snap = snap.expect("a predicate is self-framed, so its exhale yields a snapshot");
-    let _ = resource;
+    let (h_ex, snap) = sink.emit_resource_exhale(base, call, perm.clone());
     sink.emit_heap_guarded(vmir::HeapInst::Add {
         base: h_ex,
         loc: addr,
