@@ -529,20 +529,7 @@ impl Sink {
         self.push_inst(node);
     }
 
-    /// Emit a resource inhale (`base inhale call perm`, assumes the bool) or
-    /// exhale (`base exhale call perm`, asserts the bool). Inhale is total;
-    /// exhale carries the running pc as its side-condition guard.
-    ///
-    /// When `yields_snap` (the callee is self-framed) the inst additionally
-    /// produces a pure `Val` — the snapshot of the in/ex-haled resource — so the
-    /// `Val` counter bumps alongside the heap counter.
-    /// Fork model: the branch no longer rides in the perm scale, so the inhale
-    /// carries the block cube as its pc — the verifier guards the inhaled bool by
-    /// it (else a conditional inhale leaks its fact past the branch). An empty pc
-    /// (unconditional inhale) guards by nothing.
-    /// An inhale takes its values in through `bind`, so it yields **nothing** —
-    /// unlike [`Sink::emit_resource_exhale`], there is no snapshot left to hand
-    /// back. A caller needing the handle mints one and binds it in.
+    /// Inhale takes its values through `bind` and returns only the new heap.
     pub fn emit_resource_inhale(
         &mut self,
         base: HeapVal,
@@ -587,7 +574,7 @@ impl Sink {
         self.push_inst(Inst::new(
             pc,
             InstKind::Heap(HeapInst::Exhale {
-                frame_only: true,
+                outputs: vmir::ExhaleOutputs::Snapshot,
                 base,
                 call,
                 perm,
@@ -596,21 +583,19 @@ impl Sink {
         self.next_val_temp()
     }
 
-    /// The consume counterpart of [`Sink::emit_resource_inhale`].
+    /// Consume a self-framed resource and return its snapshot.
     pub fn emit_resource_exhale(
         &mut self,
         base: HeapVal,
         call: ResourceCall,
         perm: PermVal,
-        yields_snap: bool,
-    ) -> (HeapVal, Option<Val>) {
+    ) -> (HeapVal, Val) {
         let h = self.emit_heap_guarded(HeapInst::Exhale {
-            frame_only: false,
+            outputs: vmir::ExhaleOutputs::HeapAndSnapshot,
             base,
             call,
             perm,
         });
-        let snap = yields_snap.then(|| self.next_val_temp());
-        (h, snap)
+        (h, self.next_val_temp())
     }
 }

@@ -1,0 +1,20 @@
+// The slot after a scoped `unfolding` in a contract holds that location's
+// value, no other (`tests/cases/passing/contracts/slot_after_scoped_unfolding.vpr`).
+
+field f: Int
+field g: Int
+
+predicate P(x: Ref) { acc(x.f) }
+
+method m(x: Ref, y: Ref)
+  requires acc(P(x), wildcard) && (unfolding acc(P(x), wildcard) in x.f == 1) && acc(y.g)
+  ensures acc(P(x), wildcard) && (unfolding acc(P(x), wildcard) in x.f == 1) && acc(y.g)
+  ensures old(y.g) == y.g
+
+method client(x: Ref, y: Ref)
+  requires acc(P(x), wildcard) && (unfolding acc(P(x), wildcard) in x.f == 1) && acc(y.g)
+{
+  var v: Int := y.g
+  m(x, y)
+  assert y.g == v + 1 //~ ERROR: assertion failed
+}

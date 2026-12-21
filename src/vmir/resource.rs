@@ -71,50 +71,29 @@ impl Resource {
     /// `None`. Not stored in the IR — the verifier mints the snapshot's
     /// constructor/projection ids from this on demand.
     ///
-    /// Slot types come from the body: only `Pure` insts produce a `Val`, and
-    /// params occupy `Val::Temp(0..n)`, so a `Val -> Type` map is just the params
-    /// followed by each `Pure`'s result type. Every footprint slot is a
-    /// `HeapInst::Add` whose `loc` is an address of type `Addr<T>`; the slot
-    /// type is `Option[T]`.
-    ///
-    /// The layout is **defined by the body's `with self` binds**, not inferred
-    /// from the shape of its instructions. That distinction is load-bearing: a
-    /// body may legitimately contain heap operations that are *not* footprint
-    /// slots — a scoped `unfolding` region produces and consumes chunks of
-    /// another predicate — and those carry `Bind::Bound`/no bind, so they are
-    /// skipped here rather than silently becoming phantom slots.
+    /// Only `with self` binds contribute slots. Track the value type of
+    /// each address by temp index. Heap results (including the option from
+    /// a scoped unfold) occupy a temp too, but never produce an address.
     pub fn derive_snapshot(&self) -> Option<Adt> {
         if !self.is_self_framed() {
             return None;
         }
-        let body = &self.body;
-        let mut val_types: Vec<Type> = self.params.clone();
+        let mut addresses: Vec<_> = self.params.iter().map(Type::addr_value).collect();
         let mut field_types = Vec::new();
-        for inst in &body.insts {
+        for inst in &self.body.insts {
             match &inst.kind {
-                InstKind::Pure(ty, _) => val_types.push(ty.clone()),
-                // A frame-only exhale yields the callee's snapshot, so it
-                // occupies a `Val` slot even though it is a *heap* instruction.
-                // The table is positional, so skipping it would shift every
-                // later `loc` lookup and miscount the footprint. Its type is
-                // never an `Addr`, so a placeholder keeps the alignment without
-                // needing the declarations to resolve the real snapshot type.
-                InstKind::Heap(HeapInst::Exhale {
-                    frame_only: true, ..
-                }) => val_types.push(Type::Bool),
-                // Only a `with self` add declares a footprint slot.
+                InstKind::Pure(ty, _) => addresses.push(ty.addr_value()),
+                InstKind::Heap(hi) if hi.yields_val() => addresses.push(None),
                 InstKind::Heap(HeapInst::Add {
                     loc,
                     bind: Bind::SelfSlot,
                     ..
                 }) => {
-                    let ty = match loc {
-                        Val::Temp(n) => val_types.get(*n),
-                        Val::Literal(_) => None,
+                    let Val::Temp(n) = loc else {
+                        unreachable!("a footprint location cannot be a literal")
                     };
-                    if let Some(Type::Addr { value, .. }) = ty {
-                        field_types.push(Type::Option(value.clone()));
-                    }
+                    let value = addresses[*n].expect("a footprint location is an address");
+                    field_types.push(Type::Option(Box::new(value.clone())));
                 }
                 InstKind::Heap(HeapInst::AddForall {
                     q,

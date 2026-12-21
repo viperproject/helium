@@ -1,0 +1,15 @@
+// suite: no-z3
+// In a function precondition `valid(x) && !empty(x)`, `empty`'s own
+// precondition `valid(x)` is checked only where the left conjunct holds
+// (short-circuit evaluation), so `rm#requires` is well-defined. Reduced from
+// Gobra's dafny_book/chap10 (`RemoveMinIntrinsic`).
+function valid(x: Int): Bool
+{ x >= 0 }
+
+function empty(x: Int): Bool
+  requires valid(x)
+{ x == 0 }
+
+function rm(x: Int): Int
+  requires valid(x) && !empty(x)
+{ x - 1 }

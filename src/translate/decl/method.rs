@@ -685,20 +685,23 @@ pub(crate) fn lower_method(
                         for name in &ret_names {
                             ens_args.push(env.get(name).cloned().expect("return var bound"));
                         }
-                        // A two-state `#ensures` (this method has its own
-                        // `#requires`) reads the pre-state through its trailing
-                        // snapshot parameter — the snapshot yielded by the entry
-                        // `#requires` inhale.
-                        let is_ctx = b.method_requires(m.name.0).is_some();
-                        if is_ctx {
-                            let s = req_snap
-                                .clone()
-                                .expect("two-state ensures implies an inhaled requires");
-                            ens_args.push(s);
-                        }
-                        // `base` is the exit heap (delta subtracted from it). A
-                        // self-framed callee (`!is_ctx`) yields its snapshot.
-                        (heap, _) = emit_resource_exhale(sink, ens_id, heap, ens_args, !is_ctx);
+                        let perm = contract_perm(sink);
+                        let mut call = ResourceCall {
+                            resource: ens_id,
+                            args: ens_args,
+                        };
+                        heap = if let Some(snapshot) = &req_snap {
+                            // Two-state ensures read the pre-state as their last argument.
+                            call.args.push(snapshot.clone());
+                            sink.emit_heap_guarded(HeapInst::Exhale {
+                                outputs: vmir::ExhaleOutputs::Heap,
+                                base: heap,
+                                call,
+                                perm,
+                            })
+                        } else {
+                            sink.emit_resource_exhale(heap, call, perm).0
+                        };
                     }
                     None
                 }
@@ -1275,63 +1278,46 @@ fn lower_method_call(
         )?);
     }
 
-    let mut heap = current_heap;
-
-    // Exhale precondition (if present): `h, s := heap - acc m#requires(args)`
-    // (implicitly asserts the requires bool). The yielded snapshot captures the
-    // callee's pre-state (the consumed chunk values) for the ensures inhale.
-    let mut req_snap: Option<Val> = None;
-    if let Some(req_id) = b.method_requires(call.name.0) {
-        // `#requires` is always self-framed, so it always yields its snapshot.
-        let (h, s) = emit_resource_exhale(sink, req_id, heap, args.clone(), true);
-        heap = h;
-        req_snap = s;
-    }
+    // The precondition snapshot supplies the postcondition's pre-state.
+    let ensures = b.method_ensures(call.name.0);
+    let (mut heap, req_snap) = if let Some(resource) = b.method_requires(call.name.0) {
+        let perm = contract_perm(sink);
+        // Only a call with both contracts needs two copies of the arguments.
+        let req_args = if ensures.is_some() {
+            args.clone()
+        } else {
+            std::mem::take(&mut args)
+        };
+        let call = ResourceCall {
+            resource,
+            args: req_args,
+        };
+        let (heap, snap) = sink.emit_resource_exhale(current_heap, call, perm);
+        (heap, Some(snap))
+    } else {
+        (current_heap, None)
+    };
 
     // Everything after the precondition exhale is the call's postcondition
     // (`lower_stmt`'s caller restores the statement's origin).
     sink.set_origin(vmir::Origin::CallPost);
 
-    // Allocate fresh return values BEFORE the post-condition inhale.
-    let mut ret_vals: Vec<Val> = Vec::with_capacity(ret_names.len());
-    for (spur, ty) in ret_names.iter().zip(ret_types.iter()) {
+    // The postcondition takes the arguments, fresh results and optional snapshot.
+    for (spur, ty) in ret_names.iter().zip(ret_types) {
         let v = sink.emit_pure(ty.clone(), PureInst::Fresh);
-        env.insert(*spur, v.clone());
-        ret_vals.push(v);
-    }
-
-    // Inhale postcondition (if present): `h := heap + acc m#ensures(args, rets[, s])`
-    // (implicitly assumes the ensures bool). A two-state `#ensures` reads the
-    // callee's pre-state through its trailing snapshot argument — the snapshot
-    // yielded by the precondition exhale above.
-    if let Some(ens_id) = b.method_ensures(call.name.0) {
-        let mut ens_args = args.clone();
-        ens_args.extend(ret_vals.iter().cloned());
-        // Two-state iff the callee has its own `#requires` (`is_ctx_resource`
-        // on `ens_id` — the callee's own resource, never queried on `req_id`).
-        let is_ctx = b.method_requires(call.name.0).is_some();
-        if is_ctx {
-            let s = req_snap
-                .clone()
-                .expect("two-state ensures implies an exhaled requires");
-            ens_args.push(s);
+        if ensures.is_some() {
+            args.push(v.clone());
         }
-        // A call's post-state values are unknown to the caller.
-        heap = emit_resource_inhale(sink, ens_id, heap, ens_args, vmir::Bind::Fresh);
+        env.insert(*spur, v);
+    }
+    if let Some(ens_id) = ensures {
+        args.extend(req_snap);
+        heap = emit_resource_inhale(sink, ens_id, heap, args, vmir::Bind::Fresh);
     }
 
     Ok(heap)
 }
 
-/// Emit `h[, s] := base <sign> acc <resource>(args) write`: combine the
-/// resource's full-permission delta onto `base`, implicitly assuming (`Add`) or
-/// asserting (`Sub`) its boolean. Returns the resulting heap plus, for a
-/// **self-framed** callee, the snapshot `Val` the inst yields (the pre-state
-/// handle passed on as the trailing argument of a two-state resource call —
-/// e.g. `m#requires`'s snapshot feeding `m#ensures`). A two-state callee
-/// yields no snapshot. `yields_snap` is the caller's `!is_ctx` for `resource` —
-/// always `true` for a `#requires` id (always self-framed), and
-/// `method_requires(owner).is_none()` for a `#ensures` id.
 fn emit_resource_inhale(
     sink: &mut Sink,
     resource: vmir::MemberId,
@@ -1341,18 +1327,6 @@ fn emit_resource_inhale(
 ) -> HeapVal {
     let perm = contract_perm(sink);
     sink.emit_resource_inhale(base, ResourceCall { resource, args }, perm, bind)
-}
-
-/// The consume counterpart of [`emit_resource_inhale`].
-fn emit_resource_exhale(
-    sink: &mut Sink,
-    resource: vmir::MemberId,
-    base: HeapVal,
-    args: Vec<Val>,
-    yields_snap: bool,
-) -> (HeapVal, Option<Val>) {
-    let perm = contract_perm(sink);
-    sink.emit_resource_exhale(base, ResourceCall { resource, args }, perm, yields_snap)
 }
 
 /// Gate the permission by the current branch path condition so a contract
