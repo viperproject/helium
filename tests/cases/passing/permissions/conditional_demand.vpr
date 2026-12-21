@@ -15,3 +15,10 @@ method implied(x: Ref, n: Int)
   assert n != 1 ==> acc(x.f)
   exhale n != 1 ==> acc(x.f)
 }
+
+method conditionalAliases(x: Ref, y: Ref, u: Ref, v: Ref)
+  requires acc(y.f, 1/2) && acc(u.f, 1/2) && acc(v.f, 1/2)
+{
+  assert (x == y && (x == u || x == v)) ==> acc(x.f)
+  exhale (x == y && (x == u || x == v)) ==> acc(x.f)
+}

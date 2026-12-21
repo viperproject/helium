@@ -278,24 +278,8 @@ fn debit_wildcard_walk(
 }
 
 /// Combine shares when no chunk matched or a single chunk held too little.
-/// In order, cheapest first:
-/// 1. **pc-implied aliasing** ([`VerifyContext::pc_alias_partners`]) — the demanded
-///    address coincides with held chunks only under the path condition. Needs a
-///    probe, so it is tried only once the direct path has failed.
-/// 2. **whole-group Σ-ite summary** (`View::point_shares`) — a chunk may still sit
-///    at this address under an equality the pc does not mention. Strictly the last
-///    resort: it walks every chunk of the group.
-///
-/// `existing` is the chunk that matched on ground, if any, and does double duty:
-/// - it **seeds** the pc-alias set, so the ground match's own fraction joins the sum;
-/// - it sets the **bar** for the group summary. With nothing matched, any non-empty
-///   summary is new information. With a chunk already tried and found insufficient, a
-///   one-member summary is that same chunk again — only a genuinely larger set is
-///   worth the attempt.
-///
-/// The pc-alias branch **returns** rather than falling through when it produces a
-/// set: its `Err` is the answer. (With `existing = Some`, the set always contains at
-/// least that chunk, so this is exactly the pre-refactor control flow of both callers.)
+/// Definite aliases can cover the demand cheaply. If they fall short, a
+/// different chunk may supply the balance on each branch of a disjunction.
 fn heap_subtract_summarized_fallbacks(
     ctx: &mut VerifyContext<'_>,
     h1: &Heap,
@@ -305,29 +289,16 @@ fn heap_subtract_summarized_fallbacks(
     needed: &ChunkPerm,
     pc_lits: &[(Id, Polarity)],
 ) -> Result<(Heap, Value), VerifyError> {
-    // 1. pc-implied aliasing. The whole partner *set* is collected, not the first
-    //    hit: several held chunks can coincide with the demand under the pc, and only
-    //    their sum is the permission at that location. A first-hit lookup is
-    //    order-dependent — it can land on a chunk an earlier consume already drained
-    //    while the full permission sits in another.
-    //
-    //    Consuming through it goes down the invariant-7 path: sufficiency is proven
-    //    under the pc and the debit is **gated** by the pc, so off-path — where the
-    //    addresses are unrelated — nothing is taken, and ground never consolidates
-    //    two chunks that are only conditionally equal.
     let partners = pc_alias_partners(ctx, h1.chunks_of(kind), addr, pc_lits);
     if !partners.is_empty() {
         let members = pc_alias_members(h1, kind, existing, &partners);
-        if !members.is_empty() {
-            return Shares::pc_aliased(ctx, kind, &members, pc_lits).take(
-                ctx,
-                h1.clone(),
-                addr,
-                needed,
-            );
+        let definite = Shares::pc_aliased(ctx, kind, &members, pc_lits);
+        match definite.take(ctx, h1.clone(), addr, needed) {
+            Err(VerifyError::InsufficientPermission) => {}
+            result => return result,
         }
     }
-    // 2. Whole-group Σ-ite summary.
+    // The ground chunk alone has already been tried.
     let summary = h1.view(pc_lits).point_shares(ctx, kind, addr);
     if summary.len() > usize::from(existing.is_some())
         && let Ok(taken) = summary.take(ctx, h1.clone(), addr, needed)
