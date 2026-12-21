@@ -207,7 +207,8 @@ impl Fuel {
     }
 }
 
-/// Whether the constraints contradict each other. `None`: too expensive to say.
+/// Whether the constraints contradict each other. `None`: out of fuel, or a number
+/// does not fit.
 fn refutes(
     p: &Problem<'_>,
     equations: Vec<(Id, Form)>,
@@ -559,7 +560,7 @@ impl<'g> Problem<'g> {
     }
 
     /// Whether the facts have no solution, by Fourier-Motzkin elimination. `None`:
-    /// too expensive to say.
+    /// as for [`refutes`].
     fn eliminate(&self, facts: Vec<Fact>, fuel: &mut Fuel) -> Option<bool> {
         let mut set = Facts::default();
         for f in facts {
@@ -630,7 +631,7 @@ impl<'g> Problem<'g> {
 
 /// Use every equation `x = form` to eliminate an atom from the others and from
 /// `facts`. The facts left, or `Some(None)` if the equations contradict each other.
-/// `None`: too expensive to say.
+/// `None`: as for [`refutes`].
 #[allow(clippy::option_option)]
 fn substitute(
     equations: Vec<(Id, Form)>,
