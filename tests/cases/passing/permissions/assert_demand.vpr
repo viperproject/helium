@@ -1,0 +1,17 @@
+// suite: no-z3
+field f: Int
+
+method fractions(x: Ref)
+  requires acc(x.f) && x.f == 42
+{
+  assert acc(x.f, 1/2) && perm(x.f) == 1/2 && acc(x.f, 1/2) && x.f == 42
+  assert perm(x.f) == write
+  x.f := 0
+}
+
+method quantified(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.f)
+{
+  assert forall x: Ref :: x in s ==> acc(x.f)
+  exhale forall x: Ref :: x in s ==> acc(x.f)
+}

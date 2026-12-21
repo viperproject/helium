@@ -1,5 +1,5 @@
 //! Lower `typed::SpatialExp` into a `vmir::ResourceBody` (or, for source-level
-//! `assert`/`assume`, a single boolean over the held heap).
+//! `refute`/`assume`, a single boolean over the held heap).
 
 use crate::dhash::HashMap;
 
@@ -443,7 +443,7 @@ pub(crate) fn is_wildcard<Ext>(perm: &typed::TypedPureExp<Ext>) -> bool {
     )
 }
 
-/// Lower an assertion used by source-level `assert`/`assume` into a single
+/// Lower an assertion used by source-level `refute`/`assume` into a single
 /// boolean over `heap` (returns `None` when trivially true). Permission is
 /// **not** moved: each `acc(loc, p)` becomes the boolean `perm(loc) >= p`.
 pub(crate) fn lower_assertion_bool<Ext: PureExt>(
@@ -524,7 +524,7 @@ pub(crate) fn lower_assertion_bool<Ext: PureExt>(
         // `forall xs :: c ==> perm(e.f) >= p`, a heap read inside a quantifier
         // body, which a `forall` cannot host.
         S::Forall(_) => Err(TranslationError::Unsupported(
-            "quantified permission in assert/assume",
+            "quantified permission in refute/assume",
         )),
     }
 }

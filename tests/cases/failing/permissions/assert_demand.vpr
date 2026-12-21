@@ -1,0 +1,25 @@
+// suite: no-z3
+field f: Int
+
+method alias(x: Ref, y: Ref)
+  requires x == y && acc(x.f, 1/2)
+{
+  assert acc(x.f, 1/2) && acc(y.f, 1/2) //~ ERROR: insufficient permission
+}
+
+method negative(x: Ref) {
+  assert acc(x.f, none - write) //~ ERROR: side condition may not hold: permission may be negative
+}
+
+method spent(x: Ref)
+  requires acc(x.f)
+{
+  assert acc(x.f, 1/2) && perm(x.f) == write //~ ERROR: assertion failed
+}
+
+method repeated_set(s: Set[Ref], r: Ref)
+  requires r in s
+  requires forall x: Ref :: x in s ==> acc(x.f)
+{
+  assert (forall x: Ref :: x in s ==> acc(x.f)) && acc(r.f) //~ ERROR: insufficient permission
+}
