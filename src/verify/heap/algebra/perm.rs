@@ -412,30 +412,12 @@ pub(in crate::verify::heap) fn prove_sufficient_aligned(
     }
 }
 
-/// `held ≥ needed` for one `ChunkPerm` leaf, falling back to a **case split on an
-/// `ite`-shaped amount** when the flat prove fails.
-///
-/// [`prove_perm_leaves`] already splits the `Select` structure a *join* builds,
-/// but an amount minted by unfolding a **conditional footprint** carries its
-/// branch inside the graph instead: `p_Shape`'s body gives `p_Shape_1_owned`
-/// the amount `ite(discr == cons(1), 1/1, 0)`. Asking `¬(that < 1/1)` outright
-/// needs the condition decided up front. Splitting asks it per arm instead —
-/// `1/1 ≥ 1/1` under the condition, and `0 ≥ 1/1` under its negation, the
-/// second discharged exactly when assuming the negation **refutes itself**.
-///
-/// That is the same step [`VerifyContext::prove_by_ite_decomposition`] makes for
-/// boolean goals, and the same one a branch-splitting verifier gets for free by
-/// evaluating the ternary per branch. It is a fallback, not the first move: the
-/// flat prove closes the overwhelming majority of leaves, and only the ones it
-/// cannot are worth two extra probes.
-///
-/// Where a split is available the flat prove is only the first try, so it runs
-/// as an [`Effort::Probe`]; Z3 gets the flat goal last, and only when the split
-/// failed too. Without a split the flat prove is the whole question and runs at
-/// the caller's `effort`.
-///
-/// `seen` is the classes already split on this path — an `ite` arm can be its own
-/// class in a cyclic e-graph, and re-splitting it would not terminate.
+/// A conditional footprint may leave an amount such as `c ? write : none`
+/// inside a single leaf. If a flat probe fails, try its literal arms
+/// under their guards. Splitting symbolic arms can multiply probes at
+/// each level. A symbolic demand can depend on those guards
+/// even when both arms now give the same amount. Track the classes we
+/// split on this path because an arm can belong to its own parent class.
 fn sufficient_leaf(
     ctx: &mut VerifyContext<'_>,
     h: Id,
@@ -444,66 +426,40 @@ fn sufficient_leaf(
     seen: &mut Vec<Id>,
     effort: Effort,
 ) -> bool {
-    // Fast path: two known literals that already satisfy `h ≥ needed` need
-    // no prove (the give-back `1/1 ≥ 1/1` case — the vast majority of leaves).
-    // A literal that FAILS may still be a dead branch (`0 ≥ 1` on an
-    // infeasible arm), so it falls through to the pc-aware prove.
-    if let (Some(hr), Some(nr)) = (known_real(ctx, h), known_real(ctx, needed)) {
-        if hr >= nr {
-            return true;
-        }
+    use crate::verify::origin::Obligation::PermSufficient;
+
+    if let (Some(held), Some(required)) = (known_real(ctx, h), known_real(ctx, needed))
+        && held >= required
+    {
+        return true;
     }
-    // `held >= needed`, i.e. not (held < needed).
     let goal = expr!(ctx, not({ h } < r { needed }));
     let cls = ctx.egraph.find(h);
-    // Only a **gate** is worth splitting: an `ite` whose two arms are constant
-    // amounts, which is the shape a conditional footprint mints (`c ? 1/1 : 0`).
-    // Every other `ite` in an amount's class is give-back residue — a perm tower
-    // over addresses and merge conditions — where the split has nothing to decide
-    // and each arm drags in another two probes. Restricting to the gate is what
-    // keeps this a fallback rather than a search.
-    let ites: Vec<[Id; 3]> = ctx
-        .egraph
-        .ites(cls)
-        .into_iter()
-        .filter(|[_, t, e]| known_real(ctx, *t).is_some() && known_real(ctx, *e).is_some())
-        .collect();
-    if ites.is_empty() || seen.contains(&cls) {
-        return ctx.prove_under_pc(
-            goal,
-            pc,
-            effort,
-            crate::verify::origin::Obligation::PermSufficient,
-        );
+    // A literal arm often leads straight back to the same class. Avoid
+    // enumerating its gates again. Even a fixed shortfall may need a
+    // previously unseen guard to show that the path is unreachable.
+    if seen.contains(&cls) {
+        return ctx.prove_under_pc(goal, pc, effort, PermSufficient);
     }
-    if ctx.prove_under_pc(
-        goal,
-        pc,
-        Effort::Probe,
-        crate::verify::origin::Obligation::PermSufficient,
-    ) {
+    let mut gates = ctx.egraph.ites(cls);
+    gates.retain(|[_, t, e]| known_real(ctx, *t).is_some() && known_real(ctx, *e).is_some());
+    if gates.is_empty() {
+        return ctx.prove_under_pc(goal, pc, effort, PermSufficient);
+    }
+    if ctx.prove_under_pc(goal, pc, Effort::Probe, PermSufficient) {
         return true;
     }
     seen.push(cls);
-    // A class routinely holds several `ite` nodes (every join that produced this
-    // amount left one); any of them is a valid split, so try them in turn.
-    let proved = ites.into_iter().any(|[c, t, e]| {
-        let mut pc_t = pc.to_vec();
-        pc_t.push((c, Polarity::Positive));
-        let mut pc_e = pc.to_vec();
-        pc_e.push((c, Polarity::Negative));
-        sufficient_leaf(ctx, t, needed, &pc_t, seen, effort)
-            && sufficient_leaf(ctx, e, needed, &pc_e, seen, effort)
+    let proved = gates.into_iter().any(|[c, t, e]| {
+        [(t, Polarity::Positive), (e, Polarity::Negative)]
+            .into_iter()
+            .all(|(arm, pol)| {
+                meet(ctx, pc, &[(c, pol)])
+                    .is_none_or(|path| sufficient_leaf(ctx, arm, needed, &path, seen, effort))
+            })
     });
     seen.pop();
-    proved
-        || (effort == Effort::Obligation
-            && ctx.prove_under_pc(
-                goal,
-                pc,
-                effort,
-                crate::verify::origin::Obligation::PermSufficient,
-            ))
+    proved || (effort == Effort::Obligation && ctx.prove_under_pc(goal, pc, effort, PermSufficient))
 }
 
 /// `0 < held` over a structured `held`, per leaf. Each leaf's query is
@@ -717,4 +673,49 @@ pub(in crate::verify::heap) fn perm_value(ctx: &mut VerifyContext<'_>, total: &P
         ctx.union(pos, t);
     }
     id
+}
+
+#[test]
+fn literal_share_with_conditional_origins_still_needs_coverage() {
+    let interner = lasso::Rodeo::default();
+    let mut ctx = crate::verify::test_support::fresh_ctx(&interner);
+    let half = expr!(&mut ctx, 1 / 2);
+    let full = expr!(&mut ctx, 1 / 1);
+    let c = ctx.fresh_symbolic_value(crate::vmir::Type::Bool);
+    let amount = ctx.add(Symbolic::Ite([c, half, full]));
+    ctx.union(amount, half);
+    ctx.egraph.rebuild();
+    let mut check = |needed, pc: &[Lit], effort| {
+        sufficient_leaf(&mut ctx, amount, needed, pc, &mut Vec::new(), effort)
+    };
+    assert!(!check(full, &[], Effort::Probe));
+    assert!(check(half, &[], Effort::Probe));
+    assert!(check(full, &[(c, Polarity::Negative)], Effort::Obligation));
+    assert!(!ctx.is_inconsistent());
+}
+
+#[test]
+fn a_guard_can_still_determine_a_symbolic_demand() {
+    let interner = lasso::Rodeo::default();
+    let mut ctx = crate::verify::test_support::fresh_ctx(&interner);
+    let half = expr!(&mut ctx, 1 / 2);
+    let full = expr!(&mut ctx, 1 / 1);
+    let b = ctx.fresh_symbolic_value(crate::vmir::Type::Bool);
+    let c = ctx.fresh_symbolic_value(crate::vmir::Type::Bool);
+    let t = ctx.fresh_symbolic_value(crate::vmir::Type::Real);
+    let inner = ctx.add(Symbolic::Ite([c, t, full]));
+    let held = ctx.add(Symbolic::Ite([b, inner, half]));
+    let part = ctx.add(Symbolic::Ite([c, half, full]));
+    let needed = ctx.add(Symbolic::Ite([b, part, half]));
+    ctx.union(t, full);
+    ctx.egraph.rebuild();
+    assert!(sufficient_leaf(
+        &mut ctx,
+        held,
+        needed,
+        &[],
+        &mut Vec::new(),
+        Effort::Probe
+    ));
+    assert!(!ctx.is_inconsistent());
 }

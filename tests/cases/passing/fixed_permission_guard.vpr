@@ -1,0 +1,14 @@
+// suite: no-z3
+// The equalities put a conditional in the half-share's class. Its guard
+// rules out both ways the arithmetic test could skip the second half.
+field f: Int
+method m(x: Ref, b: Bool, p: Perm)
+    requires acc(x.f, 1/2)
+    requires (b ? p : 1/2) == 1/2
+    requires p == 1/2
+{
+    if ((b ? 1 : 2) + 2 != 9) {
+        inhale acc(x.f, 1/2)
+    }
+    exhale acc(x.f)
+}
