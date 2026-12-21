@@ -1,0 +1,15 @@
+// The result is the only use of b in the quantifier. No body instruction mentions it.
+domain D { function t(i: Int): Bool }
+
+method assumed(b: Bool)
+{
+  inhale forall i: Int :: { t(i) } b
+  assume t(0)
+  assert b
+}
+
+method asserted(b: Bool)
+  requires b
+{
+  assert forall i: Int :: { t(i) } b
+}

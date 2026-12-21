@@ -1,0 +1,8 @@
+// A quantifier whose body is a captured value states that value
+// (`tests/cases/passing/forall/body_is_a_captured_value.vpr`).
+domain D { function t(i: Int): Bool }
+
+method asserted(b: Bool)
+{
+  assert forall i: Int :: { t(i) } b //~ ERROR: assertion failed
+}
