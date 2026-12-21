@@ -1,0 +1,7 @@
+// The second equation is twice the first, so they leave `x` open.
+method m(x: Int, y: Int, z: Int, w: Int) {
+  inhale x + y == z
+  inhale 2 * x + 2 * y == 2 * z
+  inhale 0 <= y && z < w
+  assert x < w - 1 //~ ERROR: assertion failed
+}

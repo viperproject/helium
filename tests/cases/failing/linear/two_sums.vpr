@@ -1,0 +1,8 @@
+// One class with two sums. With `a < c` the other summands are the other way
+// around.
+method m(s: Int, a: Int, b: Int, c: Int, d: Int) {
+  inhale s == a + b && s == c + d
+  inhale s < 100
+  inhale a < c
+  assert b < d //~ ERROR: assertion failed
+}
