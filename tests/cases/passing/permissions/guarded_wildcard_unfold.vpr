@@ -1,0 +1,18 @@
+field f: Int
+predicate Half(x: Ref) { acc(x.f, 1/2) }
+predicate SomeShare(x: Ref) { acc(x.f, wildcard) }
+
+method scaled(x: Ref, b: Bool)
+  requires acc(x.f, 1/2) && Half(x)
+{
+  assert b ==> (unfolding acc(Half(x), wildcard) in perm(x.f) > 1/2)
+  exhale !b ==> (unfolding acc(Half(x), wildcard) in perm(x.f) > 1/2)
+  assert perm(x.f) == 1/2
+}
+
+method slot(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f, 1/2) && (b ==> SomeShare(x))
+{
+  assert b ==> (!c ==> (unfolding SomeShare(x) in perm(x.f) > 1/2))
+  assert perm(x.f) == 1/2
+}
