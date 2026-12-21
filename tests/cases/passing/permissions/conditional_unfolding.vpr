@@ -1,0 +1,29 @@
+field f: Int
+field g: Int
+predicate Cell(x: Ref) { acc(x.g) }
+
+method conditional(x: Ref, b: Bool)
+  requires acc(x.f) && Cell(x)
+{
+  assert (b ==> acc(x.f)) && (unfolding Cell(x) in perm(x.g) == (b ? none : write))
+  assert acc(x.f) && Cell(x)
+  exhale (b ==> acc(x.f)) && (unfolding Cell(x) in perm(x.g) == (b ? none : write))
+  assert perm(x.f) == (b ? none : write)
+}
+
+method skipped(x: Ref)
+  requires Cell(x)
+{
+  assert false ? acc(x.f) : (unfolding Cell(x) in perm(x.g) == write)
+  assert (false ==> acc(x.f)) && (unfolding Cell(x) in perm(x.g) == write)
+  assert acc(x.f, none) && (unfolding Cell(x) in perm(x.g) == none)
+}
+
+method nested(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f) && Cell(x)
+{
+  assert (b ? (c ==> acc(x.f, 1/2)) : true) &&
+    (unfolding Cell(x) in perm(x.g) == (b && c ? none : write))
+  assert acc(x.f, 1/2) && (b ==> acc(x.f, 1/2)) &&
+    (unfolding Cell(x) in perm(x.f) == (b ? none : 1/2))
+}

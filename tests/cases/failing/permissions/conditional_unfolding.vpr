@@ -1,0 +1,27 @@
+field f: Int
+field g: Int
+predicate Cell(x: Ref) { acc(x.g) }
+
+method skipped(x: Ref)
+  requires Cell(x)
+{
+  assert false ? acc(x.f) : (unfolding Cell(x) in perm(x.g) == none) //~ ERROR: assertion failed
+}
+
+method skippedImplication(x: Ref)
+  requires Cell(x)
+{
+  assert (false ==> acc(x.f)) && (unfolding Cell(x) in perm(x.g) == none) //~ ERROR: assertion failed
+}
+
+method conditional(x: Ref, b: Bool)
+  requires acc(x.f) && Cell(x)
+{
+  assert (b ==> acc(x.f)) && (unfolding Cell(x) in perm(x.g) == write) //~ ERROR: assertion failed
+}
+
+method consume(x: Ref, b: Bool)
+  requires acc(x.f) && Cell(x)
+{
+  exhale (b ==> acc(x.f)) && (unfolding Cell(x) in perm(x.g) == write) //~ ERROR: assertion failed
+}
