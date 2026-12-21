@@ -1,16 +1,9 @@
 // A wildcard produce/exhale states an ORDER fact about the resulting amount, not
 // just its sign.
 //
-// `design/wildcards` [20]. Wildcard permissions used to reach the e-graph as
-// arithmetic terms: a produce built `AddR(held, w)`, a wildcard exhale built
-// `SubR(held, w)`. The e-graph has no real-order arithmetic, so both were opaque
-// leaves, and each site bolted hand-placed facts onto the result to buy back the
-// one consequence it needed (`0 < sum`, `0 < held - w`). Neither could state that
-// the amount actually GREW or SHRANK, so both asserts below failed.
-//
-// Both now hand back a fresh share carrying the facts instead of the node:
-// `merge_chunks` -> `perm_add_wildcard` (`0 < s`, `held < s`), and
-// `debit_wildcard` (`0 < r`, `r < held`). Silicon proves both, non-vacuously.
+// An inhale keeps the exact sum and records the ordering contributed by
+// the positive summand. A wildcard exhale leaves a fresh positive share
+// smaller than the original one.
 //
 // Verified against Silicon 1.1-SNAPSHOT (cec06e49+) 2026-08-18; both methods are
 // non-vacuous there and here (`assert false` rejected).

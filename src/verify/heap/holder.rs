@@ -32,7 +32,7 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 use crate::verify::context::{Effort, VerifyContext};
-use crate::verify::heap::algebra::{PermSum, perm_add, perm_add_wildcard, prove_perm_positive};
+use crate::verify::heap::algebra::{PermSum, perm_add, prove_perm_positive};
 use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::interface::Value;
 use crate::verify::heap::value::{Scalar, Sum, held_sum};
@@ -185,16 +185,7 @@ impl Cell {
         // over-bound arm would fold the bound ungated and make the unit
         // inconsistent.
         let (p0, p1) = (pa.to_id(ctx), pb.to_id(ctx));
-        // A sum with a wildcard in it is an opaque `AddR` leaf nothing can
-        // decide, so it is not built: `perm_add_wildcard` replaces the
-        // wildcard-bearing leaves with fresh shares carrying the facts instead.
-        // Gated on `has_wildcard` first, so a wildcard-free program builds
-        // byte-identical terms for one `bool` test.
-        let perm = if ctx.has_wildcard && (pa.has_wild() || pb.has_wild()) {
-            perm_add_wildcard(ctx, pa, pb)
-        } else {
-            perm_add(ctx, pa, pb)
-        };
+        let perm = perm_add(ctx, pa, pb);
         let value = Value::sum(
             ctx,
             Sum {

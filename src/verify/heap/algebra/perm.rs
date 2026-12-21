@@ -9,102 +9,6 @@ use crate::verify::{
 };
 use crate::vmir::{BinOp, Bound, Literal, Polarity};
 
-/// [`perm_add`], but a leaf whose sum mentions a `wildcard` becomes a **fresh
-/// share carrying facts** instead of an `AddR` node.
-///
-/// The e-graph has no real-order arithmetic, so an `AddR` over a wildcard is an
-/// opaque leaf: `0 < 1/2 + w` is underivable even though `0 < w` was assumed at
-/// mint, and so is `1/2 < 1/2 + w`. Building the node and then bolting facts onto
-/// it means restating those facts over a tree that keeps getting deeper. Building
-/// a fresh `s` instead states the same thing once, at any depth:
-///
-/// - `0 < s` — free, from [`VerifyContext::fresh_wildcard`]'s mint-time assumption;
-/// - `x < s` for each summand `x` whose **other** summand is positive.
-///
-/// That second fact is what the `AddR` never gave: it makes `perm(x.f) > 1/2`
-/// provable after inhaling a wildcard onto `1/2`, and — meeting the bound axiom's
-/// `not (b <r leaf)` in [`assume_location_axioms`] — makes `inhale write; inhale
-/// wildcard` inconsistent, which is Silicon's verdict on that state.
-///
-/// Silicon materializes the same sums we do and leans on Z3's linear real
-/// arithmetic (`PermPlus` → `mkAdd`); it has no wildcard case for `+` at all. What
-/// it *does* do is throw a wildcard's magnitude away under `*`
-/// (`WildcardSimplifyingPermTimes`: `w * q` with `q` a positive literal collapses
-/// to `w`), which is the same observation from the other side — a wildcard carries
-/// no magnitude, only a sign.
-///
-/// # Per leaf, not per tree
-///
-/// Both tests are made on the **leaf**, after [`perm_add`]'s distribution over the
-/// operands' `Select`s has already split the guard arms apart:
-///
-/// - **`contains_wildcard`** — a concrete leaf keeps its `AddR`, which const-folds
-///   (`1/2 + 0` is `1/2`, not an opaque symbol). Replacing those would *lose*
-///   information, so the arm where a gated wildcard chunk is absent — a literal
-///   `0` leaf — is untouched.
-/// - **[`perm_known_positive`]** — a fresh share may only be minted where the sum
-///   really is positive. A conditionally-present wildcard (`ite(g, w, 0)`) is not
-///   positive, so a leaf with no positive summand keeps its `AddR` and states
-///   nothing, which is the truth.
-///
-/// Both facts are **ungated**: [`perm_known_positive`] is a structural,
-/// path-independent judgement, so `x < x + y` with `y` positive holds on every
-/// path. The arm-dependence lives entirely in *which leaf* — which the per-leaf
-/// positivity test already decides — not in whether the leaf's fact holds. This is
-/// why no pc/guard cube is threaded here, unlike the bound axiom.
-pub(in crate::verify::heap) fn perm_add_wildcard(
-    ctx: &mut VerifyContext<'_>,
-    a: &ChunkPerm,
-    b: &ChunkPerm,
-) -> ChunkPerm {
-    match (a.shape(), b.shape()) {
-        // Nothing to add: the other summand is the sum.
-        (Shape::Zero, _) => b.clone(),
-        (_, Shape::Zero) => a.clone(),
-        (Shape::Leaf { id: x, wild: wx }, Shape::Leaf { id: y, wild: wy }) => {
-            let wild = wx || wy;
-            let (xpos, ypos) = (perm_known_positive(ctx, x), perm_known_positive(ctx, y));
-            if !wild || !(xpos || ypos) {
-                return ChunkPerm::Leaf {
-                    id: ctx.add(Symbolic::Binary(BinOp::AddR, [x, y])),
-                    wild,
-                };
-            }
-            // `0 < s` comes with the mint.
-            let s = ctx.fresh_wildcard();
-            // `x < x + y` needs *y* strictly positive, and vice versa. The other
-            // summand's non-negativity is the chunk-permission invariant, not a
-            // proof: every permission reaching a chunk has passed `Combine`'s
-            // `perm ≥ 0`, or — for the wildcard-bearing perms that skip it
-            // (a [`crate::vmir::PermVal`]) — is non-negative by construction.
-            let mut facts: Vec<Id> = Vec::new();
-            if ypos {
-                facts.push(expr!(ctx, { x } < r { s }));
-            }
-            if xpos {
-                facts.push(expr!(ctx, { y } < r { s }));
-            }
-            ctx.assume_all_guarded(facts, &[]);
-            ChunkPerm::wild_leaf(s)
-        }
-        // Descend on `a` (this arm also covers `Branch`/`Branch`).
-        (Shape::Branch { cond, then, els }, _) => {
-            let ot = ChunkPerm::restrict(ctx, cond, b.clone(), true);
-            let oe = ChunkPerm::restrict(ctx, cond, b.clone(), false);
-            let t = perm_add_wildcard(ctx, &then, &ot);
-            let e = perm_add_wildcard(ctx, &els, &oe);
-            ChunkPerm::select(ctx, cond, t, e)
-        }
-        (_, Shape::Branch { cond, then, els }) => {
-            let ot = ChunkPerm::restrict(ctx, cond, a.clone(), true);
-            let oe = ChunkPerm::restrict(ctx, cond, a.clone(), false);
-            let t = perm_add_wildcard(ctx, &ot, &then);
-            let e = perm_add_wildcard(ctx, &oe, &els);
-            ChunkPerm::select(ctx, cond, t, e)
-        }
-    }
-}
-
 /// Syntactic `0 < t`, decided by structure alone — no prover call, no saturation.
 ///
 /// A wildcard is positive by its mint-time assumption; a real literal by its
@@ -155,12 +59,7 @@ fn perm_sign(
             let zero = num::BigRational::from(num::BigInt::from(0));
             if strict { r > zero } else { r >= zero }
         }
-        // A standing positivity fact settles it too, without inspecting nodes: a
-        // wildcard is minted with `0 < w` unioned into `true`, and so is every fresh
-        // share `perm_add_wildcard` hands back. Reading the fact rather than
-        // recognising the `Wildcard` node keeps this true of any leaf the graph
-        // happens to know is positive, and is what lets the node itself go away.
-        // A pure `lookup` — no node is added, so asking never grows the graph.
+        // A wildcard is minted with `0 < w` unioned into true.
         _ if strict && positivity_known(ctx, id) => true,
         // Any node witnessing the sign settles it: all nodes of a class are equal.
         _ => ctx.egraph.members(id).any(|n| match n {
@@ -613,10 +512,26 @@ pub(in crate::verify::heap) fn perm_add(
         // Nothing to add: the other summand is the sum.
         (Shape::Zero, _) => b.clone(),
         (_, Shape::Zero) => a.clone(),
-        (Shape::Leaf { id: x, wild: wx }, Shape::Leaf { id: y, wild: wy }) => ChunkPerm::Leaf {
-            id: ctx.add(Symbolic::Binary(BinOp::AddR, [x, y])),
-            wild: wx || wy,
-        },
+        (Shape::Leaf { id: x, wild: wx }, Shape::Leaf { id: y, wild: wy }) => {
+            let id = ctx.add(Symbolic::Binary(BinOp::AddR, [x, y]));
+            let wild = wx || wy;
+            if wild {
+                // Keep the exact sum: a previous debit may leave a share
+                // positive only under a guard. A fresh share would lose
+                // that dependency. Expose the order facts the e-graph
+                // cannot derive from real addition alone.
+                for (held, added) in [(x, y), (y, x)] {
+                    let grew = expr!(ctx, { held } < r { id });
+                    let positive = if perm_known_positive(ctx, added) {
+                        expr!(ctx, true)
+                    } else {
+                        expr!(ctx, (0 / 1) < r { added })
+                    };
+                    ctx.union(grew, positive);
+                }
+            }
+            ChunkPerm::Leaf { id, wild }
+        }
         // Descend on `a` (this arm also covers `Branch`/`Branch`).
         (Shape::Branch { cond, then, els }, _) => {
             let ot = ChunkPerm::restrict(ctx, cond, b.clone(), true);

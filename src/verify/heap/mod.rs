@@ -132,12 +132,8 @@ pub enum ChunkPerm {
     Zero,
     Leaf {
         id: Id,
-        /// Whether this amount **came from** a `wildcard` — origin, not sign. A
-        /// `1/2` is positive too, and must not trigger [`perm_add_wildcard`]'s
-        /// fresh-share rule; a `wildcard` must, however its class const-folds.
-        /// Carried structurally because the e-graph cannot answer it: congruence
-        /// puts wildcard-bearing terms into a literal's class, and by the time the
-        /// merge side sees two amounts their provenance is otherwise gone.
+        /// A wildcard and a fixed fraction may end up in the same
+        /// e-class. Their debit rules still depend on their origin.
         wild: bool,
     },
     Gate {
