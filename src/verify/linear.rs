@@ -4,13 +4,14 @@
 //! the goal and looks for a contradiction with the comparisons the graph has
 //! decided: the `<` terms in its `true` and `false` classes.
 //!
-//! 1. A walk over the operands ([`Problem::walk`]) finds which classes arithmetic
-//!    terms and comparisons connect to the goal. Only those are looked at further.
-//! 2. Every class is one atom, and every arithmetic term in it one short equation
-//!    (`x = a + b`). Sums are not multiplied out, so a deep one costs no more than
-//!    its terms. The equations are eliminated by substitution.
-//! 3. The comparisons left are eliminated by Fourier-Motzkin, so `i < j` and
-//!    `j < n` give `i < n`, which bounds on single atoms do not.
+//! 1. Every class is one atom, and every arithmetic term in it one short equation
+//!    (`x = a + b`), so a deep sum is only taken apart as far as needed.
+//! 2. It works outward from the goal ([`Neighborhood`]): first with what is known
+//!    about the goal's own atoms, then about the atoms those facts mention, and so
+//!    on. Most goals need two or three facts, whatever else a method knows.
+//! 3. Each time, the equations are eliminated by substitution and the comparisons
+//!    left by Fourier-Motzkin, so `i < j` and `j < n` give `i < n`, which bounds on
+//!    single atoms do not.
 //!
 //! Every constraint is a fact of the graph or follows from what an operator means,
 //! so a refutation is a proof wherever the graph's facts hold. Incomplete:
@@ -19,62 +20,103 @@
 //! - integers are only rounded, never split into cases;
 //! - an equation is read off a term of a class the goal or a comparison reaches.
 //!   `x + y == 10` puts `x + y` in the class of `10`, which is just a number;
-//! - a problem that grows past [`LIMIT`] is given up.
+//! - a goal that takes more than [`FUEL`] is given up, and a constraint with a number
+//!   that does not fit [`Num`] is left out.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use num::{BigInt, BigRational, Integer, One, Signed, Zero};
+use num::rational::Ratio;
+use num::{CheckedAdd as _, CheckedMul as _, Integer, One, Signed, ToPrimitive as _, Zero};
 
 use crate::dhash::{HashMap, HashSet};
 use crate::verify::egraph::{EGraph, FALSE, Id, Node, TRUE};
 use crate::vmir::{BinOp, Literal};
 
-/// The most comparisons an elimination may grow to, if it did not start with more.
-/// Eliminating one atom can square their number, which over all atoms is doubly
-/// exponential: this is what keeps the cost polynomial. A goal given up here goes
-/// on to the other tiers and to Z3.
-const LIMIT: usize = 400;
+/// How much one goal may cost, in terms of constraints read or written.
+///
+/// Fourier-Motzkin is doubly exponential, and even the substitutions of a large
+/// system cost more than asking Z3. So this tier is for goals that follow from a few
+/// facts near them, and any other goes on to the other tiers and to Z3. Of 1,627
+/// goals it proved in a sample of the benchmark suites, the dearest took 1,399.
+const FUEL: usize = 3_000;
 /// How many `&&` and `!` a goal is read through. Each level tries every term of a
 /// class, and classes can be cyclic, so some bound is needed; goals are negated
 /// comparisons or a conjunction of a few. A deeper one goes on to the other tiers,
 /// which take it apart themselves.
 const DEPTH: u32 = 6;
 
-/// `c + sum of k * x`, no `k` zero.
-#[derive(Clone, Debug, Default)]
-struct Form {
-    c: BigRational,
-    terms: BTreeMap<Id, BigRational>,
+/// A coefficient. Fixed width, because this runs on every goal: a constraint with a
+/// number that does not fit is left out, which can only lose a proof.
+type Num = Ratio<i128>;
+
+/// Numerators and denominators stay below this, so that rounding cannot overflow.
+const WIDEST: i128 = 1 << 100;
+
+fn int(n: i128) -> Num {
+    Num::from_integer(n)
 }
 
-fn int(n: i64) -> BigRational {
-    BigRational::from_integer(n.into())
+fn fits(k: Num) -> Option<Num> {
+    (k.numer().abs() < WIDEST && *k.denom() < WIDEST).then_some(k)
+}
+
+fn mul(a: Num, b: Num) -> Option<Num> {
+    fits(a.checked_mul(&b)?)
+}
+
+fn add(a: Num, b: Num) -> Option<Num> {
+    fits(a.checked_add(&b)?)
+}
+
+/// `c + sum of k * x`, by ascending atom, no `k` zero. Its operations are `None` if a
+/// number does not fit.
+#[derive(Clone, Debug, Default)]
+struct Form {
+    c: Num,
+    terms: Vec<(Id, Num)>,
 }
 
 impl Form {
+    /// The coefficient of `x`.
+    fn of(&self, x: Id) -> Option<Num> {
+        let i = self.terms.binary_search_by_key(&x, |t| t.0).ok()?;
+        Some(self.terms[i].1)
+    }
+
     /// `self += k * x`.
-    fn add_atom(&mut self, k: &BigRational, x: Id) {
-        let sum = self.terms.entry(x).or_default();
-        *sum += k;
-        if sum.is_zero() {
-            self.terms.remove(&x);
+    fn add_atom(&mut self, k: Num, x: Id) -> Option<()> {
+        match self.terms.binary_search_by_key(&x, |t| t.0) {
+            Err(_) if k.is_zero() => {}
+            Err(i) => self.terms.insert(i, (x, k)),
+            Ok(i) => {
+                let sum = add(self.terms[i].1, k)?;
+                if sum.is_zero() {
+                    self.terms.remove(i);
+                } else {
+                    self.terms[i].1 = sum;
+                }
+            }
         }
+        Some(())
     }
 
     /// `self += k * o`.
-    fn add(&mut self, k: &BigRational, o: &Form) {
-        self.c += k * &o.c;
-        for (x, v) in &o.terms {
-            self.add_atom(&(k * v), *x);
+    fn add(&mut self, k: Num, o: &Form) -> Option<()> {
+        self.c = add(self.c, mul(k, o.c)?)?;
+        for &(x, v) in &o.terms {
+            self.add_atom(mul(k, v)?, x)?;
         }
+        Some(())
     }
 
-    fn scale(&mut self, k: &BigRational) {
-        if k.is_one() {
-            return;
+    fn scale(&mut self, k: Num) -> Option<()> {
+        if !k.is_one() {
+            self.c = mul(self.c, k)?;
+            for (_, v) in &mut self.terms {
+                *v = mul(*v, k)?;
+            }
         }
-        self.c *= k;
-        self.terms.values_mut().for_each(|v| *v *= k);
+        Some(())
     }
 }
 
@@ -127,15 +169,163 @@ pub(crate) fn proves(g: &EGraph, goal: Id, about: &[[Id; 2]]) -> bool {
         .flat_map(|c| [c.a, c.b])
         .chain(about.iter().flatten().copied())
         .collect();
-    let (equations, facts) = p.connected(&roots);
-    cases.into_iter().all(|case| {
-        let mut facts = facts.clone();
-        facts.extend(case.into_iter().map(|c| p.fact(c)));
-        match substitute(equations.clone(), facts) {
-            None => true,
-            Some(facts) => p.eliminate(facts),
+    let mut near = Neighborhood::new(&mut p, &roots);
+    let mut tried = 0;
+    let mut fuel = Fuel(FUEL);
+    loop {
+        let done = !near.grow(&p);
+        // A system not much larger than the last would mostly repeat its work.
+        if !done && near.size < tried + tried / 2 {
+            continue;
         }
-    })
+        tried = near.size;
+        let mut gave_up = false;
+        cases.retain(|case| {
+            let mut facts = near.facts.clone();
+            facts.extend(case.iter().filter_map(|c| p.fact(*c)));
+            let refuted = refutes(&p, near.equations(), facts, &mut fuel);
+            gave_up |= refuted.is_none();
+            refuted != Some(true)
+        });
+        if cases.is_empty() {
+            return true;
+        }
+        if done || gave_up {
+            return false;
+        }
+    }
+}
+
+/// What is left of [`FUEL`].
+struct Fuel(usize);
+
+impl Fuel {
+    /// Pay for reading or writing `form`. `None` if that is too much.
+    fn spend(&mut self, form: &Form) -> Option<()> {
+        self.0 = self.0.checked_sub(form.terms.len() + 1)?;
+        Some(())
+    }
+}
+
+/// Whether the constraints contradict each other. `None`: too expensive to say.
+fn refutes(
+    p: &Problem<'_>,
+    equations: Vec<(Id, Form)>,
+    facts: Vec<Fact>,
+    fuel: &mut Fuel,
+) -> Option<bool> {
+    match substitute(equations, facts, fuel)? {
+        None => Some(true),
+        Some(facts) => p.eliminate(facts, fuel),
+    }
+}
+
+/// The equations and facts about the atoms within some distance of the goal's.
+struct Neighborhood {
+    decided: Vec<Comparison>,
+    /// The comparisons each class is an operand of.
+    compared: HashMap<Id, Vec<usize>>,
+    /// The classes next to each: its operands, the sums it is an operand of as far as
+    /// a comparison or the goal reaches them, and what it is compared with.
+    next: HashMap<Id, Vec<Id>>,
+    /// The classes looked at, and those to look at next.
+    seen: HashSet<Id>,
+    frontier: Vec<Id>,
+    taken: HashSet<usize>,
+    /// `x = form`, by `x`.
+    equations: BTreeMap<Id, Vec<Form>>,
+    facts: Vec<Fact>,
+    /// How many equations and facts.
+    size: usize,
+}
+
+impl Neighborhood {
+    /// Nothing yet, around `roots`. One walk over the operands of the decided
+    /// comparisons.
+    fn new(p: &mut Problem<'_>, roots: &[Id]) -> Self {
+        let g = p.g;
+        let decided = p.decided();
+        let mut next: HashMap<Id, Vec<Id>> = HashMap::default();
+        let mut compared: HashMap<Id, Vec<usize>> = HashMap::default();
+        let mut open: Vec<Id> = roots.to_vec();
+        for (i, c) in decided.iter().enumerate() {
+            open.extend([c.a, c.b]);
+            let sides = [c.a, c.b].map(|x| g.find(x));
+            let known = sides.map(|x| p.known(x).is_some());
+            for (x, other) in [(0, 1), (1, 0)] {
+                if !known[x] {
+                    compared.entry(sides[x]).or_default().push(i);
+                    if !known[other] {
+                        next.entry(sides[x]).or_default().push(sides[other]);
+                    }
+                }
+            }
+        }
+        // Terms point down only: which sums a class is in is found from above.
+        let mut seen: HashSet<Id> = HashSet::default();
+        while let Some(x) = open.pop() {
+            let x = g.find(x);
+            if p.known(x).is_some() || !seen.insert(x) {
+                continue;
+            }
+            for a in p.operands(x) {
+                let a = g.find(a);
+                if p.known(a).is_none() {
+                    next.entry(x).or_default().push(a);
+                    next.entry(a).or_default().push(x);
+                    open.push(a);
+                }
+            }
+        }
+        Self {
+            decided,
+            compared,
+            next,
+            seen: HashSet::default(),
+            frontier: roots.iter().map(|x| g.find(*x)).collect(),
+            taken: HashSet::default(),
+            equations: BTreeMap::new(),
+            facts: Vec::new(),
+            size: 0,
+        }
+    }
+
+    /// Take in what is known about the classes of the frontier, and move it one
+    /// step out. `false` if there was nothing left to take in.
+    fn grow(&mut self, p: &Problem<'_>) -> bool {
+        for x in std::mem::take(&mut self.frontier) {
+            if p.known(x).is_some() || !self.seen.insert(x) {
+                continue;
+            }
+            let meaning = p.meaning(x);
+            self.size += meaning.equations.len() + meaning.facts.len();
+            self.facts.extend(meaning.facts);
+            if !meaning.equations.is_empty() {
+                self.equations.insert(x, meaning.equations);
+            }
+            for &i in self.compared.get(&x).into_iter().flatten() {
+                if self.taken.insert(i) {
+                    self.facts.extend(p.fact(self.decided[i]));
+                    self.size += 1;
+                }
+            }
+            let next = self.next.get(&x).into_iter().flatten();
+            let seen = &self.seen;
+            self.frontier
+                .extend(next.copied().filter(|y| !seen.contains(y)));
+        }
+        !self.frontier.is_empty()
+    }
+
+    /// The equations, highest class first. Classes are numbered as they are built,
+    /// so mostly a sum comes before its parts and [`substitute`] takes it apart from
+    /// the top, a term at a time. From the bottom it would carry everything below
+    /// into each sum above it. Only the cost depends on the order.
+    fn equations(&self) -> Vec<(Id, Form)> {
+        let all = self.equations.iter().rev();
+        all.flat_map(|(x, forms)| forms.iter().map(|f| (*x, f.clone())))
+            .collect()
+    }
 }
 
 struct Problem<'g> {
@@ -152,35 +342,32 @@ struct Meaning {
 }
 
 impl<'g> Problem<'g> {
-    fn known(&self, x: Id) -> Option<BigRational> {
-        match self.g.known(x)? {
-            Literal::Int(i) => Some(BigRational::from_integer(i)),
-            Literal::Real(r) => Some(r),
-            _ => None,
-        }
+    /// The number class `x` is known to be. One that does not fit is unknown.
+    fn known(&self, x: Id) -> Option<Num> {
+        fits(match self.g.known(x)? {
+            Literal::Int(i) => int(i.to_i128()?),
+            Literal::Real(r) => Num::new_raw(r.numer().to_i128()?, r.denom().to_i128()?),
+            _ => return None,
+        })
     }
 
-    /// `form += k * x`, a class whose number is known being that number.
-    fn add(&self, form: &mut Form, k: &BigRational, x: Id) {
-        match self.known(x) {
-            Some(c) => form.c += k * c,
-            None => form.add_atom(k, self.g.find(x)),
-        }
-    }
-
-    fn sum(&self, summands: &[(BigRational, Id)]) -> Form {
+    /// The sum of `k * x`, a class whose number is known being that number.
+    fn sum(&self, summands: &[(Num, Id)]) -> Option<Form> {
         let mut form = Form::default();
-        for (k, x) in summands {
-            self.add(&mut form, k, *x);
+        for &(k, x) in summands {
+            match self.known(x) {
+                Some(c) => form.c = add(form.c, mul(k, c)?)?,
+                None => form.add_atom(k, self.g.find(x))?,
+            }
         }
-        form
+        Some(form)
     }
 
-    fn fact(&self, c: Comparison) -> Fact {
-        Fact {
-            form: self.sum(&[(int(1), c.a), (int(-1), c.b)]),
+    fn fact(&self, c: Comparison) -> Option<Fact> {
+        Some(Fact {
+            form: self.sum(&[(int(1), c.a), (int(-1), c.b)])?,
             strict: c.strict,
-        }
+        })
     }
 
     /// `a < b`, or its negation.
@@ -321,15 +508,15 @@ impl<'g> Problem<'g> {
             facts: Vec::new(),
         };
         // `lo <= form <= hi`.
-        let between = |form: Form, lo: BigRational, hi: BigRational| {
-            let (mut below, mut above) = (Form::default(), form);
-            below.add(&int(-1), &above);
-            below.c += lo;
-            above.c -= hi;
-            [below, above].map(|form| Fact {
+        let between = |form: Form, lo: Num, hi: Num| {
+            let (mut below, mut above) = (form.clone(), form);
+            below.scale(int(-1))?;
+            below.c = add(below.c, lo)?;
+            above.c = add(above.c, -hi)?;
+            Some([below, above].map(|form| Fact {
                 form,
                 strict: false,
-            })
+            }))
         };
         for n in self.g.members(x) {
             let equation = match n {
@@ -347,8 +534,9 @@ impl<'g> Problem<'g> {
                 // `0 <= a - k * x <= k - 1`, for a positive `k`.
                 Node::Bin(DivI, [a, b]) => {
                     if let Some(k) = self.known(b).filter(|k| k.is_positive()) {
-                        let rest = self.sum(&[(int(1), a), (-k.clone(), x)]);
-                        out.facts.extend(between(rest, int(0), k - int(1)));
+                        let rest = self.sum(&[(int(1), a), (-k, x)]);
+                        let within = rest.and_then(|f| between(f, int(0), k - int(1)));
+                        out.facts.extend(within.into_iter().flatten());
                     }
                     continue;
                 }
@@ -357,173 +545,105 @@ impl<'g> Problem<'g> {
                 Node::Ite([_, t, e]) => {
                     if let (Some(t), Some(e)) = (self.known(t), self.known(e)) {
                         let (lo, hi) = if t < e { (t, e) } else { (e, t) };
-                        out.facts.extend(between(self.sum(&[(int(1), x)]), lo, hi));
+                        let one = self.sum(&[(int(1), x)]);
+                        let within = one.and_then(|f| between(f, lo, hi));
+                        out.facts.extend(within.into_iter().flatten());
                     }
                     continue;
                 }
                 _ => continue,
             };
-            out.equations.push(equation);
+            out.equations.extend(equation);
         }
         out
     }
 
-    /// The equations and facts connected to `roots`: `(x, form)` for `x = form`,
-    /// the newest class first. A term is built after its operands, so
-    /// [`substitute`] takes a sum apart from the top, one term at a time. From the
-    /// bottom it would carry everything below into each sum above it.
-    fn connected(&mut self, roots: &[Id]) -> (Vec<(Id, Form)>, Vec<Fact>) {
-        let decided = self.decided();
-        let mut reached = self.walk(roots, &decided);
-        reached.sort_unstable_by(|a, b| b.cmp(a));
-        let (mut equations, mut facts) = (Vec::new(), Vec::new());
-        for &x in &reached {
-            let meaning = self.meaning(x);
-            equations.extend(meaning.equations.into_iter().map(|f| (x, f)));
-            facts.extend(meaning.facts);
-        }
-        let reached: HashSet<Id> = reached.into_iter().collect();
-        for c in decided {
-            if [c.a, c.b]
-                .iter()
-                .any(|x| reached.contains(&self.g.find(*x)))
-            {
-                facts.push(self.fact(c));
-            }
-        }
-        (equations, facts)
-    }
-
-    /// The classes connected to `roots`, through the arithmetic terms of classes and
-    /// through `decided`. A class whose number is known connects nothing.
-    fn walk(&mut self, roots: &[Id], decided: &[Comparison]) -> Vec<Id> {
-        let g = self.g;
-        // Every class below a root or a comparison, and what each is next to. The
-        // terms point down only, so what is above a class is found from the
-        // comparisons it is below.
-        let mut next: HashMap<Id, Vec<Id>> = HashMap::default();
-        let mut open: Vec<Id> = roots.to_vec();
-        open.extend(decided.iter().flat_map(|c| [c.a, c.b]));
-        let mut seen: HashSet<Id> = HashSet::default();
-        while let Some(x) = open.pop() {
-            let x = g.find(x);
-            if self.known(x).is_some() || !seen.insert(x) {
-                continue;
-            }
-            for a in self.operands(x) {
-                let a = g.find(a);
-                if self.known(a).is_none() {
-                    next.entry(x).or_default().push(a);
-                    next.entry(a).or_default().push(x);
-                    open.push(a);
-                }
-            }
-        }
-        for c in decided {
-            let (a, b) = (g.find(c.a), g.find(c.b));
-            if self.known(a).is_none() && self.known(b).is_none() {
-                next.entry(a).or_default().push(b);
-                next.entry(b).or_default().push(a);
-            }
-        }
-        let mut reached = Vec::new();
-        let mut seen: HashSet<Id> = HashSet::default();
-        let mut open: Vec<Id> = roots.iter().map(|x| g.find(*x)).collect();
-        while let Some(x) = open.pop() {
-            if self.known(x).is_none() && seen.insert(x) {
-                reached.push(x);
-                open.extend(next.get(&x).into_iter().flatten());
-            }
-        }
-        reached
-    }
-
-    /// Whether the facts have no solution, by Fourier-Motzkin elimination.
-    fn eliminate(&self, facts: Vec<Fact>) -> bool {
+    /// Whether the facts have no solution, by Fourier-Motzkin elimination. `None`:
+    /// too expensive to say.
+    fn eliminate(&self, facts: Vec<Fact>, fuel: &mut Fuel) -> Option<bool> {
         let mut set = Facts::default();
         for f in facts {
-            if !set.insert(self.normal(f)) {
-                return true;
+            fuel.spend(&f.form)?;
+            if !set.insert(self.normal(f)?) {
+                return Some(true);
             }
         }
-        let limit = LIMIT.max(set.len());
         while let Some((above, mut below)) = set.take_cheapest() {
             for (i, (p, f)) in above.iter().enumerate() {
                 let last = i + 1 == above.len();
                 for (n, h) in &mut below {
                     // The last use of a fact needs no copy of it, and the shorter
                     // side is added to the longer: a long sum is changed in place.
+                    fuel.spend(&f.form)?;
+                    fuel.spend(&h.form)?;
                     let strict = f.strict || h.strict;
                     let form = if last && h.form.terms.len() >= f.form.terms.len() {
                         let mut form = std::mem::take(&mut h.form);
-                        form.scale(p);
-                        form.add(n, &f.form);
+                        form.scale(*p)?;
+                        form.add(*n, &f.form)?;
                         form
                     } else {
                         let mut form = f.form.clone();
-                        form.scale(n);
-                        form.add(p, &h.form);
+                        form.scale(*n)?;
+                        form.add(*p, &h.form)?;
                         form
                     };
-                    if !set.insert(self.normal(Fact { form, strict })) {
-                        return true;
-                    }
-                    if set.len() > limit {
-                        return false;
+                    if !set.insert(self.normal(Fact { form, strict })?) {
+                        return Some(true);
                     }
                 }
             }
         }
-        false
+        Some(false)
     }
 
     /// Scaled to coprime integer coefficients; over integers, rounded.
-    fn normal(&self, f: Fact) -> Fact {
+    fn normal(&self, f: Fact) -> Option<Fact> {
         let Fact {
             mut form,
             mut strict,
         } = f;
-        if form.terms.is_empty() {
-            return Fact { form, strict };
+        let (mut gcd, mut lcm) = (0, 1);
+        for (_, k) in &form.terms {
+            lcm = *fits(int(1i128.checked_mul(lcm.lcm(k.denom()))?))?.numer();
         }
-        // Integers with a unit among them are coprime already.
-        let ready = form.terms.values().all(|k| k.is_integer())
-            && form.terms.values().any(|k| k.numer().magnitude().is_one());
-        if !ready {
-            let (mut gcd, mut lcm) = (BigInt::zero(), BigInt::one());
-            for k in form.terms.values() {
-                lcm = lcm.lcm(k.denom());
-            }
-            for k in form.terms.values() {
-                gcd = gcd.gcd(&(k.numer() * (&lcm / k.denom())));
-            }
-            form.scale(&BigRational::new(lcm, gcd));
+        for (_, k) in &form.terms {
+            gcd = gcd.gcd(k.numer().checked_mul(&(lcm / k.denom())).as_ref()?);
         }
-        if form.terms.keys().all(|x| self.ints.contains(x)) {
+        if gcd == 0 {
+            return Some(Fact { form, strict });
+        }
+        form.scale(Num::new(lcm, gcd))?;
+        if form.terms.iter().all(|(x, _)| self.ints.contains(x)) {
             // `t + c < 0` is `t <= ceil(-c) - 1`, and `t + c <= 0` is `t <= floor(-c)`.
-            let bound = -form.c.clone();
             let most = if strict {
-                bound.ceil() - int(1)
+                (-form.c).ceil() - int(1)
             } else {
-                bound.floor()
+                (-form.c).floor()
             };
             form.c = -most;
             strict = false;
         }
-        Fact { form, strict }
+        Some(Fact { form, strict })
     }
 }
 
 /// Use every equation `x = form` to eliminate an atom from the others and from
-/// `facts`. `None` if they contradict each other.
-fn substitute(equations: Vec<(Id, Form)>, facts: Vec<Fact>) -> Option<Vec<Fact>> {
+/// `facts`. The facts left, or `Some(None)` if the equations contradict each other.
+/// `None`: too expensive to say.
+#[allow(clippy::option_option)]
+fn substitute(
+    equations: Vec<(Id, Form)>,
+    facts: Vec<Fact>,
+    fuel: &mut Fuel,
+) -> Option<Option<Vec<Fact>>> {
     let n = equations.len();
     let mut names = Vec::with_capacity(n);
     let mut stricts = Vec::with_capacity(facts.len());
     // The equations as forms that are zero, then the facts.
     let mut rows: Vec<Form> = Vec::with_capacity(n + facts.len());
     for (x, mut form) in equations {
-        form.add_atom(&int(-1), x);
+        form.add_atom(int(-1), x)?;
         names.push(x);
         rows.push(form);
     }
@@ -534,33 +654,32 @@ fn substitute(equations: Vec<(Id, Form)>, facts: Vec<Fact>) -> Option<Vec<Fact>>
     // The rows each atom is in.
     let mut uses: HashMap<Id, BTreeSet<usize>> = HashMap::default();
     for (i, row) in rows.iter().enumerate() {
-        for x in row.terms.keys() {
+        fuel.spend(row)?;
+        for (x, _) in &row.terms {
             uses.entry(*x).or_default().insert(i);
         }
     }
     for i in 0..n {
         let zero = std::mem::take(&mut rows[i]);
-        for x in zero.terms.keys() {
+        for (x, _) in &zero.terms {
             uses.get_mut(x).expect("listed").remove(&i);
         }
         // The class itself, if it is still there.
-        let Some((x, k)) = zero
-            .terms
-            .get_key_value(&names[i])
-            .or_else(|| zero.terms.iter().next())
-        else {
+        let of_name = zero.of(names[i]).map(|k| (names[i], k));
+        let Some((x, k)) = of_name.or_else(|| zero.terms.first().copied()) else {
             if zero.c.is_zero() {
                 continue;
             }
-            return None;
+            return Some(None);
         };
-        for r in uses.remove(x).into_iter().flatten() {
+        for r in uses.remove(&x).into_iter().flatten() {
             let row = &mut rows[r];
-            let by = -(&row.terms[x] / k);
-            row.add(&by, &zero);
-            for y in zero.terms.keys().filter(|y| *y != x) {
+            fuel.spend(&zero)?;
+            let by = mul(-row.of(x).expect("listed"), k.recip())?;
+            row.add(by, &zero)?;
+            for (y, _) in zero.terms.iter().filter(|(y, _)| *y != x) {
                 let of_y = uses.entry(*y).or_default();
-                if row.terms.contains_key(y) {
+                if row.of(*y).is_some() {
                     of_y.insert(r);
                 } else {
                     of_y.remove(&r);
@@ -569,7 +688,9 @@ fn substitute(equations: Vec<(Id, Form)>, facts: Vec<Fact>) -> Option<Vec<Fact>>
         }
     }
     let facts = rows.into_iter().skip(n).zip(stricts);
-    Some(facts.map(|(form, strict)| Fact { form, strict }).collect())
+    Some(Some(
+        facts.map(|(form, strict)| Fact { form, strict }).collect(),
+    ))
 }
 
 /// Facts under elimination, the tightest one of each left-hand side.
@@ -577,7 +698,7 @@ fn substitute(equations: Vec<(Id, Form)>, facts: Vec<Fact>) -> Option<Vec<Fact>>
 struct Facts {
     all: BTreeMap<u32, Fact>,
     /// The fact with these terms.
-    ids: HashMap<BTreeMap<Id, BigRational>, u32>,
+    ids: HashMap<Vec<(Id, Num)>, u32>,
     fresh: u32,
     /// The facts that bound each atom from above, and from below.
     uses: HashMap<Id, [BTreeSet<u32>; 2]>,
@@ -586,13 +707,9 @@ struct Facts {
 }
 
 /// Facts about one atom, each with the size of its factor.
-type Side = Vec<(BigRational, Fact)>;
+type Side = Vec<(Num, Fact)>;
 
 impl Facts {
-    fn len(&self) -> usize {
-        self.all.len()
-    }
-
     /// Add a normal fact. `false` if it cannot hold.
     fn insert(&mut self, f: Fact) -> bool {
         if f.form.terms.is_empty() {
@@ -641,7 +758,7 @@ impl Facts {
                     let f = self.all.remove(&id).expect("listed");
                     self.ids.remove(&f.form.terms);
                     self.list(id, &f, false);
-                    (f.form.terms[&x].abs(), f)
+                    (f.form.of(x).expect("listed").abs(), f)
                 })
                 .collect()
         });
@@ -668,8 +785,7 @@ mod tests {
         x
     }
 
-    /// A sum nested deeper than the stack: once multiplying each part out by
-    /// recursion overflowed it.
+    /// A sum nested deeper than the stack.
     #[test]
     fn deep_sums() {
         let mut g = graph();
@@ -693,21 +809,42 @@ mod tests {
         assert!(!proves(&g, wrong, &[]));
     }
 
-    /// Thousands of comparisons about one atom, almost all useless for the goal.
+    /// A running sum of bounded parts: each step needs only the one before it.
+    #[test]
+    fn running_sum() {
+        let mut g = graph();
+        let zero = g.add(Symbolic::Lit(Literal::Int(0.into())));
+        let [mut sum] = fresh(&mut g);
+        let start = bin(&mut g, BinOp::LtI, sum, zero);
+        g.union(start, FALSE);
+        for _ in 0..300 {
+            let [part] = fresh(&mut g);
+            let negative = bin(&mut g, BinOp::LtI, part, zero);
+            g.union(negative, FALSE);
+            sum = bin(&mut g, BinOp::AddI, sum, part);
+            let negative = bin(&mut g, BinOp::LtI, sum, zero);
+            let goal = g.add(Symbolic::Ite([negative, FALSE, TRUE]));
+            g.rebuild();
+            assert!(proves(&g, goal, &[]));
+            g.union(negative, FALSE);
+        }
+    }
+
+    /// Thousands of comparisons about one atom. The goal that holds needs two of
+    /// them. The one that does not would pair everything below `x` with everything
+    /// above it, and is given up.
     #[test]
     fn many_comparisons() {
         let mut g = graph();
         let [x, lo, hi] = fresh(&mut g);
-        for [a, b] in [[lo, x], [x, hi]] {
-            let less = bin(&mut g, BinOp::LtI, a, b);
-            g.union(less, TRUE);
-        }
+        let mut pairs = vec![[lo, x], [x, hi]];
         for _ in 0..2_000 {
             let [a, b] = fresh(&mut g);
-            for [a, b] in [[a, x], [x, b]] {
-                let less = bin(&mut g, BinOp::LtI, a, b);
-                g.union(less, TRUE);
-            }
+            pairs.extend([[a, x], [x, b]]);
+        }
+        for [a, b] in pairs {
+            let less = bin(&mut g, BinOp::LtI, a, b);
+            g.union(less, TRUE);
         }
         let goal = bin(&mut g, BinOp::LtI, lo, hi);
         let wrong = bin(&mut g, BinOp::LtI, hi, lo);
