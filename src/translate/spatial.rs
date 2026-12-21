@@ -1,5 +1,5 @@
 //! Lower `typed::SpatialExp` into a `vmir::ResourceBody` (or, for source-level
-//! `assert`/`assume`, a single boolean over the held heap).
+//! `assume`, a single boolean over the held heap).
 
 use crate::dhash::HashMap;
 
@@ -101,7 +101,7 @@ pub(crate) fn spatial_contains_acc<Ext>(exp: &typed::SpatialExp<Ext>) -> bool {
 /// Lower an **Acc-free** (purely logical) precondition into a boolean
 /// [`vmir::FunctionBody`] — the body of a heap-free function's `f#requires`
 /// contract function. The caller must have rejected any `acc` first (see
-/// [`spatial_contains_acc`]); with none present `lower_assertion_bool` never
+/// [`spatial_contains_acc`]); with none present `lower_assumption` never
 /// touches the heap, so the passed `HeapVal::Empty` is inert.
 pub(crate) fn lower_pure_precond_body(
     b: &TranslationContext<'_>,
@@ -110,10 +110,10 @@ pub(crate) fn lower_pure_precond_body(
     val_base: usize,
 ) -> Result<vmir::FunctionBody, TranslationError> {
     let mut sink = Sink::new(val_base, 0);
-    let bv = lower_assertion_bool(b, env, &mut sink, HeapVal::Empty, None, exp)?;
+    let bv = lower_assumption(b, env, &mut sink, HeapVal::Empty, None, exp)?;
     Ok(vmir::FunctionBody {
         insts: sink.insts,
-        res: bv.unwrap_or(TRUE),
+        res: bv,
     })
 }
 
@@ -443,17 +443,16 @@ pub(crate) fn is_wildcard<Ext>(perm: &typed::TypedPureExp<Ext>) -> bool {
     )
 }
 
-/// Lower an assertion used by source-level `assert`/`assume` into a single
-/// boolean over `heap` (returns `None` when trivially true). Permission is
-/// **not** moved: each `acc(loc, p)` becomes the boolean `perm(loc) >= p`.
-pub(crate) fn lower_assertion_bool<Ext: PureExt>(
+/// Lower an `assume` or an access-free function precondition to a Boolean.
+/// Each `acc(loc, p)` tests `perm(loc) >= p` without consuming a share.
+pub(crate) fn lower_assumption<Ext: PureExt>(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
     sink: &mut Sink,
     heap: HeapVal,
     old: Option<&OldHeaps>,
     exp: &typed::SpatialExp<Ext>,
-) -> Result<Option<Val>, TranslationError> {
+) -> Result<Val, TranslationError> {
     use typed::SpatialExpKind as S;
     let hctx = HeapCtx {
         value: heap,
@@ -468,63 +467,37 @@ pub(crate) fn lower_assertion_bool<Ext: PureExt>(
             let addr = lower_resource_addr(b, env, sink, hctx, res)?;
             let held = sink.emit_pure(Type::Real, PureInst::Perm(heap, addr));
             let lt = sink.emit_pure(Type::Bool, PureInst::Binary(vmir::BinOp::LtR, held, p));
-            Ok(Some(
-                sink.emit_pure(Type::Bool, PureInst::Ternary(lt, FALSE, TRUE)),
-            ))
+            Ok(sink.emit_pure(Type::Bool, PureInst::Ternary(lt, FALSE, TRUE)))
         }
         S::Conj(l, r) => {
-            let bl = lower_assertion_bool(b, env, sink, heap, old, l)?;
-            // As in lower_spatial, calls on the right can rely on the left conjunct.
-            let br = match bl.clone() {
-                Some(v) => sink.with_cond(v, Polarity::Positive, PcKind::Fact, |sink| {
-                    lower_assertion_bool(b, env, sink, heap, old, r)
-                })?,
-                None => lower_assertion_bool(b, env, sink, heap, old, r)?,
-            };
-            Ok(match (bl, br) {
-                (None, None) => None,
-                (Some(v), None) | (None, Some(v)) => Some(v),
-                // l && r  =  l ? r : false
-                (Some(vl), Some(vr)) => {
-                    Some(sink.emit_pure(Type::Bool, PureInst::Ternary(vl, vr, FALSE)))
-                }
-            })
+            let bl = lower_assumption(b, env, sink, heap, old, l)?;
+            // Calls on the right can rely on the left conjunct.
+            let br = sink.with_cond(bl.clone(), Polarity::Positive, PcKind::Fact, |sink| {
+                lower_assumption(b, env, sink, heap, old, r)
+            })?;
+            Ok(sink.emit_pure(Type::Bool, PureInst::Ternary(bl, br, FALSE)))
         }
         S::Implies(cond, body) => {
             let c = pure_exp::lower(b, env, sink, hctx, cond)?;
             let bb = sink.with_cond(c.clone(), Polarity::Positive, PcKind::Branch, |sink| {
-                lower_assertion_bool(b, env, sink, heap, old, body)
+                lower_assumption(b, env, sink, heap, old, body)
             })?;
             // c ==> bb  =  c ? bb : true
-            Ok(bb.map(|v| sink.emit_pure(Type::Bool, PureInst::Ternary(c, v, TRUE))))
+            Ok(sink.emit_pure(Type::Bool, PureInst::Ternary(c, bb, TRUE)))
         }
         S::Ternary { if_, then, else_ } => {
             let c = pure_exp::lower(b, env, sink, hctx, if_)?;
             let bt = sink.with_cond(c.clone(), Polarity::Positive, PcKind::Branch, |sink| {
-                lower_assertion_bool(b, env, sink, heap, old, then)
+                lower_assumption(b, env, sink, heap, old, then)
             })?;
             let be = sink.with_cond(c.clone(), Polarity::Negative, PcKind::Branch, |sink| {
-                lower_assertion_bool(b, env, sink, heap, old, else_)
+                lower_assumption(b, env, sink, heap, old, else_)
             })?;
-            Ok(match (bt, be) {
-                (None, None) => None,
-                (Some(vt), None) => {
-                    Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, vt, TRUE)))
-                }
-                (None, Some(ve)) => {
-                    Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, TRUE, ve)))
-                }
-                (Some(vt), Some(ve)) => {
-                    Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, vt, ve)))
-                }
-            })
+            Ok(sink.emit_pure(Type::Bool, PureInst::Ternary(c, bt, be)))
         }
-        S::Pure(p) => Ok(Some(pure_exp::lower(b, env, sink, hctx, p)?)),
-        // `forall xs :: c ==> acc(e.f, p)` as a boolean would be
-        // `forall xs :: c ==> perm(e.f) >= p`, a heap read inside a quantifier
-        // body, which a `forall` cannot host.
+        S::Pure(p) => pure_exp::lower(b, env, sink, hctx, p),
         S::Forall(_) => Err(TranslationError::Unsupported(
-            "quantified permission in assert/assume",
+            "quantified permission in assume",
         )),
     }
 }

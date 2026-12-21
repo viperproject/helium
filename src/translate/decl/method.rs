@@ -1076,32 +1076,19 @@ fn lower_stmt(
         S::Unfold(pwp) => {
             lower_fold_unfold(b, env, sink, current_heap, baseline, labeled, pwp, false)
         }
-        // Source-level assert/assume are non-destructive: the assertion is
-        // reduced to a boolean over the current heap (each `acc(loc, p)` becomes
-        // `perm(loc) >= p`) and asserted/assumed. The heap is unchanged.
-        S::Assert(e) => {
-            let old = pure_exp::OldHeaps {
-                baseline,
-                labeled: &*labeled,
-            };
-            if let Some(v) =
-                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)?
-            {
-                // The obligation is checked in the current heap.
-                sink.with_heap(current_heap, |sink| sink.emit_assert(v));
-            }
-            Ok(current_heap)
-        }
         S::Refute(e) => {
             let old = pure_exp::OldHeaps {
                 baseline,
                 labeled: &*labeled,
             };
-            if let Some(v) =
-                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)?
-            {
-                sink.with_heap(current_heap, |sink| sink.emit_refute(v));
-            }
+            let v = pure_exp::lower(
+                b,
+                env,
+                sink,
+                pure_exp::HeapCtx::same_with_old(current_heap, &old),
+                e,
+            )?;
+            sink.with_heap(current_heap, |sink| sink.emit_refute(v));
             Ok(current_heap)
         }
         S::Assume(e) => {
@@ -1109,11 +1096,8 @@ fn lower_stmt(
                 baseline,
                 labeled: &*labeled,
             };
-            if let Some(v) =
-                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)?
-            {
-                sink.emit_assume(v);
-            }
+            let v = spatial::lower_assumption(b, env, sink, current_heap, Some(&old), e)?;
+            sink.emit_assume(v);
             Ok(current_heap)
         }
         // Inhale: add the assertion's heap delta to the current heap and assume
@@ -1139,15 +1123,10 @@ fn lower_stmt(
             }
             Ok(h_out)
         }
-        // Exhale: subtract the assertion's heap delta (accumulated from
-        // `Empty`) from the current heap and assert its boolean. All
-        // heap-dependent sub-expressions are evaluated against the heap from
-        // *before* the exhale (`ReadHeap::Fixed(current_heap)`), since the
-        // permissions are still held at that point.
-        S::Exhale(e) => {
-            // Subtraction happens inside `lower_spatial` (left-to-right), so a
-            // `perm` in the assertion observes the running reduced heap, while
-            // value reads use the fixed pre-exhale `current_heap`.
+        // Both check the full demand left to right. Permission queries see
+        // the remainder while field reads use the original heap. Only an
+        // exhale commits the subtraction.
+        S::Assert(e) | S::Exhale(e) => {
             let old = pure_exp::OldHeaps {
                 baseline,
                 labeled: &*labeled,
@@ -1164,11 +1143,15 @@ fn lower_stmt(
                 e,
             )?;
             if let Some(v) = bv {
-                // The exhale's boolean is over the pre-exhale state, so it is
-                // checked in `current_heap` (not the reduced `h_out`).
+                // Check in the original heap. Each `perm` read already
+                // refers to the remainder at the point where it occurred.
                 sink.with_heap(current_heap, |sink| sink.emit_assert(v));
             }
-            Ok(h_out)
+            Ok(if matches!(stmt, S::Assert(_)) {
+                current_heap
+            } else {
+                h_out
+            })
         }
     }
 }

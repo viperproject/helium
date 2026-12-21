@@ -2378,7 +2378,13 @@ fn lower_statement(
         S::Unsupported(what) => Err(TypeError::Unsupported(what)),
         S::Assume(e) => Ok(typed::Statement::Assume(ctx.typecheck_spatial(e)?)),
         S::Assert(e) => Ok(typed::Statement::Assert(ctx.typecheck_spatial(e)?)),
-        S::Refute(e) => Ok(typed::Statement::Refute(ctx.typecheck_spatial(e)?)),
+        // Viper requires a pure Boolean here. Refuting one VMIR value
+        // cannot express failure of an entire permission transfer.
+        S::Refute(e) => Ok(typed::Statement::Refute(ctx.typecheck_pure(
+            e,
+            &Type::Bool,
+            None,
+        )?)),
         S::Inhale(e) => Ok(typed::Statement::Inhale(ctx.typecheck_spatial(e)?)),
         S::Exhale(e) => Ok(typed::Statement::Exhale(ctx.typecheck_spatial(e)?)),
 

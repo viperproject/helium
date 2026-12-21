@@ -1,0 +1,32 @@
+field f: Int
+
+method absent(x: Ref, b: Bool, p: Perm)
+  requires !b && p == none
+{
+  assert b ==> acc(x.f)
+  assert acc(x.f, p)
+  exhale b ==> acc(x.f)
+  exhale acc(x.f, p)
+}
+
+method implied(x: Ref, n: Int)
+  requires 0 < n && n < 2
+{
+  assert n != 1 ==> acc(x.f)
+  exhale n != 1 ==> acc(x.f)
+}
+
+method conditionalAliases(x: Ref, y: Ref, u: Ref, v: Ref)
+  requires acc(y.f, 1/2) && acc(u.f, 1/2) && acc(v.f, 1/2)
+{
+  assert (x == y && (x == u || x == v)) ==> acc(x.f)
+  exhale (x == y && (x == u || x == v)) ==> acc(x.f)
+}
+
+method aliases(x: Ref, y: Ref)
+  requires x == y && acc(x.f)
+{
+  assert acc(x.f, 1/2) && perm(y.f) == 1/2 && acc(y.f, 1/2)
+  refute perm(y.f) == none
+  exhale acc(y.f)
+}
