@@ -1,0 +1,5 @@
+// Division rounds down: the midpoint can be `lo` itself.
+method m(lo: Int, hi: Int) {
+  inhale 0 <= lo && lo < hi
+  assert lo < (lo + hi) / 2 //~ ERROR: assertion failed
+}

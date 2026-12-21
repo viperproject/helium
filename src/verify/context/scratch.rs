@@ -6,7 +6,8 @@
 //! whose cube is stronger, assuming the extra cube literals). There is deliberately no way to assume a fact in the
 //! scratch alone: it would hold on every path of the block
 //! (`tests/cases/failing/scratch_drops_guards/`). Reads are queries by
-//! [`ScratchId`]; the graph itself is never handed out.
+//! [`ScratchId`]; the graph itself is only ever lent for reading
+//! ([`BlockScratch::graph`]).
 //!
 //! The scratch records the cube it assumed ([`BlockScratch::assumed`]): anything
 //! read off it holds under that cube only. Its ids are [`ScratchId`]s, so a scratch
@@ -119,6 +120,12 @@ impl BlockScratch {
     /// mirrored union conflicts under it).
     pub(super) fn is_inconsistent(&self) -> bool {
         self.egraph.is_inconsistent()
+    }
+
+    /// The graph, to ask it something no other method answers. Shared, so nothing
+    /// can be assumed through it; what is read off it holds under the cube only.
+    pub(super) fn graph(&self) -> &Graph {
+        &self.egraph
     }
 
     /// Whether `id` is in the `true` class.

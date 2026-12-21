@@ -92,12 +92,18 @@ impl<'a> VerifyContext<'a> {
     ///    obligations (`0 < 1/1`) are the bulk of the stream.
     /// 4. `memo` — the implication itself is already `true` (a prior identical
     ///    obligation merged it, or it is trivial), or sits in `proven_imps`.
-    /// 5. `saturate` — saturate the live graph (only **unconditional** facts
+    /// 5. `linear` — an arithmetic goal that follows from the comparisons the
+    ///    graph has decided so far ([`crate::verify::linear`]). Asked before any
+    ///    rule runs, because saturating is what such a goal would otherwise cost.
+    ///    Asked again wherever more comparisons are known: in the block scratch
+    ///    before it is saturated, and at the end of `ite_decompose`, which has
+    ///    assumed the path condition.
+    /// 6. `saturate` — saturate the live graph (only **unconditional** facts
     ///    live there) and re-check. No clone.
-    /// 6. `probe` — the only tier that clones: the block scratch, or (functions
+    /// 7. `probe` — the only tier that clones: the block scratch, or (functions
     ///    and resources, which have no CFG) a ground clone with the path condition
     ///    assumed and saturated.
-    /// 7. `ite_decompose` — non-forking `ite`-goal decomposition on that probe,
+    /// 8. `ite_decompose` — non-forking `ite`-goal decomposition on that probe,
     ///    see [`Self::prove_by_ite_decomposition`]. The last resort: there is
     ///    **no case split**, so a goal needing genuine reasoning-by-cases over
     ///    an opaque condition is reported unproven.
@@ -107,7 +113,7 @@ impl<'a> VerifyContext<'a> {
     /// implication and telescoped there — see [`Self::prove_via_scratch`].
     ///
     /// On success the implication is merged with `true` in the live graph so the
-    /// next identical obligation hits `memo`. (Tiers 1–5 already have it merged.)
+    /// next identical obligation hits `memo`. (Tiers 1–6 already have it merged.)
     ///
     /// A PC literal that already folds to the opposite boolean means the path is
     /// unsatisfiable, so the goal holds vacuously and we short-circuit — which also
@@ -158,6 +164,13 @@ impl<'a> VerifyContext<'a> {
             || (self.config.prover.oob_memo && self.proven_imps.contains(&self.egraph.find(imp)))
         {
             stats::bump(|s| s.prove_memo += 1);
+            return true;
+        }
+
+        // `linear`: the live graph holds unconditional facts only, so what follows
+        // from them holds under any pc and the bare goal is what gets recorded.
+        if self.prove_linear(&self.egraph, goal, &[]) {
+            self.record_proven(goal, true_, true);
             return true;
         }
 
@@ -444,6 +457,10 @@ impl<'a> VerifyContext<'a> {
                 return true;
             }
         }
+        // `linear` again: the scratch has assumed the block's cube.
+        if self.prove_linear(self.block_scratch().graph(), tg.in_clone(), &[]) {
+            return true;
+        }
         self.saturate_scratch();
         if trace {
             self.trace_probe(g0, fresh, "saturate");
@@ -594,6 +611,8 @@ impl<'a> VerifyContext<'a> {
         }
         let mut goal = goal;
         let mut rung = entry;
+        // The comparisons assumed last, to be refuted when the goal is `false`.
+        let mut refuted: Vec<[Id; 2]> = Vec::new();
         let mut assumed: crate::dhash::HashSet<Id> = crate::dhash::HashSet::default();
         loop {
             // The assumptions accumulated along this chain are contradictory, so
@@ -663,7 +682,7 @@ impl<'a> VerifyContext<'a> {
                         graph_utils::run_probe(&mut work, Some(goal));
                         rung = Rung::Saturated;
                     }
-                    Rung::Saturated => return false,
+                    Rung::Saturated => return self.prove_linear(&work, goal, &refuted),
                 }
                 continue;
             };
@@ -678,6 +697,10 @@ impl<'a> VerifyContext<'a> {
             if !assumed.insert(work.find(cond)) {
                 return false;
             }
+            let compared = crate::verify::linear::compared(&work, cond);
+            if !compared.is_empty() {
+                refuted = compared;
+            }
             work.union(cond, if want { TRUE } else { FALSE });
             // A rebuild is the whole cost of a link: it folds an `ite` whose
             // condition is known to the arm taken, up through its parents, and the
@@ -687,6 +710,24 @@ impl<'a> VerifyContext<'a> {
             rung = Rung::Rebuilt;
             goal = branch;
         }
+    }
+
+    /// The `linear` tier: whether `goal` follows from the comparisons `work` has
+    /// decided ([`crate::verify::linear`]). Holds under whatever `work` assumed.
+    /// `refuted` are the operands of the comparison assumed last, which matter only
+    /// if `goal` is `false`. A pure read: recording the verdict is the caller's.
+    fn prove_linear(&self, work: &EGraph, goal: Id, refuted: &[[Id; 2]]) -> bool {
+        if !self.config.prover.linear {
+            return false;
+        }
+        let t = std::time::Instant::now();
+        let proven = crate::verify::linear::proves(work, goal, refuted);
+        stats::bump(|s| {
+            s.linear_tried += 1;
+            s.prove_linear += u64::from(proven);
+            s.graph_timing.0.linear += t.elapsed().as_secs_f64();
+        });
+        proven
     }
 
     /// The SMT rung ([`smt_rung::prove`]), as far as `effort` allows.

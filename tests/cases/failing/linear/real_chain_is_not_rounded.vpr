@@ -1,0 +1,5 @@
+// Over permissions a chain of strict comparisons gives no distance.
+method m(x: Perm, y: Perm, z: Perm) {
+  inhale x < y && y < z
+  assert x + 1/1 <= z //~ ERROR: assertion failed
+}

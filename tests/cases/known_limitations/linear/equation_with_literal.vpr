@@ -1,0 +1,11 @@
+// suite: no-z3
+// KNOWN LIMITATION (e-graph only): should verify, rejected without Z3.
+//
+// `x + y == 10` puts the sum in the class of the number `10`, and nothing leads
+// from `x` to that class, so `verify::linear` does not find the equation. Z3
+// proves it.
+method system(x: Int, y: Int) {
+  inhale x + y == 10
+  inhale x - y == 4
+  assert x == 7 //~ ERROR: assertion failed
+}

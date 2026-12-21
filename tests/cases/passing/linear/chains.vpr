@@ -1,0 +1,33 @@
+// suite: no-z3
+// Comparisons combined through atoms the goal does not mention.
+
+method chain(x: Int, y: Int, z: Int) {
+  inhale x < y && y < z
+  assert x < z
+  assert x + 2 <= z
+}
+
+method index(s: Seq[Int], i: Int, j: Int) {
+  inhale 0 <= i && i < j && j < |s|
+  assert 0 <= j
+  assert i < |s|
+}
+
+method scaled(p: Perm, q: Perm) {
+  inhale none < q && q <= p
+  assert q / 2 < p
+}
+
+method midpoint(lo: Int, hi: Int, n: Int) {
+  inhale 0 <= lo && lo < hi && hi <= n
+  assert 0 <= (lo + hi) / 2
+  assert (lo + hi) / 2 < n
+}
+
+method under_a_path_condition(x: Int, y: Int, z: Int, b: Bool) {
+  inhale x < y
+  inhale b ==> y < z
+  if (b) {
+    assert x < z
+  }
+}

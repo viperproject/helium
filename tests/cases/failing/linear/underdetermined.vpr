@@ -1,0 +1,5 @@
+method m(x: Int, y: Int) {
+  inhale x + y == 10
+  inhale 2 * x + 2 * y == 20
+  assert x == 5 //~ ERROR: assertion failed
+}
