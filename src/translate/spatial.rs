@@ -474,7 +474,13 @@ pub(crate) fn lower_assertion_bool<Ext: PureExt>(
         }
         S::Conj(l, r) => {
             let bl = lower_assertion_bool(b, env, sink, heap, old, l)?;
-            let br = lower_assertion_bool(b, env, sink, heap, old, r)?;
+            // As in lower_spatial, calls on the right can rely on the left conjunct.
+            let br = match bl.clone() {
+                Some(v) => sink.with_cond(v, Polarity::Positive, PcKind::Fact, |sink| {
+                    lower_assertion_bool(b, env, sink, heap, old, r)
+                })?,
+                None => lower_assertion_bool(b, env, sink, heap, old, r)?,
+            };
             Ok(match (bl, br) {
                 (None, None) => None,
                 (Some(v), None) | (None, Some(v)) => Some(v),
