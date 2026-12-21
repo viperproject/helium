@@ -1,0 +1,44 @@
+// Chains that say nothing about the ends asked for.
+
+method weak_is_not_strict(a: Int, b: Int, c: Int)
+    requires a <= b && b <= c
+{
+    assert a < c //~ ERROR: assertion failed
+}
+
+method common_upper_bound(a: Int, b: Int, c: Int)
+    requires a < b && c < b
+{
+    assert a < c //~ ERROR: assertion failed
+}
+
+method common_lower_bound(a: Int, b: Int, c: Int)
+    requires b < a && b < c
+{
+    assert a <= c //~ ERROR: assertion failed
+}
+
+method wrong_direction(a: Int, b: Int, c: Int)
+    requires a < b && b < c
+{
+    assert c < a //~ ERROR: assertion failed
+}
+
+method broken_chain(a: Int, b: Int, c: Int, d: Int)
+    requires a < b && c < d
+{
+    assert a < d //~ ERROR: assertion failed
+}
+
+method condition_not_known(a: Int, b: Int, c: Int, g: Bool)
+    requires g ==> a < b
+    requires b < c
+{
+    assert a < c //~ ERROR: assertion failed
+}
+
+method permissions(p: Perm, q: Perm, r: Perm)
+    requires p <= q && q <= r
+{
+    assert p < r //~ ERROR: assertion failed
+}

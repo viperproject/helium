@@ -1,0 +1,9 @@
+// suite: no-z3
+// The order rules follow the comparisons of the graph, and none of its terms
+// says `3 < 5`. Z3 proves this.
+
+method m(x: Int)
+    requires x < 3
+{
+    assert x < 5 //~ ERROR: assertion failed
+}

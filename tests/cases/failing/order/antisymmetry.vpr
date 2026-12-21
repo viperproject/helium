@@ -1,0 +1,13 @@
+// One direction, or a strict one, is no equality.
+
+method one_direction(a: Int, b: Int)
+    requires a <= b
+{
+    assert a == b //~ ERROR: assertion failed
+}
+
+method of_another_pair(a: Int, b: Int, c: Int)
+    requires a <= b && b <= c
+{
+    assert a == c //~ ERROR: assertion failed
+}
