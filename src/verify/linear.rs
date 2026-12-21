@@ -20,8 +20,8 @@
 //! - integers are only rounded, never split into cases;
 //! - an equation is read off a term of a class the goal or a comparison reaches.
 //!   `x + y == 10` puts `x + y` in the class of `10`, which is just a number;
-//! - a goal that takes more than [`FUEL`] is given up, and a constraint with a number
-//!   that does not fit [`Num`] is left out.
+//! - a goal that takes more than [`FUEL`] is given up, and so may be one with
+//!   numbers that do not fit [`Num`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,19 +45,21 @@ const FUEL: usize = 3_000;
 /// which take it apart themselves.
 const DEPTH: u32 = 6;
 
-/// A coefficient. Fixed width, because this runs on every goal: a constraint with a
-/// number that does not fit is left out, which can only lose a proof.
+/// A coefficient. Fixed width, because this runs on every goal. A number that does not
+/// [fit](fits) is never used: a constraint read from the graph with one is left out,
+/// and a goal is given up if one comes up later. Both can only lose a proof.
 type Num = Ratio<i128>;
 
-/// Numerators and denominators stay below this, so that rounding cannot overflow.
-const WIDEST: i128 = 1 << 100;
+/// Numerators and denominators stay below this in size. So negating, inverting,
+/// rounding or subtracting one cannot overflow; products and sums are checked.
+const WIDEST: u128 = 1 << 100;
 
 fn int(n: i128) -> Num {
     Num::from_integer(n)
 }
 
 fn fits(k: Num) -> Option<Num> {
-    (k.numer().abs() < WIDEST && *k.denom() < WIDEST).then_some(k)
+    (k.numer().unsigned_abs() < WIDEST && k.denom().unsigned_abs() < WIDEST).then_some(k)
 }
 
 fn mul(a: Num, b: Num) -> Option<Num> {
@@ -604,17 +606,19 @@ impl<'g> Problem<'g> {
             mut form,
             mut strict,
         } = f;
-        let (mut gcd, mut lcm) = (0, 1);
+        let (mut gcd, mut lcm) = (0, int(1));
         for (_, k) in &form.terms {
-            lcm = *fits(int(1i128.checked_mul(lcm.lcm(k.denom()))?))?.numer();
+            // `lcm` of the two, checked: `Integer::lcm` multiplies them unchecked.
+            let d = *k.denom();
+            lcm = mul(lcm, int(d / d.gcd(lcm.numer())))?;
         }
         for (_, k) in &form.terms {
-            gcd = gcd.gcd(k.numer().checked_mul(&(lcm / k.denom())).as_ref()?);
+            gcd = gcd.gcd(mul(*k, lcm)?.numer());
         }
         if gcd == 0 {
             return Some(Fact { form, strict });
         }
-        form.scale(Num::new(lcm, gcd))?;
+        form.scale(lcm / int(gcd))?;
         if form.terms.iter().all(|(x, _)| self.ints.contains(x)) {
             // `t + c < 0` is `t <= ceil(-c) - 1`, and `t + c <= 0` is `t <= floor(-c)`.
             let most = if strict {
@@ -808,6 +812,42 @@ mod tests {
         assert!(proves(&g, cancels, &[]));
         assert!(proves(&g, goal, &[]));
         assert!(!proves(&g, wrong, &[]));
+    }
+
+    /// The sizes around which arithmetic on 128 bits would wrap.
+    #[test]
+    fn numbers_that_do_not_fit() {
+        let most = int(WIDEST as i128 - 1);
+        assert_eq!(fits(most), Some(most));
+        assert_eq!(fits(-most), Some(-most));
+        assert_eq!(fits(most + int(1)), None);
+        assert_eq!(fits(int(i128::MIN)), None);
+        assert_eq!(fits(int(i128::MAX)), None);
+        assert_eq!(mul(int(-1 << 64), int(1 << 63)), None);
+        assert_eq!(add(most, int(1)), None);
+
+        // The common denominator is `2^64 * (2^64 - 1)`.
+        let mut g = graph();
+        let [x, y] = fresh(&mut g);
+        let p = Problem {
+            g: &g,
+            ints: [x, y].into_iter().collect(),
+        };
+        let wide = Form {
+            c: int(0),
+            terms: vec![(x, Num::new(-1, 1 << 64)), (y, Num::new(-1, (1 << 64) - 1))],
+        };
+        let fact = |form| Fact { form, strict: true };
+        assert!(p.normal(fact(wide)).is_none());
+
+        // `x / 2 + y / 3 < 1 / 6` is `3 x + 2 y <= 0`.
+        let small = Form {
+            c: Num::new(-1, 6),
+            terms: vec![(x, Num::new(1, 2)), (y, Num::new(1, 3))],
+        };
+        let normal = p.normal(fact(small)).expect("fits");
+        assert_eq!(normal.form.terms, [(x, int(3)), (y, int(2))]);
+        assert_eq!((normal.form.c, normal.strict), (int(0), false));
     }
 
     /// A running sum of bounded parts: each step needs only the one before it.
