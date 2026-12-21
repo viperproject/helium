@@ -32,7 +32,8 @@ use crate::dhash::{HashMap, HashSet};
 use crate::verify::egraph::{EGraph, FALSE, Id, Node, TRUE};
 use crate::vmir::{BinOp, Literal};
 
-/// How much one goal may cost, in terms of constraints read or written.
+/// How much one goal may cost, over all its cases and rounds: each constraint read or
+/// combined costs its number of terms plus one.
 ///
 /// Fourier-Motzkin is doubly exponential, and even the substitutions of a large
 /// system cost more than asking Z3. So this tier is for goals that follow from a few
@@ -146,9 +147,10 @@ pub(crate) fn compared(g: &EGraph, x: Id) -> Vec<[Id; 2]> {
         .collect()
 }
 
-/// Whether `goal` follows from the comparisons `g` has decided. For the goal
-/// `false`, whether those connected to `about` contradict each other: the operands
-/// of the comparison last assumed ([`compared`]).
+/// Whether `goal` follows from the comparisons `g` has decided. The search starts at
+/// the goal's atoms and at `about`, the operands of the comparison last assumed
+/// ([`compared`]). The goal `false` has no atoms of its own, so without `about` it is
+/// given up.
 pub(crate) fn proves(g: &EGraph, goal: Id, about: &[[Id; 2]]) -> bool {
     let mut p = Problem {
         g,
@@ -217,10 +219,7 @@ fn refutes(
     facts: Vec<Fact>,
     fuel: &mut Fuel,
 ) -> Option<bool> {
-    match substitute(equations, facts, fuel)? {
-        None => Some(true),
-        Some(facts) => p.eliminate(facts, fuel),
-    }
+    p.eliminate(substitute(equations, facts, fuel)?, fuel)
 }
 
 /// The equations and facts about the atoms within some distance of the goal's.
@@ -402,8 +401,8 @@ impl<'g> Problem<'g> {
         out
     }
 
-    /// The cases to refute for `goal` to be `want`, or `false` if it has no
-    /// arithmetic reading.
+    /// Push onto `out` the cases that must all be refuted for `goal` to be `want`.
+    /// Returns `false` if the goal has no arithmetic reading.
     ///
     /// A class is read once: many terms can share one, and it can contain itself, so
     /// reading it wherever it comes up would be exponential in `depth`. A goal that
@@ -429,8 +428,8 @@ impl<'g> Problem<'g> {
                     out.push(vec![self.less(op, a, b, !want)]);
                     true
                 }
-                // To be refuted: `a < b` and `b < a`, each, or for `!(a == b)` that
-                // neither holds.
+                // `a == b` holds if `a < b` and `b < a` are each refuted (two cases),
+                // `a != b` if `a <= b && b <= a` is (one case).
                 Node::Bin(BinOp::Eq, [a, b]) => {
                     if self.is_numeric(a) || self.is_numeric(b) {
                         let strict = want;
@@ -640,14 +639,9 @@ impl<'g> Problem<'g> {
 }
 
 /// Use every equation `x = form` to eliminate an atom from the others and from
-/// `facts`. The facts left, or `Some(None)` if the equations contradict each other.
+/// `facts`. The facts left, or `0 < 0` if the equations contradict each other.
 /// `None`: as for [`refutes`].
-#[allow(clippy::option_option)]
-fn substitute(
-    equations: Vec<(Id, Form)>,
-    facts: Vec<Fact>,
-    fuel: &mut Fuel,
-) -> Option<Option<Vec<Fact>>> {
+fn substitute(equations: Vec<(Id, Form)>, facts: Vec<Fact>, fuel: &mut Fuel) -> Option<Vec<Fact>> {
     let n = equations.len();
     let mut names = Vec::with_capacity(n);
     let mut stricts = Vec::with_capacity(facts.len());
@@ -681,7 +675,10 @@ fn substitute(
             if zero.c.is_zero() {
                 continue;
             }
-            return Some(None);
+            return Some(vec![Fact {
+                form: Form::default(),
+                strict: true,
+            }]);
         };
         for r in uses.remove(&x).into_iter().flatten() {
             let row = &mut rows[r];
@@ -699,9 +696,7 @@ fn substitute(
         }
     }
     let facts = rows.into_iter().skip(n).zip(stricts);
-    Some(Some(
-        facts.map(|(form, strict)| Fact { form, strict }).collect(),
-    ))
+    Some(facts.map(|(form, strict)| Fact { form, strict }).collect())
 }
 
 /// Facts under elimination, the tightest one of each left-hand side.
@@ -796,7 +791,7 @@ mod tests {
         x
     }
 
-    /// A sum nested deeper than the stack.
+    /// A sum so deep that recursing over it would overflow the stack.
     #[test]
     fn deep_sums() {
         let mut g = graph();

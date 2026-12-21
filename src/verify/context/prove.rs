@@ -36,7 +36,8 @@ pub(super) enum Rung {
     Rebuilt,
     /// Plus the terminating structural reductions (`run_reduce`).
     Reduced,
-    /// Plus the full rule set (`run_probe`). Nothing above this.
+    /// Plus the full rule set (`run_probe`). No rules above this; a chain that
+    /// still stalls asks `linear` once.
     Saturated,
 }
 
@@ -592,7 +593,9 @@ impl<'a> VerifyContext<'a> {
     /// that reaches the goal class through an axiom or a quantifier instantiation,
     /// or an arm whose `true` only shows after saturation. Saturations are then
     /// bounded by *stalls*, not by picks (one, for a chain that telescopes
-    /// cleanly), where the previous shape paid one per pick.
+    /// cleanly), where the previous shape paid one per pick. A chain that stalls after
+    /// that asks [`Self::prove_linear`] once, on everything it has assumed. A goal
+    /// proved there counts as `prove_linear`, not `prove_ite_decompose`.
     ///
     /// `entry` says how hard `work` has already been run; every assumption drops
     /// it back to [`Rung::Rebuilt`], since a union invalidates the fixpoint. It is
@@ -611,8 +614,9 @@ impl<'a> VerifyContext<'a> {
         }
         let mut goal = goal;
         let mut rung = entry;
-        // The comparisons assumed last, to be refuted when the goal is `false`.
-        let mut refuted: Vec<[Id; 2]> = Vec::new();
+        // Operands of the last comparison assumed. The goal `false` names no atoms, so
+        // `linear` starts from these.
+        let mut about: Vec<[Id; 2]> = Vec::new();
         let mut assumed: crate::dhash::HashSet<Id> = crate::dhash::HashSet::default();
         loop {
             // The assumptions accumulated along this chain are contradictory, so
@@ -682,7 +686,7 @@ impl<'a> VerifyContext<'a> {
                         graph_utils::run_probe(&mut work, Some(goal));
                         rung = Rung::Saturated;
                     }
-                    Rung::Saturated => return self.prove_linear(&work, goal, &refuted),
+                    Rung::Saturated => return self.prove_linear(&work, goal, &about),
                 }
                 continue;
             };
@@ -699,7 +703,7 @@ impl<'a> VerifyContext<'a> {
             }
             let compared = crate::verify::linear::compared(&work, cond);
             if !compared.is_empty() {
-                refuted = compared;
+                about = compared;
             }
             work.union(cond, if want { TRUE } else { FALSE });
             // A rebuild is the whole cost of a link: it folds an `ite` whose
@@ -714,14 +718,14 @@ impl<'a> VerifyContext<'a> {
 
     /// The `linear` tier: whether `goal` follows from the comparisons `work` has
     /// decided ([`crate::verify::linear`]). Holds under whatever `work` assumed.
-    /// `refuted` are the operands of the comparison assumed last, which matter only
-    /// if `goal` is `false`. A pure read: recording the verdict is the caller's.
-    fn prove_linear(&self, work: &EGraph, goal: Id, refuted: &[[Id; 2]]) -> bool {
+    /// `about` are the operands of the comparison assumed last: more atoms to start
+    /// from, and the only ones if `goal` is `false`. A pure read: recording the verdict is the caller's.
+    fn prove_linear(&self, work: &EGraph, goal: Id, about: &[[Id; 2]]) -> bool {
         if !self.config.prover.linear {
             return false;
         }
         let t = std::time::Instant::now();
-        let proven = crate::verify::linear::proves(work, goal, refuted);
+        let proven = crate::verify::linear::proves(work, goal, about);
         stats::bump(|s| {
             s.linear_tried += 1;
             s.prove_linear += u64::from(proven);

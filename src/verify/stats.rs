@@ -151,6 +151,8 @@ pub struct VerifyStats {
     /// (a constant branch reduces the goal to its other branch, no case split).
     pub prove_ite_decompose: u64,
     /// Goals tried, and settled, by linear arithmetic (`verify::linear`).
+    /// Asked at up to three points of the ladder, so `linear_tried` can exceed
+    /// `prove_calls`.
     pub linear_tried: u64,
     pub prove_linear: u64,
     /// Permission-positivity leaves settled by their structure alone
@@ -203,7 +205,7 @@ pub struct GraphTiming {
     pub probe: f64,
     /// Building a block scratch: the ground clone plus the cube unions/rebuild.
     pub scratch_clone: f64,
-    /// `verify::linear`.
+    /// `verify::linear`, on whichever graph it was asked. It only reads.
     pub linear: f64,
 }
 

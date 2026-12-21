@@ -1,4 +1,5 @@
-// The second equation is twice the first, so they leave `x` open.
+// The second equation repeats the first, which must not count as a contradiction.
+// `y == 0 && z == w - 1` is a counterexample.
 method m(x: Int, y: Int, z: Int, w: Int) {
   inhale x + y == z
   inhale 2 * x + 2 * y == 2 * z
