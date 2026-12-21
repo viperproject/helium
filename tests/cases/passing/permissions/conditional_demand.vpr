@@ -22,3 +22,11 @@ method conditionalAliases(x: Ref, y: Ref, u: Ref, v: Ref)
   assert (x == y && (x == u || x == v)) ==> acc(x.f)
   exhale (x == y && (x == u || x == v)) ==> acc(x.f)
 }
+
+method aliases(x: Ref, y: Ref)
+  requires x == y && acc(x.f)
+{
+  assert acc(x.f, 1/2) && perm(y.f) == 1/2 && acc(y.f, 1/2)
+  refute perm(y.f) == none
+  exhale acc(y.f)
+}

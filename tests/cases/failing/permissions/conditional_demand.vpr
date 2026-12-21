@@ -10,3 +10,9 @@ method insufficientAliases(x: Ref, y: Ref, u: Ref, v: Ref)
 {
   assert (x == y && (x == u || x == v)) ==> acc(x.f) //~ ERROR: insufficient permission
 }
+
+method refutation(x: Ref)
+  requires acc(x.f)
+{
+  refute perm(x.f) == write //~ ERROR: refuted expression is actually provable
+}

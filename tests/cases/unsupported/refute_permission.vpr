@@ -1,0 +1,5 @@
+field f: Int
+
+method m(x: Ref) {
+  refute acc(x.f) //~ ERROR: a permission in a pure expression
+}
