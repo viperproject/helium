@@ -114,11 +114,6 @@ pub fn translate_reporting(
         }
     }
 
-    // Barrier: `name_map` is complete. Snapshot the group interner into `ctx`
-    // (owned, independent of `builder` from here on) — every group tag any
-    // body-lowering helper looks up was registered during declare.
-    ctx.groups = builder.clone_groups();
-
     // ── Phase 2: meta ──
     // Publish `name_map`-dependent meta now that every id exists. No-op for all
     // kinds but Field (`field_types`) and ADT (ctor/dtor info).

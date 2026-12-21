@@ -335,7 +335,7 @@ impl Sink {
     /// field assignment inside an `if` arm, where the heap is a single timeline (no
     /// heap ternary) so the *value* must carry the branch instead of the chunk. The
     /// empty top-level pc returns `val` unchanged.
-    pub(crate) fn gate_value(&mut self, val: Val, old: &Val, ty: Type) -> Val {
+    pub(crate) fn gate_value(&mut self, val: Val, old: Val, ty: Type) -> Val {
         let mut v = val;
         for (lit, pol) in self.branch_conds().into_iter().rev() {
             let (then_, else_) = match pol {

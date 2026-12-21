@@ -10,7 +10,7 @@
 use crate::config::TriggerConfig;
 use crate::dhash::HashMap;
 
-use lasso::{Rodeo, Spur};
+use lasso::Spur;
 
 use crate::viper::{Interner, typed};
 use crate::vmir;
@@ -79,11 +79,6 @@ pub(crate) struct TranslationContext<'a> {
     pub contracts: HashMap<Spur, MethodContracts>,
     /// ADT constructor/destructor metadata.
     pub adt: AdtInfo,
-    /// Location **group** tags (`Type::Addr.group`) — field/predicate names.
-    /// A clone of `Builder`'s `groups` interner, taken once `declare`
-    /// finishes (fields/predicates are the only ones that register groups,
-    /// all during `declare`; nothing registers one afterwards).
-    pub(crate) groups: Rodeo<Spur>,
     /// Type parameters in scope while lowering a domain axiom body (the owning
     /// domain's parameters, in declaration order); empty everywhere else.
     /// Set and cleared by `DomainTranslator::define`.
@@ -103,7 +98,6 @@ impl<'a> TranslationContext<'a> {
             pred_resources: HashMap::default(),
             contracts: HashMap::default(),
             adt: AdtInfo::default(),
-            groups: Rodeo::new(),
             decl_generics: Vec::new(),
             domain_fn_sigs: HashMap::default(),
         }
@@ -125,14 +119,5 @@ impl<'a> TranslationContext<'a> {
     /// the owning declaration's parameter list instead.
     pub(crate) fn lower_type(&self, ty: &typed::Type) -> vmir::Type {
         super::lower_type(&self.name_map, &self.decl_generics, ty)
-    }
-
-    /// The interned group tag for a field/predicate name (registered in the
-    /// declare phase).
-    pub fn group_tag(&self, name: Spur) -> Spur {
-        let s = self.interner.resolve(&name);
-        self.groups
-            .get(s)
-            .unwrap_or_else(|| panic!("group tag `{s}` not registered"))
     }
 }

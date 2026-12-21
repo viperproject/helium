@@ -838,12 +838,12 @@ fn lower_invariant(
     else {
         return Ok(heap);
     };
-    let mut mode = if exhale {
-        SpatialMode::exhale(heap)
+    let mode = if exhale {
+        SpatialMode::Exhale { value_heap: heap }
     } else {
         SpatialMode::Inhale
     };
-    let (h_out, bv) = spatial::lower_spatial(b, env, sink, heap, &mut mode, Some(old), &conj)?;
+    let (h_out, bv) = spatial::lower_spatial(b, env, sink, heap, mode, Some(old), &conj)?;
     if let Some(v) = bv {
         if exhale {
             sink.with_heap(heap, |sink| sink.emit_assert(v));
@@ -1037,7 +1037,7 @@ fn lower_stmt(
                             ty.clone(),
                             PureInst::Deref(current_heap, addr.clone()),
                         );
-                        sink.gate_value(v, &old, ty)
+                        sink.gate_value(v, old, ty)
                     };
                     Ok(sink.emit_heap_guarded(HeapInst::Assign(
                         current_heap,
@@ -1114,7 +1114,7 @@ fn lower_stmt(
                 env,
                 sink,
                 current_heap,
-                &mut SpatialMode::Inhale,
+                SpatialMode::Inhale,
                 Some(&old),
                 e,
             )?;
@@ -1123,10 +1123,9 @@ fn lower_stmt(
             }
             Ok(h_out)
         }
-        // A scoped unfolding supplies permission reads until a transfer
-        // runs on this path. Later permission reads see the remainder.
-        // Transfers leave the value heap unchanged, but an unfolding can
-        // still extend it locally. Only exhale commits the transfer.
+        // Both check the full demand left to right. Permission queries see
+        // the remainder while field reads use the original heap. Only an
+        // exhale commits the subtraction.
         S::Assert(e) | S::Exhale(e) => {
             let old = pure_exp::OldHeaps {
                 baseline,
@@ -1137,12 +1136,15 @@ fn lower_stmt(
                 env,
                 sink,
                 current_heap,
-                &mut SpatialMode::exhale(current_heap),
+                SpatialMode::Exhale {
+                    value_heap: current_heap,
+                },
                 Some(&old),
                 e,
             )?;
             if let Some(v) = bv {
-                // Each `perm` read already refers to its own heap.
+                // Check in the original heap. Each `perm` read already
+                // refers to the remainder at the point where it occurred.
                 sink.with_heap(current_heap, |sink| sink.emit_assert(v));
             }
             Ok(if matches!(stmt, S::Assert(_)) {
@@ -1212,27 +1214,14 @@ fn lower_fold_unfold(
 ) -> Result<HeapVal, TranslationError> {
     let old = pure_exp::OldHeaps { baseline, labeled };
     let hctx = pure_exp::HeapCtx::same_with_old(current_heap, &old);
-    let (call, perm) = pure_exp::lower_pred_call(b, env, sink, hctx, pwp)?;
+    let (addr, call, perm) = pure_exp::lower_pred_call(b, env, sink, hctx, pwp)?;
     let perm = sink.gate_perm(perm);
-    if is_fold {
-        Ok(pure_exp::emit_fold_pair(
-            b,
-            sink,
-            current_heap,
-            pwp.pred_call.name.0,
-            call,
-            perm,
-        ))
+    let emit = if is_fold {
+        pure_exp::emit_fold_pair
     } else {
-        Ok(pure_exp::emit_unfold_pair(
-            b,
-            sink,
-            current_heap,
-            pwp.pred_call.name.0,
-            call,
-            perm,
-        ))
-    }
+        pure_exp::emit_unfold_pair
+    };
+    Ok(emit(sink, current_heap, addr, call, perm))
 }
 
 fn lower_method_call(
