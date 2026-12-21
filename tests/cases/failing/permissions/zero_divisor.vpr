@@ -4,3 +4,8 @@ field f: Int
 method m(x: Ref) {
   inhale acc(x.f, 1 / 0) //~ ERROR: side condition may not hold: divisor may be zero
 }
+
+// An integer numerator requires an integer divisor. Integer 1 / 2 is zero.
+method nested() {
+  assert 1 / (1 / 2 * 2) == write //~ ERROR: side condition may not hold: divisor may be zero
+}

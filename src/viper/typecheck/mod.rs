@@ -1041,48 +1041,44 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         self.impose_type(key, &info.ty, &subst)
     }
 
-    /// Multiplication of integers stays integral. Division of integers may
-    /// produce a fraction. Either operation promotes to `Perm` if an operand
-    /// is a permission, and an `Int` result requires two integer operands.
-    /// Leave other numeric results open so `1/2 * n * n` can stay fractional.
+    /// Resolve overloaded arithmetic as soon as its signature is known.
+    /// Multiplication by an integer preserves the other operand's type, even
+    /// through a chain of lets. Integer division can produce a fraction, but
+    /// an integer numerator still requires an integer denominator.
     fn resolve_arith(&mut self) -> Result<(), TypeError> {
         use ViperTcType::{Int, Real};
-        if self.arith.is_empty() {
-            return Ok(());
-        }
-        loop {
-            let mut prelim = self.tc.clone().type_check_preliminary()?;
-            let mut changed = false;
-            for a in &self.arith {
-                let is = |k: TcKey, t: ViperTcType| prelim.get(&k).is_some_and(|p| p.variant == t);
-                let result = if a.operands.iter().any(|&o| is(o, Real)) {
-                    Real
-                } else if a.mult && a.operands.iter().all(|&o| is(o, Int)) {
-                    Int
-                } else if is(a.key, Int) {
-                    for &o in a.operands.iter().filter(|&&o| !is(o, Int)) {
-                        self.tc.impose(o.concretizes_explicit(Int))?;
-                        changed = true;
+        while !self.arith.is_empty() {
+            let prelim = self.tc.clone().type_check_preliminary()?;
+            let ty = |k: TcKey| &prelim[&k].variant;
+            let pending = std::mem::take(&mut self.arith);
+            let count = pending.len();
+            for a in pending {
+                let [l, r] = a.operands;
+                match (a.mult, ty(l), ty(r), ty(a.key)) {
+                    (true, Int, _, _) => self.tc.impose(a.key.equate_with(r))?,
+                    (true, _, Int, _) => self.tc.impose(a.key.equate_with(l))?,
+                    (false, Int, _, _) => self.tc.impose(r.concretizes_explicit(Int))?,
+                    (false, _, Real, _) => {
+                        self.tc.impose(l.concretizes_explicit(Real))?;
+                        self.tc.impose(a.key.concretizes_explicit(Real))?;
                     }
-                    continue;
-                } else {
-                    continue;
-                };
-                if prelim[&a.key].variant != result {
-                    self.tc.impose(a.key.concretizes_explicit(result.clone()))?;
-                    // Operands precede their parent. Forward each forced result
-                    // now so a chain of products needs only one upward pass.
-                    prelim
-                        .get_mut(&a.key)
-                        .expect("arithmetic result has a numeric constraint")
-                        .variant = result;
-                    changed = true;
+                    (_, Real, _, _) | (_, _, Real, _) => {
+                        self.tc.impose(a.key.concretizes_explicit(Real))?
+                    }
+                    (_, _, _, Int) => {
+                        self.tc.impose(l.concretizes_explicit(Int))?;
+                        self.tc.impose(r.concretizes_explicit(Int))?;
+                    }
+                    _ => self.arith.push(a),
                 }
             }
-            if !changed {
-                return Ok(());
+            // No signature was forced. Remaining numeric variables default
+            // to Perm, a legal choice for all remaining operations.
+            if self.arith.len() == count {
+                break;
             }
         }
+        Ok(())
     }
 
     /// Pick the owner of each destructor in `shared_dtors` by its receiver's
