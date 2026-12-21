@@ -186,3 +186,55 @@ method client(x: Ref, b: Bool)
     let result = verify_named_method(&program, "client");
     assert!(result.is_ok(), "expected Ok, got {result:?}");
 }
+
+#[test]
+fn injectivity_is_only_assumed_on_inhale_when_requested() {
+    let p = lower(
+        r#"
+field f: Int
+method receive(xs: Seq[Ref]) {
+    inhale forall i: Int :: 0 <= i && i < |xs| ==> acc(xs[i].f)
+}
+method reachable(xs: Seq[Ref]) {
+    inhale forall i: Int :: 0 <= i && i < |xs| ==> acc(xs[i].f)
+    assert false
+}
+method undefined(xs: Seq[Ref]) {
+    inhale forall i: Int :: 0 <= i && i <= |xs| ==> acc(xs[i].f)
+}
+method take(xs: Seq[Ref]) {
+    exhale forall i: Int :: 0 <= i && i < |xs| ==> acc(xs[i].f)
+}
+method negative(x: Ref) {
+    inhale forall y: Ref :: y == x ==> acc(y.f, -write)
+}
+"#,
+    );
+    let mut config = crate::Config::default();
+    let injective = |e: VerifyError| {
+        matches!(
+            e.root_cause(),
+            VerifyError::SideCondition("quantified permission might not be injective")
+        )
+    };
+    assert!(verify_named_method(&p, "receive").is_err_and(injective));
+    config.prover.assume_injectivity_on_inhale = true;
+    verify_named_method_with(&p, "receive", &config).unwrap();
+    assert!(
+        verify_named_method_with(&p, "reachable", &config)
+            .is_err_and(|e| matches!(e.root_cause(), VerifyError::AssertionFailed))
+    );
+    assert!(
+        verify_named_method_with(&p, "undefined", &config).is_err_and(|e| matches!(
+            e.root_cause(),
+            VerifyError::SideCondition("sequence index may be out of bounds")
+        ))
+    );
+    assert!(verify_named_method_with(&p, "take", &config).is_err_and(injective));
+    assert!(
+        verify_named_method_with(&p, "negative", &config).is_err_and(|e| matches!(
+            e.root_cause(),
+            VerifyError::SideCondition("permission may be negative")
+        ))
+    );
+}

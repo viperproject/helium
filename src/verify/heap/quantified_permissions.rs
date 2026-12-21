@@ -23,7 +23,10 @@
 //! assume `false`. Well-definedness is what lets every later instance of the
 //! body (`eval_qp_instance`) skip its side conditions.
 //!
-//! All three are proven by **skolemization** in one scratch graph
+//! With `assume_injectivity_on_inhale`, the encoding supplies (3) as a
+//! premise on inhale. A consume always requires a proof of (3).
+//!
+//! The required checks use **skolemization** in one scratch graph
 //! ([`check_qp_well_formed`]): the binder tuples are fresh constants, the
 //! antecedents go into the path condition, and the side conditions, the sign
 //! and the binder equalities are the goals.
@@ -112,7 +115,7 @@ fn check_well_formed_in_scratch(
     // (well-definedness for an arbitrary binding); the second, for
     // injectivity only, then needs none.
     let x1 = fresh_binders(ctx, q);
-    let i1 = if check == QpCheck::Body {
+    let i1 = if matches!(check, QpCheck::Body | QpCheck::InhaleAssumingInjectivity) {
         let i1 = eval_qp_instance_checked(ctx, caps, q, &x1, pc)?;
         // Non-negative, per arm: `path ==> not(p < 0)` for each leaf `p`.
         for (p, path) in arms(&i1.perm) {
@@ -127,6 +130,9 @@ fn check_well_formed_in_scratch(
             ) {
                 return Err(VerifyError::SideCondition("permission may be negative"));
             }
+        }
+        if check == QpCheck::InhaleAssumingInjectivity {
+            return Ok(());
         }
         i1
     } else {
@@ -240,7 +246,7 @@ pub(super) fn fresh_binders(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> Vec
 /// The inverses and the axiom's recipe are minted once per shape (up to the
 /// inverses) and capture types, and the axiom is assumed for this set's
 /// captures. One shape over the same captures is one proposition, licensed by
-/// each set's own injectivity check; sets over other captures constrain other
+/// each set's own injectivity premise or proof. Other captures constrain other
 /// points of the inverses. So a certificate that names `inv_j(cs, ..)` is
 /// constrained wherever it is grafted by the sets produced or framed there.
 /// Sharing also keeps a run of loops linear: each loop's invariant set would
@@ -1195,6 +1201,9 @@ pub(super) fn quant_chunk_from_caps(
     }
     crate::verify::qp_trace::note(|| match check {
         QpCheck::Established => "well-formedness: established, not checked".to_string(),
+        QpCheck::InhaleAssumingInjectivity => {
+            "body checked, receiver injectivity assumed on inhale".to_string()
+        }
         _ => format!("well-formedness ({check:?}): proven"),
     });
     // One binding per location: assume the inverse axiom that names it.

@@ -74,6 +74,10 @@ impl Default for TriggerConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ProverConfig {
+    /// Treat injectivity of quantified permission receivers as a premise on
+    /// inhale, as in Silicon's assumeInjectivityOnInhale mode. Exhales must
+    /// still prove injectivity before using an inverse.
+    pub assume_injectivity_on_inhale: bool,
     /// Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`
     /// (`VerifyContext::prove_by_ite_decomposition`).
     pub ite_decompose: bool,
@@ -86,6 +90,7 @@ pub struct ProverConfig {
 impl Default for ProverConfig {
     fn default() -> Self {
         ProverConfig {
+            assume_injectivity_on_inhale: false,
             ite_decompose: true,
             oob_memo: false,
         }
@@ -230,7 +235,7 @@ mod tests {
         let config = parse(
             "[z3]\nenabled = false\nrlimit = 7\n\
              [triggers]\nantecedent_triggers = false\n\
-             [prover]\nite_decompose = false\noob_memo = true\n\
+             [prover]\nassume_injectivity_on_inhale = true\nite_decompose = false\noob_memo = true\n\
              [rewrite]\ndrop_rules = [\"contra-congruence\"]\n",
         )
         .unwrap();
@@ -243,6 +248,7 @@ mod tests {
                 antecedent_triggers: false,
             },
             prover: ProverConfig {
+                assume_injectivity_on_inhale: true,
                 ite_decompose: false,
                 oob_memo: true,
             },
