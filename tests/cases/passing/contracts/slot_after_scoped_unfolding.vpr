@@ -1,0 +1,18 @@
+// The temporary from unfolding P must not displace the snapshot slot for y.g.
+field f: Int
+field g: Int
+
+predicate P(x: Ref) { acc(x.f) }
+
+method m(x: Ref, y: Ref)
+  requires acc(P(x), wildcard) && (unfolding acc(P(x), wildcard) in x.f == 1) && acc(y.g)
+  ensures acc(P(x), wildcard) && (unfolding acc(P(x), wildcard) in x.f == 1) && acc(y.g)
+  ensures old(y.g) == y.g
+
+method client(x: Ref, y: Ref)
+  requires acc(P(x), wildcard) && (unfolding acc(P(x), wildcard) in x.f == 1) && acc(y.g)
+{
+  var v: Int := y.g
+  m(x, y)
+  assert y.g == v
+}
