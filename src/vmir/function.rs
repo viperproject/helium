@@ -211,9 +211,14 @@ impl Display for VmirDisplay<'_, &'_ Params> {
     }
 }
 
-impl<'a> Display for VmirDisplay<'a, &'a Function> {
+impl Display for VmirDisplay<'_, &Function> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let name = self.interner.resolve(&self.item.name);
+        self.write_named(f, self.interner.resolve(&self.item.name))
+    }
+}
+
+impl VmirDisplay<'_, &Function> {
+    pub(super) fn write_named(&self, f: &mut impl fmt::Write, name: impl Display) -> fmt::Result {
         let params = &self.item.params;
         let ret = &self.item.ret;
         if self.item.unique {
