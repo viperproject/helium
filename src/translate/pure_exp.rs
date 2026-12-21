@@ -582,10 +582,9 @@ fn adt_type_args(b: &TranslationContext<'_>, ty: &typed::Type) -> Vec<vmir::Type
     }
 }
 
-/// The single fold kept during lowering: a division of literals in a `Real`
-/// (permission) context becomes one `Real` fraction literal, so `1/2` is a
-/// literal rather than a `real(1) / real(2)` division. No other arithmetic is
-/// folded — e.g. `1/2 + 1/3` stays a real addition for the e-graph to handle.
+/// Fold literal permission fractions with a nonzero divisor. For example,
+/// `1/2` becomes a single `Real` literal. Other arithmetic, including the
+/// addition in `1/2 + 1/3`, stays in the e-graph.
 fn fold_real_div(op: &typed::BinOp, l: &Literal, r: &Literal, ty: &vmir::Type) -> Option<Literal> {
     use num::{BigRational, Zero};
     if !matches!(op, typed::BinOp::Div) || *ty != vmir::Type::Real {
