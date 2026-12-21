@@ -6,7 +6,7 @@
 
 use crate::vmir::{Declaration, MemberId, Program};
 use lasso::{Rodeo, Spur};
-use std::fmt::{self, Display, Formatter, Write};
+use std::fmt::{self, Display, Formatter};
 use typed_index_collections::TiVec;
 
 /// Helper wrapper for interner-aware VMIR formatting. Fields are
@@ -97,30 +97,28 @@ impl Program {
     /// `derive_snapshot`). For `--derived` debug dumps.
     pub fn derived_dump(&self) -> String {
         let mut out = String::new();
+        let display = VmirDisplay::new((), &self.decls, &self.interner, &self.groups);
         for (id, decl) in self.decls.iter_enumerated() {
             let Declaration::Resource(r) = decl else {
                 continue;
             };
             let name = self.name(id);
-            // The derived `@addr` accessor function (`params -> &[name] Snap @ *`).
-            // Every predicate registers its group tag in `declare_predicate_accessors`.
-            let group = self.groups.get(name).expect("predicate group tag");
-            let loc = r.derive_location(id, group);
-            let _ = writeln!(
-                out,
-                "function {name}@addr{}",
-                VmirDisplay::new(&loc, &self.decls, &self.interner, &self.groups)
-            );
-            // The derived snapshot type: an `adt` with a single constructor over
-            // the footprint slots. Present for every snapshottable (self-framed)
-            // resource — a bodyless predicate is not a resource, so it has no
-            // derived pair here at all.
+            // Only predicates have address groups. A contract can still
+            // have a snapshot even though it has no address.
+            if let Some(group) = self.groups.get(name) {
+                let loc = r.derive_location(id, group);
+                display
+                    .with(&loc)
+                    .write_named(&mut out, format_args!("{name}@addr"))
+                    .unwrap();
+                out.push('\n');
+            }
             if let Some(adt) = r.derive_snapshot() {
-                let _ = writeln!(
-                    out,
-                    "adt {name}@snap {}",
-                    VmirDisplay::new(&adt, &self.decls, &self.interner, &self.groups)
-                );
+                display
+                    .with(&adt)
+                    .write_named(&mut out, format_args!("{name}@snap"))
+                    .unwrap();
+                out.push('\n');
             }
         }
         out

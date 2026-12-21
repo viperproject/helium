@@ -3,6 +3,8 @@
 
 pub mod ast;
 pub mod display;
+mod trigger;
 
 pub use ast::*;
 pub use display::{Show, show};
+pub(crate) use trigger::{TrigNode, TriggerExt};

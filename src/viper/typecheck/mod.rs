@@ -10,7 +10,7 @@ use crate::viper::{
     typed::{
         self, BinOp, Call, FuncEnsuresExt, Ident, Literal, MapIndexOp, MethodBodyExt,
         MethodEnsuresExt, PredicateWithPerm, PureExpKind, ResourceExp, ResourceExpKind, SeqIndexOp,
-        SpatialExp, SpatialExpKind, TriggerTerm, Type, TypedIdent, TypedPureExp, UnOp,
+        SpatialExp, SpatialExpKind, TrigNode, TriggerTerm, Type, TypedIdent, TypedPureExp, UnOp,
     },
 };
 
@@ -383,7 +383,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
 // 4. PureExt trait
 // ==========================================
 
-trait PureExt: Sized + Clone {
+trait PureExt: typed::TriggerExt + Clone {
     fn lower_old(
         label: Option<Spur>,
         inner: TypedPureExp<Self>,
@@ -415,32 +415,9 @@ trait PureExt: Sized + Clone {
     ) -> Result<PureExpKind<Self>, TypeError> {
         unreachable!("build_forall on a context with LOWER_FORALL = false")
     }
-    /// How a trigger term rooted at this extension node can be matched: the
-    /// operands of an application, or not at all.
-    fn trigger_shape(&self) -> TriggerShape<'_, Self>;
     /// Whether this context has a heap, so that a trigger may be a location
     /// (a field read or a predicate instance, [`TriggerTerm::Location`]).
     const HAS_HEAP: bool;
-}
-
-/// What [`PureExt::trigger_shape`] says about an extension node.
-enum TriggerShape<'a, Ext> {
-    /// An application with these operands.
-    App(Vec<&'a TypedPureExp<Ext>>),
-    /// A field read of this receiver, below a trigger's root (at the root it
-    /// is a [`TriggerTerm::Location`]): it stands for the read's value.
-    Read(&'a TypedPureExp<Ext>),
-    /// Not matchable (a nested `forall`, `old`, `unfolding`, `perm`, `result`).
-    NotMatchable,
-}
-
-/// [`PureExt::trigger_shape`] of a heap node, shared by every heap-bearing host.
-fn heap_node_trigger_shape<Ext>(node: &typed::HeapNode<Ext>) -> TriggerShape<'_, Ext> {
-    match node {
-        typed::HeapNode::Field(base, _) => TriggerShape::Read(base),
-        typed::HeapNode::FunctionCall(call) => TriggerShape::App(call.args.iter().collect()),
-        typed::HeapNode::Unfolding(..) => TriggerShape::NotMatchable,
-    }
 }
 
 /// Shared `build_forall` body: assemble the [`typed::Forall`] node, rejecting
@@ -485,12 +462,6 @@ impl PureExt for typed::AxiomExt {
             typed::HeapNode::Unfolding(..) => Err(TypeError::UnfoldingInAxiom),
         }
     }
-    fn trigger_shape(&self) -> TriggerShape<'_, Self> {
-        match self {
-            typed::AxiomExt::FunctionCall(call) => TriggerShape::App(call.args.iter().collect()),
-            typed::AxiomExt::Forall(_) => TriggerShape::NotMatchable,
-        }
-    }
     const LOWER_FORALL: bool = true;
     const HAS_HEAP: bool = false;
     fn build_forall(
@@ -522,9 +493,6 @@ impl PureExt for ! {
     fn lower_heap(_node: typed::HeapNode<!>) -> Result<!, TypeError> {
         Err(TypeError::HeapInPureContext)
     }
-    fn trigger_shape(&self) -> TriggerShape<'_, Self> {
-        match *self {}
-    }
 }
 
 /// Heap context with no state extension (predicate bodies, function pre/body,
@@ -543,12 +511,6 @@ impl PureExt for typed::HeapExt {
     }
     fn lower_heap(node: typed::HeapNode<typed::HeapExt>) -> Result<typed::HeapExt, TypeError> {
         Ok(typed::HeapExt::Heap(node))
-    }
-    fn trigger_shape(&self) -> TriggerShape<'_, Self> {
-        match self {
-            typed::HeapExt::Heap(node) => heap_node_trigger_shape(node),
-            typed::HeapExt::Forall(_) => TriggerShape::NotMatchable,
-        }
     }
     const LOWER_FORALL: bool = true;
     const HAS_HEAP: bool = true;
@@ -583,12 +545,6 @@ impl PureExt for FuncEnsuresExt {
     fn lower_heap(node: typed::HeapNode<FuncEnsuresExt>) -> Result<FuncEnsuresExt, TypeError> {
         Ok(FuncEnsuresExt::Heap(node))
     }
-    fn trigger_shape(&self) -> TriggerShape<'_, Self> {
-        match self {
-            FuncEnsuresExt::Heap(node) => heap_node_trigger_shape(node),
-            FuncEnsuresExt::Old(_) | FuncEnsuresExt::Forall(_) => TriggerShape::NotMatchable,
-        }
-    }
     const LOWER_FORALL: bool = true;
     const HAS_HEAP: bool = true;
     fn build_forall(
@@ -621,12 +577,6 @@ impl PureExt for MethodEnsuresExt {
     }
     fn lower_heap(node: typed::HeapNode<MethodEnsuresExt>) -> Result<MethodEnsuresExt, TypeError> {
         Ok(MethodEnsuresExt::Heap(node))
-    }
-    fn trigger_shape(&self) -> TriggerShape<'_, Self> {
-        match self {
-            MethodEnsuresExt::Heap(node) => heap_node_trigger_shape(node),
-            MethodEnsuresExt::Old(_) | MethodEnsuresExt::Forall(_) => TriggerShape::NotMatchable,
-        }
     }
     const LOWER_FORALL: bool = true;
     const HAS_HEAP: bool = true;
@@ -664,14 +614,6 @@ impl PureExt for MethodBodyExt {
     }
     fn lower_heap(node: typed::HeapNode<MethodBodyExt>) -> Result<MethodBodyExt, TypeError> {
         Ok(MethodBodyExt::Heap(node))
-    }
-    fn trigger_shape(&self) -> TriggerShape<'_, Self> {
-        match self {
-            MethodBodyExt::Heap(node) => heap_node_trigger_shape(node),
-            MethodBodyExt::Old(..) | MethodBodyExt::Perm(_) | MethodBodyExt::Forall(_) => {
-                TriggerShape::NotMatchable
-            }
-        }
     }
     const LOWER_FORALL: bool = true;
     const HAS_HEAP: bool = true;
@@ -2966,13 +2908,10 @@ fn typecheck_method(
 /// Every group must be usable (none is silently dropped) — the verifier mints one
 /// instantiation rule per group, so all of them reach VMIR.
 ///
-/// A group is a conjunctive multi-pattern; each of its terms must be an
-/// *application* (function, domain function, ADT constructor / destructor /
-/// discriminator) whose subterms are variables, literals or nested applications —
-/// interpreted operators cannot be e-matched. A location (`e.f`, `P(args)`) is
-/// a term too, at the root only, with its arguments as subterms. The group must
-/// mention every bound variable (at any depth), or a match would leave a binder
-/// uninstantiated.
+/// A group is a conjunctive multi-pattern and must mention every binder.
+/// A term can be an application, a supported collection operation or a
+/// location (`e.f`, `P(args)`). An unlabelled `old` may wrap a function or
+/// domain function call at the root if its arguments contain no field reads.
 fn check_triggers<Ext: PureExt>(
     bound: &[TypedIdent],
     triggers: &[Vec<TriggerTerm<Ext>>],
@@ -2984,18 +2923,23 @@ fn check_triggers<Ext: PureExt>(
     for group in triggers {
         let mut covered: HashSet<Spur> = HashSet::default();
         for term in group {
-            match term {
-                TriggerTerm::Exp(e) => {
-                    if !is_trigger_application(e) {
-                        return Err(TypeError::TriggerNotAnApplication);
-                    }
-                    check_trigger_subterms(e, Reads::Allowed, &mut covered)?
+            let (args, reads) = match term {
+                TriggerTerm::Location(res) => (location_args(res), Reads::Allowed),
+                TriggerTerm::Exp(e)
+                    if let PureExpKind::Ext(ext) = e.exp.as_ref()
+                        && let TrigNode::OldCall(call) = ext.trig_node() =>
+                {
+                    // A field read in a pattern would use the current heap.
+                    (call.args.as_slice(), Reads::Rejected)
                 }
-                TriggerTerm::Location(res) => {
-                    for a in location_args(res) {
-                        check_trigger_subterms(a, Reads::Allowed, &mut covered)?;
-                    }
+                TriggerTerm::Exp(e) if is_trigger_application(e) => {
+                    check_trigger_subterms(e, Reads::Allowed, &mut covered)?;
+                    continue;
                 }
+                TriggerTerm::Exp(_) => return Err(TypeError::TriggerNotAnApplication),
+            };
+            for arg in args {
+                check_trigger_subterms(arg, reads, &mut covered)?;
             }
         }
         if let Some(bv) = bound.iter().find(|bv| !covered.contains(&bv.name.0)) {
@@ -3031,8 +2975,8 @@ fn location_args<Ext>(res: &ResourceExp<Ext>) -> &[TypedPureExp<Ext>] {
     }
 }
 
-/// Whether a trigger term's root is an application — the only shape a trigger
-/// can match on.
+/// Ordinary trigger applications. Locations and old calls have their own
+/// argument checks in [`check_triggers`].
 fn is_trigger_application<Ext: PureExt>(term: &TypedPureExp<Ext>) -> bool {
     use PureExpKind as P;
     match term.exp.as_ref() {
@@ -3040,7 +2984,7 @@ fn is_trigger_application<Ext: PureExt>(term: &TypedPureExp<Ext>) -> bool {
         | P::AdtConstructor(_)
         | P::AdtDestructor(..)
         | P::AdtDiscriminator(..) => true,
-        P::Ext(ext) => matches!(ext.trigger_shape(), TriggerShape::App(_)),
+        P::Ext(ext) => matches!(ext.trig_node(), TrigNode::Call(_)),
         _ => coll_trigger_operands(term).is_some(),
     }
 }
@@ -3121,17 +3065,19 @@ fn check_trigger_subterms<Ext: PureExt>(
             }
             Ok(())
         }
-        P::Ext(ext) => match ext.trigger_shape() {
-            TriggerShape::App(operands) => {
-                for a in operands {
+        P::Ext(ext) => match ext.trig_node() {
+            TrigNode::Call(call) => {
+                for a in &call.args {
                     check_trigger_subterms(a, reads, seen)?;
                 }
                 Ok(())
             }
-            TriggerShape::Read(base) if matches!(reads, Reads::Allowed) => {
+            TrigNode::Read(base, _) if matches!(reads, Reads::Allowed) => {
                 check_trigger_subterms(base, reads, seen)
             }
-            TriggerShape::Read(_) | TriggerShape::NotMatchable => Err(TypeError::TriggerBadSubterm),
+            TrigNode::Read(..) | TrigNode::OldCall(_) | TrigNode::NotMatchable => {
+                Err(TypeError::TriggerBadSubterm)
+            }
         },
         P::Unary(..)
         | P::Binary(..)
@@ -3576,6 +3522,33 @@ domain D { function f(i: Int): Bool  axiom q { forall x: Int :: {x == x} f(x) } 
                 .any(|e| matches!(e, TypeError::TriggerNotAnApplication))),
             "expected TriggerNotAnApplication, got: {result:?}"
         );
+    }
+
+    #[test]
+    fn old_call_triggers_keep_context_and_pattern_restrictions() {
+        let check = |clause: &str, trigger: &str| {
+            run_pipeline(&format!(
+                "field f: Int
+                 function g(i: Int): Int
+                 function k(i: Int, j: Int): Int
+                 method m(r: Ref) {clause} forall i: Int :: {{ {trigger} }} g(i) > 0"
+            ))
+            .unwrap_err()
+        };
+        assert!(matches!(
+            check("requires", "old(g(i))").as_slice(),
+            [TypeError::IllegalOldUsage]
+        ));
+        assert!(matches!(
+            check("ensures", "old(g(0))").as_slice(),
+            [TypeError::TriggerNotCovering(_)]
+        ));
+        for trigger in ["old(k(i, r.f))", "old(g(i + 1))", "g(old(g(i)))"] {
+            assert!(matches!(
+                check("ensures", trigger).as_slice(),
+                [TypeError::TriggerBadSubterm]
+            ));
+        }
     }
 
     #[test]
