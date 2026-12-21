@@ -1,9 +1,8 @@
-//! The options that change how a program is verified, read from a TOML file.
+//! The options that change how a program is verified.
 //!
-//! A binary loads the [`Config`] once ([`Config::load`]) and hands it to the
-//! pipeline, which passes it to translation and verification. Nothing below the
-//! binaries reads the file, so a test or a library caller gets exactly the
-//! `Config` it passes, whatever `helium.toml` is lying around.
+//! [`Config::load`] applies a TOML file to the defaults. The binaries then
+//! apply environment and command-line overrides before passing the [`Config`]
+//! to the pipeline. Library callers and tests control their own settings.
 //!
 //! What only *observes* a run (traces, dumps, logs, self-checks) is not here: it
 //! stays a `HELIUM_*` environment variable, read where it is used.
@@ -135,7 +134,7 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl Config {
-    /// The config a binary runs with, and the file it came from: `explicit`
+    /// The config before overrides and its source file. Use `explicit`
     /// (`--config`) if given, else [`FILE_NAME`] in the current directory if
     /// there is one, else the defaults (and `None`).
     pub fn load(explicit: Option<&Path>) -> Result<(Config, Option<PathBuf>), ConfigError> {

@@ -109,7 +109,7 @@ cargo run --release --bin verify -- --viper-metrics tests/cases/passing/field.vp
 
 Values use TOML syntax, including arrays. For example, `HELIUM_Z3_ENABLED=false verify -Hz3.enabled=true -Hz3.rlimit=500000 file.vpr` enables Z3 for one run. Use single quotes in the shell to pass an array such as `'-Hrewrite.drop_rules=["contra-congruence"]'`.
 
-Unknown keys in files or flags, bad types and unknown rule names are errors. `verify` reports overrides on stderr or in the JSON `overrides` array. `--suite` ignores the file and environment and rejects explicit settings.
+Unknown keys in files or flags, bad types and unknown rule names are errors. `verify` reports overrides on stderr or in the JSON `overrides` array. `--suite` ignores the file and environment and rejects explicit settings. Standalone `--viper-metrics` without `--json` only parses the input and skips configuration entirely.
 
 [`config.toml`](config.toml) is a template that lists and explains every key at its default. Copy it to `helium.toml` and edit it, or pass it with `--config`.
 
