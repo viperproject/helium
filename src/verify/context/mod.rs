@@ -490,7 +490,7 @@ impl<'a> VerifyContext<'a> {
             );
         }
         let secs = t.elapsed().as_secs_f64();
-        stats::bump(|s| s.graph_timing.0.ground += secs);
+        stats::bump(|s| s.graph_timing.ground += secs);
         stats::bump(|s| s.saturations += 1);
     }
 
@@ -504,7 +504,7 @@ impl<'a> VerifyContext<'a> {
         }
         let t = std::time::Instant::now();
         graph_utils::run(&mut self.egraph, Level::Reduced, None);
-        stats::bump(|s| s.graph_timing.0.ground += t.elapsed().as_secs_f64());
+        stats::bump(|s| s.graph_timing.ground += t.elapsed().as_secs_f64());
         stats::bump(|s| s.reduces += 1);
     }
 

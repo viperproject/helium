@@ -16,7 +16,7 @@ pub(super) fn run_probe(probe: &mut EGraph, goal: Option<Id>) {
     let iters_before = stats::with_stats(|s| s.sat_iterations);
     run(probe, Level::Full, goal);
     stats::bump(|s| {
-        s.graph_timing.0.probe += t.elapsed().as_secs_f64();
+        s.graph_timing.probe += t.elapsed().as_secs_f64();
         s.probe_saturations += 1;
         s.probe_iterations += s.sat_iterations - iters_before;
     });
@@ -27,7 +27,7 @@ pub(super) fn run_reduce(probe: &mut EGraph) {
     let t = std::time::Instant::now();
     run(probe, Level::Reduced, None);
     stats::bump(|s| {
-        s.graph_timing.0.probe += t.elapsed().as_secs_f64();
+        s.graph_timing.probe += t.elapsed().as_secs_f64();
         s.probe_reduces += 1;
     });
 }
@@ -40,7 +40,7 @@ impl ProbeGraph {
     pub(super) fn clone_of(source: &EGraph) -> Self {
         let t = std::time::Instant::now();
         let graph = source.scratch_clone();
-        stats::bump(|s| s.graph_timing.0.probe += t.elapsed().as_secs_f64());
+        stats::bump(|s| s.graph_timing.probe += t.elapsed().as_secs_f64());
         Self(Some(graph))
     }
 }
@@ -64,6 +64,6 @@ impl Drop for ProbeGraph {
     fn drop(&mut self) {
         let t = std::time::Instant::now();
         drop(self.0.take());
-        stats::bump(|s| s.graph_timing.0.probe += t.elapsed().as_secs_f64());
+        stats::bump(|s| s.graph_timing.probe += t.elapsed().as_secs_f64());
     }
 }

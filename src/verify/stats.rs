@@ -4,6 +4,7 @@
 //! fields are a non-gating trend.
 
 use crate::verify::smt::SatResult;
+use serde::{Serialize, Serializer};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -51,7 +52,7 @@ fn entry<'m, V: Default>(map: &'m mut BTreeMap<String, V>, rule: &str) -> &'m mu
 
 /// Wall-clock saturation time. Non-deterministic — reported for trends, never
 /// compared in the gating snapshot.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct Timing {
     /// Running the rules: finding their matches and applying them, which egglog
     /// does in one pass.
@@ -68,8 +69,9 @@ impl Timing {
 }
 
 /// Verifier work performed over a run. The non-`timing` fields are deterministic
-/// and form the gated cost snapshot.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// and form the gated cost snapshot. The field names are the keys in
+/// `verify --json`, which tools outside this repository read.
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct VerifyStats {
     /// `saturate()` calls (full rule set).
     pub saturations: u64,
@@ -160,35 +162,24 @@ pub struct VerifyStats {
     /// Goals other than an `Effort::Obligation` that the block scratch refutes
     /// under a pc the block's cube implies: not proven, with no rule run for them.
     pub prove_refuted: u64,
-    /// Non-deterministic timing (excluded from `Eq` / the gated snapshot).
-    pub timing: TimingTrend,
+    /// Non-deterministic timing (excluded from the gated snapshot).
+    pub timing: Timing,
     /// Per-e-graph wall clock (ground vs block scratch vs probes vs clones).
-    pub graph_timing: GraphTimingTrend,
+    pub graph_timing: GraphTiming,
     /// SMT rung wall clock: problem building vs solving.
-    pub z3_timing: Z3TimingTrend,
+    pub z3_timing: Z3Timing,
     /// SMT-rung queries by origin `(unit, construct, obligation)` — see
-    /// `verify::origin`. Holds a wall clock, so excluded from `Eq` like the rest.
-    pub z3_by_origin: Z3ByOriginTrend,
-    /// Per-rule search/apply wall clock (excluded from `Eq` / the snapshot).
-    pub rule_timing: RuleTimingTrend,
+    /// `verify::origin`.
+    #[serde(serialize_with = "origin_rows")]
+    pub z3_by_origin: BTreeMap<Z3OriginKey, Z3OriginCounts>,
+    /// Wall-clock seconds each rule took, matching and applying.
+    pub rule_timing: BTreeMap<String, f64>,
 }
-
-/// `Timing` wrapper whose `PartialEq`/`Eq` ignore the floats, so `VerifyStats`
-/// can derive `Eq` and be compared by its deterministic fields alone.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TimingTrend(pub Timing);
-
-impl PartialEq for TimingTrend {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-impl Eq for TimingTrend {}
 
 /// Wall-clock seconds attributed to each e-graph a run maintains, so a
 /// two-egraph run can be read as "how much went to ground vs the block scratch".
 /// Non-deterministic — a trend, never gated.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct GraphTiming {
     /// `saturate()` + `reduce()` on the persistent ground graph, and seeding it
     /// with the axioms (`unit_context`) at the start of every unit.
@@ -202,21 +193,10 @@ pub struct GraphTiming {
     pub scratch_clone: f64,
 }
 
-/// [`GraphTiming`] wrapper, `Eq`-transparent like [`TimingTrend`].
-#[derive(Debug, Clone, Copy, Default)]
-pub struct GraphTimingTrend(pub GraphTiming);
-
-impl PartialEq for GraphTimingTrend {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-impl Eq for GraphTimingTrend {}
-
 /// Wall-clock seconds spent in the SMT rung (`smt_rung::prove`), split into building
 /// the problem and solving it, plus how often the rung ran and what Z3 answered.
 /// Non-deterministic — a trend, never gated.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct Z3Timing {
     /// Creating the problem: translating the e-graph, goal and path condition
     /// to Z3 terms and asserting them on a fresh solver.
@@ -245,21 +225,10 @@ pub struct Z3Timing {
     pub failed_memo_hits: u64,
 }
 
-/// [`Z3Timing`] wrapper, `Eq`-transparent like [`TimingTrend`].
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Z3TimingTrend(pub Z3Timing);
-
-impl PartialEq for Z3TimingTrend {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-impl Eq for Z3TimingTrend {}
-
 /// The SMT-rung queries of one origin: how many, what Z3 finally answered, how
 /// many needed the retry with the program's quantifiers, and the rung's wall
 /// clock for them (building and solving, retry included).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct Z3OriginCounts {
     pub queries: u64,
     pub unsat: u64,
@@ -285,36 +254,30 @@ impl Z3OriginCounts {
 /// An origin's key: `(unit, construct, obligation)` names.
 pub type Z3OriginKey = (&'static str, &'static str, &'static str);
 
-/// Per-origin Z3 counts, `Eq`-transparent like [`TimingTrend`].
-#[derive(Debug, Clone, Default)]
-pub struct Z3ByOriginTrend(pub BTreeMap<Z3OriginKey, Z3OriginCounts>);
-
-impl PartialEq for Z3ByOriginTrend {
-    fn eq(&self, _: &Self) -> bool {
-        true
+/// The origins as a list, since a JSON key cannot be a tuple.
+fn origin_rows<S: Serializer>(
+    origins: &BTreeMap<Z3OriginKey, Z3OriginCounts>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Row<'a> {
+        unit: &'a str,
+        construct: &'a str,
+        obligation: &'a str,
+        #[serde(flatten)]
+        counts: &'a Z3OriginCounts,
     }
+    serializer.collect_seq(
+        origins
+            .iter()
+            .map(|((unit, construct, obligation), counts)| Row {
+                unit,
+                construct,
+                obligation,
+                counts,
+            }),
+    )
 }
-impl Eq for Z3ByOriginTrend {}
-
-/// Wall-clock seconds each rule took, matching and applying, over the whole run.
-/// `Eq`-transparent like [`TimingTrend`] so the
-/// gated snapshot stays purely deterministic. `Debug` is a count summary — the
-/// full map is rendered by `verify --breakdown`.
-#[derive(Clone, Default)]
-pub struct RuleTimingTrend(pub BTreeMap<String, f64>);
-
-impl std::fmt::Debug for RuleTimingTrend {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "RuleTimingTrend({} rules)", self.0.len())
-    }
-}
-
-impl PartialEq for RuleTimingTrend {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-impl Eq for RuleTimingTrend {}
 
 impl VerifyStats {
     /// A stable, human-readable rendering of the **deterministic** fields only
@@ -346,10 +309,10 @@ impl VerifyStats {
             self.sat_iterations += 1;
             self.egraph_nodes_peak = self.egraph_nodes_peak.max(it.nodes);
             self.egraph_classes_peak = self.egraph_classes_peak.max(it.classes);
-            self.timing.0.rules += it.search_and_apply.as_secs_f64();
-            self.timing.0.rebuild += it.rebuild.as_secs_f64();
+            self.timing.rules += it.search_and_apply.as_secs_f64();
+            self.timing.rebuild += it.rebuild.as_secs_f64();
         }
-        self.timing.0.rebuild += run.first_rebuild.as_secs_f64();
+        self.timing.rebuild += run.first_rebuild.as_secs_f64();
         self.probe_early_stops += u64::from(run.stopped_early);
     }
 
@@ -363,162 +326,7 @@ impl VerifyStats {
                 .sum();
             self.rule_applications += matches;
             *entry(&mut self.per_rule, rule) += matches;
-            *entry(&mut self.rule_timing.0, rule) += time;
+            *entry(&mut self.rule_timing, rule) += time;
         }
-    }
-}
-
-impl VerifyStats {
-    /// Every field, deterministic counters and timing alike, as JSON for
-    /// `verify --json`. Destructured exhaustively so a new counter cannot be
-    /// added without deciding how it is reported.
-    pub fn to_json(&self) -> crate::json::Json {
-        use crate::json::Json;
-        let VerifyStats {
-            saturations,
-            reduces,
-            probe_saturations,
-            probe_iterations,
-            probe_reduces,
-            probe_early_stops,
-            block_scratch_clones,
-            block_scratch_saturations,
-            block_scratch_iterations,
-            block_scratch_freehits,
-            block_scratch_inherits,
-            sat_iterations,
-            inst_deferred,
-            inst_guard_skips,
-            inst_matches,
-            inst_memo_hits,
-            inst_generation_peak,
-            egraph_nodes_peak,
-            egraph_classes_peak,
-            insts_processed,
-            rule_applications,
-            per_rule,
-            prove_calls,
-            prove_inconsistent,
-            prove_dead_block,
-            prove_goal_true,
-            prove_memo,
-            prove_saturate,
-            prove_probe,
-            prove_ite_decompose,
-            prove_perm_positive_structural,
-            prove_z3_skipped,
-            prove_refuted,
-            timing,
-            graph_timing,
-            z3_timing,
-            z3_by_origin,
-            rule_timing,
-        } = self;
-        let n = |v: &u64| Json::from(*v);
-        Json::obj([
-            ("saturations", n(saturations)),
-            ("reduces", n(reduces)),
-            ("probe_saturations", n(probe_saturations)),
-            ("probe_iterations", n(probe_iterations)),
-            ("probe_reduces", n(probe_reduces)),
-            ("probe_early_stops", n(probe_early_stops)),
-            ("block_scratch_clones", n(block_scratch_clones)),
-            ("block_scratch_saturations", n(block_scratch_saturations)),
-            ("block_scratch_iterations", n(block_scratch_iterations)),
-            ("block_scratch_freehits", n(block_scratch_freehits)),
-            ("block_scratch_inherits", n(block_scratch_inherits)),
-            ("sat_iterations", n(sat_iterations)),
-            ("inst_deferred", n(inst_deferred)),
-            ("inst_guard_skips", n(inst_guard_skips)),
-            ("inst_matches", n(inst_matches)),
-            ("inst_memo_hits", n(inst_memo_hits)),
-            ("inst_generation_peak", n(inst_generation_peak)),
-            ("egraph_nodes_peak", Json::from(*egraph_nodes_peak)),
-            ("egraph_classes_peak", Json::from(*egraph_classes_peak)),
-            ("insts_processed", n(insts_processed)),
-            ("rule_applications", n(rule_applications)),
-            ("prove_calls", n(prove_calls)),
-            ("prove_inconsistent", n(prove_inconsistent)),
-            ("prove_dead_block", n(prove_dead_block)),
-            ("prove_goal_true", n(prove_goal_true)),
-            ("prove_memo", n(prove_memo)),
-            ("prove_saturate", n(prove_saturate)),
-            ("prove_probe", n(prove_probe)),
-            ("prove_ite_decompose", n(prove_ite_decompose)),
-            (
-                "prove_perm_positive_structural",
-                n(prove_perm_positive_structural),
-            ),
-            ("prove_z3_skipped", n(prove_z3_skipped)),
-            ("prove_refuted", n(prove_refuted)),
-            (
-                "per_rule",
-                Json::obj(per_rule.iter().map(|(k, v)| (k.clone(), n(v)))),
-            ),
-            (
-                "timing",
-                Json::obj([
-                    ("rules", Json::from(timing.0.rules)),
-                    ("rebuild", Json::from(timing.0.rebuild)),
-                ]),
-            ),
-            (
-                "graph_timing",
-                Json::obj([
-                    ("ground", Json::from(graph_timing.0.ground)),
-                    ("scratch", Json::from(graph_timing.0.scratch)),
-                    ("probe", Json::from(graph_timing.0.probe)),
-                    ("scratch_clone", Json::from(graph_timing.0.scratch_clone)),
-                ]),
-            ),
-            (
-                "z3_timing",
-                Json::obj([
-                    ("build", Json::from(z3_timing.0.build)),
-                    ("solve", Json::from(z3_timing.0.solve)),
-                    ("init", Json::from(z3_timing.0.init)),
-                    ("assert", Json::from(z3_timing.0.assert)),
-                    ("calls", n(&z3_timing.0.calls)),
-                    ("unsat", n(&z3_timing.0.unsat)),
-                    ("sat", n(&z3_timing.0.sat)),
-                    ("unknown", n(&z3_timing.0.unknown)),
-                    ("facts", n(&z3_timing.0.facts)),
-                    ("scratch_scopes", n(&z3_timing.0.scratch_scopes)),
-                    ("retries", n(&z3_timing.0.retries)),
-                    ("failed_memo_hits", n(&z3_timing.0.failed_memo_hits)),
-                ]),
-            ),
-            (
-                "z3_by_origin",
-                Json::Arr(
-                    z3_by_origin
-                        .0
-                        .iter()
-                        .map(|((unit, construct, obligation), c)| {
-                            Json::obj([
-                                ("unit", Json::from(*unit)),
-                                ("construct", Json::from(*construct)),
-                                ("obligation", Json::from(*obligation)),
-                                ("queries", n(&c.queries)),
-                                ("unsat", n(&c.unsat)),
-                                ("sat", n(&c.sat)),
-                                ("unknown", n(&c.unknown)),
-                                ("retried", n(&c.retried)),
-                                ("seconds", Json::from(c.seconds)),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-            (
-                "rule_timing",
-                Json::obj(
-                    rule_timing
-                        .0
-                        .iter()
-                        .map(|(k, t)| (k.clone(), Json::from(*t))),
-                ),
-            ),
-        ])
     }
 }

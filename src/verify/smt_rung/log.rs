@@ -33,7 +33,6 @@ use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 
 use crate::dhash::{HashMap, HashSet};
-use crate::json::Json;
 use crate::verify::context::VerifyContext;
 use crate::verify::func_registry::{BUILTIN_OPTION_HEAD, FuncKind};
 use crate::verify::lang::{FuncId, Symbolic};
@@ -120,42 +119,33 @@ pub(super) fn log_query(ctx: &VerifyContext<'_>, goal: Id, pc: &[(Id, Polarity)]
         SatResult::Sat => "sat",
         SatResult::Unknown => "unknown",
     };
-    let s = |v: Option<String>| Json::opt(v, Json::from);
-    let (inst_idx, inst) = match site.as_ref().and_then(|s| s.inst.clone()) {
-        Some((i, t)) => (Json::from(i), s(t)),
-        None => (Json::Null, Json::Null),
-    };
-    let line = Json::obj([
-        ("schema", Json::from(SCHEMA)),
-        ("commit", Json::from(env!("HELIUM_GIT_COMMIT"))),
-        ("dirty", Json::from(env!("HELIUM_GIT_DIRTY") == "true")),
-        ("file", s(file)),
-        (
-            "unit_kind",
-            s(site.as_ref().map(|s| s.unit.name().to_string())),
-        ),
-        ("unit", s(site.as_ref().map(|s| s.unit_name.clone()))),
-        ("block", s(site.as_ref().and_then(|s| s.block.clone()))),
-        ("inst_idx", inst_idx),
-        ("inst", inst),
-        (
-            "construct",
-            s(site.as_ref().map(|s| s.construct.name().to_string())),
-        ),
-        ("obligation", Json::from(out.obligation.name())),
-        ("verdict", Json::from(verdict)),
-        ("needs_foralls", Json::from(out.needs_foralls)),
-        ("retried", Json::from(out.retried)),
-        ("build_secs", Json::from(out.build_secs)),
-        ("solve_secs", Json::from(out.solve_secs)),
-        ("solver", Json::from(ctx.config.smt.solver.to_string())),
-        ("rlimit", Json::from(u64::from(ctx.config.smt.rlimit()))),
-        ("rlimit_used", Json::opt(out.rlimit_used, Json::from)),
-        ("pc_lits", Json::from(shapes.pc_lits)),
-        ("l2", Json::from(shapes.l2)),
-        ("l3", Json::from(shapes.l3)),
-        ("l4", Json::from(shapes.l4)),
-    ]);
+    let site = site.as_ref();
+    let inst = site.and_then(|s| s.inst.as_ref());
+    let line = serde_json::json!({
+        "schema": SCHEMA,
+        "commit": env!("HELIUM_GIT_COMMIT"),
+        "dirty": env!("HELIUM_GIT_DIRTY") == "true",
+        "file": file,
+        "unit_kind": site.map(|s| s.unit.name()),
+        "unit": site.map(|s| &s.unit_name),
+        "block": site.and_then(|s| s.block.as_ref()),
+        "inst_idx": inst.map(|(i, _)| i),
+        "inst": inst.and_then(|(_, text)| text.as_ref()),
+        "construct": site.map(|s| s.construct.name()),
+        "obligation": out.obligation.name(),
+        "verdict": verdict,
+        "needs_foralls": out.needs_foralls,
+        "retried": out.retried,
+        "build_secs": out.build_secs,
+        "solve_secs": out.solve_secs,
+        "solver": ctx.config.smt.solver,
+        "rlimit": ctx.config.smt.rlimit(),
+        "rlimit_used": out.rlimit_used,
+        "pc_lits": shapes.pc_lits,
+        "l2": shapes.l2,
+        "l3": shapes.l3,
+        "l4": shapes.l4,
+    });
     let mut text = line.to_string();
     text.push('\n');
     // One `write_all` per line under the lock: lines never interleave within

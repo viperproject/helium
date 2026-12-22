@@ -53,7 +53,7 @@ pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, scope: ScratchScope) {
     tr.solver.pop(1);
     tr.failed = FailedQueries::default();
     if tr.max_node_id != scope.max_node_id || tr.max_merges_is != scope.max_merges_is {
-        stats::bump(|s| s.z3_timing.0.scratch_scopes += 1);
+        stats::bump(|s| s.z3_timing.scratch_scopes += 1);
     }
     tr.max_node_id = scope.max_node_id;
     tr.max_merges_is = scope.max_merges_is;

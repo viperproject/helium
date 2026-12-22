@@ -1,62 +1,71 @@
 //! The layout of `verify --json`, for the readers that live outside this
 //! repository. A change that breaks this test needs a new `JSON_SCHEMA`.
 
-use std::process::Command;
+use serde_json::Value;
+use std::process::{Command, Output};
 
-/// The text after `"key":`, up to the end of the report.
-fn field<'a>(json: &'a str, key: &str) -> &'a str {
-    let key = format!("\"{key}\":");
-    let at = json
-        .find(&key)
-        .unwrap_or_else(|| panic!("no {key} in {json}"));
-    json[at + key.len()..].trim_start()
-}
+/// The objects of a report and the keys a reader finds in them. The keys are the
+/// field names of the Rust types, so renaming a field shows up here.
+const SCHEMA_2: &[(&str, &str)] = &[
+    (
+        "",
+        "schema commit dirty file config ok error results phases total member_times stats \
+         peak_rss_mb",
+    ),
+    ("/results/0", "name status detail"),
+    (
+        "/stats",
+        "saturations reduces probe_saturations probe_iterations probe_reduces probe_early_stops \
+         block_scratch_clones block_scratch_saturations block_scratch_iterations \
+         block_scratch_freehits block_scratch_inherits sat_iterations inst_deferred \
+         inst_guard_skips inst_matches inst_memo_hits inst_generation_peak egraph_nodes_peak \
+         egraph_classes_peak insts_processed rule_applications per_rule prove_calls \
+         prove_inconsistent prove_dead_block prove_goal_true prove_memo prove_saturate \
+         prove_probe prove_ite_decompose prove_perm_positive_structural prove_z3_skipped \
+         prove_refuted timing graph_timing z3_timing z3_by_origin rule_timing",
+    ),
+    ("/stats/timing", "rules rebuild"),
+    ("/stats/graph_timing", "ground scratch probe scratch_clone"),
+    (
+        "/stats/z3_timing",
+        "build solve init assert calls unsat sat unknown facts scratch_scopes retries \
+         failed_memo_hits",
+    ),
+    (
+        "/stats/z3_by_origin/0",
+        "unit construct obligation queries unsat sat unknown retried seconds",
+    ),
+];
 
-/// The entries of the object of numbers `json` starts with. Panics on a value
-/// that is not a number.
-fn numbers(json: &str) -> Vec<(String, f64)> {
-    let body = json.strip_prefix('{').expect("an object");
-    let body = &body[..body.find('}').expect("a closed object")];
-    body.split(',')
-        .map(|entry| {
-            let (name, value) = entry.rsplit_once(':').expect("an entry");
-            let value = value.trim().parse();
-            (
-                name.trim().trim_matches('"').to_string(),
-                value.unwrap_or_else(|_| panic!("not a number: {entry}")),
-            )
-        })
-        .collect()
+fn report(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout).expect("a JSON report")
 }
 
 #[test]
-fn schema_2_reports_one_time_per_rule() {
-    let dir = env!("CARGO_MANIFEST_DIR");
+fn schema_2_keeps_its_keys() {
+    // The case needs Z3, so `z3_by_origin` has an entry.
     let out = Command::new(env!("CARGO_BIN_EXE_verify"))
         .env_clear()
-        .arg("--config")
-        .arg(format!("{dir}/config.toml"))
-        .arg("--json")
-        .arg(format!(
-            "{dir}/tests/cases/passing/adt/tester_as_trigger.vpr"
-        ))
+        .args([
+            "--config",
+            "config.toml",
+            "--json",
+            "tests/cases/passing/unique/generic_through_case_split.vpr",
+        ])
         .output()
         .expect("verify runs");
-    let json = String::from_utf8(out.stdout).expect("UTF-8");
-    assert!(out.status.success(), "{json}");
-    assert!(field(&json, "schema").starts_with("2,"), "{json}");
-
-    let timing = numbers(field(&json, "timing"));
-    let names: Vec<&str> = timing.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["rules", "rebuild"]);
-
-    let per_rule = numbers(field(&json, "rule_timing"));
-    assert!(
-        per_rule
-            .iter()
-            .any(|(name, _)| name == "forall-instantiate"),
-        "{per_rule:?}"
-    );
+    let report = report(&out);
+    assert!(out.status.success(), "{report}");
+    assert_eq!(report["schema"], 2);
+    for (object, keys) in SCHEMA_2 {
+        let found = report.pointer(object).and_then(Value::as_object);
+        let found = found.unwrap_or_else(|| panic!("no object at `{object}`: {report}"));
+        for key in keys.split_whitespace() {
+            assert!(found.contains_key(key), "no `{object}/{key}`: {report}");
+        }
+    }
+    let rules = report["stats"]["rule_timing"].as_object().unwrap();
+    assert!(!rules.is_empty() && rules.values().all(Value::is_f64));
 }
 
 #[test]
@@ -85,11 +94,13 @@ fn command_line_overrides_environment_then_file() {
         "-Hsmt.enabled=true",
     ]);
     assert!(enabled.status.success());
-    let json = String::from_utf8(enabled.stdout).unwrap();
-    assert!(
-        field(&json, "overrides").starts_with(
-            r#"["HELIUM_SMT_ENABLED=false","-Hsmt.enabled=false","-Hsmt.enabled=true"]"#
-        )
+    assert_eq!(
+        report(&enabled)["overrides"],
+        serde_json::json!([
+            "HELIUM_SMT_ENABLED=false",
+            "-Hsmt.enabled=false",
+            "-Hsmt.enabled=true"
+        ])
     );
 }
 
@@ -109,8 +120,10 @@ fn environment_sets_the_resource_limit() {
             .output()
             .unwrap()
     };
-    let json = String::from_utf8(run("500000").stdout).unwrap();
-    assert!(field(&json, "overrides").starts_with(r#"["HELIUM_SMT_RLIMIT=500000"]"#));
+    assert_eq!(
+        report(&run("500000"))["overrides"],
+        serde_json::json!(["HELIUM_SMT_RLIMIT=500000"])
+    );
     assert!(!run("-1").status.success());
 }
 
