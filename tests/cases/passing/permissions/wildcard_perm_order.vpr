@@ -9,15 +9,15 @@
 // the amount actually GREW or SHRANK, so both asserts below failed.
 //
 // Both now hand back a fresh share carrying the facts instead of the node:
-// `merge_chunks` -> `perm_add_wildcard` (`0 < s`, `held < s`), and
+// `merge_chunks` -> `perm_add` (`0 < s`, `held < s`), and
 // `debit_wildcard` (`0 < r`, `r < held`). Silicon proves both, non-vacuously.
 //
 // Verified against Silicon 1.1-SNAPSHOT (cec06e49+) 2026-08-18; both methods are
 // non-vacuous there and here (`assert false` rejected).
 //
 // See `wildcard_overinhale_is_inconsistent.vpr` for the third consequence of the
-// same facts, and `tests/cases/known_limitations/wildcard_sum_sufficiency.vpr`
-// for the boundary these facts deliberately stop at.
+// same facts, and `wildcard_sum_sufficiency.vpr` for the boundary these facts
+// deliberately stop at.
 
 field f: Int
 

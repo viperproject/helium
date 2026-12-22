@@ -1,7 +1,7 @@
 // `design/wildcards` [20] gap 2, CLOSED 2026-08-20.
 //
 // Holding `1/2 + w` and exhaling `1/2` requires `1/2 + w >= 1/2`.
-// `perm_add_wildcard` hands back a fresh `s` with `1/2 < s` assumed, and the
+// `perm_add` hands back a fresh `s` with `1/2 < s` assumed, and the
 // sufficiency goal is `not (s <r 1/2)` (`prove_sufficient` -> `sufficient_leaf`).
 // Bridging the two needs asymmetry of a strict order, `a < b ==> not (b < a)`,
 // which is now `lt-asymmetry` in `verify/rewrite/structural.rs` — the "one generic

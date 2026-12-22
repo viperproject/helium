@@ -88,11 +88,6 @@ pub(crate) struct VerifyContext<'a> {
     /// `cert::RecipeBuilder`). `None` for methods — they produce no
     /// certificate, so the recipe machinery costs them nothing.
     pub(crate) recipe: Option<crate::verify::cert::RecipeBuilder>,
-    /// Whether the program uses `wildcard` permissions anywhere (any heap-op
-    /// `Perm` with a wildcard leaf, in any body). Computed once from `decls`; a
-    /// program without wildcards skips the per-subtract `contains_wildcard` scan
-    /// entirely, so non-wildcard verification pays nothing for the feature.
-    pub(crate) has_wildcard: bool,
     /// The run's options.
     pub(crate) config: &'a crate::Config,
     /// The current method block's control cube (the shared pc of all its insts),
@@ -158,32 +153,6 @@ fn graph_sizes(g: &EGraph) -> (usize, usize, usize) {
     (g.len(), g.number_of_classes(), in_true)
 }
 
-/// Whether any declaration uses a `wildcard` permission. Scanned once per unit at
-/// [`VerifyContext::new`]; lets a wildcard-free program skip the wildcard rules
-/// entirely. A `wildcard` is either inline on a heap op or an arm of a permission
-/// instruction, so this is a flat scan — no tree walk.
-fn decls_have_wildcard(decls: &TiVec<MemberId, Declaration>) -> bool {
-    use crate::vmir::{HeapInst, Inst, InstKind};
-    fn insts_wild(insts: &[Inst]) -> bool {
-        insts.iter().any(|i| match &i.kind {
-            InstKind::Heap(
-                HeapInst::Add { perm, .. }
-                | HeapInst::Sub { perm, .. }
-                | HeapInst::Inhale { perm, .. }
-                | HeapInst::Exhale { perm, .. },
-            ) => perm.is_wildcard(),
-            InstKind::Perm(pi) => pi.has_wildcard_arm(),
-            _ => false,
-        })
-    }
-    decls.iter().any(|d| match d {
-        Declaration::Method(m) => insts_wild(&m.flatten()),
-        Declaration::Function(f) => f.body.as_ref().is_some_and(|b| insts_wild(&b.insts)),
-        Declaration::Resource(r) => insts_wild(&r.body.insts),
-        _ => false,
-    })
-}
-
 impl<'a> VerifyContext<'a> {
     pub(crate) fn new(
         interner: &'a Rodeo,
@@ -223,7 +192,6 @@ impl<'a> VerifyContext<'a> {
             fn_certs: None,
             certs: None,
             recipe: None,
-            has_wildcard: decls_have_wildcard(decls),
             current_cube: Vec::new(),
             in_block: false,
             scratch: None,
