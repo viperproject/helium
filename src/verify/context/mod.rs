@@ -95,19 +95,6 @@ pub(crate) struct VerifyContext<'a> {
     pub(crate) has_wildcard: bool,
     /// The run's options.
     pub(crate) config: &'a crate::Config,
-    /// Canonical class ids of implications already proven `true`, consulted at
-    /// the `memo` tier when `prover.oob_memo` is on: then a proven **conditional**
-    /// obligation is kept here instead of unioning `pc ⇒ goal` into the `true`
-    /// e-class. The union memoizes the proof but drags the whole
-    /// `ite(pc.., goal, true)` chain permanently into `true` (the #1 growth driver
-    /// — the graph has no GC), where the set memoizes the *verdict* alone.
-    /// Empty-pc goals still union (productive: `eq-true-union`/congruence off a
-    /// proven `Eq`). Keyed by `egraph.find(imp)`: two distinct
-    /// obligations only share a class via congruence — which means their goals
-    /// and pcs are pairwise equal, i.e. the *same* obligation — so a hit is
-    /// sound; a stale leader after an unrelated merge only causes a safe
-    /// re-prove.
-    proven_imps: crate::dhash::HashSet<Id>,
     /// The current method block's control cube (the shared pc of all its insts),
     /// as live-graph literal ids. Set by [`Self::begin_block`]; the scratch
     /// assumes it. Empty outside a method block (functions/resources don't use
@@ -237,7 +224,6 @@ impl<'a> VerifyContext<'a> {
             certs: None,
             recipe: None,
             has_wildcard: decls_have_wildcard(decls),
-            proven_imps: crate::dhash::HashSet::default(),
             current_cube: Vec::new(),
             in_block: false,
             scratch: None,

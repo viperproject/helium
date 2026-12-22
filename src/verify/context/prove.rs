@@ -91,7 +91,7 @@ impl<'a> VerifyContext<'a> {
     ///    built, because building it allocates nodes and const-folding
     ///    obligations (`0 < 1/1`) are the bulk of the stream.
     /// 4. `memo` — the implication itself is already `true` (a prior identical
-    ///    obligation merged it, or it is trivial), or sits in `proven_imps`.
+    ///    obligation merged it, or it is trivial).
     /// 5. `saturate` — saturate the live graph (only **unconditional** facts
     ///    live there) and re-check. No clone.
     /// 6. `probe` — the only tier that clones: the block scratch, or (functions
@@ -151,12 +151,8 @@ impl<'a> VerifyContext<'a> {
         }
         let imp = self.implication(goal, pc_lits.iter().rev().copied());
 
-        // `memo`: already true (memoized / trivial). Under `oob_memo` a proven
-        // *conditional* obligation lives in `proven_imps` rather than the `true`
-        // class, so consult it too.
-        if self.egraph.find(imp) == self.egraph.find(true_)
-            || (self.config.prover.oob_memo && self.proven_imps.contains(&self.egraph.find(imp)))
-        {
+        // `memo`: already true (memoized / trivial).
+        if self.egraph.find(imp) == self.egraph.find(true_) {
             stats::bump(|s| s.prove_memo += 1);
             return true;
         }
@@ -199,14 +195,14 @@ impl<'a> VerifyContext<'a> {
                 // every later block. Guarded by the cube it is exactly the fact the
                 // arm licenses (`¬b ⇒ false`), true even where the cube is unsat.
                 let cube = std::mem::take(&mut self.current_cube);
-                let (full_imp, full_empty) = if cube.is_empty() {
-                    (imp, pc_lits.is_empty())
+                let full_imp = if cube.is_empty() {
+                    imp
                 } else {
                     let lits: Vec<_> = cube.iter().chain(pc_lits).rev().copied().collect();
-                    (self.implication(goal, lits.into_iter()), false)
+                    self.implication(goal, lits.into_iter())
                 };
                 self.current_cube = cube;
-                self.record_proven(full_imp, true_, full_empty);
+                self.record_proven(full_imp, true_);
             }
             return proven;
         }
@@ -224,7 +220,7 @@ impl<'a> VerifyContext<'a> {
             let proven = self.prove_by_ite_decomposition(probe, goal, Rung::Saturated, false)
                 || self.prove_by_smt(goal, pc_lits, effort, obligation);
             if proven {
-                self.record_proven(imp, true_, pc_lits.is_empty());
+                self.record_proven(imp, true_);
             }
             return proven;
         }
@@ -256,7 +252,7 @@ impl<'a> VerifyContext<'a> {
 
         // Persist the result so future identical obligations hit the `memo` tier.
         if proven {
-            self.record_proven(imp, true_, pc_lits.is_empty());
+            self.record_proven(imp, true_);
         }
         proven
     }
@@ -512,26 +508,13 @@ impl<'a> VerifyContext<'a> {
         self.prove_by_ite_decomposition(probe, imp, Rung::Saturated, refuting)
     }
 
-    /// Persist a proven obligation so future identical ones hit the `memo` tier.
-    ///
-    /// Default (and always for an **empty-pc** goal, where `imp == goal`): union
-    /// `imp` with `true`. That path is *productive* — a proven `Eq`/discriminator
-    /// goal must collapse its argument classes via `eq-true-union` /
-    /// `contra-congruence`.
-    ///
-    /// Under `oob_memo`, a **conditional** obligation (`imp` is an
-    /// `ite(pc.., goal, true)` chain) is instead recorded out of band: unioning it
-    /// drags the whole chain permanently into the `true` class (the measured #1
-    /// growth driver) when the verdict alone is what the memo needs. The cost is
-    /// losing auto-propagation of `goal` once its pc lands unconditionally.
-    fn record_proven(&mut self, imp: Id, true_: Id, pc_empty: bool) {
-        if self.config.prover.oob_memo && !pc_empty {
-            let canon = self.egraph.find(imp);
-            self.proven_imps.insert(canon);
-        } else {
-            self.union(imp, true_);
-            self.egraph.rebuild();
-        }
+    /// Persist a proven obligation, so future identical ones hit the `memo` tier,
+    /// by merging `imp` with `true`. A proven `Eq` or discriminator goal also
+    /// collapses its argument classes that way (`eq-true-union`,
+    /// `contra-congruence`), and a conditional one gives its goal once its pc holds.
+    fn record_proven(&mut self, imp: Id, true_: Id) {
+        self.union(imp, true_);
+        self.egraph.rebuild();
     }
 
     /// Tier 3.5 — **non-forking `ite`-goal decomposition**. When the goal's

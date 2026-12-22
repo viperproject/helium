@@ -133,10 +133,6 @@ pub struct ProverConfig {
     /// Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`
     /// (`VerifyContext::prove_by_ite_decomposition`).
     pub ite_decompose: bool,
-    /// Whether proven conditional goals are remembered in a set next to the
-    /// e-graph rather than merged into its `true` class. Keeps the graph
-    /// smaller, but a goal no longer propagates once its condition holds.
-    pub oob_memo: bool,
 }
 
 impl Default for ProverConfig {
@@ -144,7 +140,6 @@ impl Default for ProverConfig {
         ProverConfig {
             assume_injectivity_on_inhale: false,
             ite_decompose: true,
-            oob_memo: false,
         }
     }
 }
@@ -312,7 +307,7 @@ mod tests {
         let config = parse(
             "[smt]\nenabled = false\nsolver = \"z3\"\nrlimit = 7\n\
              [triggers]\nantecedent_triggers = false\n\
-             [prover]\nassume_injectivity_on_inhale = true\nite_decompose = false\noob_memo = true\n\
+             [prover]\nassume_injectivity_on_inhale = true\nite_decompose = false\n\
              [rewrite]\ndrop_rules = [\"contra-congruence\"]\n",
         )
         .unwrap();
@@ -328,7 +323,6 @@ mod tests {
             prover: ProverConfig {
                 assume_injectivity_on_inhale: true,
                 ite_decompose: false,
-                oob_memo: true,
             },
             rewrite: RewriteConfig {
                 drop_rules: vec!["contra-congruence".into()],
