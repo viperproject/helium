@@ -1,4 +1,4 @@
-// QP medium: one quantifier grants two fields (`flatten_qp` splits the body
+// QP medium: one quantifier grants two fields (typechecking splits the body
 // into two chunk sets).
 //
 // Must VERIFY.

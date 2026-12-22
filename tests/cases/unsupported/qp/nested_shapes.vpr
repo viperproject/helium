@@ -1,0 +1,11 @@
+// A nested quantified permission and a `let` around the `acc` are rejected
+// before the quantifier is distributed over its body.
+field f: Int
+
+method nested(s: Set[Ref])
+  requires forall x: Ref :: { x in s } forall y: Ref :: { y in s } x == y && y in s ==> acc(y.f) //~ ERROR: unsupported construct: this `acc`-holding shape inside a quantified permission
+{}
+
+method let_bound(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> (let y == (x) in acc(y.f)) //~ ERROR: unsupported construct: this `acc`-holding shape inside a quantified permission
+{}
