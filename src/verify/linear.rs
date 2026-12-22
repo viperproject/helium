@@ -5,18 +5,23 @@
 //! its own.
 //!
 //! A comparison of two lines with the same `k` says how far one unknown is above
-//! another, or above zero ([`Step`]). A goal of this kind holds if a chain of known
-//! steps climbs at least as far ([`Steps::climb`]): `i < j` and `j < n` give `i < n`,
-//! and `0 <= i` and `i < n` give `0 < n`. A goal `a && b` holds if both parts do ([`Goal`]).
-//! `a == b` is `a <= b && b <= a`, as a goal and as a known comparison. A known `x == y`
-//! or `x == 5` is not two steps but one unknown or none ([`Same`], [`Lines::new`]).
+//! another ([`Step`]). If it is about one unknown only, as `p / 6 < p` is, it says how far
+//! that is above or below zero. A goal of these kinds holds if a chain of known steps
+//! climbs at least as far ([`Steps::climb`]): `i < j` and `j < n` give `i < n`, and
+//! `0 <= i` and `i < n` give `0 < n`.
+//!
+//! A goal `a && b` holds if both parts do ([`Goal`]). A goal `a == b` is
+//! `a <= b && b <= a`. A known `x == 5` makes `x` a number ([`Lines::new`]), and a known
+//! `x == y` makes the two one unknown ([`Same`]). Any other known equality is two steps.
 //!
 //! The known comparisons ([`Known`]) are those the graph has decided, which always
 //! hold, and those of the path condition. Nothing is written to the graph, nothing is
 //! assumed and no case is split.
 //!
-//! Incomplete by design. A comparison of three unknowns, or of two with different
-//! factors, is not used. The other tiers and Z3 get what is left.
+//! Incomplete by design. A comparison of three unknowns, or of two different ones with
+//! different factors, is not used. A goal `x < 2 * y` is not tried even if a known equality
+//! says that `y` is a number: goals are filtered before the facts are read ([`prove`]).
+//! The other tiers and Z3 get what is left.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Add;
@@ -46,7 +51,8 @@ pub(crate) fn prove(
     let refute = g.truth(goal) == Some(false);
     let goal = (!refute).then(|| Goal::new(g, goal));
     if let Some(goal) = &goal {
-        // Reading the facts is the bulk of the work, so only for a goal with a step.
+        // Reading the facts is the bulk of the work, so only for a goal with a step. This
+        // loses `x < 2 * y` where only a fact says that `y` is a number.
         let own = Lines::new(g, goal.comparisons(), &[]);
         if goal.comparisons().all(|c| own.step(c).is_none()) {
             return None;
@@ -111,8 +117,8 @@ fn less_than(n: Node<'_>, is: bool) -> Option<Comparison> {
     })
 }
 
-/// `a <= b` and `b <= a`, if `n` is `a == b`. Of classes that are not numbers too: they
-/// are in no `<`, and equalities alone chain just as well.
+/// `a <= b` and `b <= a`, if `n` is `a == b`. The sides need not be numbers. That is
+/// harmless: others are in no `<`, and `x == y` and `y == z` give `x == z` for them too.
 fn equal(n: Node<'_>) -> Option<[Comparison; 2]> {
     let Node::Bin(BinOp::Eq, [a, b]) = n else {
         return None;
@@ -128,7 +134,8 @@ fn equal(n: Node<'_>) -> Option<[Comparison; 2]> {
 
 /// The two booleans that have these values exactly if `n` is `is`. `a && b` is true if
 /// both are, and `a || b` and `a ==> b` are false in one case only. All are `ite`s, and
-/// one that is `is` while an arm is not took the other arm. `!a` has a constant for `b`.
+/// one that is `is` while an arm is not took the other arm. For `!a` one of the two is a
+/// constant.
 fn both(g: &EGraph, n: Node<'_>, is: bool) -> Option<[(Id, bool); 2]> {
     let Node::Ite([c, t, e]) = n else { return None };
     if g.truth(t) == Some(!is) {

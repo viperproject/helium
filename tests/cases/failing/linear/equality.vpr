@@ -1,4 +1,5 @@
-// Each goal lacks one of the two directions, or is one off.
+// Goals that do not follow: an equality lacks one of its two directions or is one off,
+// or the known equality is negated, on another path or about something else.
 method one_direction(i: Int, n: Int) {
   inhale i <= n
   assert i == n //~ ERROR: assertion failed
