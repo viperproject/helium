@@ -43,12 +43,6 @@ fn old_call<Ext: TriggerExt>(inner: &TypedPureExp<Ext>) -> TrigNode<'_, Ext> {
     }
 }
 
-impl TriggerExt for ! {
-    fn trig_node(&self) -> TrigNode<'_, Self> {
-        match *self {}
-    }
-}
-
 impl TriggerExt for HeapExt {
     fn trig_node(&self) -> TrigNode<'_, Self> {
         match self {

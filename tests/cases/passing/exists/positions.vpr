@@ -1,0 +1,82 @@
+// suite: no-z3
+//
+// An `exists` can be written wherever a pure `forall` can.
+
+field val: Int
+
+function p(i: Int): Bool
+function q(i: Int): Bool
+function r(i: Int, j: Int): Bool
+
+// The body of a function, and its postcondition.
+function contains(s: Seq[Int], v: Int): Bool
+{
+  exists i: Int :: { s[i] } 0 <= i && i < |s| && s[i] == v
+}
+
+function at(s: Seq[Int], k: Int): Int
+  requires 0 <= k && k < |s|
+  ensures exists i: Int :: { s[i] } 0 <= i && i < |s| && s[i] == result
+{
+  s[k]
+}
+
+method use_contains(s: Seq[Int])
+  requires 1 < |s| && s[1] == 7
+{
+  assert contains(s, 7)
+}
+
+// The body of a predicate. It reads the heap.
+predicate Member(x: Ref, s: Set[Int]) {
+  acc(x.val) && exists i: Int :: { i in s } i in s && i == x.val
+}
+
+method fold_it(x: Ref, s: Set[Int])
+  requires acc(x.val) && x.val in s
+  ensures Member(x, s)
+{
+  fold Member(x, s)
+}
+
+method loop_invariant(s: Seq[Int], more: Bool)
+  requires 0 < |s|
+{
+  var last: Int := s[0]
+  while (more)
+    invariant exists i: Int :: { s[i] } 0 <= i && i < |s| && s[i] == last
+  {
+    var n: Int
+    assume 0 <= n && n < |s|
+    last := s[n]
+  }
+}
+
+method in_old(x: Ref)
+  requires acc(x.val) && p(x.val)
+  ensures acc(x.val)
+  ensures exists i: Int :: { p(i) } p(i) && i == old(x.val)
+{
+  x.val := x.val + 1
+}
+
+// Each binding reads another location.
+method reads_the_heap(s: Set[Ref], x: Ref)
+  requires forall y: Ref :: { y in s } y in s ==> acc(y.val)
+  requires x in s && x.val == 3
+{
+  assert exists y: Ref :: { y in s } y in s && y.val == 3
+}
+
+// Several variables and trigger sets: one proof by each set.
+method first_trigger_set()
+  requires r(1, 2)
+{
+  assert exists i: Int, j: Int :: { r(i, j) } { p(i), q(j) } i < j && (r(i, j) || p(i) && q(j))
+}
+
+method second_trigger_set()
+  requires p(1) && q(2)
+{
+  assert exists i: Int, j: Int :: { r(i, j) } { p(i), q(j) } i < j && (r(i, j) || p(i) && q(j))
+}

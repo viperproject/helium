@@ -1,0 +1,29 @@
+// An assumed `exists` gets a fresh witness from the SMT solver.
+// The option axiom nests it inside a universal, as in Gobra.
+// Rejected counterparts: `tests/cases/failing/exists/`.
+
+function p(i: Int): Bool
+function q(): Bool
+
+domain Opt[T] {
+  function optNone(): Opt[T]
+  function optSome(e: T): Opt[T]
+  function get(o: Opt[T]): T
+  axiom { forall e: T :: { optSome(e) } get(optSome(e)) == e }
+  function isNone(o: Opt[T]): Bool
+  axiom { isNone(optNone()) }
+  axiom { forall o: Opt[T] :: { isNone(o) } o == optNone() || (exists e: T :: { optSome(e) } o == optSome(e)) }
+}
+
+method use_exists()
+  requires exists x: Int :: { p(x) } p(x)
+  requires forall x: Int :: { p(x) } p(x) ==> q()
+{
+  assert q()
+}
+
+method option(o: Opt[Int])
+  requires !isNone(o)
+{
+  assert optSome(get(o)) == o
+}

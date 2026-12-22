@@ -13,9 +13,6 @@ pub enum TypeError {
     UndefinedVariable(String),
     PredicateInPureContext(String),
     PermissionInPureContext,
-    /// A heap-reading construct (`e.f`, a `function` call, `unfolding`) used in a
-    /// pure context (e.g. a domain axiom).
-    HeapInPureContext,
     WrongArgCount {
         name: String,
         expected: usize,
@@ -52,8 +49,6 @@ pub enum TypeError {
     /// `e.f` where several ADTs declare `f` and `e`'s type is not known to
     /// be one of them.
     AmbiguousAdtField(String),
-    /// An `exists` quantifier (only pure `forall` is supported so far).
-    ExistsUnsupported,
     /// A Viper construct this verifier does not implement. Carries the
     /// construct's name as it is written in the source (`magic wand `--*``,
     /// `Seq`, `package`, ...). Kept apart from the genuine type errors so a
@@ -66,7 +61,7 @@ pub enum TypeError {
     ///
     /// [`annotations::check_depths`]: crate::viper::annotations::check_depths
     Annotation(crate::viper::annotations::AnnotationError),
-    /// A `forall` with no trigger group (or an empty one). Triggers are never
+    /// A quantifier with no trigger group (or an empty one). Triggers are never
     /// inferred — every quantifier must state how it is instantiated.
     MissingTrigger,
     /// A trigger term whose root is not an application (a function, domain
@@ -125,7 +120,6 @@ impl TypeError {
         matches!(
             self,
             TypeError::Unsupported(_)
-                | TypeError::ExistsUnsupported
                 | TypeError::MissingTrigger
                 | TypeError::TriggerNotAnApplication
                 | TypeError::TriggerBadSubterm
@@ -211,9 +205,6 @@ impl std::fmt::Display for TypeError {
                 write!(f, "Predicate `{name}` used in pure expression context")
             }
             TypeError::PermissionInPureContext => write!(f, "`perm` not allowed here"),
-            TypeError::HeapInPureContext => {
-                write!(f, "heap-dependent expression not allowed in a pure context")
-            }
             TypeError::WrongArgCount {
                 name,
                 expected,
@@ -267,16 +258,13 @@ impl std::fmt::Display for TypeError {
             TypeError::DuplicateTarget(name) => {
                 write!(f, "`{name}` occurs more than once among the call's targets")
             }
-            TypeError::ExistsUnsupported => {
-                write!(f, "`exists` quantifiers are not supported yet")
-            }
             TypeError::Unsupported(what) => {
                 write!(f, "unsupported construct: {what}")
             }
             TypeError::Annotation(e) => write!(f, "{e}"),
             TypeError::MissingTrigger => write!(
                 f,
-                "`forall` needs an explicit trigger — triggers are never inferred, write `{{ f(x) }}`"
+                "a quantifier needs an explicit trigger — triggers are never inferred, write `{{ f(x) }}`"
             ),
             TypeError::TriggerNotAnApplication => write!(
                 f,

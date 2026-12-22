@@ -1,4 +1,3 @@
-#![feature(never_type)]
 pub mod config;
 pub mod json;
 pub mod peak_memory;

@@ -490,7 +490,7 @@ pub struct QuantTrigger {
 /// How long a chain of instances made by matches of one trigger group may be: a
 /// group of depth `n` does not match a term that has `n` such instances on the
 /// way to it. It keeps a quantifier that feeds itself from multiplying.
-/// Written `@helium.depth("n" | "inf", ..)` on a `forall`, one value for each
+/// Written `@helium.depth("n" | "inf", ..)` on a quantifier, one value for each
 /// trigger group; printed `@n` / `@inf` after the group.
 ///
 /// The verifier's bound on the depth of every instance holds whatever is

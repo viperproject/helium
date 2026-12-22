@@ -2,8 +2,8 @@
 // verified, and the method that calls the rejected one must not be.
 field f: Int
 
-method uses_exists(n: Int)
-  requires exists i: Int :: i == n //~ ERROR: unsupported construct: exists
+method uses_forperm(n: Int)
+  requires forperm r: Ref [r.f] :: r.f == n //~ ERROR: unsupported construct: forperm
 {
   assert true
 }
@@ -16,7 +16,7 @@ method fine(x: Ref)
   assert x.f == 1
 }
 
-method calls_rejected(n: Int) //~ NOTE: depends on `uses_exists`, which was not verified
+method calls_rejected(n: Int) //~ NOTE: depends on `uses_forperm`, which was not verified
 {
-  uses_exists(n)
+  uses_forperm(n)
 }

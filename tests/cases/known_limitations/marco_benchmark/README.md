@@ -37,12 +37,12 @@ upper bounds.
 
 | Case | Error | Blocked | Sole | Cumulative | Main sources |
 |---|---|---|---|---|---|
-| `axiom_without_trigger.vpr` | `forall` needs an explicit trigger | 261 | 95 | 95 | Nagini, Mendel, `Vi/viper`, `DaV/viper` |
+| `axiom_without_trigger.vpr` | a quantifier needs an explicit trigger | 261 | 95 | 95 | Nagini, Mendel, `Vi/viper`, `DaV/viper` |
 | `inhale_exhale_expression.vpr` | inhale-exhale expression `[A, B]` (supported since; see below) | 178 | 38 | 218 | Nagini, Ru1 Prusti, Voila |
 | *(no case: timeouts)* | over 180 s | 61 | 61 | 279 | Ru2 Prusti (30), Nagini (28), Gobra Dafny-book chap05 / chap10 |
 | *(no case: see below)* | cannot find callable | 40 | 14 | 294 | reachability and flow preambles |
 | *(fixed: `passing/qp/trigger_field_read_binder_free.vpr`)* | a trigger may only contain variables, literals and nested applications | 37 | 4 | 299 | Flow framework, Voila, Ru1 Prusti |
-| `exists.vpr` | unsupported construct: `exists` | 31 | 1 | 311 | Voila, reachability, Nagini, Mendel |
+| *(no case: see below)* | unsupported construct: `exists` (supported since) | 31 | 1 | 311 | Voila, reachability, Nagini, Mendel |
 | *(no case: Ru2 lifetime tokens)* | insufficient permission | 27 | 27 | 338 | Ru2 Prusti |
 | *(no case: see below)* | assertion failed | 26 | 6 | 362 | Nagini, Ru2 Prusti, single files |
 | `magic_wand.vpr` | magic wand `--*`, `package`, `apply` | 23 | 16 | 384 | Ru1 / Ru2 Prusti pledges |
@@ -61,6 +61,11 @@ contracts and function contracts (there without permissions in the precondition)
 since this table was measured. `inhale_exhale_expression.vpr` stays because it
 uses `perm` in a contract, which is still rejected. How many of the 178 files
 remain blocked has not been measured again.
+
+`exists` is supported since then as well (`tests/cases/passing/exists/`). The
+program that stood for its row is gone: it asserted that some `s[i]` equals
+`s[0]`, with the trigger `{ s[i] }`. `s[0]` occurs only in the quantifier's
+body, where the trigger does not match it. Silicon does not prove it either.
 
 ### Not reduced
 

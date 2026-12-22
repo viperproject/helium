@@ -916,19 +916,6 @@ pub(crate) trait PureExt: typed::TriggerExt + Clone + std::fmt::Debug + PartialE
     ) -> Result<Val, TranslationError>;
 }
 
-impl PureExt for ! {
-    fn lower_ext(
-        _b: &TranslationContext<'_>,
-        _env: &HashMap<Spur, Val>,
-        _sink: &mut Sink,
-        _hctx: HeapCtx<'_>,
-        _ty: vmir::Type,
-        ext: &Self,
-    ) -> Result<Val, TranslationError> {
-        match *ext {}
-    }
-}
-
 impl PureExt for typed::HeapExt {
     fn lower_ext(
         b: &TranslationContext<'_>,

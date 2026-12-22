@@ -161,6 +161,31 @@ method m(a: Int) {{
     }
 }
 
+/// An `exists` states a depth as a `forall` does: known to be false, it is
+/// instantiated along a chain of that length.
+#[test]
+fn a_negated_exists_has_the_depth_it_states() {
+    let verified = |depth: &str| {
+        let program = format!(
+            r#"
+domain Chain {{
+    function p(i: Int): Bool
+}}
+
+method m()
+    requires !({depth} exists i: Int :: {{ p(i) }} p(i) != p(i + 1))
+    requires p(2)
+{{
+    assert p(4)
+}}
+"#
+        );
+        verify_named_method_with(&lower(&program), "m", &crate::Config::without_smt()).is_ok()
+    };
+    assert!(verified(r#"@helium.depth("2")"#));
+    assert!(!verified(""), "the default ends the chain after one step");
+}
+
 /// A trigger set stated with two limits has the larger: its instances are
 /// counted together, however the quantifier is stated. Here the default and
 /// three, so a chain of three and no more.
