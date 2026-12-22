@@ -1,5 +1,6 @@
 //! Permission amounts: arithmetic over [`ChunkPerm`] and the proofs about it (sufficient, positive, write).
 
+use crate::dhash::HashMap;
 use crate::verify::egraph::{Id, Node};
 use crate::verify::heap::cond::{Lit, contains, meet, negate_cube};
 use crate::verify::{
@@ -131,11 +132,8 @@ pub(in crate::verify::heap) fn perm_add(
 /// positive factors; an `ite` when **both** arms are. `SubR` is deliberately
 /// absent: a remainder `held − w` is positive only under the pc that assumed it,
 /// which is a fact about a path, not about the term.
-///
-/// The visited set only breaks cycles — ids are removed on the way out, so a
-/// shared subterm is not poisoned by an in-progress ancestor.
 fn perm_known_positive(ctx: &VerifyContext<'_>, id: Id) -> bool {
-    perm_sign(ctx, id, true, &mut crate::dhash::HashSet::default())
+    perm_has_sign(ctx, id, true)
 }
 
 /// Whether `0 < id` is already a **proven** fact in the graph, by pure lookup: the
@@ -158,16 +156,38 @@ fn positivity_known(ctx: &VerifyContext<'_>, id: Id) -> bool {
 
 /// `strict`: `0 < t`. Otherwise `0 ≤ t`, which additionally admits `0` itself and
 /// a sum/product/`ite` of non-negatives.
+///
+/// An e-class can be a subterm of itself. Where [`perm_sign`] meets a sign it is still
+/// deciding it answers "not proven", and signs that depend on it may be left unproven
+/// for that reason alone. So keep only what is proven and repeat until a pass proves
+/// nothing new.
+fn perm_has_sign(ctx: &VerifyContext<'_>, id: Id, strict: bool) -> bool {
+    let mut seen = HashMap::default();
+    loop {
+        let before = seen.len();
+        if perm_sign(ctx, id, strict, &mut seen) {
+            return true;
+        }
+        seen.retain(|_, proven| *proven);
+        if seen.len() == before {
+            return false;
+        }
+    }
+}
+
+/// One pass of [`perm_has_sign`]. `seen` holds its answers (`false` while a sign is
+/// being decided), so each sign is decided once, however often the term is shared.
 fn perm_sign(
     ctx: &VerifyContext<'_>,
     id: Id,
     strict: bool,
-    seen: &mut crate::dhash::HashSet<(Id, bool)>,
+    seen: &mut HashMap<(Id, bool), bool>,
 ) -> bool {
     let id = ctx.egraph.find(id);
-    if !seen.insert((id, strict)) {
-        return false;
+    if let Some(&proven) = seen.get(&(id, strict)) {
+        return proven;
     }
+    seen.insert((id, strict), false);
     // A known literal settles the class outright, whatever nodes it holds.
     let out = match ctx.egraph.known(id) {
         Some(Literal::Real(r)) => {
@@ -200,7 +220,7 @@ fn perm_sign(
             _ => false,
         }),
     };
-    seen.remove(&(id, strict));
+    seen.insert((id, strict), out);
     out
 }
 
@@ -782,12 +802,43 @@ pub(in crate::verify::heap) fn perm_value(ctx: &mut VerifyContext<'_>, total: &P
     // once, where the value is built. The fact is unconditional, so it may rest on no
     // path condition: the pass starts from none, and that every addend is non-negative
     // (which lets one addend settle the sum) is read off the structure too.
-    if perm_sign(ctx, id, false, &mut crate::dhash::HashSet::default())
-        && unsettled(ctx, total, &[], &perm_known_positive).is_none()
-    {
+    if perm_has_sign(ctx, id, false) && unsettled(ctx, total, &[], &perm_known_positive).is_none() {
         let pos = expr!(ctx, (0 / 1) < r { id });
         let t = expr!(ctx, true);
         ctx.union(pos, t);
     }
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::verify::test_support::{fresh_ctx, real};
+    use crate::vmir::Type;
+
+    /// `a = b * 2`, `b = a * 1/2`, and also `a = cond ? 1 : 1/2`: both are positive.
+    /// Deciding `a` asks for `b` while `a` is undecided. The "not proven" that `b` gets
+    /// from this must not be kept.
+    #[test]
+    fn a_cycle_does_not_hide_a_sign() {
+        let interner = lasso::Rodeo::new();
+        let mut ctx = fresh_ctx(&interner);
+        let cond = ctx.fresh_symbolic_value(Type::Bool);
+        let b = ctx.fresh_symbolic_value(Type::Real);
+        let (half, one, two) = (
+            real(&mut ctx, 1, 2),
+            real(&mut ctx, 1, 1),
+            real(&mut ctx, 2, 1),
+        );
+        let a = ctx.add(Symbolic::Binary(BinOp::MulR, [b, two]));
+        let halved = ctx.add(Symbolic::Binary(BinOp::MulR, [a, half]));
+        ctx.union(b, halved);
+        let positive = ctx.add(Symbolic::Ite([cond, one, half]));
+        ctx.union(a, positive);
+        ctx.egraph.rebuild();
+        for [x, y] in [[a, b], [b, a]] {
+            let product = ctx.add(Symbolic::Binary(BinOp::MulR, [x, y]));
+            assert!(perm_known_positive(&ctx, product));
+        }
+    }
 }
