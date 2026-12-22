@@ -1,0 +1,6 @@
+// Two equations in three atoms, and neither bounds `x`.
+method m(x: Int, y: Int, z: Int, s: Int, t: Int) {
+  inhale x + y == s && y + z == t
+  inhale 0 <= s && s <= t
+  assert 0 <= x //~ ERROR: assertion failed
+}

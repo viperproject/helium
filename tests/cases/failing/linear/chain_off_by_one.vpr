@@ -1,0 +1,5 @@
+// `x < y < z` leaves room for one integer between `x` and `z`, not two.
+method m(x: Int, y: Int, z: Int) {
+  inhale x < y && y < z
+  assert x + 2 < z //~ ERROR: assertion failed
+}

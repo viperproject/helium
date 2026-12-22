@@ -1,0 +1,17 @@
+// suite: no-z3
+// Equations between sums, used together with a comparison.
+
+method substituted(x: Int, y: Int, z: Int, w: Int) {
+  inhale x + y == z
+  inhale 0 <= y && z < w
+  assert x < w
+  assert 2 * x + y < 2 * w
+}
+
+// One class with two sums: each is an equation.
+method two_sums(s: Int, a: Int, b: Int, c: Int, d: Int) {
+  inhale s == a + b && s == c + d
+  inhale s < 100
+  inhale a < c
+  assert d < b
+}

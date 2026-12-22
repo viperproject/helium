@@ -150,6 +150,11 @@ pub struct VerifyStats {
     /// Goals discharged by the last tier — non-forking `ite`-goal decomposition
     /// (a constant branch reduces the goal to its other branch, no case split).
     pub prove_ite_decompose: u64,
+    /// Goals tried, and settled, by linear arithmetic (`verify::linear`).
+    /// Asked at up to three points of the ladder, so `linear_tried` can exceed
+    /// `prove_calls`.
+    pub linear_tried: u64,
+    pub prove_linear: u64,
     /// Permission-positivity leaves settled by their structure alone
     /// (`perm_known_positive`), before any prover call.
     pub prove_perm_positive_structural: u64,
@@ -200,6 +205,8 @@ pub struct GraphTiming {
     pub probe: f64,
     /// Building a block scratch: the ground clone plus the cube unions/rebuild.
     pub scratch_clone: f64,
+    /// `verify::linear`, on whichever graph it was asked. It only reads.
+    pub linear: f64,
 }
 
 /// [`GraphTiming`] wrapper, `Eq`-transparent like [`TimingTrend`].
@@ -405,6 +412,8 @@ impl VerifyStats {
             prove_saturate,
             prove_probe,
             prove_ite_decompose,
+            linear_tried,
+            prove_linear,
             prove_perm_positive_structural,
             prove_z3_skipped,
             prove_refuted,
@@ -445,6 +454,8 @@ impl VerifyStats {
             ("prove_saturate", n(prove_saturate)),
             ("prove_probe", n(prove_probe)),
             ("prove_ite_decompose", n(prove_ite_decompose)),
+            ("linear_tried", n(linear_tried)),
+            ("prove_linear", n(prove_linear)),
             (
                 "prove_perm_positive_structural",
                 n(prove_perm_positive_structural),
@@ -469,6 +480,7 @@ impl VerifyStats {
                     ("scratch", Json::from(graph_timing.0.scratch)),
                     ("probe", Json::from(graph_timing.0.probe)),
                     ("scratch_clone", Json::from(graph_timing.0.scratch_clone)),
+                    ("linear", Json::from(graph_timing.0.linear)),
                 ]),
             ),
             (

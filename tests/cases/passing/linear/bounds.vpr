@@ -1,0 +1,28 @@
+// suite: no-z3
+// Comparisons decided by bounds on the atoms of a sum.
+
+method sums(x: Int, y: Int) {
+  inhale 0 <= x && x < 10
+  inhale 0 <= y && y < 10
+  assert x + y <= 18
+  assert x - y >= -9
+  assert 2 * x + 3 * y < 46
+}
+
+method multiples(x: Int, y: Int) {
+  inhale x < y
+  assert x + 1 <= y
+  assert 2 * x < 2 * y + 1
+  assert !(y < x)
+  assert x != y
+}
+
+method rounding(x: Int) {
+  inhale 2 * x < 3
+  assert x <= 1
+}
+
+method equal(a: Int, b: Int, c: Int) {
+  assert a + b + c == c + (b + a)
+  assert 2 * (a + b) - b == b + 2 * a
+}

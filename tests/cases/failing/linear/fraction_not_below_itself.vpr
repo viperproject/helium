@@ -1,0 +1,5 @@
+// `x / 66 < x` needs `x` to be positive.
+method m(x: Perm) {
+  inhale none <= x
+  assert x / 66 < x //~ ERROR: assertion failed
+}
