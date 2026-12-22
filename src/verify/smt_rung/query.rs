@@ -11,6 +11,7 @@ use super::classes::build_query;
 use super::failed::QueryKey;
 use super::instantiate::{assert_program_foralls, has_program_foralls};
 use super::log;
+use super::new_solver;
 use super::sync::sync_facts;
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
@@ -55,17 +56,23 @@ pub(crate) fn prove(
     foralls: Foralls,
     obligation: Obligation,
 ) -> bool {
-    let t_build = std::time::Instant::now();
-    let solve_before = stats::with_stats(|s| s.z3_timing.solve);
-    let logging = log::enabled();
-    let rlimit_before = logging.then(|| ctxt.smt.solver.resources_used()).flatten();
-
     // Whether the goal reaches a quantifier: one walk over its terms.
     let needs_foralls = ctxt.egraph.reaches_forall(goal);
     if foralls == Foralls::Never && needs_foralls {
         stats::bump(|s| s.prove_z3_skipped += 1);
         return false;
     }
+
+    // The first query makes the solver. Done before `t_build` starts, because
+    // making it is timed as `z3_timing.init`, and before `resources_used`,
+    // which needs a solver.
+    ctxt.smt.solver.ensure_made(|| new_solver(&ctxt.config.smt));
+    let t_build = std::time::Instant::now();
+    let solve_before = stats::with_stats(|s| s.z3_timing.solve);
+    let logging = log::enabled();
+    let rlimit_before = logging
+        .then(|| ctxt.smt.solver.get().resources_used())
+        .flatten();
     sync_facts(ctxt);
 
     // A program without quantifiers has nothing to retry with, so the query
@@ -94,7 +101,7 @@ pub(crate) fn prove(
         _ if has_retry => {
             stats::bump(|s| s.z3_timing.retries += u64::from(!needs_foralls));
             let t_retry = std::time::Instant::now();
-            ctxt.smt.solver.push(1);
+            ctxt.smt.solver.push();
             assert_program_foralls(ctxt);
             // The scope is this query's alone, so the path condition and the
             // negated goal are asserted rather than assumed: Z3 simplifies
@@ -106,7 +113,7 @@ pub(crate) fn prove(
             }
             stats::bump(|s| s.z3_timing.build += t_retry.elapsed().as_secs_f64());
             let res = check(ctxt, &[]);
-            ctxt.smt.solver.pop(1);
+            ctxt.smt.solver.pop();
             res
         }
         Some(res) => res,
@@ -127,7 +134,7 @@ pub(crate) fn prove(
         // `check` adds each check's time to the stats sink, so the query's
         // solve time is what the sink grew by.
         let solve_secs = stats::with_stats(|s| s.z3_timing.solve) - solve_before;
-        let rlimit_used = rlimit_delta(rlimit_before, ctxt.smt.solver.resources_used());
+        let rlimit_used = rlimit_delta(rlimit_before, ctxt.smt.solver.get().resources_used());
         log::log_query(
             ctxt,
             goal,
@@ -165,7 +172,7 @@ fn query_key(ctxt: &VerifyContext, goal: Id, pc: &[(Id, Polarity)]) -> QueryKey 
 /// `z3_timing`.
 fn check(ctxt: &mut VerifyContext, query: &[Term]) -> SatResult {
     let t_solve = std::time::Instant::now();
-    let res = ctxt.smt.solver.check_sat_assuming(query);
+    let res = ctxt.smt.solver.get().check_sat_assuming(query);
     stats::bump(|s| {
         s.z3_timing.solve += t_solve.elapsed().as_secs_f64();
         s.z3_timing.calls += 1;

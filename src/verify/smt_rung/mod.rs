@@ -15,6 +15,7 @@
 //! * [`classes`]: an e-class's type and constant, and the query over them.
 //! * [`sorts`], [`functions`], [`collections`], [`quantifiers`]: one kind of
 //!   Helium object each, as SMT-LIB. [`mod@expr`]: the sorted terms they build.
+//! * [`lazy`]: the solver, made for the first query.
 //! * [`scratch`]: the solver scope of a throwaway graph.
 //! * [`failed`]: the queries not worth sending again.
 //! * [`log`]: the `HELIUM_Z3_LOG` query log.
@@ -25,6 +26,7 @@ mod expr;
 mod failed;
 mod functions;
 mod instantiate;
+mod lazy;
 pub(crate) mod log;
 mod nodes;
 mod quantifiers;
@@ -48,6 +50,7 @@ use crate::vmir::Type;
 use collections::CollFn;
 use expr::{Expr, app};
 use failed::FailedQueries;
+use lazy::LazySolver;
 use unique::UniqueSort;
 
 /// A declared function and its return sort.
@@ -100,12 +103,13 @@ pub(crate) struct SmtTranslation {
     /// id, which decides whether a later merge of it has to reach the solver
     /// (see [`sync_facts`](sync::sync_facts)).
     consts: Vec<Option<Expr>>,
-    solver: Box<dyn Solver>,
+    solver: LazySolver,
 }
 
-/// The solver one context keeps for all its queries, as `config` selects it;
-/// its creation is counted as `z3_timing.init`. Panics if this build lacks the
-/// solver, which `Config::load` reports as an error.
+/// The solver one context keeps for all its queries, as `config` selects it,
+/// made for the first of them (see [`LazySolver`]). Its creation is counted as
+/// `z3_timing.init`. Panics if this build lacks the solver, which
+/// `Config::load` reports as an error.
 fn new_solver(config: &SmtConfig) -> Box<dyn Solver> {
     let t = std::time::Instant::now();
     let solver: Box<dyn Solver> = match config.solver {
@@ -120,8 +124,8 @@ fn new_solver(config: &SmtConfig) -> Box<dyn Solver> {
 }
 
 impl SmtTranslation {
-    /// Empty caches and the solver `config` selects.
-    pub(crate) fn new(config: &SmtConfig) -> Self {
+    /// Empty caches and no solver yet.
+    pub(crate) fn new() -> Self {
         Self {
             sorts: HashMap::default(),
             adts: HashMap::default(),
@@ -139,7 +143,7 @@ impl SmtTranslation {
             coll_axiom_instances: Default::default(),
             failed: FailedQueries::default(),
             consts: Vec::new(),
-            solver: new_solver(config),
+            solver: LazySolver::new(),
         }
     }
 
@@ -147,7 +151,7 @@ impl SmtTranslation {
     fn uninterpreted_sort(&mut self, name: String) -> Sort {
         let name = Symbol::from(name);
         if self.declared_sorts.insert(name.clone()) {
-            self.solver.declare(&Declaration::Sort(name.clone()));
+            self.solver.get().declare(&Declaration::Sort(name.clone()));
         }
         Sort::Named(name)
     }
@@ -170,7 +174,7 @@ impl SmtTranslation {
             }
             name = Symbol::from(format!("{}'", name.as_str()));
         }
-        self.solver.declare(&Declaration::Fun(FunctionDec {
+        self.solver.get().declare(&Declaration::Fun(FunctionDec {
             name: name.clone(),
             params: params.clone(),
             ret: ret.clone(),
@@ -192,7 +196,7 @@ impl SmtTranslation {
     /// Assert `fact`, timed as `z3_timing.assert` and counted as a fact.
     fn assert(&mut self, fact: &Term) {
         let t = std::time::Instant::now();
-        self.solver.assert(fact);
+        self.solver.get().assert(fact);
         stats::bump(|s| {
             s.z3_timing.assert += t.elapsed().as_secs_f64();
             s.z3_timing.facts += 1;

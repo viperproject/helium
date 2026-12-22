@@ -196,11 +196,12 @@ pub struct GraphTiming {
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct Z3Timing {
     /// Creating the problem: translating the e-graph, goal and path condition
-    /// to Z3 terms and asserting them on a fresh solver.
+    /// to Z3 terms and asserting them.
     pub build: f64,
     /// `Solver::check`.
     pub solve: f64,
-    /// Creating solvers (and the tactics they are built from). Outside `build`.
+    /// Creating solvers, one for each `VerifyContext` that sends a query.
+    /// Outside `build` and `solve`.
     pub init: f64,
     /// The `Solver::assert` calls alone. Part of `build`.
     pub assert: f64,

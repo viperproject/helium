@@ -196,7 +196,7 @@ impl<'a> VerifyContext<'a> {
             in_block: false,
             scratch: None,
             block_dead: false,
-            smt: SmtTranslation::new(&config.smt),
+            smt: SmtTranslation::new(),
             config,
         }
     }
