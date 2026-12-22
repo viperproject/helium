@@ -56,8 +56,8 @@ fn set_eq(s: STerm, t: STerm) -> STerm {
 }
 
 /// A set axiom over `vars`.
-fn set_ax(name: &'static str, vars: &[VarSort]) -> Ax {
-    Ax::new(name, CollKind::Set, vars)
+fn set_ax(name: &'static str, vars: &[VarSort]) -> CollAxiom {
+    CollAxiom::new(name, CollKind::Set, vars)
 }
 
 pub(super) fn build() -> Vec<CollAxiom> {
@@ -72,41 +72,34 @@ pub(super) fn build() -> Vec<CollAxiom> {
         //   forall a :: {|a|} 0 <= |a|
         set_ax("set-card-nonneg", &[Set])
             .trig(vec![card(a.clone())])
-            .then([le(int(0), card(a.clone()))])
-            .done(),
+            .then([le(int(0), card(a.clone()))]),
         // The empty set has cardinality 0. (Not in the Dafny domain; see the
         // module docs.)
         //   |Set()| == 0
         set_ax("set-empty-card", &[])
             .trig(vec![empty()])
-            .then([eq(card(empty()), int(0))])
-            .done(),
+            .then([eq(card(empty()), int(0))]),
         // Nothing is a member of the empty set.
         //   forall o :: {o in Set()} !(o in Set())
         set_ax("set-empty-contains-nothing", &[Elem])
             .trig(vec![contains(empty(), v(0))])
-            .then([not(contains(empty(), v(0)))])
-            .done(),
+            .then([not(contains(empty(), v(0)))]),
         // Only the empty set has cardinality 0.
         //   forall a :: {|a|} |a| == 0 ==> a == Set()
         set_ax("set-card-zero", &[Set])
             .trig(vec![card(a.clone())])
-            .when([eq(card(a.clone()), int(0))])
-            .guard_when()
-            .then([eq(a.clone(), empty())])
-            .done(),
+            .when_known([eq(card(a.clone()), int(0))])
+            .then([eq(a.clone(), empty())]),
         // A set of nonzero cardinality has a member, the witness
         // `Set_skolem_member(a)` (Dafny's `exists x :: x in a`).
         //   forall a :: {|a|} |a| != 0 ==> Set_skolem_member(a) in a
         set_ax("set-card-nonzero", &[Set])
             .trig(vec![card(a.clone())])
-            .when([ne(card(a.clone()), int(0))])
-            .guard_when()
+            .when_known([ne(card(a.clone()), int(0))])
             .then([contains(
                 a.clone(),
                 skolem(Witness::SetMember, vec![a.clone()]),
-            )])
-            .done(),
+            )]),
         // End cardinality and the empty set
         // Start singleton. `r` is variable 0, `o` variable 1.
         //
@@ -114,20 +107,17 @@ pub(super) fn build() -> Vec<CollAxiom> {
         //   forall r :: {Set(r)} r in Set(r)
         set_ax("set-singleton-contains1", &[Elem])
             .trig(vec![unit(v(0))])
-            .then([contains(unit(v(0)), v(0))])
-            .done(),
+            .then([contains(unit(v(0)), v(0))]),
         // A singleton contains exactly its element.
         //   forall r, o :: {o in Set(r)} (o in Set(r)) <==> r == o
         set_ax("set-singleton-contains2", &[Elem, Elem])
             .trig(vec![contains(unit(v(0)), v(1))])
-            .then([eq(contains(unit(v(0)), v(1)), eq(v(0), v(1)))])
-            .done(),
+            .then([eq(contains(unit(v(0)), v(1)), eq(v(0), v(1)))]),
         // A singleton has cardinality 1.
         //   forall r :: {|Set(r)|} |Set(r)| == 1
         set_ax("set-singleton-card", &[Elem])
             .trig(vec![card(unit(v(0)))])
-            .then([eq(card(unit(v(0))), int(1))])
-            .done(),
+            .then([eq(card(unit(v(0))), int(1))]),
         // End singleton
         // Start unionone (`a` with one element `x` added, how a literal is
         // built). `x` is variable 1, `o`/`y` variable 2.
@@ -139,41 +129,33 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 contains(add_one(a.clone(), v(1)), v(2)),
                 or(eq(v(2), v(1)), contains(a.clone(), v(2))),
-            )])
-            .done(),
+            )]),
         // The added element is a member.
         //   forall a, x :: {add(a, x)} x in add(a, x)
         set_ax("set-unionone-contains2", &[Set, Elem])
             .trig(vec![add_one(a.clone(), v(1))])
-            .then([contains(add_one(a.clone(), v(1)), v(1))])
-            .done(),
+            .then([contains(add_one(a.clone(), v(1)), v(1))]),
         // Every member of `a` stays a member after adding `x`.
         //   forall a, x, y :: {add(a, x), y in a} y in a ==> y in add(a, x)
         set_ax("set-unionone-contains3", &[Set, Elem, Elem])
             .trig(vec![add_one(a.clone(), v(1)), contains(a.clone(), v(2))])
-            .when([contains(a.clone(), v(2))])
-            .guard_when()
-            .then([contains(add_one(a.clone(), v(1)), v(2))])
-            .done(),
+            .when_known([contains(a.clone(), v(2))])
+            .then([contains(add_one(a.clone(), v(1)), v(2))]),
         // Adding an element already in `a` keeps the cardinality.
         //   forall a, x :: {|add(a, x)|} x in a ==> |add(a, x)| == |a|
         set_ax("set-unionone-card1", &[Set, Elem])
             .trig(vec![card(add_one(a.clone(), v(1)))])
-            .when([contains(a.clone(), v(1))])
-            .guard_when()
-            .then([eq(card(add_one(a.clone(), v(1))), card(a.clone()))])
-            .done(),
+            .when_known([contains(a.clone(), v(1))])
+            .then([eq(card(add_one(a.clone(), v(1))), card(a.clone()))]),
         // Adding an element not in `a` raises the cardinality by one.
         //   forall a, x :: {|add(a, x)|} !(x in a) ==> |add(a, x)| == |a| + 1
         set_ax("set-unionone-card2", &[Set, Elem])
             .trig(vec![card(add_one(a.clone(), v(1)))])
-            .when([not(contains(a.clone(), v(1)))])
-            .guard_when()
+            .when_known([not(contains(a.clone(), v(1)))])
             .then([eq(
                 card(add_one(a.clone(), v(1))),
                 add(card(a.clone()), int(1)),
-            )])
-            .done(),
+            )]),
         // End unionone
         // Start union and intersection. `o`/`y` is variable 2.
         //
@@ -184,26 +166,21 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 contains(union(a.clone(), b.clone()), v(2)),
                 or(contains(a.clone(), v(2)), contains(b.clone(), v(2))),
-            )])
-            .done(),
+            )]),
         // A member of the left side is a member of the union. (Triggered on
         // the member, so a known `y in a` reaches a union that no membership
         // of `y` mentions yet.)
         //   forall a, b, y :: {a union b, y in a} y in a ==> y in a union b
         set_ax("set-union-contains2", &[Set, Set, Elem])
             .trig(vec![union(a.clone(), b.clone()), contains(a.clone(), v(2))])
-            .when([contains(a.clone(), v(2))])
-            .guard_when()
-            .then([contains(union(a.clone(), b.clone()), v(2))])
-            .done(),
+            .when_known([contains(a.clone(), v(2))])
+            .then([contains(union(a.clone(), b.clone()), v(2))]),
         // A member of the right side is a member of the union.
         //   forall a, b, y :: {a union b, y in b} y in b ==> y in a union b
         set_ax("set-union-contains3", &[Set, Set, Elem])
             .trig(vec![union(a.clone(), b.clone()), contains(b.clone(), v(2))])
-            .when([contains(b.clone(), v(2))])
-            .guard_when()
-            .then([contains(union(a.clone(), b.clone()), v(2))])
-            .done(),
+            .when_known([contains(b.clone(), v(2))])
+            .then([contains(union(a.clone(), b.clone()), v(2))]),
         // The members of an intersection are the members of both sides.
         //   forall a, b, o :: {o in a intersection b} {a intersection b, o in a}
         //                     {a intersection b, o in b}
@@ -215,8 +192,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 contains(inter(a.clone(), b.clone()), v(2)),
                 and(contains(a.clone(), v(2)), contains(b.clone(), v(2))),
-            )])
-            .done(),
+            )]),
         // Adding `b` to a union that already has it changes nothing.
         //   forall a, b :: {(a union b) union b} (a union b) union b == a union b
         set_ax("set-union-absorb1", &[Set, Set])
@@ -224,8 +200,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 union(union(a.clone(), b.clone()), b.clone()),
                 union(a.clone(), b.clone()),
-            )])
-            .done(),
+            )]),
         // Adding `a` to a union that already has it changes nothing.
         //   forall a, b :: {a union (a union b)} a union (a union b) == a union b
         set_ax("set-union-absorb2", &[Set, Set])
@@ -233,8 +208,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 union(a.clone(), union(a.clone(), b.clone())),
                 union(a.clone(), b.clone()),
-            )])
-            .done(),
+            )]),
         // Intersecting with `b` again changes nothing.
         //   forall a, b :: {(a intersection b) intersection b}
         //     (a intersection b) intersection b == a intersection b
@@ -243,8 +217,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 inter(inter(a.clone(), b.clone()), b.clone()),
                 inter(a.clone(), b.clone()),
-            )])
-            .done(),
+            )]),
         // Intersecting with `a` again changes nothing.
         //   forall a, b :: {a intersection (a intersection b)}
         //     a intersection (a intersection b) == a intersection b
@@ -253,8 +226,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 inter(a.clone(), inter(a.clone(), b.clone())),
                 inter(a.clone(), b.clone()),
-            )])
-            .done(),
+            )]),
         // Inclusion-exclusion: the union counts the shared members once, the
         // two sides count them twice.
         //   forall a, b :: {|a union b|} {|a intersection b|}
@@ -268,8 +240,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
                     card(inter(a.clone(), b.clone())),
                 ),
                 add(card(a.clone()), card(b.clone())),
-            )])
-            .done(),
+            )]),
         // End union and intersection
         // Start difference. `o`/`y` is variable 2.
         //
@@ -282,16 +253,13 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 contains(diff(a.clone(), b.clone()), v(2)),
                 and(contains(a.clone(), v(2)), not(contains(b.clone(), v(2)))),
-            )])
-            .done(),
+            )]),
         // A member of `b` is not in `a setminus b`.
         //   forall a, b, y :: {a setminus b, y in b} y in b ==> !(y in a setminus b)
         set_ax("set-diff-contains2", &[Set, Set, Elem])
             .trig(vec![diff(a.clone(), b.clone()), contains(b.clone(), v(2))])
-            .when([contains(b.clone(), v(2))])
-            .guard_when()
-            .then([not(contains(diff(a.clone(), b.clone()), v(2)))])
-            .done(),
+            .when_known([contains(b.clone(), v(2))])
+            .then([not(contains(diff(a.clone(), b.clone()), v(2)))]),
         // The union splits into the members only in `a`, those only in `b`,
         // and those in both.
         //   forall a, b :: {|a setminus b|}
@@ -307,8 +275,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
                     card(inter(a.clone(), b.clone())),
                 ),
                 card(union(a.clone(), b.clone())),
-            )])
-            .done(),
+            )]),
         // Removing `b` from `a` removes exactly the shared members.
         //   forall a, b :: {|a setminus b|} |a setminus b| == |a| - |a intersection b|
         set_ax("set-diff-card2", &[Set, Set])
@@ -316,8 +283,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 card(diff(a.clone(), b.clone())),
                 sub(card(a.clone()), card(inter(a.clone(), b.clone()))),
-            )])
-            .done(),
+            )]),
         // End difference
         // Start subset. Dafny's `Set_subset_def`,
         //   a subset b <==> forall o :: {o in a} {o in b} o in a ==> o in b,
@@ -336,10 +302,8 @@ pub(super) fn build() -> Vec<CollAxiom> {
                 subset(a.clone(), b.clone()),
                 contains(b.clone(), v(2)),
             ])
-            .when([subset(a.clone(), b.clone()), contains(a.clone(), v(2))])
-            .guard_when()
-            .then([contains(b.clone(), v(2))])
-            .done(),
+            .when_known([subset(a.clone(), b.clone()), contains(a.clone(), v(2))])
+            .then([contains(b.clone(), v(2))]),
         // `a subset b` holds exactly when the one candidate counterexample
         // `w = Set_skolem_subset(a, b)` (a member of `a` outside `b`, if
         // there is one) is not a counterexample. This is the direction that
@@ -354,8 +318,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
                     subset(a.clone(), b.clone()),
                     implies(contains(a.clone(), w()), contains(b.clone(), w())),
                 )]
-            })
-            .done(),
+            }),
         // End subset
         // Start equals. `Set_equal(a, b)` is the program's `SetOp::Eq`, which
         // shares its e-class with `a == b`, so `Set_equal_ext` holds by
@@ -367,16 +330,14 @@ pub(super) fn build() -> Vec<CollAxiom> {
         //     a != b ==> d == Set_skolem_diff(b, a) && (d in a) != (d in b)
         set_ax("set-equal-diff", &[Set, Set])
             .trig(vec![set_eq(a.clone(), b.clone())])
-            .when([ne(a.clone(), b.clone())])
-            .guard_when()
+            .when_known([ne(a.clone(), b.clone())])
             .then({
                 let d = || skolem(Witness::SetDiff, vec![a.clone(), b.clone()]);
                 [
                     eq(d(), skolem(Witness::SetDiff, vec![b.clone(), a.clone()])),
                     ne(contains(a.clone(), d()), contains(b.clone(), d())),
                 ]
-            })
-            .done(),
+            }),
         // The same fact read the other way, which is the one that *proves* an
         // equality: two sets are equal exactly when they agree on `d`.
         //   forall a, b :: {a == b} a == b <==> ((d in a) == (d in b))
@@ -388,8 +349,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
                     eq(a.clone(), b.clone()),
                     eq(contains(a.clone(), d()), contains(b.clone(), d())),
                 )]
-            })
-            .done(),
+            }),
         // End equals
     ]
 }

@@ -100,8 +100,8 @@ fn clip(a: STerm) -> STerm {
 }
 
 /// A multiset axiom over `vars`.
-fn ms_ax(name: &'static str, vars: &[VarSort]) -> Ax {
-    Ax::new(name, CollKind::Multiset, vars)
+fn ms_ax(name: &'static str, vars: &[VarSort]) -> CollAxiom {
+    CollAxiom::new(name, CollKind::Multiset, vars)
 }
 
 pub(super) fn build() -> Vec<CollAxiom> {
@@ -116,48 +116,40 @@ pub(super) fn build() -> Vec<CollAxiom> {
         //   forall ms, x :: {x in ms} (x in ms) >= 0
         ms_ax("multiset-count-nonneg", &[Ms, Elem])
             .trig(vec![count(a.clone(), v(1))])
-            .then([ge(count(a.clone(), v(1)), int(0))])
-            .done(),
+            .then([ge(count(a.clone(), v(1)), int(0))]),
         // A multiset never has negative cardinality.
         //   forall s :: {|s|} 0 <= |s|
         ms_ax("multiset-card-nonneg", &[Ms])
             .trig(vec![card(a.clone())])
-            .then([le(int(0), card(a.clone()))])
-            .done(),
+            .then([le(int(0), card(a.clone()))]),
         // Nothing occurs in the empty multiset.
         //   forall o :: {o in Multiset()} (o in Multiset()) == 0
         ms_ax("multiset-empty-count", &[Elem])
             .trig(vec![count(empty(), v(0))])
-            .then([eq(count(empty(), v(0)), int(0))])
-            .done(),
+            .then([eq(count(empty(), v(0)), int(0))]),
         // The empty multiset has cardinality 0. (Not in the Dafny domain; see
         // the module docs.)
         //   |Multiset()| == 0
         ms_ax("multiset-empty-card", &[])
             .trig(vec![empty()])
-            .then([eq(card(empty()), int(0))])
-            .done(),
+            .then([eq(card(empty()), int(0))]),
         // Only the empty multiset has cardinality 0.
         //   forall s :: {|s|} |s| == 0 ==> s == Multiset()
         ms_ax("multiset-card-zero", &[Ms])
             .trig(vec![card(a.clone())])
-            .when([eq(card(a.clone()), int(0))])
-            .guard_when()
-            .then([eq(a.clone(), empty())])
-            .done(),
+            .when_known([eq(card(a.clone()), int(0))])
+            .then([eq(a.clone(), empty())]),
         // A multiset of nonzero cardinality has an element that occurs in it,
         // the witness `Multiset_skolem_member(s)` (Dafny's
         // `exists x :: 0 < x in s`).
         //   forall s :: {|s|} |s| != 0 ==> 0 < (Multiset_skolem_member(s) in s)
         ms_ax("multiset-card-nonzero", &[Ms])
             .trig(vec![card(a.clone())])
-            .when([ne(card(a.clone()), int(0))])
-            .guard_when()
+            .when_known([ne(card(a.clone()), int(0))])
             .then([lt(
                 int(0),
                 count(a.clone(), skolem(Witness::MultisetMember, vec![a.clone()])),
-            )])
-            .done(),
+            )]),
         // End count, cardinality and the empty multiset
         // Start singleton. `r` is variable 0, `o` variable 1.
         //
@@ -166,14 +158,12 @@ pub(super) fn build() -> Vec<CollAxiom> {
         //   forall r, o :: {o in Multiset(r)} ((o in Multiset(r)) == 1) <==> r == o
         ms_ax("multiset-singleton-count1", &[Elem, Elem])
             .trig(vec![count(unit(v(0)), v(1))])
-            .then([eq(eq(count(unit(v(0)), v(1)), int(1)), eq(v(0), v(1)))])
-            .done(),
+            .then([eq(eq(count(unit(v(0)), v(1)), int(1)), eq(v(0), v(1)))]),
         // ...and not at all exactly when it is not.
         //   forall r, o :: {o in Multiset(r)} ((o in Multiset(r)) == 0) <==> r != o
         ms_ax("multiset-singleton-count2", &[Elem, Elem])
             .trig(vec![count(unit(v(0)), v(1))])
-            .then([eq(eq(count(unit(v(0)), v(1)), int(0)), ne(v(0), v(1)))])
-            .done(),
+            .then([eq(eq(count(unit(v(0)), v(1)), int(0)), ne(v(0), v(1)))]),
         // A singleton has cardinality 1, and its element occurs once.
         //   forall r :: {Multiset(r)} |Multiset(r)| == 1 && (r in Multiset(r)) == 1
         ms_ax("multiset-singleton-card", &[Elem])
@@ -181,14 +171,12 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([
                 eq(card(unit(v(0))), int(1)),
                 eq(count(unit(v(0)), v(0)), int(1)),
-            ])
-            .done(),
+            ]),
         // A singleton is its element added to the empty multiset.
         //   forall r :: {Multiset(r)} Multiset(r) == add(Multiset(), r)
         ms_ax("multiset-unionone-empty", &[Elem])
             .trig(vec![unit(v(0))])
-            .then([eq(unit(v(0)), add_one(empty(), v(0)))])
-            .done(),
+            .then([eq(unit(v(0)), add_one(empty(), v(0)))]),
         // End singleton
         // Start unionone (`a` with one more `x`, how a literal is built). `x`
         // is variable 1, `o` variable 2.
@@ -207,8 +195,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
                     add(count(a.clone(), v(2)), int(1)),
                     count(a.clone(), v(2)),
                 ),
-            )])
-            .done(),
+            )]),
         // Adding an element raises the cardinality by one, whether or not it
         // already occurs.
         //   forall a, x :: {|add(a, x)|} {add(a, x), |a|} |add(a, x)| == |a| + 1
@@ -218,8 +205,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 card(add_one(a.clone(), v(1))),
                 add(card(a.clone()), int(1)),
-            )])
-            .done(),
+            )]),
         // The added element occurs, so the result is not empty.
         //   forall a, x :: {add(a, x)} (x in add(a, x)) > 0 && |add(a, x)| > 0
         ms_ax("multiset-unionone-positive", &[Ms, Elem])
@@ -227,8 +213,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([
                 gt(count(add_one(a.clone(), v(1)), v(1)), int(0)),
                 gt(card(add_one(a.clone(), v(1))), int(0)),
-            ])
-            .done(),
+            ]),
         // End unionone
         // Start union and intersection. `o` is variable 2.
         //
@@ -245,8 +230,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 count(union(a.clone(), b.clone()), v(2)),
                 add(count(a.clone(), v(2)), count(b.clone(), v(2))),
-            )])
-            .done(),
+            )]),
         // So it adds their cardinalities too.
         //   forall a, b :: {|a union b|} {|a|, a union b} {|b|, a union b}
         //     |a union b| == |a| + |b|
@@ -257,8 +241,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 card(union(a.clone(), b.clone())),
                 add(card(a.clone()), card(b.clone())),
-            )])
-            .done(),
+            )]),
         // An intersection takes the smaller count of the two sides.
         //   forall a, b, o :: {o in a intersection b}
         //     (o in a intersection b) == min(o in a, o in b)
@@ -267,8 +250,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 count(inter(a.clone(), b.clone()), v(2)),
                 min(count(a.clone(), v(2)), count(b.clone(), v(2))),
-            )])
-            .done(),
+            )]),
         // Intersecting with `b` again changes nothing.
         //   forall a, b :: {(a intersection b) intersection b}
         //     (a intersection b) intersection b == a intersection b
@@ -277,8 +259,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 inter(inter(a.clone(), b.clone()), b.clone()),
                 inter(a.clone(), b.clone()),
-            )])
-            .done(),
+            )]),
         // Intersecting with `a` again changes nothing.
         //   forall a, b :: {a intersection (a intersection b)}
         //     a intersection (a intersection b) == a intersection b
@@ -287,8 +268,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 inter(a.clone(), inter(a.clone(), b.clone())),
                 inter(a.clone(), b.clone()),
-            )])
-            .done(),
+            )]),
         // End union and intersection
         // Start difference. `o`/`y` is variable 2.
         //
@@ -300,8 +280,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 count(diff(a.clone(), b.clone()), v(2)),
                 clip(sub(count(a.clone(), v(2)), count(b.clone(), v(2)))),
-            )])
-            .done(),
+            )]),
         // An element `b` has at least as often as `a` is gone from
         // `a setminus b`. (Triggered on both counts, so it reaches a
         // difference no count of `y` mentions yet.)
@@ -313,10 +292,8 @@ pub(super) fn build() -> Vec<CollAxiom> {
                 count(b.clone(), v(2)),
                 count(a.clone(), v(2)),
             ])
-            .when([le(count(a.clone(), v(2)), count(b.clone(), v(2)))])
-            .guard_when()
-            .then([eq(count(diff(a.clone(), b.clone()), v(2)), int(0))])
-            .done(),
+            .when_known([le(count(a.clone(), v(2)), count(b.clone(), v(2)))])
+            .then([eq(count(diff(a.clone(), b.clone()), v(2)), int(0))]),
         // The union splits into what only `a` has, what only `b` has, and
         // what both have, which the union counts twice.
         //   forall a, b :: {|a setminus b|}
@@ -335,8 +312,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
                     ),
                 ),
                 card(union(a.clone(), b.clone())),
-            )])
-            .done(),
+            )]),
         // Taking `b` away from `a` takes away exactly what they share.
         //   forall a, b :: {|a setminus b|} |a setminus b| == |a| - |a intersection b|
         ms_ax("multiset-diff-card2", &[Ms, Ms])
@@ -344,8 +320,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .then([eq(
                 card(diff(a.clone(), b.clone())),
                 sub(card(a.clone()), card(inter(a.clone(), b.clone()))),
-            )])
-            .done(),
+            )]),
         // End difference
         // Start subset. Dafny's `MS_subset_def`,
         //   a subset b <==> forall o :: {o in a} {o in b} (o in a) <= (o in b),
@@ -358,10 +333,8 @@ pub(super) fn build() -> Vec<CollAxiom> {
         ms_ax("multiset-subset-count", &[Ms, Ms, Elem])
             .trig(vec![subset(a.clone(), b.clone()), count(a.clone(), v(2))])
             .trig(vec![subset(a.clone(), b.clone()), count(b.clone(), v(2))])
-            .when([subset(a.clone(), b.clone())])
-            .guard_when()
-            .then([le(count(a.clone(), v(2)), count(b.clone(), v(2)))])
-            .done(),
+            .when_known([subset(a.clone(), b.clone())])
+            .then([le(count(a.clone(), v(2)), count(b.clone(), v(2)))]),
         // `a subset b` holds exactly when the one candidate counterexample
         // `w = Multiset_skolem_subset(a, b)` (an element `a` has more often
         // than `b`, if there is one) is not a counterexample. This is the
@@ -375,8 +348,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
                     subset(a.clone(), b.clone()),
                     le(count(a.clone(), w()), count(b.clone(), w())),
                 )]
-            })
-            .done(),
+            }),
         // End subset
         // Start equals. `Multiset_equal(a, b)` is the program's
         // `MultisetOp::Eq`, which shares its e-class with `a == b`, so
@@ -390,8 +362,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
         //     a != b ==> d == Multiset_skolem_diff(b, a) && (d in a) != (d in b)
         ms_ax("multiset-equal-diff", &[Ms, Ms])
             .trig(vec![ms_eq(a.clone(), b.clone())])
-            .when([ne(a.clone(), b.clone())])
-            .guard_when()
+            .when_known([ne(a.clone(), b.clone())])
             .then({
                 let d = || skolem(Witness::MultisetDiff, vec![a.clone(), b.clone()]);
                 [
@@ -401,8 +372,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
                     ),
                     ne(count(a.clone(), d()), count(b.clone(), d())),
                 ]
-            })
-            .done(),
+            }),
         // The same fact read the other way, which is the one that *proves* an
         // equality: two multisets are equal exactly when they agree on the
         // count of `d`.
@@ -415,8 +385,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
                     eq(a.clone(), b.clone()),
                     eq(count(a.clone(), d()), count(b.clone(), d())),
                 )]
-            })
-            .done(),
+            }),
         // End equals
     ]
 }

@@ -24,17 +24,18 @@
 //! axiom whose body was a conjunction of implications is split into one axiom
 //! per conjunct.
 //!
-//! Separately, an axiom may have a guard, the recipe's [`Guard`]: an estimate
-//! of when an instance is worth building, not part of what the axiom says. An
-//! instance is built only where the guard is already known `true`. Today every
-//! axiom with a condition is guarded by that condition, as an instance where it
-//! is not yet known says nothing yet but adds terms the next round matches.
-//! A guard conjunct that is also a term of a trigger group becomes a
-//! true-trigger there instead (`CollAxiom::recipe`), and leaves the guard when
-//! it is one in every group; the rest (arithmetic, equalities, counts) stay in
-//! the guard, which the probe can fold without the term existing. A negated
-//! conjunct (`!(x in a)`) stays there too: no axiom has one whose negated term
-//! is also a trigger term, so none needs a false-trigger.
+//! The conditions ([`CollAxiom::when_known`]) are also the recipe's [`Guard`]:
+//! an instance is built only where they are already known `true`. Any other
+//! instance would be just as true, but it says nothing yet and adds terms that
+//! the next round matches. An implication that should be instantiated at once is
+//! written as the conclusion, with [`implies`].
+//!
+//! A condition that is also a term of a trigger group becomes a true-trigger
+//! there instead (`CollAxiom::recipe`), and leaves the guard when it is one in
+//! every group; the rest (arithmetic, equalities, counts) stay in the guard,
+//! which the probe can fold without the term existing. A negated condition
+//! (`!(x in a)`) stays there too: no axiom has one whose negated term is also a
+//! trigger term, so none needs a false-trigger.
 //! `triggers.antecedent_triggers = false` ([`crate::config`]) keeps the whole guard and marks nothing.
 //!
 //! Every axiom of one table is about one collection kind: its [`VarSort::Coll`]
@@ -266,7 +267,7 @@ impl Skolems {
     }
 }
 
-/// One axiom: `forall vars :: {triggers} guards ==> concls`.
+/// One axiom: `forall vars :: {triggers} conds ==> concls`.
 pub(crate) struct CollAxiom {
     pub(crate) name: &'static str,
     /// The collection kind every collection term of the axiom has.
@@ -275,13 +276,11 @@ pub(crate) struct CollAxiom {
     /// Alternative trigger groups, each a conjunctive multi-pattern of
     /// applications covering every variable.
     pub(crate) triggers: Vec<Vec<STerm>>,
-    /// The left-hand side, as a conjunction.
+    /// The left-hand side, as a conjunction. Also the instantiation guard (see
+    /// the module docs).
     pub(crate) conds: Vec<STerm>,
     /// The right-hand side, as a conjunction of boolean terms.
     pub(crate) concls: Vec<STerm>,
-    /// The instantiation guard, as a conjunction: an instance is built only
-    /// where it is already known `true` (see [`Guard`]). Empty: every match.
-    pub(crate) guard: Vec<STerm>,
     /// Only meaningful at `E = Int`: the axiom is about `[a..b)`.
     pub(crate) int_only: bool,
 }
@@ -329,11 +328,7 @@ impl CollAxiom {
             );
         }
         let terms = self.triggers.iter().flatten();
-        for t in terms
-            .chain(&self.conds)
-            .chain(&self.concls)
-            .chain(&self.guard)
-        {
+        for t in terms.chain(&self.conds).chain(&self.concls) {
             t.check_kind(self.kind, self.name);
         }
     }
@@ -462,69 +457,35 @@ fn gt(l: STerm, r: STerm) -> STerm {
     lt(r, l)
 }
 
-/// An axiom under construction.
-struct Ax {
-    name: &'static str,
-    kind: CollKind,
-    vars: Vec<VarSort>,
-    triggers: Vec<Vec<STerm>>,
-    conds: Vec<STerm>,
-    concls: Vec<STerm>,
-    guard: Vec<STerm>,
-}
-
-impl Ax {
+impl CollAxiom {
+    /// An axiom that says nothing yet.
     fn new(name: &'static str, kind: CollKind, vars: &[VarSort]) -> Self {
-        Ax {
+        CollAxiom {
             name,
             kind,
             vars: vars.to_vec(),
             triggers: vec![],
             conds: vec![],
             concls: vec![],
-            guard: vec![],
+            int_only: false,
         }
     }
     fn trig(mut self, group: Vec<STerm>) -> Self {
         self.triggers.push(group);
         self
     }
-    /// Conjuncts of the left-hand side.
-    fn when(mut self, cs: impl IntoIterator<Item = STerm>) -> Self {
+    /// Conjuncts of the left-hand side. No instance is built before they are known.
+    fn when_known(mut self, cs: impl IntoIterator<Item = STerm>) -> Self {
         self.conds.extend(cs);
         self
-    }
-    /// Conjuncts of the instantiation guard.
-    fn guard(mut self, gs: impl IntoIterator<Item = STerm>) -> Self {
-        self.guard.extend(gs);
-        self
-    }
-    /// The left-hand side so far as the instantiation guard as well.
-    fn guard_when(self) -> Self {
-        let conds = self.conds.clone();
-        self.guard(conds)
     }
     fn then(mut self, cs: impl IntoIterator<Item = STerm>) -> Self {
         self.concls.extend(cs);
         self
     }
-    fn done(self) -> CollAxiom {
-        self.finish(false)
-    }
-    fn int_only(self) -> CollAxiom {
-        self.finish(true)
-    }
-    fn finish(self, int_only: bool) -> CollAxiom {
-        CollAxiom {
-            name: self.name,
-            kind: self.kind,
-            vars: self.vars,
-            triggers: self.triggers,
-            conds: self.conds,
-            concls: self.concls,
-            guard: self.guard,
-            int_only,
-        }
+    fn int_only(mut self) -> Self {
+        self.int_only = true;
+        self
     }
 }
 
@@ -572,7 +533,7 @@ impl CollAxiom {
         // `antecedent_triggers` off no conjunct counts as a trigger
         // term: nothing is marked and the whole guard stays.
         let as_trigger: Vec<Option<PreparedTerm>> = self
-            .guard
+            .conds
             .iter()
             .map(|g| {
                 antecedent_triggers
@@ -587,7 +548,7 @@ impl CollAxiom {
         };
         let mut guard = steps();
         let conds: Vec<Val> = self
-            .guard
+            .conds
             .iter()
             .zip(&as_trigger)
             .filter(|(_, t)| !in_every_group(t))
@@ -839,7 +800,7 @@ mod tests {
                     }
                     None => {
                         assert!(!true_trig, "{} has an unexpected true-trigger", ax.name);
-                        assert_eq!(guarded, !ax.guard.is_empty(), "{}", ax.name);
+                        assert_eq!(guarded, !ax.conds.is_empty(), "{}", ax.name);
                     }
                 }
             }
