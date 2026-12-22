@@ -47,12 +47,10 @@ pub(in crate::verify::heap) fn merge_heaps(
     assert_no_recipe_walk(ctx, "a heap join");
     // Chunks are paired across the arms by address class, so each arm must hold
     // one chunk per class (`consolidate_both`): otherwise only the first of two
-    // aliased chunks is paired and the other is dropped. Each arm is folded
-    // under its own region, where its chunks are held.
-    let pc_then = h_then.effective_pc(ctx, &[]);
-    let pc_els = h_els.effective_pc(ctx, &[]);
-    let (h_then, h_els) = &consolidate_both(ctx, (h_then, &pc_then), (h_els, &pc_els));
+    // aliased chunks is paired and the other is dropped.
+    let (h_then, h_els) = &consolidate_both(ctx, h_then, h_els);
     let mut out = Heap::empty_in(region);
+    let mut on_both = Vec::new();
     let mut kinds: Vec<LocationKind> = h_then.kinds().cloned().collect();
     for k in h_els.kinds() {
         if !kinds.contains(k) {
@@ -84,7 +82,9 @@ pub(in crate::verify::heap) fn merge_heaps(
                     if !a.presence().same(ctx, b.presence()) {
                         crate::verify::heap::MergeTrace::bump_zero();
                     }
-                    Some(Chunk::join(ctx, cond, &a, &b))
+                    let joined = Chunk::join(ctx, cond, &a, &b);
+                    on_both.push((kind, joined.clone()));
+                    Some(joined)
                 }
                 (Some(a), None) => Some(a.under(ctx, (cond, Polarity::Positive))),
                 (None, Some(b)) => Some(b.under(ctx, (cond, Polarity::Negative))),
@@ -109,7 +109,16 @@ pub(in crate::verify::heap) fn merge_heaps(
             out = out.with_qp_chunk(kind, set);
         }
     }
-    assume_location_axioms(ctx, &out);
+    // Each arm stated what its permissions allow under its own condition. For what both
+    // hold it is stated once more, and then it is known whichever arm was taken. That can
+    // make two addresses one (`b ? x : y` once `b` is known), so it comes after the
+    // pairing. The heap built here only says which of them are beside each other.
+    on_both
+        .into_iter()
+        .fold(Heap::empty_in(region), |h, (kind, chunk)| {
+            with_room_for(ctx, &h, kind, chunk)
+        });
+    ctx.egraph.rebuild();
     out
 }
 
@@ -252,7 +261,7 @@ pub(in crate::verify::heap) fn union_heaps(
     // chunk per class (`consolidate_both`), and the pairs are fixed before any sum adds
     // terms. Two chunks of `b` that meet one of `a`'s (their classes merged by
     // an earlier sum) both add to it: it is read back from `out`, by key.
-    let (a, b) = &consolidate_both(ctx, (a, pc_lits), (b, pc_lits));
+    let (a, b) = &consolidate_both(ctx, a, b);
     let pairs: Vec<(LocationKind, Chunk, Option<Id>)> = b
         .entries()
         .map(|(kind, cb)| {
@@ -265,13 +274,13 @@ pub(in crate::verify::heap) fn union_heaps(
         let kind = &kind;
         let cb = &cb;
         let Some(ca) = at.and_then(|at| out.chunk(kind, at).cloned()) else {
-            out = out.with_chunk(kind, cb.clone());
+            out = with_room_for(ctx, &out, kind, cb.clone());
             continue;
         };
         // Whether each amount is positive is asked here, unlike at an inhale: a loop
         // under a path condition meets this on every exit.
         let merged = Chunk::sum(ctx, &ca, cb, pc_lits, true);
-        out = out.with_chunk(kind, merged);
+        out = with_room_for(ctx, &out, kind, merged);
     }
 
     // Chunk sets (`out` already holds a's). A set given back to the one it

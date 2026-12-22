@@ -1,0 +1,179 @@
+// Without the condition nothing is known, and what fits together may be one location.
+field f: Int
+
+method oneUnderACondition(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f) && (b ==> acc(x.f))
+{
+  assert x != y //~ ERROR: assertion failed
+}
+
+method bothUnderConditions(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires (b ==> acc(x.f)) && (c ==> acc(y.f))
+{
+  assert b ==> x != y //~ ERROR: assertion failed
+}
+
+method neverTogether(x: Ref, y: Ref, b: Bool)
+  requires (b ==> acc(x.f)) && (!b ==> acc(y.f))
+{
+  assert x != y //~ ERROR: assertion failed
+}
+
+method theyFit(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f, 1/2)
+{
+  inhale b ==> acc(x.f, 1/2)
+  assert b ==> x != y //~ ERROR: assertion failed
+}
+
+method anyShare(x: Ref, y: Ref, p: Perm)
+  requires acc(x.f, 1/2) && none < p && acc(y.f, p)
+{
+  assert x != y //~ ERROR: assertion failed
+}
+
+// `p` may be none.
+method maybeNothing(x: Ref, y: Ref, p: Perm)
+  requires acc(x.f) && none <= p && acc(y.f, p)
+{
+  assert x != y //~ ERROR: assertion failed
+}
+
+method half(x: Ref)
+  requires acc(x.f, 1/2)
+
+// `x != y` stays known after half of each is gone, and is no contradiction.
+method aPartIsTaken(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f, 1/2) && (b ==> acc(x.f))
+{
+  assume b
+  half(x)
+  half(y)
+  inhale acc(y.f, 1/2)
+  assert x != y
+  assert false //~ ERROR: assertion failed
+}
+
+// Two halves of one location are one whole, so `b` may be true.
+method becomeOneLocation(x: Ref, y: Ref, b: Bool)
+  requires (b ==> acc(x.f, 1/2)) && (b ==> acc(y.f, 1/2))
+{
+  assume x == y
+  inhale !b ==> acc(y.f)
+  assert !b //~ ERROR: assertion failed
+}
+
+method onBothArms(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f, 1/2)
+{
+  if (b) { inhale acc(x.f, 1/2) } else { inhale acc(x.f, 1/2) }
+  assert x != y //~ ERROR: assertion failed
+}
+
+// The two are never held at once.
+method onOppositeBranches(x: Ref, y: Ref, b: Bool)
+{
+  if (b) { inhale acc(x.f) }
+  if (!b) { inhale acc(y.f) }
+  assume x == y
+  assert (b ? 1 : 2) == 2 //~ ERROR: assertion failed
+}
+
+method onOneArm(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f)
+{
+  if (b) { inhale acc(x.f) }
+  assert b ==> x != y
+  assert x != y //~ ERROR: assertion failed
+}
+
+method moreOnOneBranch(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  if (b) { exhale acc(x.f, 1/2) } else { exhale acc(x.f, 3/4) }
+  inhale acc(x.f, 1/2)
+  assert !b //~ ERROR: assertion failed
+}
+
+// Only one arm knows `!b`. For `(b ? 1 : 2) == 2` see the passing case.
+method onOneArmUnderACondition(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  if (c) { inhale b ==> acc(x.f) }
+  assert (b ? 1 : 2) == 2 //~ ERROR: assertion failed
+}
+
+// After the join `b || c` is known, and not `b`.
+method aLocationIsNotKnownAfterTheJoin(x: Ref, y: Ref, z: Ref, b: Bool, c: Bool)
+  requires acc((b ? x : y).f, 1/2) && acc(x.f, 1/2)
+{
+  if (c) {
+    if (b) { inhale acc(z.f, 1/2) } else { inhale acc(z.f, 1/4) }
+  } else {
+    if (b) { inhale acc(z.f, 1/2) } else { inhale acc(z.f, 3/2) }
+  }
+  exhale acc(x.f) //~ ERROR: insufficient permission
+}
+
+predicate P(x: Ref) { acc(x.f) }
+predicate C(x: Ref, b: Bool) { b ==> acc(x.f) }
+
+method anUnknownAmount(x: Ref, p: Perm, b: Bool)
+  requires none < p && (b ==> acc(P(x), p))
+{
+  var v: Bool := b ==> (unfolding acc(P(x), p) in x.f > 0)
+  assert b ==> p <= write
+  assert p <= write //~ ERROR: assertion failed
+}
+
+method insideAnUnfolding(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f) && C(x, b)
+{
+  assert b ==> (unfolding C(x, b) in x != y)
+  assert unfolding C(x, b) in x != y //~ ERROR: assertion failed
+}
+
+function body(b: Bool): Bool
+  requires b
+
+predicate Two(x: Ref, y: Ref) { acc(x.f, 2/3) && acc(y.f, 1/4) }
+
+// Together they are more than a whole only where `b` holds.
+method besideMoreUnderACondition(x: Ref, y: Ref, b: Bool)
+  requires Two(x, y) && (b ==> acc(x.f, 1/4))
+{
+  assert unfolding Two(x, y) in (b ==> x != y)
+  assert unfolding Two(x, y) in x != y //~ ERROR: assertion failed
+}
+
+method insideAnUnfoldingOfAContract(x: Ref, y: Ref, b: Bool) //~ NOTE: depends on `insideAnUnfoldingOfAContract#requires`, which was not verified
+  requires (b ==> acc(x.f, 1/4)) && Two(x, y) && (unfolding Two(x, y) in body(x != y)) //~ ERROR: assertion failed
+{
+}
+
+// What is held beside `Two` depends on the condition under which it is opened: nothing,
+// just the rest of a whole, or too much under `c` only.
+method eitherOneInAContract(x: Ref, y: Ref, b: Bool) //~ NOTE: depends on `eitherOneInAContract#requires`, which was not verified
+  requires b ? acc(x.f) : (Two(x, y) && (unfolding Two(x, y) in body(x != y))) //~ ERROR: assertion failed
+{
+}
+
+method bothInAContract(x: Ref, y: Ref, b: Bool) //~ NOTE: depends on `bothInAContract#requires`, which was not verified
+  requires b ==> acc(x.f, 1/12) && Two(x, y) && (unfolding Two(x, y) in body(x != y)) //~ ERROR: assertion failed
+{
+}
+
+method underAnotherCondition(x: Ref, y: Ref, b: Bool, c: Bool) //~ NOTE: depends on `underAnotherCondition#requires`, which was not verified
+  requires b ==> (c ==> acc(x.f, 1/4)) && Two(x, y)
+  requires b ==> (unfolding Two(x, y) in body(x != y)) //~ ERROR: assertion failed
+{
+}
+
+method opened(x: Ref, y: Ref, b: Bool)
+  requires (b ==> acc(x.f, 1/4)) && Two(x, y)
+{
+  if (!b) {
+    unfold Two(x, y)
+    assert x != y //~ ERROR: assertion failed
+  }
+}

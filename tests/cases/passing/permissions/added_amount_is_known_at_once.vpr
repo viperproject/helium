@@ -1,0 +1,51 @@
+// suite: no-z3
+// A permission that is added to one that is held is known in full right away, although
+// it is held under a condition only.
+field f: Int
+
+predicate P(x: Ref) { acc(x.f) }
+
+method tooMuch(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  inhale !b ==> acc(x.f, 1/4)
+  assert b
+}
+
+method tooMuchOnOneArm(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  inhale b ? true : acc(x.f, 1/4)
+  assert b
+}
+
+method anEquality(x: Ref, y: Ref)
+  requires acc(x.f)
+{
+  inhale x != y ==> acc(x.f, 1/4)
+  assert x == y
+}
+
+method tooMuchInside(x: Ref, b: Bool)
+  requires acc(x.f) && (!b ==> P(x))
+{
+  var v: Bool := b ? true : (unfolding P(x) in true)
+  assert b
+}
+
+// `x.f` and `z.f` turn out to be one location while something else comes in.
+method becomeOne(x: Ref, y: Ref, z: Ref, w: Ref, c: Bool)
+  requires acc(x.f, 1/2) && acc(z.f, 1/4) && acc(y.f, 1/2)
+{
+  assume x == z
+  inhale c ==> acc(w.f, 1/8)
+  assert x != y
+}
+
+method becomeOneBeforeATake(x: Ref, y: Ref, z: Ref, w: Ref, c: Bool)
+  requires acc(x.f, 1/2) && acc(z.f, 1/4) && acc(y.f, 1/2) && acc(w.f, 1/8)
+{
+  assume x == z
+  exhale c ==> acc(w.f, 1/8)
+  assert x != y
+}

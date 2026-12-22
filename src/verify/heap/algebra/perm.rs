@@ -40,8 +40,8 @@ use crate::vmir::{BinOp, Bound, Literal, Polarity};
 /// - `x < s` for each summand `x` whose **other** summand is positive.
 ///
 /// That second fact is what the `AddR` never gave: it makes `perm(x.f) > 1/2`
-/// provable after inhaling a wildcard onto `1/2`, and — meeting the bound axiom's
-/// `not (b <r leaf)` in [`assume_location_axioms`] — makes `inhale write; inhale
+/// provable after inhaling a wildcard onto `1/2`, and — meeting the bound
+/// `not (b <r leaf)` of `assume_room_for` — makes `inhale write; inhale
 /// wildcard` inconsistent, which is Silicon's verdict on that state.
 ///
 /// Silicon materializes the same sums we do and leans on Z3's linear real

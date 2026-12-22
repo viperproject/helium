@@ -60,8 +60,7 @@ mod tests {
 
         // A 2-arg bounded address group `g` of held type `Int`, cap `1/1`. The
         // address is an ordinary `FuncApp` to the group's address function
-        // (`FuncId(0)` here); its `Addr{..}` return type is its signature
-        // (recovered by `location_chunks`).
+        // (`FuncId(0)` here); its `Addr{..}` return type is its signature.
         let addr_ty = Type::addr(
             g,
             Type::Int,
@@ -75,9 +74,8 @@ mod tests {
         let k = LocationKind::from_addr_type(&addr_ty).unwrap();
         let (v0, v1) = (ctx.add(Symbolic::Fresh(4)), ctx.add(Symbolic::Fresh(5)));
         let (p0, p1) = (real(&mut ctx, 3, 4), real(&mut ctx, 1, 2)); // sum 5/4 > 1
-        let heap = Heap::empty()
-            .with_chunk(&k, Chunk::new(a0, p0, v0))
-            .with_chunk(&k, Chunk::new(a1, p1, v1));
+        let one = with_room_for(&mut ctx, &Heap::empty(), &k, Chunk::new(a0, p0, v0));
+        with_room_for(&mut ctx, &one, &k, Chunk::new(a1, p1, v1));
 
         // Assume both argument pairs are equal: x0==x1, y0==y1.
         let true_ = ctx.add(Symbolic::Lit(Literal::Bool(true)));
@@ -87,7 +85,6 @@ mod tests {
         }
         ctx.egraph.rebuild();
 
-        assume_location_axioms(&mut ctx, &heap);
         ctx.saturate();
         assert!(
             ctx.is_inconsistent(),
@@ -111,7 +108,7 @@ mod tests {
         ctx.union(a, b);
         ctx.egraph.rebuild();
 
-        let merged = heap_union(&mut ctx, &h1, &test_kind(), Chunk::new(b, p2, v2), &[]);
+        let merged = heap_union(&mut ctx, &h1, &test_kind(), Chunk::new(b, p2, v2));
 
         let canon = ctx.egraph.find(a);
         let chunk = merged
@@ -217,7 +214,7 @@ mod tests {
         let (v0, v1) = (ctx.add(Symbolic::Fresh(2)), ctx.add(Symbolic::Fresh(3)));
 
         let h = Heap::empty().with_chunk(&test_kind(), Chunk::new(a, rest, v0));
-        let out = heap_union(&mut ctx, &h, &test_kind(), Chunk::new(a, p, v1), &[]);
+        let out = heap_union(&mut ctx, &h, &test_kind(), Chunk::new(a, p, v1));
         let chunk = out
             .chunk(&test_kind(), ctx.egraph.find(a))
             .expect("merged chunk missing");
@@ -242,7 +239,7 @@ mod tests {
         let v1 = ctx.add(Symbolic::Fresh(2));
 
         let h1 = Heap::empty().with_chunk(&test_kind(), Chunk::new(a, p0, v0));
-        let merged = heap_union(&mut ctx, &h1, &test_kind(), Chunk::new(a, p1, v1), &[]);
+        let merged = heap_union(&mut ctx, &h1, &test_kind(), Chunk::new(a, p1, v1));
         let chunk = merged
             .chunk(&test_kind(), ctx.egraph.find(a))
             .expect("merged chunk missing");
@@ -265,7 +262,7 @@ mod tests {
         let v1 = ctx.add(Symbolic::Fresh(2));
 
         let h1 = Heap::empty().with_chunk(&test_kind(), Chunk::new(a, p0, v0));
-        let merged = heap_union(&mut ctx, &h1, &test_kind(), Chunk::new(a, p1, v1), &[]);
+        let merged = heap_union(&mut ctx, &h1, &test_kind(), Chunk::new(a, p1, v1));
         let chunk = merged
             .chunk(&test_kind(), ctx.egraph.find(a))
             .expect("merged chunk missing");
@@ -288,14 +285,9 @@ mod tests {
         let v1 = ctx.add(Symbolic::Fresh(2));
         let false_lit = ctx.add(Symbolic::Lit(Literal::Bool(false)));
 
-        let h1 = Heap::empty().with_chunk(&test_kind(), Chunk::new(a, p0, v0));
-        let merged = heap_union(
-            &mut ctx,
-            &h1,
-            &test_kind(),
-            Chunk::new(a, p1, v1),
-            &[(false_lit, Polarity::Positive)],
-        );
+        let h1 = Heap::empty_in(&[(false_lit, Polarity::Positive)])
+            .with_chunk(&test_kind(), Chunk::new(a, p0, v0));
+        let merged = heap_union(&mut ctx, &h1, &test_kind(), Chunk::new(a, p1, v1));
         let chunk = merged
             .chunk(&test_kind(), ctx.egraph.find(a))
             .expect("merged chunk missing");
@@ -320,14 +312,9 @@ mod tests {
         let v1 = ctx.add(Symbolic::Fresh(2));
         let true_lit = ctx.add(Symbolic::Lit(Literal::Bool(true)));
 
-        let h1 = Heap::empty().with_chunk(&test_kind(), Chunk::new(a, p0, v0));
-        let merged = heap_union(
-            &mut ctx,
-            &h1,
-            &test_kind(),
-            Chunk::new(a, p1, v1),
-            &[(true_lit, Polarity::Positive)],
-        );
+        let h1 = Heap::empty_in(&[(true_lit, Polarity::Positive)])
+            .with_chunk(&test_kind(), Chunk::new(a, p0, v0));
+        let merged = heap_union(&mut ctx, &h1, &test_kind(), Chunk::new(a, p1, v1));
         let _chunk = merged
             .chunk(&test_kind(), ctx.egraph.find(a))
             .expect("merged chunk missing");

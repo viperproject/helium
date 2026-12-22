@@ -15,7 +15,6 @@
 //! | the amount as it counts under a pc     | [`Chunk::perm_under`]         |
 //! | a new amount, same presence            | [`Chunk::map_perm`]           |
 //! | two chunks at one address combined     | [`Chunk::sum`], [`Chunk::join`] |
-//! | per-leaf facts (location axioms)       | [`Chunk::amount_and_presence`] |
 //! | a chunk set's amount at an address     | [`Holder::gate`]              |
 //!
 //! A chunk's amount, the recipe of its positivity and its value travel as one
@@ -175,10 +174,9 @@ impl Cell {
         // Structural sum: `perm_add` distributes over the gates' `Select`s, so
         // the total keeps one concrete amount per branch (`Select(b, 1/1+1/2,
         // 0+1/2)`) rather than collapsing to an opaque `AddR` whose positivity
-        // nothing can decide. Safe only because the bound axiom gates each leaf
-        // by the arm that reaches it (`for_each_leaf_under`): otherwise an
-        // over-bound arm would fold the bound ungated and make the unit
-        // inconsistent.
+        // nothing can decide. Safe only because the bound is stated branch by
+        // branch (`algebra::produce::fits`): otherwise an over-bound arm would
+        // fold the bound ungated and make the unit inconsistent.
         let (p0, p1) = (pa.to_id(ctx), pb.to_id(ctx));
         let perm = perm_add(ctx, pa, pb);
         let value = Value::sum(
@@ -406,15 +404,6 @@ impl Chunk {
             let cell = f(ctx, &ca, &cb, &Cube::empty());
             Holder::unconditional(Point { addr, cell })
         }
-    }
-
-    /// The bare amount **together with** the presence it is only meaningful
-    /// under. For the location axioms, which need the amount structural (the
-    /// bound is assumed per leaf, non-aliasing sums two bare leaves) and gate
-    /// each fact by the cube instead. Anything stated about the amount must be
-    /// gated by the cube.
-    pub(super) fn amount_and_presence(&self) -> (&ChunkPerm, &Cube) {
-        (&self.body.cell.perm, &self.presence)
     }
 
     /// Whether this chunk holds nothing on any branch (const-fold only), so it

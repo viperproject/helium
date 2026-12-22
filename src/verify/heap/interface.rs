@@ -14,8 +14,9 @@
 //! Every method here takes the `pc` of the instruction that uses the heap, which
 //! inside a block is only the delta past the block's cube. Each one first makes
 //! it the **effective** pc, the heap's region and `pc` ([`Heap::effective_pc`]),
-//! and everything below works under that: a fact the heap states under the
-//! delta alone would hold in every block, also where this heap does not exist
+//! and everything below works under that, or under the region alone for what the
+//! heap holds anywhere in it ([`Heap`]). A fact that is stated under the delta
+//! alone would hold in every block, also where this heap does not exist
 //! (`failing/value_from_chunk_without_permission/summary_cross_branch_leak.vpr`).
 //!
 //! [`Heap::produce`] and [`Heap::consume`] take an [`Access`]: one location
@@ -363,7 +364,8 @@ impl Heap {
     }
 
     /// Add `access` holding `value` (a location's value, or a chunk set's value
-    /// map) under the path condition `pc`.
+    /// map). Its amount says itself when it is held, relative to this heap's region (see
+    /// [`Heap`]); `pc` is for the checks of a quantified permission.
     pub(crate) fn produce(
         &self,
         ctx: &mut VerifyContext<'_>,
@@ -375,7 +377,7 @@ impl Heap {
         match access {
             Access::Single { loc, perm, held } => {
                 let chunk = Chunk::new_perm(loc.addr, perm, held, value);
-                Ok(heap_union(ctx, self, &loc.kind, chunk, pc))
+                Ok(heap_union(ctx, self, &loc.kind, chunk))
             }
             Access::Set(mut spec) => {
                 let kind = spec.kind();
@@ -750,7 +752,7 @@ impl Heap {
         under_guard.push((guard, Polarity::Positive));
         // The chunk at the address on ground, when there is one: `guard ⇒ 0 <
         // held`, proven per leaf (the held `Select` is never materialized).
-        let (_, existing) = find_chunk_consolidated(ctx, self, &loc.kind, loc.addr, pc, true);
+        let (_, existing) = find_chunk_consolidated(ctx, self, &loc.kind, loc.addr, true);
         let framed = existing.is_some_and(|c| {
             let held = PermSum::of(&c.gated_perm(ctx));
             prove_perm_positive(

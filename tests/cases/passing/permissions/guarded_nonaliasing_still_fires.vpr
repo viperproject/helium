@@ -6,8 +6,7 @@
 
 field f: Int
 
-// Both chunks unconditional — the empty-cube path, byte-identical to the
-// pre-gating encoding.
+// Both chunks unconditional.
 method unconditional(x: Ref, y: Ref)
     requires acc(x.f, write)
     requires acc(y.f, write)
@@ -15,8 +14,8 @@ method unconditional(x: Ref, y: Ref)
     assert x != y
 }
 
-// One chunk inhaled inside the arm, asserted inside the same arm: both presence
-// cubes are the block's own control cube, so they meet and the axiom fires.
+// One chunk inhaled inside the arm, asserted inside the same arm: the axiom is stated
+// under the region of the heap, which is the arm.
 method both_held_in_arm(x: Ref, y: Ref, b: Bool)
     requires acc(x.f, write)
 {

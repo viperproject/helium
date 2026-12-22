@@ -580,7 +580,7 @@ impl<'a> VerifyContext<'a> {
         let true_ = expr!(self, true);
         self.union(pos, true_);
         // No eager `rebuild()`: the wildcard is minted mid-heap-op and every heap
-        // op rebuilds downstream (obligation proving / `assume_location_axioms`)
+        // op rebuilds downstream (obligation proving / `with_room_for`)
         // before `0 < w` is queried. Rebuilding per mint dominated the cost.
         w
     }

@@ -33,7 +33,7 @@ use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::lang::Symbolic;
 use crate::vmir::{Bound, Literal, Polarity, Type};
-use cond::{Cube, Lit};
+use cond::{Cube, Lit, contains};
 use holder::{Chunk, QuantChunk, SetBody};
 
 /// S0 merge instrumentation (gated by `HELIUM_TRACE_MERGE`). Counts the
@@ -398,6 +398,21 @@ impl ChunkPerm {
         Self::collapse_same_cond(ctx, ctx.egraph.find(cond), arm, take_then)
     }
 
+    /// This amount where `cube` holds: without the branches that `cube` decides.
+    fn under(&self, ctx: &mut VerifyContext<'_>, cube: &[Lit]) -> ChunkPerm {
+        let Shape::Branch { cond, then, els } = self.shape() else {
+            return self.clone();
+        };
+        if contains(ctx, cube, (cond, Polarity::Positive)) {
+            return then.under(ctx, cube);
+        }
+        if contains(ctx, cube, (cond, Polarity::Negative)) {
+            return els.under(ctx, cube);
+        }
+        let (then, els) = (then.under(ctx, cube), els.under(ctx, cube));
+        Self::select(ctx, cond, then, els)
+    }
+
     /// `when ? perm : 0`, the gate smart constructor. Literals are applied in
     /// order, each becoming the new outermost one, and each is simplified the way
     /// [`Self::select`] simplifies a branch: a literal already decided inside
@@ -539,6 +554,14 @@ impl ChunkPerm {
             }
         }
         go(self, &mut Vec::new(), f);
+    }
+
+    /// The non-zero arms: each leaf amount with the branch literals that reach
+    /// it, outermost first. Permission is held only on these.
+    fn arms(&self) -> Vec<(Id, Vec<Lit>)> {
+        let mut out = Vec::new();
+        self.for_each_leaf_under(&mut |id, path| out.push((id, path.to_vec())));
+        out
     }
 
     /// A representative e-class id for debug display, WITHOUT mutating the graph
@@ -698,6 +721,14 @@ pub struct Heap {
     /// `region ∧ presence`. Derived heaps (a produce, a consume, a write)
     /// inherit it; the walk rehomes a heap to where it is used ([`Heap::at`])
     /// before building on it, so a result's region is that of the use.
+    ///
+    /// **The presence and the amount of a holder say on which paths of the region it is
+    /// held.** What follows from them (`algebra::produce::with_room_for`) is stated for the
+    /// whole region, and not under the path condition of the statement that brings the
+    /// permission in. If that condition says more than the region, the amount has it, too
+    /// (`Sink::gate_perm`), or the heap is used only there and has it in its region (the one
+    /// inside of an `unfolding`). An amount that forgets it excludes permissions on paths on
+    /// which it is not held, which is unsound.
     region: Cube,
 }
 
@@ -802,7 +833,8 @@ impl Heap {
     }
 
     /// Insert `chunk` into `kind`'s group, replacing any chunk already at the
-    /// same `addr` (one chunk per address).
+    /// same `addr` (one chunk per address). States nothing about the others: a chunk that
+    /// is new or holds more goes through `algebra::produce::with_room_for`.
     fn with_chunk(&self, kind: &LocationKind, chunk: Chunk) -> Self {
         self.with_group(kind, |g| {
             let mut v = g.points.to_vec();
