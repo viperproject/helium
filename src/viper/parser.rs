@@ -238,12 +238,26 @@ peg::parser! {
             x:@ (_ "!=" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Neq, x, y)) }
             x:@ (_ "==" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Eq, x, y)) }
             --
-            x:@ (_ "<=" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Le, x, y)) }
-            x:@ (_ ">=" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Ge, x, y)) }
-            x:@ (_ ">" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Gt, x, y)) }
-            x:@ (_ "<" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Lt, x, y)) }
-            x:@ (_ kw(<"in">) _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::In, x, y)) }
-            --
+            e:comparison_exp() { e }
+        }
+
+        /// One operand, or several with a comparison between neighbours. Its own
+        /// rule because parentheses add no node: from the operands alone,
+        /// `(a < b) < c`, which compares a boolean, would look like the chain
+        /// `a < b < c`.
+        rule comparison_exp() -> Exp
+            = first:sum_exp() rest:(_ op:comparison_op() _ operand:sum_exp() { (op, operand) })*
+                { comparison_chain(first, rest) }
+
+        rule comparison_op() -> BinOp
+            = "<=" { BinOp::Le }
+            / ">=" { BinOp::Ge }
+            / ">" { BinOp::Gt }
+            / "<" { BinOp::Lt }
+            / kw(<"in">) { BinOp::In }
+
+        /// The operators that bind tighter than a comparison.
+        rule sum_exp() -> Exp = precedence! {
             x:(@) (_ "-" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Minus, x, y)) }
             x:(@) (_ "+" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Plus, x, y)) }
             x:(@) (_ "++" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Concat, x, y)) }
@@ -627,6 +641,23 @@ const RESERVED: &[&str] = &[
     "invariant",
 ];
 
+/// `a < b <= c` as Viper reads it: `a < b && b <= c`, the conjunctions nested
+/// to the left. Every operand but the first and last occurs twice.
+fn comparison_chain(first: Exp, rest: Vec<(BinOp, Exp)>) -> Exp {
+    let compare = |op, lhs, rhs| Exp::unknown(ExpKind::BinOp(op, lhs, rhs));
+    let mut rest = rest.into_iter();
+    let Some((op, mut last)) = rest.next() else {
+        return first;
+    };
+    let mut chain = compare(op, first, last.clone());
+    for (op, operand) in rest {
+        let link = compare(op, last, operand.clone());
+        chain = Exp::unknown(ExpKind::BinOp(BinOp::And, chain, link));
+        last = operand;
+    }
+    chain
+}
+
 /// Identifiers that start with a keyword are ordinary identifiers, and a
 /// keyword never matches as the prefix of a longer word.
 #[test]
@@ -837,6 +868,39 @@ fn precedence_test() {
             ))
         ))
     );
+}
+
+/// A chain of comparisons is the conjunction of its links, as in Viper.
+#[test]
+fn comparison_chains() {
+    let parse = |src| viper_parser::exp(src).unwrap();
+    for (chain, conjunction) in [
+        ("a < b < c", "a < b && b < c"),
+        (
+            "a < b <= c > d >= e",
+            "((a < b && b <= c) && c > d) && d >= e",
+        ),
+        ("a in s in t", "a in s && s in t"),
+        ("a + 1 < f(b) * 2 < -c", "a + 1 < f(b) * 2 && f(b) * 2 < -c"),
+        // The other operators end a chain: `==` does not extend one.
+        ("a < b == c > d", "(a < b) == (c > d)"),
+        ("p && a < b < c ==> q", "(p && (a < b && b < c)) ==> q"),
+        ("!(a < b < c)", "!(a < b && b < c)"),
+        ("a < b < c ? d : e", "(a < b && b < c) ? d : e"),
+        ("a < b <==> c < d", "(a < b) <==> (c < d)"),
+    ] {
+        assert_eq!(parse(chain), parse(conjunction), "{chain}");
+    }
+    // A comparison in parentheses is an operand, not a link.
+    let ExpKind::BinOp(BinOp::Lt, lhs, rhs) = *parse("(a < b) < c").kind else {
+        panic!("expected a comparison");
+    };
+    assert_eq!((lhs, rhs), (parse("a < b"), raw_ident("c")));
+    let ExpKind::BinOp(BinOp::Lt, lhs, rhs) = *parse("a < (b < c)").kind else {
+        panic!("expected a comparison");
+    };
+    assert_eq!((lhs, rhs), (raw_ident("a"), parse("b < c")));
+    assert!(viper_parser::exp("a < b <").is_err());
 }
 
 #[test]

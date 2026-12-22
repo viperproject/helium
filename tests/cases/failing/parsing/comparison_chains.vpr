@@ -1,0 +1,39 @@
+// A chain relates neighbouring operands only, and each of its comparisons has
+// to hold.
+
+method no_link_beyond_neighbours(a: Int, b: Int, c: Int)
+  requires a < b > c
+{
+  assert a < c //~ ERROR: assertion failed
+}
+
+method first_link(a: Int, b: Int, c: Int)
+  requires b < c
+{
+  assert a < b < c //~ ERROR: assertion failed
+}
+
+method last_link(a: Int, b: Int, c: Int)
+  requires a < b
+{
+  assert a < b < c //~ ERROR: assertion failed
+}
+
+method middle_link(a: Int, b: Int, c: Int, d: Int)
+  requires a < b && c < d
+{
+  assert a < b < c < d //~ ERROR: assertion failed
+}
+
+// `(a < b) == (c > d)` does not say that either side holds.
+method equality_is_no_link(a: Int, b: Int, c: Int, d: Int)
+  requires a < b == c > d
+{
+  assert a < b //~ ERROR: assertion failed
+}
+
+// A comparison in parentheses is a boolean operand.
+method parentheses_are_no_chain(a: Int, b: Int, c: Int)
+  requires (a < b) < c //~ ERROR: type mismatch
+{
+}
