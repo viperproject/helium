@@ -277,12 +277,7 @@ impl EGraph {
         // the input.
         let mut db = Db::new(1);
         let prims = Arc::new(rewrite::Prims::register(&mut db, &symbols));
-        let tables = Arc::new(Tables::new(
-            &mut db,
-            prims.merge_values,
-            prims.min,
-            prims.stricter,
-        ));
+        let tables = Arc::new(Tables::new(&mut db, prims.merge_values, prims.min));
         let mut graph = Self {
             db,
             host: Host::new(symbols),

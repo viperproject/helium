@@ -60,8 +60,6 @@ pub(crate) struct Prims {
     pub(crate) merge_values: ExternalFunctionId,
     /// The merge function of the generations.
     pub(crate) min: ExternalFunctionId,
-    /// The merge function of `Table::Below`.
-    pub(crate) stricter: ExternalFunctionId,
     pub(crate) structural: structural::Prims,
     pub(crate) function: function::Actions,
     pub(crate) quantifier: quantifier::Prims,
@@ -83,10 +81,6 @@ impl Prims {
                     Some(symbols.generation_min(GenerationId(a), GenerationId(b)).0)
                 })
             },
-            stricter: crate::verify::egraph::primitive(db, |args| {
-                let [a, b] = crate::verify::egraph::words(args);
-                Some(a.max(b))
-            }),
             structural: structural::Prims::register(db, symbols),
             function: function::Actions::register(db),
             quantifier: quantifier::Prims::register(db, symbols),
