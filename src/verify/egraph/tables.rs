@@ -10,6 +10,7 @@ use egglog_numeric_id::NumericId as _;
 
 use super::Id;
 use super::host::Rows;
+use super::shared_db::SharedDb;
 
 /// A table, by role. Every key column and value is an e-class unless noted;
 /// heads, type lists and literals are interned
@@ -213,7 +214,7 @@ fn key_of(key: &[Id]) -> smallvec::SmallVec<[Value; 12]> {
 
 /// [`Rows`] from outside a run.
 pub(crate) struct DbRows<'a> {
-    pub(super) db: &'a Db,
+    pub(super) db: &'a SharedDb,
     pub(super) tables: &'a Tables,
 }
 

@@ -15,6 +15,7 @@
 
 pub(crate) mod generation;
 mod host;
+mod shared_db;
 pub(crate) mod symbols;
 mod tables;
 #[cfg(test)]
@@ -36,6 +37,7 @@ use crate::verify::{rewrite, stats};
 use crate::vmir::{Literal, Polarity, Type};
 
 pub(crate) use host::{Answer, FALSE, Host, Node, Rows, TRUE, op_code, op_of};
+use shared_db::SharedDb;
 use symbols::{Head, Symbols};
 use tables::Tables;
 pub(crate) use tables::{DbRows, Rule, StateRows, Table, Term};
@@ -204,7 +206,9 @@ fn application(node: &Symbolic) -> (Head, &[Type], &[Id]) {
 /// See the module docs.
 #[derive(Clone)]
 pub(crate) struct EGraph {
-    db: Db,
+    /// Shared with the graph this one was copied from until either changes it. Some
+    /// never do.
+    db: SharedDb,
     host: Host,
     tables: Arc<Tables>,
     /// The installed rules, by [`Phase`].
@@ -275,7 +279,7 @@ impl EGraph {
         let prims = Arc::new(rewrite::Prims::register(&mut db, &symbols));
         let tables = Arc::new(Tables::new(&mut db, prims.merge_values, prims.min));
         let mut graph = Self {
-            db,
+            db: SharedDb::new(db),
             host: Host::new(symbols),
             tables,
             rules: Default::default(),
@@ -302,7 +306,7 @@ impl EGraph {
         if self.dropped.iter().any(|d| d == name) {
             return;
         }
-        let mut rule = Rule::new(&mut self.db, &self.tables, name);
+        let mut rule = Rule::new(self.db.own(), &self.tables, name);
         body(&mut rule);
         let id = rule.build();
         self.rules[phase as usize].push(id);
@@ -319,8 +323,8 @@ impl EGraph {
     pub(crate) fn ensure_arity(&mut self, n: usize) {
         if !self.tables.has(Table::App(n)) {
             let tables = Arc::make_mut(&mut self.tables);
-            tables.create(&mut self.db, Table::App(n));
-            tables.create(&mut self.db, Table::Depth(n));
+            tables.create(self.db.own(), Table::App(n));
+            tables.create(self.db.own(), Table::Depth(n));
             rewrite::install_arity(self, n);
         }
     }
@@ -328,9 +332,9 @@ impl EGraph {
     /// Add a row to a table that holds no terms.
     pub(crate) fn insert(&mut self, table: Table, row: &[Id]) {
         let tables = &self.tables;
-        self.db
-            .with_execution_state(None, |state| tables.insert(state, table, row));
-        self.db.flush_updates_no_rebuild();
+        let db = self.db.own();
+        db.with_execution_state(None, |state| tables.insert(state, table, row));
+        db.flush_updates_no_rebuild();
         self.settled = None;
     }
 
@@ -604,8 +608,9 @@ impl EGraph {
             self.ensure_arity(n);
         }
         let (host, tables) = (&self.host, &self.tables);
-        let union = UnionAction::new(&self.db);
-        self.db.with_execution_state(None, |state| {
+        let db = self.db.own();
+        let union = UnionAction::new(db);
+        db.with_execution_state(None, |state| {
             for (table, row) in &rows {
                 tables.insert(state, *table, row);
             }
@@ -617,7 +622,7 @@ impl EGraph {
             }
         });
         self.host.clear_pending();
-        self.db.flush_updates_no_rebuild();
+        self.db.own().flush_updates_no_rebuild();
     }
 
     /// Rebuild egglog's tables if it has unions the host has not seen, and repeat
@@ -627,12 +632,12 @@ impl EGraph {
             return true;
         }
         self.db
+            .own()
             .rebuild_now()
             .unwrap_or_else(|e| panic!("egglog failed to rebuild: {e:?}"));
         let seen = self.unions_seen;
         let mut absorbed: Vec<[Id; 2]> = Vec::new();
-        self.unions_seen = self.db.with_execution_state(None, |state| {
-            let table = state.get_table(union_find());
+        self.unions_seen = self.db.read_table(union_find(), |table| {
             let new = table.updates_since(Offset::from_usize(seen));
             let mut rows = TaggedRowBuffer::new(table.spec().arity());
             let mut at = Offset::new(0);
@@ -654,8 +659,7 @@ impl EGraph {
     }
 
     fn union_count(&self) -> usize {
-        self.db
-            .with_execution_state(None, |state| state.get_table(union_find()).len())
+        self.db.read_table(union_find(), |table| table.len())
     }
 
     /// Run the rules of `phase` once, at every match new since their last run,
@@ -670,6 +674,7 @@ impl EGraph {
         };
         let report = self
             .db
+            .own()
             .run_rules_no_rebuild(&self.rules[phase as usize], Some(&lent))
             .unwrap_or_else(|e| panic!("egglog failed to run the {phase:?} rules: {e:?}"));
         self.host = lent.host.into_inner().expect("an action panicked");
