@@ -41,3 +41,12 @@ method step_of_another_path(x: Int, y: Int, z: Int, b: Bool) {
   }
   assert x < z //~ ERROR: assertion failed
 }
+
+method step_of_the_other_branch(x: Int, y: Int, z: Int, b: Bool) {
+  inhale x < y
+  if (b) {
+    inhale y < z
+  } else {
+    assert x < z //~ ERROR: assertion failed
+  }
+}

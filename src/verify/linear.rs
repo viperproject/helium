@@ -62,6 +62,7 @@ pub(crate) fn prove(
     let mut known = Known {
         g,
         read: HashSet::default(),
+        guarded: HashMap::default(),
     };
     let decided = known.comparisons(vec![(TRUE, true), (FALSE, false)]);
     let assumed = pc.map(|(x, polarity)| (x, polarity == Polarity::Positive));
@@ -117,6 +118,9 @@ struct Known<'g> {
     g: &'g EGraph,
     /// The classes read, and the value each was read for.
     read: HashSet<(Id, bool)>,
+    /// What else has a value once a class has the given one. A fact assumed in a branch
+    /// is kept as `branch ==> fact`, so it is found here when the branch is read.
+    guarded: HashMap<(Id, bool), Vec<(Id, bool)>>,
 }
 
 impl Known<'_> {
@@ -130,9 +134,11 @@ impl Known<'_> {
         let g = self.g;
         let mut out = Vec::new();
         while let Some((x, is)) = open.pop() {
-            if !self.read.insert((g.find(x), is)) {
+            let x = g.find(x);
+            if !self.read.insert((x, is)) {
                 continue;
             }
+            open.extend(self.guarded.remove(&(x, is)).into_iter().flatten());
             for n in g.members(x) {
                 out.extend(less_than(n, is));
                 if let Node::Ite([c, t, e]) = n {
@@ -140,6 +146,17 @@ impl Known<'_> {
                         open.extend([(c, false), (e, is)]);
                     } else if g.truth(e) == Some(!is) {
                         open.extend([(c, true), (t, is)]);
+                    } else {
+                        for (taken, arm) in [(true, t), (false, e)] {
+                            let when = (g.find(c), taken);
+                            if g.truth(arm).is_some() {
+                                continue;
+                            } else if self.read.contains(&when) {
+                                open.push((arm, is));
+                            } else {
+                                self.guarded.entry(when).or_default().push((arm, is));
+                            }
+                        }
                     }
                 }
             }
@@ -726,6 +743,34 @@ mod tests {
             let under = |polarity| prove(&g, goal, [(outside, polarity)].into_iter());
             assert_eq!(under(Polarity::Negative), Some(Proof::UnderPc));
             assert_eq!(under(Polarity::Positive), None);
+        }
+    }
+
+    /// `b ==> c ==> x < 9` is a fact about `x` only where `b` and `c` hold.
+    #[test]
+    fn reads_behind_guards() {
+        let mut g = graph();
+        let [x, b, c] = fresh(&mut g);
+        let [nine, ten] = [9, 10].map(|i| g.add(Symbolic::Lit(Literal::Int(i.into()))));
+        let fact = bin(&mut g, BinOp::LtI, x, nine);
+        let inner = g.add(Symbolic::Ite([c, fact, TRUE]));
+        let outer = g.add(Symbolic::Ite([b, inner, TRUE]));
+        g.union(outer, TRUE);
+        let goal = bin(&mut g, BinOp::LtI, x, ten);
+        g.rebuild();
+        use Polarity::{Negative, Positive};
+        for pc in [
+            [(b, Positive), (c, Positive)],
+            [(c, Positive), (b, Positive)],
+        ] {
+            assert_eq!(prove(&g, goal, pc.into_iter()), Some(Proof::UnderPc));
+        }
+        for pc in [
+            vec![(b, Positive)],
+            vec![(b, Positive), (c, Negative)],
+            vec![],
+        ] {
+            assert_eq!(prove(&g, goal, pc.into_iter()), None);
         }
     }
 

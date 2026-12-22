@@ -36,3 +36,16 @@ method circle(x: Perm, y: Perm, z: Perm) {
     assert false
   }
 }
+
+method assumed_in_a_branch(x: Int, y: Int, z: Int, b: Bool, c: Bool) {
+  if (b) {
+    inhale x < y
+    if (c) {
+      inhale y < z
+      assert x < z
+    }
+  }
+  if (b) {
+    assert x <= y
+  }
+}
