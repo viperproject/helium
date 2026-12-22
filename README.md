@@ -30,7 +30,6 @@ Helium was initially developed by Jakub Adam Trzykowski.
     - `rewrite/` – the rules over it: structural rules, function definitions and quantifiers
 - `src/bin/` – command-line tools:
     - `parse.rs` – parse a file and dump the AST
-    - `typecheck.rs` – run the preprocessing/typechecking pipeline
     - `translate.rs` – lower a program to VMIR
     - `verify.rs` – verify a Viper file and print results
 - `tests/cases/` – curated test corpus
@@ -70,10 +69,10 @@ cargo build
 cargo run --bin parse -- tests/cases/passing/field.vpr
 ```
 
-### Run the typechecker
+### Print the VMIR with its inferred types
 
 ```bash
-cargo run --bin typecheck -- tests/cases/passing/field.vpr
+cargo run --bin translate -- tests/cases/passing/field.vpr
 ```
 
 ### Verify a file
