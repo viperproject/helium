@@ -4,7 +4,7 @@
 // arithmetic, so `merge_chunks` built an opaque `AddR` total and said nothing
 // about it: `0 < 1/2 + w` was underivable even with `0 < w` assumed at mint, and
 // the field read below failed. `merge_chunks` now routes a wildcard-bearing sum
-// through `perm_add_wildcard`, which hands back a fresh share whose positivity
+// through `perm_add`, which hands back a fresh share whose positivity
 // comes with the mint — sound because one summand is structurally positive and
 // the other's non-negativity is the chunk-permission invariant (`Combine`'s
 // `perm >= 0` obligation).

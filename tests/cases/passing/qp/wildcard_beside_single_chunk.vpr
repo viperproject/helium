@@ -1,0 +1,23 @@
+// The only wildcards here are inside quantified permissions, and each meets a
+// chunk for the single location `r.f`.
+//
+// The false twins are in `failing/qp/wildcard_beside_single_chunk.vpr`.
+
+field f: Int
+
+// The location is held by the chunk and by the set.
+method held_by_both(s: Set[Ref], r: Ref)
+    requires acc(r.f, 1/2)
+    requires r in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard))
+{
+    assert perm(r.f) > 1/2
+}
+
+// The set is taken from the chunk, and what is left is added to again.
+method taken_and_given(r: Ref)
+    requires acc(r.f, 1/2)
+{
+    exhale forall x: Ref :: { x.f } x == r ==> acc(x.f, wildcard)
+    inhale acc(r.f, 1/2)
+    assert perm(r.f) > 1/2
+}

@@ -11,7 +11,7 @@
 // leaf, `0 < w` was assumed about `w`, and nothing connected the two. The state
 // stayed satisfiable and this method was non-vacuous.
 //
-// `perm_add_wildcard` now hands back a fresh `s` with `1/1 < s` assumed. The bound
+// `perm_add` now hands back a fresh `s` with `1/1 < s` assumed. The bound
 // axiom (`assume_location_axioms`) assumes `not (1/1 <r s)` about the SAME leaf, so
 // the two meet in one e-class with both polarities and the state collapses.
 //

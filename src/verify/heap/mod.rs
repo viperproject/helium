@@ -158,7 +158,7 @@ pub enum ChunkPerm {
     Leaf {
         id: Id,
         /// Whether this amount **came from** a `wildcard` — origin, not sign. A
-        /// `1/2` is positive too, and must not trigger [`perm_add_wildcard`]'s
+        /// `1/2` is positive too, and must not trigger [`perm_add`]'s
         /// fresh-share rule; a `wildcard` must, however its class const-folds.
         /// Carried structurally because the e-graph cannot answer it: congruence
         /// puts wildcard-bearing terms into a literal's class, and by the time the

@@ -9,14 +9,31 @@ use crate::verify::{
 };
 use crate::vmir::{BinOp, Bound, Literal, Polarity};
 
-/// [`perm_add`], but a leaf whose sum mentions a `wildcard` becomes a **fresh
-/// share carrying facts** instead of an `AddR` node.
+/// The structural **sum** of two permission trees, distributing `AddR` over
+/// `Select` so the branch structure survives into the result instead of being
+/// flattened into an `ite` in the graph.
+///
+/// That survival is the whole point: a merged chunk's amount is what
+/// [`prove_sufficient`] then discharges **per leaf**, with each branch literal
+/// pushed into the pc.
+///
+/// Descending into one side restricts the other to the same arm
+/// ([`ChunkPerm::restrict`], `ite`-idempotence), so two trees branching on one
+/// condition class yield a single `Select` layer rather than two. The result's
+/// conditions are exactly the union of the operands' — no condition is invented,
+/// so no split is either. The leaf count is the product of the operands' on
+/// unrelated conditions, so a sum over many chunks stays a [`PermSum`].
+///
+/// # Wildcards
+///
+/// A leaf whose sum mentions a `wildcard` becomes a **fresh share carrying
+/// facts** instead of an `AddR` node.
 ///
 /// The e-graph has no real-order arithmetic, so an `AddR` over a wildcard is an
 /// opaque leaf: `0 < 1/2 + w` is underivable even though `0 < w` was assumed at
 /// mint, and so is `1/2 < 1/2 + w`. Building the node and then bolting facts onto
 /// it means restating those facts over a tree that keeps getting deeper. Building
-/// a fresh `s` instead states the same thing once, at any depth:
+/// a fresh `s` instead states them once, at any depth:
 ///
 /// - `0 < s` — free, from [`VerifyContext::fresh_wildcard`]'s mint-time assumption;
 /// - `x < s` for each summand `x` whose **other** summand is positive.
@@ -35,10 +52,10 @@ use crate::vmir::{BinOp, Bound, Literal, Polarity};
 ///
 /// # Per leaf, not per tree
 ///
-/// Both tests are made on the **leaf**, after [`perm_add`]'s distribution over the
-/// operands' `Select`s has already split the guard arms apart:
+/// Both tests are made on the **leaf**, after the distribution over the operands'
+/// `Select`s has already split the guard arms apart:
 ///
-/// - **`contains_wildcard`** — a concrete leaf keeps its `AddR`, which const-folds
+/// - **`wild`** — a concrete leaf keeps its `AddR`, which const-folds
 ///   (`1/2 + 0` is `1/2`, not an opaque symbol). Replacing those would *lose*
 ///   information, so the arm where a gated wildcard chunk is absent — a literal
 ///   `0` leaf — is untouched.
@@ -52,7 +69,7 @@ use crate::vmir::{BinOp, Bound, Literal, Polarity};
 /// path. The arm-dependence lives entirely in *which leaf* — which the per-leaf
 /// positivity test already decides — not in whether the leaf's fact holds. This is
 /// why no pc/guard cube is threaded here, unlike the bound axiom.
-pub(in crate::verify::heap) fn perm_add_wildcard(
+pub(in crate::verify::heap) fn perm_add(
     ctx: &mut VerifyContext<'_>,
     a: &ChunkPerm,
     b: &ChunkPerm,
@@ -63,8 +80,10 @@ pub(in crate::verify::heap) fn perm_add_wildcard(
         (_, Shape::Zero) => a.clone(),
         (Shape::Leaf { id: x, wild: wx }, Shape::Leaf { id: y, wild: wy }) => {
             let wild = wx || wy;
-            let (xpos, ypos) = (perm_known_positive(ctx, x), perm_known_positive(ctx, y));
-            if !wild || !(xpos || ypos) {
+            // Only a sum with a wildcard asks for the signs.
+            let xpos = wild && perm_known_positive(ctx, x);
+            let ypos = wild && perm_known_positive(ctx, y);
+            if !(xpos || ypos) {
                 return ChunkPerm::Leaf {
                     id: ctx.add(Symbolic::Binary(BinOp::AddR, [x, y])),
                     wild,
@@ -91,15 +110,15 @@ pub(in crate::verify::heap) fn perm_add_wildcard(
         (Shape::Branch { cond, then, els }, _) => {
             let ot = ChunkPerm::restrict(ctx, cond, b.clone(), true);
             let oe = ChunkPerm::restrict(ctx, cond, b.clone(), false);
-            let t = perm_add_wildcard(ctx, &then, &ot);
-            let e = perm_add_wildcard(ctx, &els, &oe);
+            let t = perm_add(ctx, &then, &ot);
+            let e = perm_add(ctx, &els, &oe);
             ChunkPerm::select(ctx, cond, t, e)
         }
         (_, Shape::Branch { cond, then, els }) => {
             let ot = ChunkPerm::restrict(ctx, cond, a.clone(), true);
             let oe = ChunkPerm::restrict(ctx, cond, a.clone(), false);
-            let t = perm_add_wildcard(ctx, &ot, &then);
-            let e = perm_add_wildcard(ctx, &oe, &els);
+            let t = perm_add(ctx, &ot, &then);
+            let e = perm_add(ctx, &oe, &els);
             ChunkPerm::select(ctx, cond, t, e)
         }
     }
@@ -157,7 +176,7 @@ fn perm_sign(
         }
         // A standing positivity fact settles it too, without inspecting nodes: a
         // wildcard is minted with `0 < w` unioned into `true`, and so is every fresh
-        // share `perm_add_wildcard` hands back. Reading the fact rather than
+        // share `perm_add` hands back. Reading the fact rather than
         // recognising the `Wildcard` node keeps this true of any leaf the graph
         // happens to know is positive, and is what lets the node itself go away.
         // A pure `lookup` — no node is added, so asking never grows the graph.
@@ -668,51 +687,6 @@ pub(in crate::verify::heap) fn prove_perm_write(
     prove_bound(ctx, held, pc_lits, &ask, effort)
 }
 
-/// The structural **sum** of two permission trees, distributing `AddR` over
-/// `Select` so the branch structure survives into the result instead of being
-/// flattened into an `ite` in the graph.
-///
-/// That survival is the whole point: a merged chunk's amount is what
-/// [`prove_sufficient`] then discharges **per leaf**, with each branch literal
-/// pushed into the pc.
-///
-/// Descending into one side restricts the other to the same arm
-/// ([`ChunkPerm::restrict`], `ite`-idempotence), so two trees branching on one
-/// condition class yield a single `Select` layer rather than two. The result's
-/// conditions are exactly the union of the operands' — no condition is invented,
-/// so no split is either. The leaf count is the product of the operands' on
-/// unrelated conditions, so a sum over many chunks stays a [`PermSum`].
-pub(in crate::verify::heap) fn perm_add(
-    ctx: &mut VerifyContext<'_>,
-    a: &ChunkPerm,
-    b: &ChunkPerm,
-) -> ChunkPerm {
-    match (a.shape(), b.shape()) {
-        // Nothing to add: the other summand is the sum.
-        (Shape::Zero, _) => b.clone(),
-        (_, Shape::Zero) => a.clone(),
-        (Shape::Leaf { id: x, wild: wx }, Shape::Leaf { id: y, wild: wy }) => ChunkPerm::Leaf {
-            id: ctx.add(Symbolic::Binary(BinOp::AddR, [x, y])),
-            wild: wx || wy,
-        },
-        // Descend on `a` (this arm also covers `Branch`/`Branch`).
-        (Shape::Branch { cond, then, els }, _) => {
-            let ot = ChunkPerm::restrict(ctx, cond, b.clone(), true);
-            let oe = ChunkPerm::restrict(ctx, cond, b.clone(), false);
-            let t = perm_add(ctx, &then, &ot);
-            let e = perm_add(ctx, &els, &oe);
-            ChunkPerm::select(ctx, cond, t, e)
-        }
-        (_, Shape::Branch { cond, then, els }) => {
-            let ot = ChunkPerm::restrict(ctx, cond, a.clone(), true);
-            let oe = ChunkPerm::restrict(ctx, cond, a.clone(), false);
-            let t = perm_add(ctx, &ot, &then);
-            let e = perm_add(ctx, &oe, &els);
-            ChunkPerm::select(ctx, cond, t, e)
-        }
-    }
-}
-
 /// `held − needed`, kept structural (leaves get `SubR`, the tree stays a
 /// `Select` via the smart constructor so it never materializes as an `ite`).
 pub(in crate::verify::heap) fn perm_sub(
@@ -755,7 +729,7 @@ pub(in crate::verify::heap) fn perm_sub(
 /// when the held perm branches on the same condition and carries the whole term in
 /// when it does not. So a held perm on an *unrelated* condition degrades to exactly
 /// [`perm_sub`]'s behaviour rather than being mishandled — the encoding stays correct
-/// and only the precision varies. This is the dual of [`perm_add_wildcard`]'s
+/// and only the precision varies. This is the dual of [`perm_add`]'s
 /// `Select` arms on the add side.
 pub(in crate::verify::heap) fn perm_sub_aligned(
     ctx: &mut VerifyContext<'_>,

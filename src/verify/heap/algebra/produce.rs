@@ -50,7 +50,7 @@ use crate::vmir::{Bound, Literal, Polarity};
 /// `Select`'s arms are *alternatives* (the bound axiom is assumed per leaf,
 /// correctly), while these two are *summands* and only their sum is bounded. A
 /// concrete leaf is an `AddR` (which const-folds); a wildcard-bearing one is a
-/// fresh share carrying facts — see [`perm_add_wildcard`].
+/// fresh share carrying facts — see [`perm_add`].
 fn merge_chunks(
     ctx: &mut VerifyContext<'_>,
     addr: Id,

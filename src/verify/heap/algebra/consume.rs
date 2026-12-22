@@ -84,8 +84,7 @@ enum ConsumePass {
 /// congruence can put other nodes into -- the same lesson the produce side learned
 /// when positivity had to be read off operand trees rather than off the fused leaf.
 ///
-/// The produce side keeps [`contains_wildcard`]: there the two summands come out
-/// of the heap, and their provenance is genuinely gone.
+/// The produce side ([`perm_add`]) goes by the same flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::verify::heap) enum Demand {
     /// A fixed amount: prove `held >= needed`.
