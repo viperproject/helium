@@ -164,12 +164,6 @@ peg::parser! {
         /// (exclusive).
         rule range_exp() -> ExpKind = "[" _ a:exp() _ ".." _ b:exp() _ ")" { ExpKind::BinOp(BinOp::Range, a, b) }
 
-        // rule set_constructor_exp() -> ExpKind
-        //     = "Set" _ "[" _ ty:type_() _ "]" _ "(" _ ")" { ExpKind::Ascribe(Box::new(ExpKind::Call(Call { kind: None, name: Ident::set(), args: Vec::new() })), Type::Domain(Ident::set(), vec![ty])) }
-        //     / "Set" _ "(" _ es:(exp() ** comma()) _ ")" { ExpKind::Call(Call { kind: None, name: Ident::set(), args: es }) }
-        //     / "Multiset" _ "[" _ ty:type_() _ "]" _ "(" _ ")"{ ExpKind::Ascribe(Box::new(ExpKind::Call(Call { kind: None, name: Ident::multiset(), args: Vec::new() })), Type::Domain(Ident::multiset(), vec![ty])) }
-        //     / "Multiset" _ "(" _ es:(exp() ** comma()) _ ")" { ExpKind::Call(Call { kind: None, name: Ident::multiset(), args: es }) }
-
         rule forperm_exp() -> ExpKind = kw(<"forperm">) _ args:(formal_arg() ++ comma()) _ "[" _ res:res_access() _ "]" _ "::" _ exp:exp()
             { ExpKind::ForPerm(args, res, exp) }
 
@@ -185,7 +179,6 @@ peg::parser! {
             / kw(<"null">) { ExpKind::Const(ConstKind::Null) }
             / kw(<"result">) { ExpKind::Result }
             / kw(<"old">) _ i:("[" _ i:old_label() _ "]" {i})? _ "(" _ e:exp() _ ")" { ExpKind::Old(i, e) }
-            // / "[" _ i:ident() _ "]" _ "(" _ e:exp() _ ")" { ExpKind::At(i, Box::new(e)) }
             / kw(<"lhs">) _ "(" _ exp() _ ")" { ExpKind::Unsupported("lhs") }
             / kw(<"none">) { ExpKind::Const(ConstKind::Real(num::BigInt::from(0).into())) }
             / kw(<"write">) { ExpKind::Const(ConstKind::Real(num::BigInt::from(1).into())) }
@@ -194,7 +187,7 @@ peg::parser! {
             / kw(<"perm">) _ "(" _ l:exp() _ ")" { ExpKind::UnOp(UnOp::Perm, l) }
             / "[" _ e:exp() _ "," _ f:exp() _ "]" { ExpKind::BinOp(BinOp::InhaleExhale, e, f)}
 
-            / kw(<"unfolding">) _ acc:fold_target() _ kw(<"in">) _ e:exp() { ExpKind::HeapUpdate(HeapUpdateOp::Unfold, acc, e) }
+            / kw(<"unfolding">) _ acc:fold_target() _ kw(<"in">) _ e:exp() { ExpKind::Unfolding(acc, e) }
             / kw(<"folding">) _ fold_target() _ kw(<"in">) _ exp() { ExpKind::Unsupported("folding") }
             / kw(<"applying">) _ "(" _ exp() _ ")" _ kw(<"in">) _ exp() { ExpKind::Unsupported("applying") }
             / kw(<"asserting">) _ "(" _ exp() _ ")" _ kw(<"in">) _ exp() { ExpKind::Unsupported("asserting") }
@@ -368,13 +361,11 @@ peg::parser! {
             / b:block() { StatementKind::Block(b) }
 
 
-        rule semi() = _ ";" _
         rule opt_semi() = _ ";"? _
 
         rule semied<R>(r: rule<R>) -> R  = r:r() opt_semi() { r }
         rule tupled<R>(r: rule<R>) -> Vec<R> = "(" _ res:(r() ** comma()) _ ")" { res }
         rule bracketed<R>(r: rule<R>) -> Vec<R> = "[" _ res:(r() ** comma()) _ "]" { res }
-        rule braced<R>(r: rule<R>) -> Vec<R> = "{" _ res:(r() ** comma()) _ "}" { res }
 
         rule while_statement() -> StatementKind = kw(<"while">) _ "(" _ cond:exp() _ ")" _ spec:semied(<while_spec_item()>)* _ block:block()
             {
@@ -805,7 +796,7 @@ fn keyword_constructs_parse() {
     assert!(matches!(parse("perm(x.f)"), ExpKind::UnOp(UnOp::Perm, _)));
     assert!(matches!(
         parse("unfolding P(x) in x.f"),
-        ExpKind::HeapUpdate(HeapUpdateOp::Unfold, ..)
+        ExpKind::Unfolding(..)
     ));
     assert_eq!(
         parse("applying (true --* true) in true"),

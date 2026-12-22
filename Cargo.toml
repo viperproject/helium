@@ -12,7 +12,6 @@ num = "0.4.3"
 indexmap = "2.13.0"
 typed-index-collections = "3.5.0"
 derive_more = "0.99"
-derive-where = "1.2"
 # egglog's backend, from our fork of it in `vendor/egglog`: the published `egglog`
 # crate puts a language in front of it that hides the union-find, the rebuild
 # and the external context of a run, which `verify::egraph` is built on.

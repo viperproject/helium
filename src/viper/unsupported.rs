@@ -53,7 +53,7 @@ pub(crate) fn mentions_acc(exp: &Exp) -> bool {
                 }
                 ExpKind::LetIn(_, _, body)
                 | ExpKind::Quantifier(_, _, _, body)
-                | ExpKind::HeapUpdate(_, _, body) => return body.walk(self),
+                | ExpKind::Unfolding(_, body) => return body.walk(self),
                 ExpKind::UnOp(UnOp::Perm, _) => return,
                 _ => {}
             }
@@ -103,9 +103,6 @@ impl<'a> AstWalker<'a> for Scan {
             ExpKind::Unsupported(what) => self.hit(what),
             ExpKind::MagicWand(..) => self.hit("magic wand `--*`"),
             ExpKind::ForPerm(..) => self.hit("forperm"),
-            ExpKind::HeapUpdate(HeapUpdateOp::Fold, ..) => self.hit("folding"),
-            ExpKind::HeapUpdate(HeapUpdateOp::Apply, ..) => self.hit("applying"),
-            ExpKind::HeapUpdate(HeapUpdateOp::Package, ..) => self.hit("packaging"),
             _ => {}
         }
         exp.walk_children(self);

@@ -83,8 +83,6 @@ pub struct AdtConstructorSig {
     pub ret: Type,
     /// Name `Spur` of the owning ADT.
     pub adt: Spur,
-    /// Position of this constructor among its ADT's variants (its variant index).
-    pub variant: usize,
 }
 
 /// A destructor (constructor field accessor), e.g. `head` of `Cons`.
@@ -92,17 +90,8 @@ pub struct AdtConstructorSig {
 pub struct DtorInfo {
     /// Name `Spur` of the owning ADT.
     pub adt: Spur,
-    /// Name `Spur` of the constructor this field belongs to.
-    pub ctor: Spur,
-    /// Field position within the constructor.
-    pub index: usize,
     /// The field's type.
     pub ty: Type,
-}
-
-#[derive(Debug, Clone)]
-pub struct MacroSig {
-    pub arity: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -155,8 +144,8 @@ pub enum GlobalSignature {
     Domain(DomainSig),
     Adt(AdtSig),
     AdtConstructor(AdtConstructorSig),
-    ExpMacro(MacroSig),
-    StmtMacro(MacroSig),
+    ExpMacro,
+    StmtMacro,
 }
 
 impl GlobalSignature {
@@ -170,8 +159,8 @@ impl GlobalSignature {
             Self::Domain(_) => GlobalKind::Domain,
             Self::Adt(_) => GlobalKind::Adt,
             Self::AdtConstructor(_) => GlobalKind::AdtConstructor,
-            Self::ExpMacro(_) => GlobalKind::ExpMacro,
-            Self::StmtMacro(_) => GlobalKind::StmtMacro,
+            Self::ExpMacro => GlobalKind::ExpMacro,
+            Self::StmtMacro => GlobalKind::StmtMacro,
         }
     }
 }
@@ -228,13 +217,6 @@ impl GlobalSignature {
     pub fn as_adt_constructor(&self) -> Option<&AdtConstructorSig> {
         match self {
             Self::AdtConstructor(sig) => Some(sig),
-            _ => None,
-        }
-    }
-
-    pub fn as_macro(&self) -> Option<&MacroSig> {
-        match self {
-            Self::ExpMacro(sig) | Self::StmtMacro(sig) => Some(sig),
             _ => None,
         }
     }
@@ -297,10 +279,6 @@ pub struct ResolvedSymbol<'a> {
 // A throwaway view: the `as_*` accessors consume it and borrow from `globals`.
 #[allow(clippy::wrong_self_convention)]
 impl<'a> ResolvedSymbol<'a> {
-    pub fn id(self) -> MemberId {
-        self.mid
-    }
-
     pub fn signature(self) -> &'a GlobalSignature {
         &self.globals.signatures[self.mid]
     }
@@ -323,17 +301,11 @@ impl<'a> ResolvedSymbol<'a> {
     pub fn as_field(self) -> Option<&'a Type> {
         self.signature().as_field()
     }
-    pub fn as_domain(self) -> Option<&'a DomainSig> {
-        self.signature().as_domain()
-    }
     pub fn as_adt(self) -> Option<&'a AdtSig> {
         self.signature().as_adt()
     }
     pub fn as_adt_constructor(self) -> Option<&'a AdtConstructorSig> {
         self.signature().as_adt_constructor()
-    }
-    pub fn as_macro(self) -> Option<&'a MacroSig> {
-        self.signature().as_macro()
     }
 }
 
@@ -367,8 +339,6 @@ pub struct GlobalsCollector<'i> {
     /// ADT field names are global identifiers in Viper, with one exception:
     /// different ADTs may share one (resolved through the receiver's type).
     dtor_by_name: HashMap<Spur, Vec<DtorInfo>>,
-    /// Running per-ADT constructor counter, for assigning variant indices.
-    adt_ctor_count: HashMap<Spur, usize>,
     /// Named domain axioms. Global identifiers in Viper, unique program-wide.
     axiom_names: HashSet<Spur>,
     /// Every ADT's type parameters. Scoped to their ADT, but like a local they
@@ -385,7 +355,6 @@ impl<'i> GlobalsCollector<'i> {
             symbol_table: HashMap::default(),
             ctor_by_name: HashMap::default(),
             dtor_by_name: HashMap::default(),
-            adt_ctor_count: HashMap::default(),
             axiom_names: HashSet::default(),
             adt_type_params: Vec::new(),
             errors: Vec::new(),
@@ -525,8 +494,6 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
 
     fn walk_adt_constructor(&mut self, adt_cons: &'ast super::AdtConstructor) {
         let adt = adt_cons.adt().id();
-        let variant = *self.adt_ctor_count.entry(adt).or_insert(0);
-        self.adt_ctor_count.insert(adt, variant + 1);
         // The ADT (registered before its constructors) supplies the set of bound
         // type parameters, so generic field/return types lower to `Generic`.
         let type_params: HashSet<Spur> = self
@@ -544,14 +511,13 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
                 .collect(),
             ret: genericize(Type::from(adt_cons.signature.ret[0].ty()), &type_params),
             adt,
-            variant,
         };
         let name_spur = adt_cons.signature.name.0.id();
         self.ctor_by_name
             .insert(self.interner.resolve(&name_spur).to_string(), name_spur);
         // Register each field as a destructor. A name repeated within one ADT
         // is a duplicate; one shared with another ADT is legal Viper.
-        for (index, field) in adt_cons.destructors().enumerate() {
+        for field in adt_cons.destructors() {
             let field_spur = field.idn.0.id();
             let owners = self.dtor_by_name.entry(field_spur).or_default();
             if owners.iter().any(|d| d.adt == adt) {
@@ -560,8 +526,6 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
             }
             owners.push(DtorInfo {
                 adt,
-                ctor: name_spur,
-                index,
                 ty: genericize(Type::from(&field.ty), &type_params),
             });
         }
@@ -606,13 +570,9 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
     }
 
     fn walk_define(&mut self, define: &'ast super::Define) {
-        let sig = MacroSig {
-            arity: define.args.len(),
-        };
-
         let sig_enum = match define.body {
-            super::ExpOrBlock::Exp(_) => GlobalSignature::ExpMacro(sig),
-            super::ExpOrBlock::Block(_) => GlobalSignature::StmtMacro(sig),
+            super::ExpOrBlock::Exp(_) => GlobalSignature::ExpMacro,
+            super::ExpOrBlock::Block(_) => GlobalSignature::StmtMacro,
         };
 
         self.register(&define.name, sig_enum);

@@ -186,7 +186,6 @@ pub enum Type {
     Int,
     Real,
     Ref,
-    Generic(Ident),
     Domain(Ident, Vec<Type>),
     Seq(Box<Type>),
     Set(Box<Type>),
