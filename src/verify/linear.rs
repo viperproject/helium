@@ -3,8 +3,8 @@
 //! Every number is written as `k * x + c` ([`Line`]), with `k` and `c` known: `p / 6`
 //! is `1/6 * p`, and `p - p / 6` is `5/6 * p`. A sum of two unknowns is an unknown of
 //! its own. If the two sides of the goal share their unknown, the bounds the known
-//! comparisons put on it decide the goal, or it is not decided here. A conditional is
-//! at least the smaller of its arms and at most the larger ([`ends`]).
+//! comparisons put on it decide the goal. So they do if the sides are conditionals whose
+//! arms share one ([`ends`]). Any other goal is not decided here.
 //!
 //! The known comparisons ([`Known`]) are those the graph has decided, which always
 //! hold, and those of the path condition. Nothing is written to the graph, nothing is
@@ -502,8 +502,8 @@ mod tests {
         }
     }
 
-    /// Fifty conditions, so `2^50` cases, and each part is taken only if its own holds.
-    /// At `p == 0` nothing is left, and one part more could be too much.
+    /// Each of 51 conditions takes a fiftieth of `p`, so there are `2^51` cases.
+    /// Something is left after 49 parts, perhaps nothing after 50, and 51 can be too much.
     #[test]
     fn many_conditional_parts() {
         let mut g = graph();

@@ -9,7 +9,7 @@ method low_end(p: Perm, b: Bool) {
   assert none < p - (b ? p / 2 : none) //~ ERROR: assertion failed
 }
 
-// Positive near both ends of one arm, but not at the high end of the other.
+// One arm is positive at both ends of `x`, the other is zero at the high end.
 method arms_cross(x: Int, b: Bool) {
   inhale 0 < x && x <= 10
   assert 0 < (b ? x : 10 - x) //~ ERROR: assertion failed
@@ -23,4 +23,10 @@ method unbounded(p: Perm, b: Bool) {
 method too_many_parts(p: Perm, a: Bool, b: Bool, c: Bool) {
   inhale none < p
   assert none <= p - (a ? p / 2 : none) - (b ? p / 2 : none) - (c ? p / 2 : none) //~ ERROR: assertion failed
+}
+
+// Subtracting takes the larger arm.
+method larger_arm(x: Int, b: Bool) {
+  inhale 0 < x && x <= 10
+  assert 0 < 11 - (b ? x : 2 * x) //~ ERROR: assertion failed
 }

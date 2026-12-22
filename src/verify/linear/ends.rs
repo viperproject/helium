@@ -2,14 +2,15 @@
 //! `0 < p - (c ? p / 2 : 0)`, without asking whether `c` holds.
 //!
 //! A conditional is at least the smaller of its arms and at most the larger. With one
-//! unknown `x`, every arm is a line in `x`, and this makes the least that `b - a` can be
-//! a sum of lines and of minima of lines: a concave function of `x`. Such a function is
-//! nowhere lower than at the ends of an interval, so `a < b` needs a look at only the
+//! unknown `x`, the least that `b - a` can be is built from lines in `x` by adding and
+//! by taking the smaller of two, which gives a concave function of `x`. Such a function
+//! is nowhere lower than at the ends of an interval, so `a < b` needs a look at only the
 //! two ends of what `x` can be. That takes one pass over the terms, however many
 //! conditions there are.
 //!
-//! Incomplete where conditionals depend on each other: each takes its worst arm, so
-//! `(c ? p : 0) + (c ? 0 : p)` is only known to be at least `0`.
+//! Incomplete where a conditional or its condition occurs twice: each occurrence takes
+//! its worst arm on its own, so `(c ? p : 0) + (c ? 0 : p)` is only known to be at least
+//! `0`.
 
 use std::ops::{Add, Sub};
 
