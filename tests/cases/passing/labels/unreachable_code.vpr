@@ -1,0 +1,68 @@
+// Code that cannot be reached is no part of the control flow.
+
+// The jump into the loop never runs, so the loop does not assign `x`.
+method jump_into_loop(c: Bool)
+{
+  var x: Int := 3
+  var y: Bool := c
+  while (y) {
+    label L
+    y := false
+  }
+  assert x == 3
+  goto end
+  x := 4
+  goto L
+  label end
+}
+
+method loop_behind_goto(c: Bool)
+{
+  var x: Int := 3
+  goto end
+  while (c) { x := 4 }
+  label end
+  assert x == 3
+}
+
+method labels_behind_goto()
+{
+  var x: Int := 3
+  goto end
+  label L
+  x := 4
+  goto L
+  label end
+  assert x == 3
+}
+
+// The declaration never runs, but the variable is in scope behind it.
+method skipped_declaration(a: Bool)
+{
+  goto start
+  var x: Int := 2
+  label start
+  var y: Int := x
+  while (a) {
+    goto next
+    var z: Int := 2
+    label next
+    assert z == z
+  }
+  assert x == y
+}
+
+method skipped_declarations_of_one_name(a: Bool)
+{
+  if (a) {
+    goto number
+    var z: Int
+    label number
+    assert z + 1 > z
+  } else {
+    goto truth
+    var z: Bool
+    label truth
+    assert z || !z
+  }
+}

@@ -280,6 +280,13 @@ pub(crate) fn lower_method(
     }
     collect_var_types(&b.name_map, &body.0, &mut var_types);
 
+    // No path declares these variables: a `goto` skips the declaration. They are in
+    // scope behind it all the same, with any value.
+    for var in cfg.skipped_declarations() {
+        let v = sink.emit_pure(b.lower_type(&var.ty), PureInst::Fresh);
+        init_env.insert(var.name.0, v);
+    }
+
     // Inhale this method's own precondition into the linear heap that every
     // block threads. The pre-state handle is **minted here** and bound into the
     // inhale, rather than being read back off it: an inhale takes its values in
@@ -322,9 +329,7 @@ pub(crate) fn lower_method(
     // the block walk below.
     let mut frame_of: HashMap<BlockId, HeapVal> = HashMap::default();
 
-    let order = cfg.topo_order();
     let cfg_preds = cfg.predecessors();
-    let reachable = cfg.reachable();
 
     // Per-block reaching condition, as a BDD node (see `Reach`) and as the
     // lowering guard (`pc`) built from it, and the branch condition `Val` of a
@@ -350,11 +355,7 @@ pub(crate) fn lower_method(
     let prologue = sink.take_since(0);
     let mut prologue = Some(prologue);
 
-    for bid in order {
-        if !reachable.contains(&bid) {
-            continue;
-        }
-
+    for &bid in &cfg.loops.order {
         let is_entry = bid == cfg.entry;
 
         // --- join phase: reach/edge emissions ---
@@ -371,7 +372,7 @@ pub(crate) fn lower_method(
             let mut edge_pcs: Vec<PathConds> = Vec::new();
             let mut single_edge = None;
             let mut edge_fs: Vec<(BlockId, ReachRef)> = Vec::new();
-            for (p, side) in cfg_preds[bid].iter().filter(|(p, _)| reachable.contains(p)) {
+            for (p, side) in &cfg_preds[bid] {
                 let lit = match side {
                     EdgeSide::Goto => None,
                     EdgeSide::Then | EdgeSide::Else => {
@@ -584,7 +585,6 @@ pub(crate) fn lower_method(
             let mut h = h_in;
             let exits: Vec<BlockId> = cfg_preds[bid]
                 .iter()
-                .filter(|(p, _)| reachable.contains(p))
                 .flat_map(|(p, _)| cfg.loops.classify(*p, bid).exits.clone())
                 .map(|li| cfg.loops.loops[li].head)
                 .collect();
