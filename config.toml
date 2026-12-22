@@ -36,10 +36,6 @@ antecedent_triggers = true
 assume_injectivity_on_inhale = false
 # Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`.
 ite_decompose = true
-# Whether proven conditional goals are remembered in a set next to the e-graph
-# rather than merged into its `true` class. Keeps the graph smaller, but a goal
-# no longer propagates once its condition holds.
-oob_memo = false
 
 # The e-graph's rewrite rules.
 [rewrite]
