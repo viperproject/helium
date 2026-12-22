@@ -1,0 +1,17 @@
+// A parameter of a domain function need not have a name.
+domain D {
+  function f(Int): Int
+
+  axiom { forall x: Int :: { f(x) } f(x) == x + 1 }
+}
+
+domain G[T] {
+  function g(T, i: Int): Int
+
+  axiom { forall x: T, i: Int :: { g(x, i) } g(x, i) == i }
+}
+
+method m(r: Ref) {
+  assert f(3) == 4
+  assert g(r, 3) == g(true, 3)
+}
