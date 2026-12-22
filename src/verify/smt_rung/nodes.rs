@@ -9,6 +9,7 @@ use crate::verify::context::VerifyContext;
 use crate::verify::lang::Symbolic;
 use crate::verify::smt::{Sort, Term};
 use crate::vmir::{Literal, Type};
+use itertools::Itertools;
 
 /// `⟦symbol⟧`, or `None` when an operand's sort is not certain.
 pub(super) fn symbol_to_smt(ctxt: &mut VerifyContext, symbol: &Symbolic) -> Option<Expr> {
@@ -51,7 +52,7 @@ pub(super) fn symbol_to_smt(ctxt: &mut VerifyContext, symbol: &Symbolic) -> Opti
             let params = op.operand_types(tys);
             let args: Vec<Expr> = args
                 .iter()
-                .zip(&params)
+                .zip_eq(&params)
                 .map(|(arg, ty)| {
                     let s = sort(ctxt, ty);
                     class_const_given_sort(ctxt, *arg, &s)

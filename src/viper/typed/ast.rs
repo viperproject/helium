@@ -475,7 +475,8 @@ pub struct DomainFunction {
     /// constant of the same type, program-wide.
     pub unique: bool,
     pub name: Ident,
-    pub params: Vec<TypedIdent>,
+    /// Without names: a parameter need not have one, and nothing refers to it.
+    pub params: Vec<Type>,
     pub ret: Type,
 }
 

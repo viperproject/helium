@@ -2616,22 +2616,12 @@ fn domain_function_to_typed(
     df: &viper::DomainFunction,
     type_params: &[lasso::Spur],
 ) -> typed::DomainFunction {
-    let params = df
-        .signature
-        .args
-        .iter()
-        .filter_map(|p| {
-            p.idn().map(|idn| TypedIdent {
-                name: Ident(idn.0.id()),
-                ty: type_with_generics(p.ty(), type_params),
-            })
-        })
-        .collect();
+    let lower = |arg: &viper::ArgOrType| type_with_generics(arg.ty(), type_params);
     typed::DomainFunction {
         unique: df.unique,
         name: Ident(df.signature.name.0.id()),
-        params,
-        ret: type_with_generics(df.signature.ret[0].ty(), type_params),
+        params: df.signature.args.iter().map(lower).collect(),
+        ret: lower(&df.signature.ret[0]),
     }
 }
 
@@ -2665,11 +2655,14 @@ fn check_domain_function(
 
 fn collect_params(args: &[viper::ArgOrType]) -> Vec<TypedIdent> {
     args.iter()
-        .filter_map(|p| {
-            p.idn().map(|idn| TypedIdent {
+        .map(|p| {
+            let idn = p
+                .idn()
+                .expect("only a domain function has unnamed parameters");
+            TypedIdent {
                 name: Ident(idn.0.id()),
                 ty: Type::from(p.ty()),
-            })
+            }
         })
         .collect()
 }
@@ -3908,8 +3901,7 @@ method client() {
         // f1(x: T): Int — generic param, concrete return.
         assert!(
             generic.functions.iter().any(|f| {
-                matches!(f.params.as_slice(), [p] if matches!(p.ty, Type::Generic(_)))
-                    && f.ret == Type::Int
+                matches!(f.params.as_slice(), [Type::Generic(_)]) && f.ret == Type::Int
             }),
             "f1 should be `Generic -> Int`, got {:?}",
             generic.functions
@@ -3917,8 +3909,7 @@ method client() {
         // f2(x: Int): U — concrete param, generic return.
         assert!(
             generic.functions.iter().any(|f| {
-                matches!(f.params.as_slice(), [p] if p.ty == Type::Int)
-                    && matches!(f.ret, Type::Generic(_))
+                matches!(f.params.as_slice(), [Type::Int]) && matches!(f.ret, Type::Generic(_))
             }),
             "f2 should be `Int -> Generic`, got {:?}",
             generic.functions

@@ -88,7 +88,7 @@ impl<'a> DomainTranslator<'a, Declared> {
             let params: Vec<vmir::Type> = df
                 .params
                 .iter()
-                .map(|p| lower_type(&ctx.name_map, &domain_params, &p.ty))
+                .map(|ty| lower_type(&ctx.name_map, &domain_params, ty))
                 .collect();
             let ret = lower_type(&ctx.name_map, &domain_params, &df.ret);
             // Generic over only the parameters the signature mentions,

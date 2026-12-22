@@ -1,0 +1,16 @@
+// A parameter without a name counts: `f(1)` and `f(2)` are different terms, so
+// the axiom is consistent and says nothing about `f(3)`.
+domain D {
+  function f(Int): Int
+
+  axiom { f(1) == 1 && f(2) == 2 }
+}
+
+method differ() {
+  assert f(3) == f(4) //~ ERROR: assertion failed
+}
+
+method consistent() {
+  assert f(1) == 1 && f(2) == 2
+  assert false //~ ERROR: assertion failed
+}

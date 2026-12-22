@@ -23,7 +23,7 @@ pub(super) fn translate_function(
     let params = param_types(ctxt, f_id, ty);
     let args: Vec<Expr> = args
         .iter()
-        .zip(&params)
+        .zip_eq(&params)
         .map(|(arg, ty)| {
             let s = sort(ctxt, ty);
             class_const_given_sort(ctxt, *arg, &s)
@@ -167,9 +167,9 @@ pub(super) fn param_types(ctxt: &VerifyContext, f_id: &FuncId, ty: &[Type]) -> V
 
 /// Whether `args` has exactly the sorts of `params`.
 pub(super) fn sorts_fit(ctxt: &mut VerifyContext, params: &[Type], args: &[Expr]) -> bool {
-    params.len() == args.len()
-        && params
-            .iter()
-            .zip(args)
-            .all(|(param, arg)| arg.sort == sort(ctxt, param))
+    assert_eq!(params.len(), args.len(), "arity mismatch");
+    params
+        .iter()
+        .zip(args)
+        .all(|(param, arg)| arg.sort == sort(ctxt, param))
 }
