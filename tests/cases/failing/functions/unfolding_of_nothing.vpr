@@ -1,0 +1,27 @@
+// suite: no-z3
+// An `unfolding` needs a positive amount, in a function as in a method.
+field f: Int
+predicate P(x: Ref) { acc(x.f) }
+
+function in_function(x: Ref, p: Perm): Int
+  requires none <= p && acc(x.f, 1/2) && acc(P(x), p)
+{
+  unfolding acc(P(x), p) in x.f //~ ERROR: side condition may not hold: permission must be positive
+}
+
+function in_precondition(x: Ref, p: Perm): Int
+  requires none <= p && acc(x.f, 1/2) && acc(P(x), p)
+  requires unfolding acc(P(x), p) in x.f == 0 //~ ERROR: side condition may not hold: permission must be positive
+
+method in_method(x: Ref, p: Perm)
+  requires none <= p && acc(x.f, 1/2) && acc(P(x), p)
+{
+  assert unfolding acc(P(x), p) in x.f == x.f //~ ERROR: side condition may not hold: permission must be positive
+}
+
+// The amount is reported before the missing predicate.
+function not_held(x: Ref): Int
+  requires acc(x.f, 1/2)
+{
+  unfolding acc(P(x), none) in x.f //~ ERROR: side condition may not hold: permission must be positive
+}

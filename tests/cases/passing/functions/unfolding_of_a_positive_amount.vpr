@@ -1,0 +1,37 @@
+// suite: no-z3
+// Amounts that are positive, so an `unfolding` in a function accepts them.
+field f: Int
+predicate P(x: Ref) { acc(x.f) }
+
+function positive(x: Ref, p: Perm): Int
+  requires none < p && acc(P(x), p)
+{
+  unfolding acc(P(x), p) in x.f
+}
+
+function positive_on_its_path(x: Ref, p: Perm): Int
+  requires none <= p && acc(x.f, 1/2) && acc(P(x), p)
+{
+  none < p ? (unfolding acc(P(x), p) in x.f) : x.f
+}
+
+function by_wildcard(x: Ref): Int
+  requires acc(P(x), wildcard)
+{
+  unfolding acc(P(x), wildcard) in x.f
+}
+
+function literal(x: Ref): Int
+  requires acc(P(x), 1/2)
+{
+  unfolding acc(P(x), 1/4) in x.f
+}
+
+function read(): Perm
+  ensures none < result && result < write
+
+function by_function(x: Ref): Int
+  requires acc(P(x), read())
+{
+  unfolding acc(P(x), read()) in x.f
+}
