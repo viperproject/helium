@@ -1,0 +1,10 @@
+// suite: no-z3
+// Root cause: `q` is a conditional, and the linear tier takes its worst arm once for `q`
+// and once for `q / 2` (`verify::linear::ends`), though `none < q` is known. Z3 proves
+// this.
+method m(p: Perm, a: Bool, b: Bool) {
+  inhale none < p
+  var q: Perm := p - (a ? p / 2 : none)
+  assert none < q
+  assert none < q - (b ? q / 2 : none) //~ ERROR: assertion failed
+}

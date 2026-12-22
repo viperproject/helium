@@ -3,7 +3,8 @@
 //! Every number is written as `k * x + c` ([`Line`]), with `k` and `c` known: `p / 6`
 //! is `1/6 * p`, and `p - p / 6` is `5/6 * p`. A sum of two unknowns is an unknown of
 //! its own. If the two sides of the goal share their unknown, the bounds the known
-//! comparisons put on it decide the goal, or it is not decided here.
+//! comparisons put on it decide the goal. So they do if the sides are conditionals whose
+//! arms share one ([`ends`]). Any other goal is not decided here.
 //!
 //! The known comparisons ([`Known`]) are those the graph has decided, which always
 //! hold, and those of the path condition. Nothing is written to the graph, nothing is
@@ -20,6 +21,10 @@ use num::{BigRational, One, Signed, Zero};
 use crate::dhash::{HashMap, HashSet};
 use crate::verify::egraph::{EGraph, FALSE, Id, Node, TRUE};
 use crate::vmir::{BinOp, Literal, Polarity};
+
+mod ends;
+
+use ends::Ends;
 
 /// What a proof used, and so where the goal holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +55,8 @@ pub(crate) fn prove(
     }
     // Reading the facts is the bulk of the work, so not for a goal about two unknowns.
     let own = Lines::new(g, goals.iter());
-    goals.retain(|c| own.positive(c).is_some());
+    let ends = Ends::new(&own, &goals);
+    goals.retain(|c| own.positive(c).is_some() || ends.covers(&own, c));
     if goals.is_empty() {
         return None;
     }
@@ -63,13 +69,14 @@ pub(crate) fn prove(
     let assumed = known.comparisons(assumed.collect());
 
     let lines = Lines::new(g, goals.iter().chain(&decided).chain(&assumed));
+    let ends = Ends::new(&lines, &goals);
     let mut bounds = HashMap::default();
     for (facts, proof) in [(decided, Proof::Always), (assumed, Proof::UnderPc)] {
         for fact in facts.iter().filter_map(|c| lines.positive(c)) {
             fact.bound(&mut bounds);
         }
-        let mut goals = goals.iter().filter_map(|c| lines.positive(c));
-        if goals.any(|goal| goal.holds(&bounds)) {
+        let mut on_one_line = goals.iter().filter_map(|c| lines.positive(c));
+        if on_one_line.any(|goal| goal.holds(&bounds)) || ends.any_holds(&lines, &goals, &bounds) {
             return Some(proof);
         }
     }
@@ -242,6 +249,9 @@ impl<'g> Lines<'g> {
                 continue;
             }
             for n in g.members(x) {
+                if let Node::Ite([_, t, e]) = n {
+                    open.extend([(t, int), (e, int)]);
+                }
                 let Some((equation, int)) = lines.equation(x, n) else {
                     continue;
                 };
@@ -490,6 +500,43 @@ mod tests {
             assert!(goals.iter().all(|goal| always(&g, *goal)));
             assert!(!always(&g, wrong));
         }
+    }
+
+    /// Each of 51 conditions takes a fiftieth of `p`, so there are `2^51` cases.
+    /// Something is left after 49 parts, perhaps nothing after 50, and 51 can be too much.
+    #[test]
+    fn many_conditional_parts() {
+        let mut g = graph();
+        let [zero, parts] = [0, 50].map(|i: i64| {
+            let i = BigRational::from_integer(i.into());
+            g.add(Symbolic::Lit(Literal::Real(i)))
+        });
+        let [p] = fresh(&mut g);
+        let part = bin(&mut g, BinOp::DivR, p, parts);
+        let mut rest = p;
+        let mut left = Vec::new();
+        for _ in 0..51 {
+            let [c] = fresh(&mut g);
+            let taken = g.add(Symbolic::Ite([c, part, zero]));
+            rest = bin(&mut g, BinOp::SubR, rest, taken);
+            left.push(rest);
+        }
+        let [some, all, over] = [48, 49, 50].map(|i| left[i]);
+        let [some_left, none_left] = [some, all].map(|x| bin(&mut g, BinOp::LtR, zero, x));
+        let [not_below, below] = [all, over].map(|x| bin(&mut g, BinOp::LtR, x, zero));
+        let [not_below, below] = [not_below, below].map(|c| {
+            let not = Symbolic::Ite([c, FALSE, TRUE]);
+            g.add(not)
+        });
+        let positive = bin(&mut g, BinOp::LtR, zero, p);
+        g.rebuild();
+        assert!(!always(&g, some_left));
+        g.union(positive, TRUE);
+        g.rebuild();
+        assert!(always(&g, some_left));
+        assert!(always(&g, not_below));
+        assert!(!always(&g, none_left));
+        assert!(!always(&g, below));
     }
 
     /// `x == y + 1` relates the two whichever is older.
