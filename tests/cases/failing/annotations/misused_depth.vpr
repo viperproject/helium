@@ -34,6 +34,11 @@ domain OnATriggerTerm {
   axiom { forall x: Int :: { @helium.depth("2") f5(x) } f5(x) == x } //~ ERROR: `@helium.depth` is for a `forall`
 }
 
+domain OnAnExists {
+  function f6(x: Int): Int
+  axiom { @helium.depth("2") exists x: Int :: { f6(x) } f6(x) == x } //~ ERROR: `@helium.depth` is for a `forall`
+}
+
 @helium.depth("2") //~ ERROR: `@helium.depth` is for a `forall`
 method on_a_method() { assert true }
 

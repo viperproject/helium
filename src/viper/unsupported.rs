@@ -103,7 +103,6 @@ impl<'a> AstWalker<'a> for Scan {
             ExpKind::Unsupported(what) => self.hit(what),
             ExpKind::MagicWand(..) => self.hit("magic wand `--*`"),
             ExpKind::ForPerm(..) => self.hit("forperm"),
-            ExpKind::Quantifier(QuantifierKind::Exists, ..) => self.hit("exists"),
             ExpKind::HeapUpdate(HeapUpdateOp::Fold, ..) => self.hit("folding"),
             ExpKind::HeapUpdate(HeapUpdateOp::Apply, ..) => self.hit("applying"),
             ExpKind::HeapUpdate(HeapUpdateOp::Package, ..) => self.hit("packaging"),

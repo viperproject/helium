@@ -127,7 +127,7 @@ pub struct Call<Ext> {
 /// The **heap-free** core expression variants — exactly those legal in a domain
 /// axiom. Heap-dependent constructs (`e.f`, `unfolding`, calls to Viper
 /// `function`s, `old`/`perm`/`result`) are supplied per context through `Ext`
-/// (see [`HeapNode`]), so `PureExpKind<!>` is provably heap-free.
+/// (see [`HeapNode`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PureExpKind<Ext> {
     Ident(Ident),
@@ -173,7 +173,7 @@ pub enum PureExpKind<Ext> {
     /// `range(m)`, the values of `m`: a `Set[V]`.
     MapRange(TypedPureExp<Ext>),
     /// The context-specific extension — heap nodes (`Ext::Heap`), `old`, `perm`,
-    /// `result`. Uninhabited (`!`) in a pure context, so none are constructible.
+    /// `result`.
     Ext(Ext),
 }
 
@@ -297,8 +297,8 @@ pub enum AxiomExt {
 
 /// A pure universal quantifier: `forall x: T, ... :: { trig } body`. The `body`
 /// is boolean; `triggers` is a disjunction of trigger *groups*, each a
-/// conjunction of trigger terms (Viper's `{ .. }{ .. }` syntax). Only
-/// `forall` reaches here — `exists` is rejected at typechecking.
+/// conjunction of trigger terms (Viper's `{ .. }{ .. }` syntax). An
+/// `exists` is lowered to a negated `forall` of the negated body.
 ///
 /// Triggers and body are typed with the **host's** extension `Ext`: a
 /// quantifier body allows what its host allows (a domain axiom's nothing

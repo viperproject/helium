@@ -1,0 +1,8 @@
+// KNOWN LIMITATION: "assertion failed". The witness `s[0]` is a term only inside
+// the quantifier's body, where no trigger matches it. The assertion verifies
+// once `s[0]` also occurs outside, e.g. after `var y: Int := s[0]`.
+method m(s: Seq[Int])
+  requires 0 < |s|
+{
+  assert exists i: Int :: { s[i] } 0 <= i && i < |s| && s[i] == s[0] //~ ERROR: assertion failed
+}

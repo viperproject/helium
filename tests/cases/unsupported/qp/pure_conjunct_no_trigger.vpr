@@ -3,6 +3,6 @@
 field f: Int
 
 method m(s: Set[Ref])
-  requires forall x: Ref :: x in s ==> acc(x.f) && x.f == 1 //~ ERROR: `forall` needs an explicit trigger
+  requires forall x: Ref :: x in s ==> acc(x.f) && x.f == 1 //~ ERROR: a quantifier needs an explicit trigger
 {
 }

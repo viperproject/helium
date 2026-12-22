@@ -1,0 +1,41 @@
+// Counterparts of `tests/cases/passing/exists/exists.vpr`.
+
+function f(i: Int): Int
+function p(i: Int): Bool
+
+domain Opt[T] {
+  function optNone(): Opt[T]
+  function optSome(e: T): Opt[T]
+  function get(o: Opt[T]): T
+  axiom { forall e: T :: { optSome(e) } get(optSome(e)) == e }
+  function isNone(o: Opt[T]): Bool
+  axiom { isNone(optNone()) }
+  axiom { forall o: Opt[T] :: { isNone(o) } o == optNone() || (exists e: T :: { optSome(e) } o == optSome(e)) }
+}
+
+// `f(3)` is a candidate, but nothing says that it is positive.
+method no_witness()
+  requires f(3) > -1
+{
+  assert exists x: Int :: { f(x) } f(x) > 0 //~ ERROR: assertion failed
+}
+
+// An assumed `exists` names no particular witness.
+method not_this_witness()
+  requires exists x: Int :: { p(x) } p(x)
+{
+  assert p(0) //~ ERROR: assertion failed
+}
+
+// The precondition only builds `isNone(o)`, which triggers the option axiom.
+method option_may_be_none(o: Opt[Int])
+  requires isNone(o) || !isNone(o)
+{
+  assert optSome(get(o)) == o //~ ERROR: assertion failed
+}
+
+method negated_with_witness()
+  requires p(4)
+{
+  assert !(exists x: Int :: { p(x) } p(x)) //~ ERROR: assertion failed
+}

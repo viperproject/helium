@@ -53,12 +53,6 @@ pub trait ShowExt {
     fn fmt_ext(&self, f: &mut Formatter<'_>, interner: &Interner) -> fmt::Result;
 }
 
-impl ShowExt for ! {
-    fn fmt_ext(&self, _f: &mut Formatter<'_>, _interner: &Interner) -> fmt::Result {
-        *self
-    }
-}
-
 /// Render a heap node (`e.f` / `function(..)` / `unfolding .. in ..`).
 fn fmt_heap_node<Ext: ShowExt>(
     node: &HeapNode<Ext>,
@@ -526,7 +520,6 @@ macro_rules! impl_spatial_display {
     };
 }
 
-impl_spatial_display!(!);
 impl_spatial_display!(HeapExt);
 impl_spatial_display!(FuncEnsuresExt);
 impl_spatial_display!(MethodEnsuresExt);

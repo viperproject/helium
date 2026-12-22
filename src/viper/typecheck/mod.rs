@@ -421,52 +421,13 @@ trait PureExt: typed::TriggerExt + Clone {
     ) -> Result<Self, TypeError>;
     fn lower_perm(resource: ResourceExp<Self>) -> Result<Self, TypeError>;
     /// Lift a heap-reading construct (`e.f`, `function` call, `unfolding`) into
-    /// this context's extension. A pure context (`!`) rejects it.
+    /// this context's extension. A domain axiom allows only a `function` call.
     fn lower_heap(node: typed::HeapNode<Self>) -> Result<Self, TypeError>;
-    /// Whether this context lowers a `forall` into a first-class quantifier
-    /// term. Axioms, contracts, predicate bodies, and method statements do
-    /// (`true`); in the remaining pure contexts (`!`) a quantifier is still
-    /// erased to `true` (see the dispatch in `lower_pure_kind`) — so the body
-    /// is **not** recursed into, preserving the silent-erase for quantified
-    /// permissions and other unsupported forms there.
-    const LOWER_FORALL: bool = false;
-    /// Assemble a lowered `forall` into this context's extension. The innards
-    /// are typed with this same extension: a quantifier body allows what its
-    /// host allows (see [`typed::Forall`]). Only invoked when
-    /// [`Self::LOWER_FORALL`] is `true`; the default is therefore unreachable.
-    /// `exists` is rejected here.
-    fn build_forall(
-        _kind: viper::QuantifierKind,
-        _bound: Vec<typed::TypedIdent>,
-        _triggers: Vec<Vec<TriggerTerm<Self>>>,
-        _depths: Vec<InstDepth>,
-        _body: TypedPureExp<Self>,
-    ) -> Result<PureExpKind<Self>, TypeError> {
-        unreachable!("build_forall on a context with LOWER_FORALL = false")
-    }
+    /// Lift a quantifier into this context's extension.
+    fn lower_forall(quantifier: Box<typed::Forall<Self>>) -> Self;
     /// Whether this context has a heap, so that a trigger may be a location
     /// (a field read or a predicate instance, [`TriggerTerm::Location`]).
     const HAS_HEAP: bool;
-}
-
-/// Shared `build_forall` body: assemble the [`typed::Forall`] node, rejecting
-/// `exists`. Each `LOWER_FORALL` host wraps the result in its own variant.
-fn assemble_forall<Ext>(
-    kind: viper::QuantifierKind,
-    bound: Vec<typed::TypedIdent>,
-    triggers: Vec<Vec<TriggerTerm<Ext>>>,
-    depths: Vec<InstDepth>,
-    body: TypedPureExp<Ext>,
-) -> Result<Box<typed::Forall<Ext>>, TypeError> {
-    match kind {
-        viper::QuantifierKind::Forall => Ok(Box::new(typed::Forall {
-            bound,
-            triggers,
-            depths,
-            body,
-        })),
-        viper::QuantifierKind::Exists => Err(TypeError::ExistsUnsupported),
-    }
 }
 
 /// Domain axioms: Viper `function` calls allowed (the no-precondition check
@@ -491,36 +452,9 @@ impl PureExt for typed::AxiomExt {
             typed::HeapNode::Unfolding(..) => Err(TypeError::UnfoldingInAxiom),
         }
     }
-    const LOWER_FORALL: bool = true;
     const HAS_HEAP: bool = false;
-    fn build_forall(
-        kind: viper::QuantifierKind,
-        bound: Vec<typed::TypedIdent>,
-        triggers: Vec<Vec<TriggerTerm<Self>>>,
-        depths: Vec<InstDepth>,
-        body: TypedPureExp<Self>,
-    ) -> Result<PureExpKind<Self>, TypeError> {
-        Ok(PureExpKind::Ext(typed::AxiomExt::Forall(assemble_forall(
-            kind, bound, triggers, depths, body,
-        )?)))
-    }
-}
-
-impl PureExt for ! {
-    const HAS_HEAP: bool = false;
-    fn lower_old(
-        _label: Option<Spur>,
-        _inner: TypedPureExp<!>,
-        _known_labels: &HashSet<Spur>,
-        _interner: &Interner,
-    ) -> Result<!, TypeError> {
-        Err(TypeError::IllegalOldUsage)
-    }
-    fn lower_perm(_resource: ResourceExp<!>) -> Result<!, TypeError> {
-        Err(TypeError::PermissionInPureContext)
-    }
-    fn lower_heap(_node: typed::HeapNode<!>) -> Result<!, TypeError> {
-        Err(TypeError::HeapInPureContext)
+    fn lower_forall(quantifier: Box<typed::Forall<Self>>) -> Self {
+        typed::AxiomExt::Forall(quantifier)
     }
 }
 
@@ -541,18 +475,9 @@ impl PureExt for typed::HeapExt {
     fn lower_heap(node: typed::HeapNode<typed::HeapExt>) -> Result<typed::HeapExt, TypeError> {
         Ok(typed::HeapExt::Heap(node))
     }
-    const LOWER_FORALL: bool = true;
     const HAS_HEAP: bool = true;
-    fn build_forall(
-        kind: viper::QuantifierKind,
-        bound: Vec<typed::TypedIdent>,
-        triggers: Vec<Vec<TriggerTerm<Self>>>,
-        depths: Vec<InstDepth>,
-        body: TypedPureExp<Self>,
-    ) -> Result<PureExpKind<Self>, TypeError> {
-        Ok(PureExpKind::Ext(typed::HeapExt::Forall(assemble_forall(
-            kind, bound, triggers, depths, body,
-        )?)))
+    fn lower_forall(quantifier: Box<typed::Forall<Self>>) -> Self {
+        typed::HeapExt::Forall(quantifier)
     }
 }
 
@@ -574,18 +499,9 @@ impl PureExt for FuncEnsuresExt {
     fn lower_heap(node: typed::HeapNode<FuncEnsuresExt>) -> Result<FuncEnsuresExt, TypeError> {
         Ok(FuncEnsuresExt::Heap(node))
     }
-    const LOWER_FORALL: bool = true;
     const HAS_HEAP: bool = true;
-    fn build_forall(
-        kind: viper::QuantifierKind,
-        bound: Vec<typed::TypedIdent>,
-        triggers: Vec<Vec<TriggerTerm<Self>>>,
-        depths: Vec<InstDepth>,
-        body: TypedPureExp<Self>,
-    ) -> Result<PureExpKind<Self>, TypeError> {
-        Ok(PureExpKind::Ext(FuncEnsuresExt::Forall(assemble_forall(
-            kind, bound, triggers, depths, body,
-        )?)))
+    fn lower_forall(quantifier: Box<typed::Forall<Self>>) -> Self {
+        FuncEnsuresExt::Forall(quantifier)
     }
 }
 
@@ -607,18 +523,9 @@ impl PureExt for MethodEnsuresExt {
     fn lower_heap(node: typed::HeapNode<MethodEnsuresExt>) -> Result<MethodEnsuresExt, TypeError> {
         Ok(MethodEnsuresExt::Heap(node))
     }
-    const LOWER_FORALL: bool = true;
     const HAS_HEAP: bool = true;
-    fn build_forall(
-        kind: viper::QuantifierKind,
-        bound: Vec<typed::TypedIdent>,
-        triggers: Vec<Vec<TriggerTerm<Self>>>,
-        depths: Vec<InstDepth>,
-        body: TypedPureExp<Self>,
-    ) -> Result<PureExpKind<Self>, TypeError> {
-        Ok(PureExpKind::Ext(MethodEnsuresExt::Forall(assemble_forall(
-            kind, bound, triggers, depths, body,
-        )?)))
+    fn lower_forall(quantifier: Box<typed::Forall<Self>>) -> Self {
+        MethodEnsuresExt::Forall(quantifier)
     }
 }
 
@@ -644,18 +551,9 @@ impl PureExt for MethodBodyExt {
     fn lower_heap(node: typed::HeapNode<MethodBodyExt>) -> Result<MethodBodyExt, TypeError> {
         Ok(MethodBodyExt::Heap(node))
     }
-    const LOWER_FORALL: bool = true;
     const HAS_HEAP: bool = true;
-    fn build_forall(
-        kind: viper::QuantifierKind,
-        bound: Vec<typed::TypedIdent>,
-        triggers: Vec<Vec<TriggerTerm<Self>>>,
-        depths: Vec<InstDepth>,
-        body: TypedPureExp<Self>,
-    ) -> Result<PureExpKind<Self>, TypeError> {
-        Ok(PureExpKind::Ext(MethodBodyExt::Forall(assemble_forall(
-            kind, bound, triggers, depths, body,
-        )?)))
+    fn lower_forall(quantifier: Box<typed::Forall<Self>>) -> Self {
+        MethodBodyExt::Forall(quantifier)
     }
 }
 
@@ -1798,17 +1696,15 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 Ok(PureExpKind::AdtDiscriminator(base_exp, Ident(variant.id())))
             }
 
-            // A quantifier is a first-class term only in a `LOWER_FORALL`
-            // context (axioms, contracts, predicate bodies, method statements);
-            // elsewhere (`!`) it is erased to `true` without recursing into the
-            // body (so unsupported forms like quantified permissions stay
-            // silently erased). Triggers and body are lowered with the host's
-            // own extension: a quantifier body allows what its host allows
-            // (see `typed::Forall`).
+            // Triggers and body are lowered with the host's own extension: a
+            // quantifier body allows what its host allows (see `typed::Forall`).
+            // `exists x :: { t } p` is lowered as `!(forall x :: { t } !p)`.
             ExpKind::Quantifier(kind, bound_vars, triggers, body) => {
-                if !Ext::LOWER_FORALL {
-                    return Ok(PureExpKind::Const(Literal::Bool(true)));
-                }
+                let exists = matches!(kind, QuantifierKind::Exists);
+                let bool_exp = |kind| TypedPureExp {
+                    ty: Type::Bool,
+                    exp: Box::new(kind),
+                };
                 let bound: Vec<TypedIdent> = bound_vars
                     .iter()
                     .map(|bv| TypedIdent {
@@ -1817,14 +1713,23 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                     })
                     .collect();
                 let lowered_triggers = self.lower_triggers::<Ext>(triggers)?;
-                let lowered_body = self.lower_pure::<Ext>(body)?;
-                // Triggers are validated for `forall` only — `build_forall`
-                // rejects `exists` outright, and that is the error worth showing.
-                if matches!(kind, viper::QuantifierKind::Forall) {
-                    check_triggers(&bound, &lowered_triggers, self.env.interner)?;
-                }
+                let mut body = self.lower_pure::<Ext>(body)?;
+                check_triggers(&bound, &lowered_triggers, self.env.interner)?;
                 let depths = annotations::inst_depths(&exp.annotations, triggers.len())?;
-                Ext::build_forall(*kind, bound, lowered_triggers, depths, lowered_body)
+                if exists {
+                    body = bool_exp(PureExpKind::Unary(UnOp::Not, body));
+                }
+                let forall = PureExpKind::Ext(Ext::lower_forall(Box::new(typed::Forall {
+                    bound,
+                    triggers: lowered_triggers,
+                    depths,
+                    body,
+                })));
+                Ok(if exists {
+                    PureExpKind::Unary(UnOp::Not, bool_exp(forall))
+                } else {
+                    forall
+                })
             }
 
             ExpKind::Index(base, op) => {
@@ -1950,7 +1855,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                     // directly (no heap dependence).
                     ExpCallKind::DomainFunction => Ok(PureExpKind::DomainFunctionCall(call)),
                     // A Viper `function` call is heap-dependent — supplied via the
-                    // context's `Ext` (rejected in a pure context).
+                    // context's `Ext`.
                     _ => Ok(PureExpKind::Ext(Ext::lower_heap(
                         typed::HeapNode::FunctionCall(call),
                     )?)),
@@ -2250,16 +2155,15 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                         // explicit trigger: the QP's location is not borrowed.
                         QpLeaf::Pure(body) => {
                             check_triggers(&bound, &lowered_triggers, self.env.interner)?;
-                            let forall = Ext::build_forall(
-                                QuantifierKind::Forall,
-                                bound.clone(),
-                                lowered_triggers.clone(),
-                                vec![InstDepth::Default; lowered_triggers.len()],
+                            let forall = Ext::lower_forall(Box::new(typed::Forall {
+                                bound: bound.clone(),
+                                triggers: lowered_triggers.clone(),
+                                depths: vec![InstDepth::Default; lowered_triggers.len()],
                                 body,
-                            )?;
+                            }));
                             Ok(SpatialExp(Box::new(SpatialExpKind::Pure(TypedPureExp {
                                 ty: Type::Bool,
-                                exp: Box::new(forall),
+                                exp: Box::new(PureExpKind::Ext(forall)),
                             }))))
                         }
                     })
@@ -3799,21 +3703,6 @@ domain D {
     }
 
     #[test]
-    fn axiom_exists_rejected() {
-        let result = run_pipeline(
-            r#"
-domain D { axiom e { exists x: Int :: x == x } }
-"#,
-        );
-        assert!(
-            result
-                .as_ref()
-                .is_err_and(|es| es.iter().any(|e| matches!(e, TypeError::ExistsUnsupported))),
-            "expected ExistsUnsupported, got: {result:?}"
-        );
-    }
-
-    #[test]
     fn forall_typechecks_in_all_host_positions() {
         // v3: `forall` is a first-class term in contracts, predicate bodies,
         // and method statements — with captures of enclosing params/locals.
@@ -3937,7 +3826,7 @@ function g(i: Int): Int requires forall x: Int :: result == x { i }
     }
 
     #[test]
-    fn exists_rejected_in_method_body() {
+    fn exists_without_trigger_rejected() {
         let result = run_pipeline(
             r#"
 method m() { inhale exists x: Int :: x == 0 }
@@ -3946,8 +3835,8 @@ method m() { inhale exists x: Int :: x == 0 }
         assert!(
             result
                 .as_ref()
-                .is_err_and(|es| es.iter().any(|e| matches!(e, TypeError::ExistsUnsupported))),
-            "expected ExistsUnsupported, got: {result:?}"
+                .is_err_and(|es| es.iter().any(|e| matches!(e, TypeError::MissingTrigger))),
+            "expected MissingTrigger, got: {result:?}"
         );
     }
 
