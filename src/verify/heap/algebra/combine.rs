@@ -47,13 +47,12 @@ pub(in crate::verify::heap) fn merge_heaps(
 ) -> Heap {
     assert_no_recipe_walk(ctx, "a heap join");
     // Chunks are paired across the arms by address class, so each arm must hold
-    // one chunk per class (`consolidate`): otherwise only the first of two
+    // one chunk per class (`consolidate_both`): otherwise only the first of two
     // aliased chunks is paired and the other is dropped. Each arm is folded
     // under its own region, where its chunks are held.
     let pc_then = h_then.effective_pc(ctx, &[]);
     let pc_els = h_els.effective_pc(ctx, &[]);
-    let h_then = &consolidate(ctx, h_then, &pc_then);
-    let h_els = &consolidate(ctx, h_els, &pc_els);
+    let (h_then, h_els) = &consolidate_both(ctx, (h_then, &pc_then), (h_els, &pc_els));
     let mut out = Heap::empty_in(region);
     let mut kinds: Vec<LocationKind> = h_then.kinds().cloned().collect();
     for k in h_els.kinds() {
@@ -251,11 +250,10 @@ pub(in crate::verify::heap) fn union_heaps(
 ) -> Heap {
     assert_no_recipe_walk(ctx, "a heap sum");
     // Chunks of `b` are paired with `a`'s by address class, so both must hold one
-    // chunk per class (`consolidate`), and the pairs are fixed before any sum adds
+    // chunk per class (`consolidate_both`), and the pairs are fixed before any sum adds
     // terms. Two chunks of `b` that meet one of `a`'s (their classes merged by
     // an earlier sum) both add to it: it is read back from `out`, by key.
-    let a = &consolidate(ctx, a, pc_lits);
-    let b = &consolidate(ctx, b, pc_lits);
+    let (a, b) = &consolidate_both(ctx, (a, pc_lits), (b, pc_lits));
     let pairs: Vec<(LocationKind, Chunk, Option<Id>)> = b
         .entries()
         .map(|(kind, cb)| {

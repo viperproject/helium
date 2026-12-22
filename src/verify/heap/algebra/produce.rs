@@ -328,14 +328,18 @@ pub(in crate::verify::heap) fn find_chunk_consolidated(
     (out, found)
 }
 
-/// `h` with `kind`'s group **consolidated**: every set of single chunks whose
-/// addresses are one e-class now is folded into one chunk, keyed by the first's
-/// stored address.
+/// `h` with `kind`'s group **consolidated**: single chunks whose addresses are one
+/// e-class now are folded into one chunk, keyed by the first's stored address, until
+/// no two are left.
 ///
 /// A group is not kept consolidated: chunks are added under addresses that are
 /// distinct classes then, and a union learned later (an aliasing fact, which any
 /// saturation may apply) puts two of them into one class. They are then one
 /// location: their amounts add and their values agree (`merge_chunks`).
+///
+/// That the values agree is such a union itself: it can decide the condition of an
+/// address `c ? x : y`, or be about addresses. So the classes are read again after
+/// each fold.
 ///
 /// Anything that pairs chunks **by class** must work on a consolidated group
 /// ([`Heap::chunk_canon`] checks it). Pairing by first match on an unconsolidated
@@ -350,45 +354,38 @@ pub(in crate::verify::heap) fn consolidate_kind(
     kind: &LocationKind,
     pc_lits: &[(Id, Polarity)],
 ) -> Heap {
-    let chunks: Vec<Chunk> = h.chunks_of(kind).to_vec();
-    // Snapshot the classes before folding: `merge_chunks` adds terms, and the
-    // grouping must be the one the heap is consolidated against.
-    let canons: Vec<Id> = chunks.iter().map(|c| ctx.egraph.find(c.addr)).collect();
-    let mut folded = vec![false; chunks.len()];
     let mut out = h.clone();
-    for i in 0..chunks.len() {
-        if folded[i] {
-            continue;
-        }
-        let mut acc: Option<Chunk> = None;
-        for j in i + 1..chunks.len() {
-            if folded[j] || canons[j] != canons[i] {
-                continue;
-            }
-            folded[j] = true;
-            out = out.without_chunk(kind, chunks[j].addr);
-            // Keep the first chunk's stored address as the key; `merge_chunks`
-            // folds in both presence guards.
-            let a = acc.take().unwrap_or_else(|| chunks[i].clone());
-            acc = Some(merge_chunks(ctx, a.addr, &a, &chunks[j], pc_lits));
-        }
-        if let Some(acc) = acc {
-            out = out.with_chunk(kind, acc);
-        }
+    while let Some((a, b)) = out.aliased(ctx, kind) {
+        // Keep the first chunk's stored address as the key; `merge_chunks` folds in
+        // both presence guards.
+        let folded = merge_chunks(ctx, a.addr, &a, &b, pc_lits);
+        out = out.without_chunk(kind, b.addr).with_chunk(kind, folded);
     }
     out
 }
 
-/// `h` with every group consolidated (see [`consolidate_kind`]).
-pub(in crate::verify::heap) fn consolidate(
+/// `a` and `b` with every group consolidated (see [`consolidate_kind`]), each under
+/// its path condition. Together, since a fold in one group can put chunks of any
+/// other into one class, and the caller pairs the chunks of `a` with those of `b`.
+pub(in crate::verify::heap) fn consolidate_both(
     ctx: &mut VerifyContext<'_>,
-    h: &Heap,
-    pc_lits: &[(Id, Polarity)],
-) -> Heap {
-    let kinds: Vec<LocationKind> = h.kinds().cloned().collect();
-    kinds.iter().fold(h.clone(), |h, kind| {
-        consolidate_kind(ctx, &h, kind, pc_lits)
-    })
+    (a, pc_a): (&Heap, &[(Id, Polarity)]),
+    (b, pc_b): (&Heap, &[(Id, Polarity)]),
+) -> (Heap, Heap) {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    let next = |ctx: &VerifyContext<'_>, h: &Heap| {
+        let kind = h.kinds().find(|kind| h.aliased(ctx, kind).is_some());
+        kind.cloned()
+    };
+    loop {
+        if let Some(kind) = next(ctx, &a) {
+            a = consolidate_kind(ctx, &a, &kind, pc_a);
+        } else if let Some(kind) = next(ctx, &b) {
+            b = consolidate_kind(ctx, &b, &kind, pc_b);
+        } else {
+            return (a, b);
+        }
+    }
 }
 
 /// Heap addition for a single location chunk of kind `kind`.
