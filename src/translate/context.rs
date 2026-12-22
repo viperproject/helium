@@ -49,6 +49,12 @@ pub(crate) struct MethodContracts {
     /// Set only for functions whose `requires` grants permission (`acc`):
     /// call sites pass a `Snap` of the `requires` resource as an extra argument.
     pub heap_dep: bool,
+    /// Set for a method or function with an inhale-exhale pair `[A, B]` in
+    /// either clause: `#requires` and `#ensures` then take a trailing
+    /// `is_caller: Bool` (before an `#ensures`' snapshot), `true` at a call and
+    /// `false` in the member's own body. See `sink::PairSide::Contract`. The
+    /// function itself takes no flag: `f(x)` is one term for everyone.
+    pub has_pair: bool,
     /// A method's result types, in declaration order: a call `x := m(..)`
     /// havocs its targets at these types. Empty for a function.
     pub rets: Vec<vmir::Type>,
@@ -117,6 +123,13 @@ impl<'a> TranslationContext<'a> {
     /// The `#ensures` contract resource of method `m`, if it has one.
     pub(crate) fn method_ensures(&self, m: Spur) -> Option<vmir::MemberId> {
         self.contracts.get(&m).and_then(|c| c.ensures)
+    }
+
+    /// The `is_caller` argument of the contracts of method or function `m`, if
+    /// they take one (see [`MethodContracts::has_pair`]).
+    pub(crate) fn caller_flag(&self, m: Spur, is_caller: bool) -> Option<vmir::Val> {
+        let has_pair = self.contracts.get(&m).is_some_and(|c| c.has_pair);
+        has_pair.then_some(if is_caller { vmir::TRUE } else { vmir::FALSE })
     }
 
     /// Lower a type in the current body. Bodies are monomorphic except a domain

@@ -1,0 +1,21 @@
+// The pair may sit wherever an assertion may, and the postcondition is well
+// formed under the `A` of the precondition, like the body.
+function guarded(x: Int, b: Bool): Int
+  requires b ==> [x != 0, true]
+  ensures b ? [result == 10 \ x, true] : [true, result == 0]
+{
+  b ? 10 \ x : 0
+}
+
+function nested(x: Int): Int
+  requires [[x == 1, false], [false, x == 2]]
+  ensures result > 0 && [true, result == 1]
+{
+  x
+}
+
+method client() {
+  assert guarded(5, true) == 2
+  assert guarded(0, false) == 0
+  assert nested(2) > 0
+}

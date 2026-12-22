@@ -136,6 +136,7 @@ impl PredicateTranslator<'_, Metaed> {
                     0,
                     // Predicate body: real permissions, not wildcards.
                     false,
+                    None,
                 )?;
                 definer.define_resource(
                     slot,

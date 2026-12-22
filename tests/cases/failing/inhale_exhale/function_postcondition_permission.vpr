@@ -1,0 +1,6 @@
+// A pair does not make a permission legal in a function's postcondition.
+field f: Int
+
+function get(x: Ref): Int
+  requires acc(x.f)
+  ensures [acc(x.f), true] //~ ERROR: a permission in a function postcondition

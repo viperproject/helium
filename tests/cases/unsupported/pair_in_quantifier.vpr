@@ -1,0 +1,8 @@
+// A pair is resolved where an assertion is lowered, not inside a quantifier.
+// `[forall .., forall ..]` says the same.
+field f: Int
+
+method m(s: Set[Ref])
+  requires forall r: Ref :: {r in s} r in s ==> [acc(r.f), true] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` inside a quantifier
+{
+}

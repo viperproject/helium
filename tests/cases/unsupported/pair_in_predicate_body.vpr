@@ -1,0 +1,17 @@
+// `fold` fills the predicate's snapshot and `unfold` reads it, so the two sides
+// of a pair cannot be kept apart there: `unfold` would read the slots swapped
+// and prove the assertion below (Silicon issue #271).
+field f: Int
+field g: Int
+
+predicate P(x: Ref) {
+  [acc(x.f) && acc(x.g), acc(x.g) && acc(x.f)] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` in a predicate body
+}
+
+method m(x: Ref) //~ NOTE: depends on `P`, which was not verified
+  requires acc(x.f) && x.f == 22 && acc(x.g) && x.g == 3
+{
+  fold P(x)
+  unfold P(x)
+  assert x.f == 3 && x.g == 22
+}

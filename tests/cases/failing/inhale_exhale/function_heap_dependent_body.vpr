@@ -1,0 +1,15 @@
+// As the heap-free cases, for a function that takes a snapshot.
+field f: Int
+
+function assumes_only_inhaled_fact(x: Ref): Int
+  requires acc(x.f) && [true, x.f != 0]
+{
+  10 \ x.f //~ ERROR: divisor may be zero
+}
+
+function owes_exhaled_fact(x: Ref): Int
+  requires acc(x.f)
+  ensures [true, result > 0] //~ ERROR: assertion failed
+{
+  x.f
+}

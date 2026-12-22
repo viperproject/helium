@@ -1,0 +1,7 @@
+// As `pair_in_quantifier.vpr`, without a permission.
+function g(i: Int): Bool
+
+method m()
+  requires forall i: Int :: {g(i)} [g(i), true] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` outside an assertion
+{
+}

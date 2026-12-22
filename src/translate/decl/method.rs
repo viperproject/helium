@@ -13,8 +13,8 @@ use lasso::Spur;
 use typed_index_collections::TiVec;
 
 use crate::translate::reach::{Reach, ReachRef, merge_two_envs};
-use crate::translate::sink::{PcKind, Sink};
-use crate::translate::spatial::{self, SpatialMode};
+use crate::translate::sink::{PairSide, PcKind, Sink};
+use crate::translate::spatial::{self, SpatialMode, spatial_contains_pair};
 use crate::translate::{DeclSlot, Declarator, Definer};
 use crate::translate::{
     Declared, Metaed, MethodContracts, TranslationContext, TranslationError, lower_type, pure_exp,
@@ -69,12 +69,15 @@ impl<'a> MethodTranslator<'a, Declared> {
             None
         };
         let rets = m.rets.iter().map(|r| ctx.lower_type(&r.ty)).collect();
+        let has_pair = m.requires.as_ref().is_some_and(spatial_contains_pair)
+            || m.ensures.as_ref().is_some_and(spatial_contains_pair);
         ctx.contracts.insert(
             m.name.0,
             MethodContracts {
                 requires,
                 ensures,
                 heap_dep: false,
+                has_pair,
                 rets,
             },
         );
@@ -120,10 +123,27 @@ impl MethodTranslator<'_, Metaed> {
             _p,
         } = self;
 
+        // A contract with a pair `[A, B]` takes a trailing `is_caller` flag: the
+        // one resource serves both directions, and each use passes its own.
+        let has_pair = ctx
+            .contracts
+            .get(&silver_name)
+            .expect("published at declare")
+            .has_pair;
+
         // #requires: a self-framed Resource.
         if let Some(requires) = &m.requires {
             let slot = requires_slot.expect("declared when m.requires is Some");
-            let params: Vec<vmir::Type> = m.params.iter().map(|p| ctx.lower_type(&p.ty)).collect();
+            let mut params: Vec<vmir::Type> =
+                m.params.iter().map(|p| ctx.lower_type(&p.ty)).collect();
+            // The method's body inhales its `#requires`, a caller exhales it.
+            let pair_side = has_pair.then(|| {
+                params.push(vmir::Type::Bool);
+                PairSide::Contract {
+                    is_caller: vmir::Val::Temp(params.len() - 1),
+                    inhaled_if: Polarity::Negative,
+                }
+            });
             let mut env: HashMap<Spur, vmir::Val> = HashMap::default();
             for (i, p) in m.params.iter().enumerate() {
                 env.insert(p.name.0, vmir::Val::Temp(i));
@@ -138,6 +158,7 @@ impl MethodTranslator<'_, Metaed> {
                 0,
                 // Method precondition: real permissions.
                 false,
+                pair_side,
             )?;
             let name =
                 definer.intern_name(&format!("{}#requires", ctx.interner.resolve(&silver_name)));
@@ -165,13 +186,26 @@ impl MethodTranslator<'_, Metaed> {
             for (i, r) in m.rets.iter().enumerate() {
                 env.insert(r.name.0, vmir::Val::Temp(m.params.len() + i));
             }
+            // A caller inhales the `#ensures`, the method's body exhales it.
+            let is_caller = has_pair.then(|| {
+                params.push(vmir::Type::Bool);
+                vmir::Val::Temp(params.len() - 1)
+            });
+            let pair_side = is_caller.clone().map(|is_caller| PairSide::Contract {
+                is_caller,
+                inhaled_if: Polarity::Positive,
+            });
             // The ensures precondition is `m#requires` (when present). Its delta
             // accumulates from `Empty` so a resource in both contracts isn't
             // double-counted.
             let precond = meta_requires
                 .map(|req_id| {
-                    let req_args: Vec<vmir::Val> =
-                        (0..m.params.len()).map(vmir::Val::Temp).collect();
+                    // The flag is passed on: the pre-state snapshot was taken
+                    // by the same side that now uses the `#ensures`.
+                    let req_args: Vec<vmir::Val> = (0..m.params.len())
+                        .map(vmir::Val::Temp)
+                        .chain(is_caller.clone())
+                        .collect();
                     vmir::Precond::Ctx(req_id, req_args)
                 })
                 .unwrap_or(vmir::Precond::SelfFramed);
@@ -197,6 +231,7 @@ impl MethodTranslator<'_, Metaed> {
                 params.len(),
                 vmir::HeapVal::Empty,
                 snap_entry,
+                pair_side,
             )?;
             let name =
                 definer.intern_name(&format!("{}#ensures", ctx.interner.resolve(&silver_name)));
@@ -285,11 +320,13 @@ pub(crate) fn lower_method(
     sink.set_origin(vmir::Origin::MethodPre);
     if let Some(req_id) = b.method_requires(m.name.0) {
         let s = sink.emit_pure(vmir::Type::Snap(req_id), PureInst::Fresh);
+        let mut req_args = param_vals.clone();
+        req_args.extend(b.caller_flag(m.name.0, false));
         current_heap = emit_resource_inhale(
             &mut sink,
             req_id,
             current_heap,
-            param_vals.clone(),
+            req_args,
             vmir::Bind::Bound(s.clone()),
         );
         req_snap = Some(s);
@@ -685,6 +722,7 @@ pub(crate) fn lower_method(
                         for name in &ret_names {
                             ens_args.push(env.get(name).cloned().expect("return var bound"));
                         }
+                        ens_args.extend(b.caller_flag(m.name.0, false));
                         let perm = contract_perm(sink);
                         let mut call = ResourceCall {
                             resource: ens_id,
@@ -843,7 +881,14 @@ fn lower_invariant(
     } else {
         SpatialMode::Inhale
     };
-    let (h_out, bv) = spatial::lower_spatial(b, env, sink, heap, mode, Some(old), &conj)?;
+    let side = if exhale {
+        PairSide::Exhale
+    } else {
+        PairSide::Inhale
+    };
+    let (h_out, bv) = sink.with_pair_side(side, |sink| {
+        spatial::lower_spatial(b, env, sink, heap, mode, Some(old), &conj)
+    })?;
     if let Some(v) = bv {
         if exhale {
             sink.with_heap(heap, |sink| sink.emit_assert(v));
@@ -1084,9 +1129,10 @@ fn lower_stmt(
                 baseline,
                 labeled: &*labeled,
             };
-            if let Some(v) =
-                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)?
-            {
+            let v = sink.with_pair_side(PairSide::Exhale, |sink| {
+                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)
+            })?;
+            if let Some(v) = v {
                 // The obligation is checked in the current heap.
                 sink.with_heap(current_heap, |sink| sink.emit_assert(v));
             }
@@ -1097,9 +1143,10 @@ fn lower_stmt(
                 baseline,
                 labeled: &*labeled,
             };
-            if let Some(v) =
-                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)?
-            {
+            let v = sink.with_pair_side(PairSide::Exhale, |sink| {
+                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)
+            })?;
+            if let Some(v) = v {
                 sink.with_heap(current_heap, |sink| sink.emit_refute(v));
             }
             Ok(current_heap)
@@ -1109,9 +1156,10 @@ fn lower_stmt(
                 baseline,
                 labeled: &*labeled,
             };
-            if let Some(v) =
-                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)?
-            {
+            let v = sink.with_pair_side(PairSide::Inhale, |sink| {
+                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)
+            })?;
+            if let Some(v) = v {
                 sink.emit_assume(v);
             }
             Ok(current_heap)
@@ -1125,15 +1173,17 @@ fn lower_stmt(
                 baseline,
                 labeled: &*labeled,
             };
-            let (h_out, bv) = spatial::lower_spatial(
-                b,
-                env,
-                sink,
-                current_heap,
-                SpatialMode::Inhale,
-                Some(&old),
-                e,
-            )?;
+            let (h_out, bv) = sink.with_pair_side(PairSide::Inhale, |sink| {
+                spatial::lower_spatial(
+                    b,
+                    env,
+                    sink,
+                    current_heap,
+                    SpatialMode::Inhale,
+                    Some(&old),
+                    e,
+                )
+            })?;
             if let Some(v) = bv {
                 sink.emit_assume(v);
             }
@@ -1152,17 +1202,19 @@ fn lower_stmt(
                 baseline,
                 labeled: &*labeled,
             };
-            let (h_out, bv) = spatial::lower_spatial(
-                b,
-                env,
-                sink,
-                current_heap,
-                SpatialMode::Exhale {
-                    value_heap: current_heap,
-                },
-                Some(&old),
-                e,
-            )?;
+            let (h_out, bv) = sink.with_pair_side(PairSide::Exhale, |sink| {
+                spatial::lower_spatial(
+                    b,
+                    env,
+                    sink,
+                    current_heap,
+                    SpatialMode::Exhale {
+                        value_heap: current_heap,
+                    },
+                    Some(&old),
+                    e,
+                )
+            })?;
             if let Some(v) = bv {
                 // The exhale's boolean is over the pre-exhale state, so it is
                 // checked in `current_heap` (not the reduced `h_out`).
@@ -1283,11 +1335,12 @@ fn lower_method_call(
     let (mut heap, req_snap) = if let Some(resource) = b.method_requires(call.name.0) {
         let perm = contract_perm(sink);
         // Only a call with both contracts needs two copies of the arguments.
-        let req_args = if ensures.is_some() {
+        let mut req_args = if ensures.is_some() {
             args.clone()
         } else {
             std::mem::take(&mut args)
         };
+        req_args.extend(b.caller_flag(call.name.0, true));
         let call = ResourceCall {
             resource,
             args: req_args,
@@ -1311,6 +1364,7 @@ fn lower_method_call(
         env.insert(*spur, v);
     }
     if let Some(ens_id) = ensures {
+        args.extend(b.caller_flag(call.name.0, true));
         args.extend(req_snap);
         heap = emit_resource_inhale(sink, ens_id, heap, args, vmir::Bind::Fresh);
     }

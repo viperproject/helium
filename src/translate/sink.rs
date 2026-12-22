@@ -31,6 +31,25 @@ pub(crate) enum PcKind {
     Cube,
 }
 
+/// Which side of an inhale-exhale pair `[A, B]` the assertion being lowered
+/// stands for. Independent of `SpatialMode`: a resource body is always lowered
+/// as an inhale, whichever way its resource is used.
+#[derive(Debug, Clone)]
+pub(crate) enum PairSide {
+    /// `A`: an inhaled or assumed assertion.
+    Inhale,
+    /// `B`: an exhaled or asserted assertion.
+    Exhale,
+    /// A method or function contract, used in both directions: its trailing
+    /// `is_caller` parameter decides. The caller exhales a `#requires` and
+    /// inhales an `#ensures`, the member's own body the other way round, so `A`
+    /// holds where `is_caller` has polarity `inhaled_if`.
+    Contract {
+        is_caller: Val,
+        inhaled_if: Polarity,
+    },
+}
+
 /// A mutable sink for emitted instructions plus the running counters. The
 /// instruction set is uniform; how the resulting stream is interpreted is the
 /// caller's concern (resource delta+bool, method effects, function result).
@@ -102,6 +121,10 @@ pub(crate) struct Sink {
     /// setting one would make the IR dump claim a propagation that cannot
     /// happen. Same shape as `read_only` above.
     pub(crate) in_method_body: bool,
+    /// The side a pair `[A, B]` lowers to. `None` where typechecking admits no
+    /// pair (predicate bodies) and in contracts without one.
+    /// Set for a method-body assertion via [`Sink::with_pair_side`].
+    pub(crate) pair_side: Option<PairSide>,
     /// The Viper construct being lowered, stamped onto every emitted `Inst`
     /// ([`Inst::origin`]). Set for a region via [`Sink::with_origin`].
     origin: vmir::Origin,
@@ -122,8 +145,22 @@ impl Sink {
             read_only: false,
             in_resource_body: false,
             in_method_body: false,
+            pair_side: None,
             origin: vmir::Origin::Body,
         }
+    }
+
+    /// Run `f` with `side` as the side every pair `[A, B]` lowers to, restoring
+    /// the prior one afterwards (also when `f` returns `Err`).
+    pub(crate) fn with_pair_side<R>(
+        &mut self,
+        side: PairSide,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let prev = self.pair_side.replace(side);
+        let r = f(self);
+        self.pair_side = prev;
+        r
     }
 
     /// Run `f` with `origin` as the construct stamped on every emitted `Inst`,

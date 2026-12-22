@@ -38,7 +38,7 @@ upper bounds.
 | Case | Error | Blocked | Sole | Cumulative | Main sources |
 |---|---|---|---|---|---|
 | `axiom_without_trigger.vpr` | `forall` needs an explicit trigger | 261 | 95 | 95 | Nagini, Mendel, `Vi/viper`, `DaV/viper` |
-| `inhale_exhale_expression.vpr` | inhale-exhale expression `[A, B]` | 178 | 38 | 218 | Nagini, Ru1 Prusti, Voila |
+| `inhale_exhale_expression.vpr` | inhale-exhale expression `[A, B]` (supported since; see below) | 178 | 38 | 218 | Nagini, Ru1 Prusti, Voila |
 | *(no case: timeouts)* | over 180 s | 61 | 61 | 279 | Ru2 Prusti (30), Nagini (28), Gobra Dafny-book chap05 / chap10 |
 | *(no case: see below)* | cannot find callable | 40 | 14 | 294 | reachability and flow preambles |
 | *(fixed: `passing/qp/trigger_field_read_binder_free.vpr`)* | a trigger may only contain variables, literals and nested applications | 37 | 4 | 299 | Flow framework, Voila, Ru1 Prusti |
@@ -55,6 +55,12 @@ upper bounds.
 | *(fixed: `passing/permissions/int_times_perm_amount.vpr`)* | cannot unify `Int` and `Perm` | 7 | 4 | 479 | 2vyper |
 | *(no case)* | 11 smaller errors, listed below | 26 | 2 | 505 | |
 
+
+The pair `[A, B]` itself is supported in statements, loop invariants, method
+contracts and function contracts (there without permissions in the precondition)
+since this table was measured. `inhale_exhale_expression.vpr` stays because it
+uses `perm` in a contract, which is still rejected. How many of the 178 files
+remain blocked has not been measured again.
 
 ### Not reduced
 

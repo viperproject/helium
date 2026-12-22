@@ -1,0 +1,25 @@
+// A contract's `[A, B]` is `A` for whoever receives it and `B` for whoever
+// owes it: the body assumes a precondition's `A` and the caller proves its `B`;
+// the body proves a postcondition's `B` and the caller assumes its `A`. The file
+// fails if the two sides are swapped or conjoined.
+method pre(x: Int)
+  requires [x > 0, true]
+{
+  assert x > 0
+}
+
+method pre_client() {
+  pre(-1)
+}
+
+method post() returns (y: Int)
+  ensures [y > 0, true]
+{
+  y := -1
+}
+
+method post_client() {
+  var y: Int
+  y := post()
+  assert y > 0
+}

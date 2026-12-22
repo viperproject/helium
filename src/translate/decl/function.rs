@@ -3,12 +3,13 @@ use std::marker::PhantomData;
 
 use lasso::Spur;
 
+use crate::translate::sink::PairSide;
 use crate::translate::{DeclSlot, Declarator, Definer};
 use crate::translate::{
     Declared, Metaed, MethodContracts, TranslationContext, TranslationError, pure_exp, spatial,
 };
 use crate::viper::typed;
-use crate::vmir;
+use crate::vmir::{self, Polarity};
 
 /// A function's `#requires` slot is a boolean [`vmir::Function`] when
 /// heap-free, or a self-framed [`vmir::Resource`] (footprint + bool) when the
@@ -71,6 +72,13 @@ impl<'a> FunctionTranslator<'a, Declared> {
             ensures_slot = Some(slot);
         }
 
+        let has_pair = f
+            .requires
+            .as_ref()
+            .is_some_and(spatial::spatial_contains_pair)
+            || f.ensures
+                .as_ref()
+                .is_some_and(spatial::spatial_contains_pair);
         ctx.name_map.insert(f.name.0, fn_id);
         ctx.contracts.insert(
             f.name.0,
@@ -78,6 +86,7 @@ impl<'a> FunctionTranslator<'a, Declared> {
                 requires,
                 ensures,
                 heap_dep,
+                has_pair,
                 rets: Vec::new(),
             },
         );
@@ -139,6 +148,14 @@ impl FunctionTranslator<'_, Metaed> {
     ///   `#ensures(params, result, s)` at exit. Call sites build `s` with
     ///   a frame-only `exhale` of its `#requires` (which implicitly asserts the precondition) — see
     ///   `pure_exp::lower_func_app`.
+    ///
+    /// With a pair `[A, B]` in either clause, `#requires` and `#ensures` also
+    /// take the flag `is_caller` (`MethodContracts::has_pair`). A caller proves
+    /// `B` of the precondition and learns `A` of the postcondition. Everything
+    /// that defines the function, its body and the well-formedness of
+    /// `#ensures`, assumes `A` of the precondition; the body proves `B` of the
+    /// postcondition. `#requires` holds no permission in a pair, so its snapshot
+    /// is the same on both sides.
     pub(crate) fn define(
         self,
         ctx: &TranslationContext<'_>,
@@ -167,40 +184,57 @@ impl FunctionTranslator<'_, Metaed> {
             env.insert(p.name.0, vmir::Val::Temp(i));
         }
 
+        // The flag both contracts take, where a caller uses them and where this
+        // function's own definition does.
+        let as_caller = ctx.caller_flag(silver_name, true);
+        let as_body = ctx.caller_flag(silver_name, false);
+
         // #requires: heap-free → a boolean function `params -> Bool`;
         // heap-dependent → a self-framed Resource (footprint + bool).
         if let Some(requires) = f.requires.as_ref() {
             let name = definer.intern_name(&format!("{fname}#requires"));
+            let mut params = params.clone();
+            // A caller proves the precondition, the body assumes it.
+            let pair_side = as_caller.is_some().then(|| {
+                params.push(vmir::Type::Bool);
+                PairSide::Contract {
+                    is_caller: vmir::Val::Temp(n_params),
+                    inhaled_if: Polarity::Negative,
+                }
+            });
+            let val_base = params.len();
             match requires_slot.expect("declared when f.requires is Some") {
                 RequiresSlot::HeapDep(slot) => {
                     let body = spatial::lower_spatial_never(
                         ctx,
                         &env,
                         requires,
-                        n_params,
+                        val_base,
                         vmir::HeapVal::Empty,
                         0,
                         // Function precondition: weaken permissions to wildcard.
                         true,
+                        pair_side,
                     )?;
                     definer.define_resource(
                         slot,
                         vmir::Resource {
                             name,
-                            params: params.clone(),
+                            params,
                             precond: vmir::Precond::SelfFramed,
                             body,
                         },
                     );
                 }
                 RequiresSlot::HeapFree(slot) => {
-                    let body = spatial::lower_pure_precond_body(ctx, &env, requires, n_params)?;
+                    let body =
+                        spatial::lower_pure_precond_body(ctx, &env, requires, val_base, pair_side)?;
                     definer.define_function(
                         slot,
                         vmir::Function {
                             ty_params: 0.into(),
                             name,
-                            params: params.clone().into(),
+                            params: params.into(),
                             ret: vmir::Type::Bool,
                             body: Some(body),
                             requires: None,
@@ -219,6 +253,8 @@ impl FunctionTranslator<'_, Metaed> {
             vmir::Type::Snap(req_id)
         });
         let param_vals: Vec<vmir::Val> = (0..n_params).map(vmir::Val::Temp).collect();
+        // `#requires`' arguments where this function's own definition assumes it.
+        let body_req_args: Vec<vmir::Val> = param_vals.iter().chain(&as_body).cloned().collect();
         // Contract link over the leading params — set on the main decl AND on
         // the `#ensures` decl itself (whose facts are proven under the entry
         // pre assumption, so the verifier must guard them by this pre-token).
@@ -227,23 +263,22 @@ impl FunctionTranslator<'_, Metaed> {
         // the main one, after `result` on `#ensures`).
         let requires_link = |snap: Option<vmir::Val>| -> Option<vmir::Requires> {
             let m = meta_requires?;
+            // The link is what a caller has proven.
+            let args = param_vals.iter().chain(&as_caller).cloned().collect();
             Some(match snap {
                 Some(snap) => vmir::Requires::Framed {
                     resource: m,
-                    args: param_vals.clone(),
+                    args,
                     snap,
                 },
-                None => vmir::Requires::Pure(vmir::ContractCall {
-                    member: m,
-                    args: param_vals.clone(),
-                }),
+                None => vmir::Requires::Pure(vmir::ContractCall { member: m, args }),
             })
         };
 
         // #ensures: a boolean function `(params ++ result) -> Bool`, with the
-        // snapshot appended for a heap-dependent function. `result` occupies
-        // `Val::Temp(n_params)`, the snapshot (if any) `Temp(n_params + 1)`;
-        // body temps start after them.
+        // `is_caller` flag and a heap-dependent function's snapshot appended, if
+        // any. `result` occupies `Val::Temp(n_params)`, the others and then the
+        // body temps come after it.
         if let Some(ensures) = &f.ensures {
             let slot = ensures_slot.expect("declared when f.ensures is Some");
             let mut ens_params = params.clone();
@@ -252,7 +287,15 @@ impl FunctionTranslator<'_, Metaed> {
             let mut env = env.clone();
             let result = ctx.interner.get("result").expect("interned by `finalize`");
             env.insert(result, vmir::Val::Temp(n_params));
-            let mut val_base = n_params + 1;
+            // A caller assumes the postcondition, the body proves it.
+            let pair_side = as_caller.is_some().then(|| {
+                ens_params.push(vmir::Type::Bool);
+                PairSide::Contract {
+                    is_caller: vmir::Val::Temp(ens_params.len() - 1),
+                    inhaled_if: Polarity::Positive,
+                }
+            });
+            let mut val_base = ens_params.len();
             let mut snap_entry = None;
             let mut ens_snap = None;
             if let Some(snap_ty) = &snap_ty {
@@ -263,7 +306,7 @@ impl FunctionTranslator<'_, Metaed> {
                 let snap_val = vmir::Val::Temp(val_base);
                 snap_entry = Some(pure_exp::SnapEntry {
                     resource: *req_id,
-                    args: param_vals.clone(),
+                    args: body_req_args.clone(),
                     snap: snap_val.clone(),
                 });
                 ens_snap = Some(snap_val);
@@ -277,12 +320,15 @@ impl FunctionTranslator<'_, Metaed> {
                 requires: meta_requires,
                 ensures: None,
                 params: param_vals.clone(),
+                is_caller: as_body.clone(),
                 snap: None,
             });
             let body = pure_exp::lower_function_body(
-                ctx,
-                &env,
-                ensures,
+                |sink, heap| {
+                    sink.pair_side = pair_side;
+                    let v = spatial::lower_assertion_bool(ctx, &env, sink, heap, None, ensures)?;
+                    Ok(v.unwrap_or(vmir::TRUE))
+                },
                 val_base,
                 vmir::HeapVal::Empty,
                 wf_contract,
@@ -321,7 +367,7 @@ impl FunctionTranslator<'_, Metaed> {
             let snap_val = vmir::Val::Temp(n_params);
             snap_entry = Some(pure_exp::SnapEntry {
                 resource: *req_id,
-                args: param_vals.clone(),
+                args: body_req_args,
                 snap: snap_val.clone(),
             });
             contract_snap = Some(snap_val);
@@ -335,14 +381,21 @@ impl FunctionTranslator<'_, Metaed> {
             // rides along for a heap-dependent function (`FnContract.snap`).
             ensures: meta_ensures,
             params: param_vals.clone(),
+            is_caller: as_body,
             snap: contract_snap.clone(),
         };
         let body = match &f.body {
             None => None,
             Some(body_exp) => Some(pure_exp::lower_function_body(
-                ctx,
-                &env,
-                body_exp,
+                |sink, heap| {
+                    let hctx = pure_exp::HeapCtx {
+                        value: heap,
+                        perm: heap,
+                        old: None,
+                        in_quantifier: false,
+                    };
+                    pure_exp::lower(ctx, &env, sink, hctx, body_exp)
+                },
                 val_base,
                 vmir::HeapVal::Empty,
                 Some(contract),
@@ -350,8 +403,9 @@ impl FunctionTranslator<'_, Metaed> {
             )?),
         };
         let name = definer.intern_name(&fname);
-        // The ensures link: `#ensures(params, result[, s])`. `Result` is the
-        // one place `ContractArg::Result` is expressible.
+        // The ensures link: `#ensures(params, result[, is_caller][, s])`, what a
+        // caller learns. `Result` is the one place `ContractArg::Result` is
+        // expressible.
         let ensures_link = meta_ensures.map(|m| {
             let mut args: Vec<vmir::ContractArg> = param_vals
                 .iter()
@@ -359,6 +413,7 @@ impl FunctionTranslator<'_, Metaed> {
                 .map(vmir::ContractArg::Val)
                 .collect();
             args.push(vmir::ContractArg::Result);
+            args.extend(as_caller.clone().map(vmir::ContractArg::Val));
             if heap_dep {
                 args.push(vmir::ContractArg::Val(vmir::Val::Temp(n_params)));
             }

@@ -3,7 +3,7 @@
 field f: Int
 
 method read(x: Ref) returns (v: Int)
-  requires [true, acc(x.f)] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]`
+  requires [true, acc(x.f)]
 {
-  v := x.f
+  v := x.f //~ ERROR: insufficient permission
 }

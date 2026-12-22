@@ -1,0 +1,11 @@
+// The caller holds `A` but owes the larger `B`.
+field f: Int
+
+method m(x: Ref)
+  requires [acc(x.f, 1/4), acc(x.f, 1/2)]
+
+method client(x: Ref)
+  requires acc(x.f, 1/4)
+{
+  m(x) //~ ERROR: insufficient permission
+}

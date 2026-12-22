@@ -1,0 +1,7 @@
+// The body must give up `B`, which it does not hold.
+field f: Int
+
+method m(x: Ref)
+  ensures [true, acc(x.f)] //~ ERROR: insufficient permission
+{
+}

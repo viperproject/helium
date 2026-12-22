@@ -1,0 +1,32 @@
+// A contract with pairs used inside an `if` arm, from a macro, and recursively.
+field f: Int
+
+define owned(x) [acc(x.f, 1/2), acc(x.f)]
+
+method m(x: Ref, n: Int)
+  requires owned(x)
+  ensures [acc(x.f) && x.f == old(x.f), acc(x.f, 1/2)]
+{
+}
+
+method client(x: Ref, b: Bool)
+  requires acc(x.f) && x.f == 1
+{
+  if (b) {
+    m(x, 2)
+  }
+  assert x.f == 1
+  assert perm(x.f) == write
+}
+
+method rec(n: Int) returns (r: Int)
+  requires [n >= 0, n >= 0 && n < 100]
+  ensures [r >= 0, r == 0]
+{
+  r := 0
+  if (n > 0 && n < 100) {
+    r := rec(n - 1)
+    assert r >= 0
+    r := 0
+  }
+}

@@ -1,0 +1,7 @@
+// Contradicting sides must not make the body inconsistent: it sees only
+// `x == 1`.
+method m(x: Int)
+  requires [x == 1, x == 2]
+{
+  assert false //~ ERROR: assertion failed
+}

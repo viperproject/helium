@@ -1,0 +1,4 @@
+method m(x: Int) {
+  assume [true, x > 0]
+  assert x > 0 //~ ERROR: assertion failed
+}

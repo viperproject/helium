@@ -1,15 +1,15 @@
-// KNOWN LIMITATION: "unsupported construct: inhale-exhale expression `[A, B]`".
+// KNOWN LIMITATION: "`perm` not allowed here" in a contract.
 //
 // Nagini wraps its obligation checks in `[true, perm(..) == none && forperm ..]`
-// in nearly every contract and loop invariant; Prusti (`Ru1/prusti`) and
-// Voila emit `[A, B]` too. This error blocks 178 of the 1017 re-run
-// marco_benchmark files (see also `forperm.vpr`, which those
-// contracts need next). `unsupported/inhale_exhale.vpr` pins the rejection
-// itself; this case pins that the program should verify.
+// in nearly every contract and loop invariant. The pair `[A, B]` itself is
+// supported (`passing/inhale_exhale/`), but a contract becomes a resource, which
+// cannot see the heap of its user. Those contracts also need `forperm.vpr`.
+// `unsupported/perm_in_pair.vpr` pins the rejection itself; this case pins that
+// the program should verify.
 field f: Int
 
 method m(x: Ref)
-  requires [true, perm(x.f) == none] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]`
+  requires [true, perm(x.f) == none] //~ ERROR: `perm` not allowed here
 
 method client(x: Ref) { //~ NOTE: depends on `m`, which was not verified
   m(x)

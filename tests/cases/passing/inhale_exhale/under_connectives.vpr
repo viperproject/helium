@@ -1,0 +1,56 @@
+// The pair is an assertion, so it may sit under `&&`, the right of `==>`, the
+// branches of `?:`, and inside another pair. The side is chosen by the
+// direction of the whole assertion, wherever the pair is.
+field f: Int
+
+method conjunct(x: Ref)
+  requires acc(x.f, 1/2) && [x.f > 0, true] && [acc(x.f, 1/2), true]
+{
+  assert x.f > 0
+  x.f := 0
+}
+
+method conjunct_client(x: Ref)
+  requires acc(x.f) && x.f == -1
+{
+  conjunct(x)
+  assert perm(x.f) == 1/2
+}
+
+method implication(x: Ref, b: Bool)
+  requires b ==> [acc(x.f), true]
+{
+  if (b) {
+    x.f := 1
+  }
+}
+
+method implication_client(x: Ref) {
+  implication(x, true)
+  implication(x, false)
+}
+
+method ternary(x: Ref, b: Bool)
+  requires b ? [acc(x.f), true] : [true, acc(x.f)]
+{
+  assert perm(x.f) == (b ? write : none)
+}
+
+method ternary_client(x: Ref)
+  requires acc(x.f)
+{
+  ternary(x, true)
+  assert perm(x.f) == write
+  ternary(x, false)
+  assert perm(x.f) == none
+}
+
+method nested(x: Int)
+  requires [[x == 1, false], [false, x == 2]]
+{
+  assert x == 1
+}
+
+method nested_client() {
+  nested(2)
+}

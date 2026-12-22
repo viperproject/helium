@@ -1,0 +1,12 @@
+// The body proves `B`, but the caller may only assume `A`.
+method m() returns (y: Int)
+  ensures [true, y > 0]
+{
+  y := 1
+}
+
+method client() {
+  var y: Int
+  y := m()
+  assert y > 0 //~ ERROR: assertion failed
+}

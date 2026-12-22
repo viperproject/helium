@@ -1,0 +1,18 @@
+// Both sides of the pair hold permission, in different amounts, so the caller's
+// and the body's balance differ after the same call.
+field f: Int
+
+method m(x: Ref)
+  requires [acc(x.f, 1/4), acc(x.f, 1/2)]
+  ensures [acc(x.f, 1/2), acc(x.f, 1/4)]
+{
+  assert perm(x.f) == 1/4
+}
+
+method client(x: Ref)
+  requires acc(x.f)
+  ensures acc(x.f) && x.f == old(x.f)
+{
+  m(x)
+  assert perm(x.f) == write
+}

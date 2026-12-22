@@ -1,0 +1,9 @@
+// `B` is exhaled at the end of the body, where only `A` was assumed.
+method m() {
+  var i: Int := 0
+  while (i < 10)
+    invariant [true, i == 0] //~ ERROR: assertion failed
+  {
+    i := i + 1
+  }
+}

@@ -1,0 +1,18 @@
+// Each side is framed on its own, and facts about the heap survive a call whose
+// two sides hold different amounts. `old(..)` in either side means the
+// method's pre-state.
+field f: Int
+
+method inc(x: Ref)
+  requires acc(x.f)
+  ensures [acc(x.f) && x.f > old(x.f), acc(x.f) && x.f == old(x.f) + 1]
+{
+  x.f := x.f + 1
+}
+
+method client(x: Ref)
+  requires acc(x.f) && x.f == 5
+{
+  inc(x)
+  assert x.f > 5
+}

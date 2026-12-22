@@ -1,0 +1,6 @@
+// The body may assume `A`, not the `B` its callers prove.
+function div(x: Int): Int
+  requires [true, x != 0]
+{
+  10 \ x //~ ERROR: divisor may be zero
+}
