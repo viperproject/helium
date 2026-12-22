@@ -224,7 +224,7 @@ impl BlockScratch {
         }
         stats::bump(|s| s.block_scratch_saturations += 1);
         stats::bump(|s| s.block_scratch_iterations += s.sat_iterations - before);
-        stats::bump(|s| s.graph_timing.0.scratch += t.elapsed().as_secs_f64());
+        stats::bump(|s| s.graph_timing.scratch += t.elapsed().as_secs_f64());
     }
 
     /// Run the terminating reductions over the scratch, recorded in the stats.
@@ -236,7 +236,7 @@ impl BlockScratch {
             let (n1, c1, _) = self.sizes();
             eprintln!("[scratch-red] {n0}n/{c0}c -> {n1}n/{c1}c");
         }
-        stats::bump(|s| s.graph_timing.0.scratch += t.elapsed().as_secs_f64());
+        stats::bump(|s| s.graph_timing.scratch += t.elapsed().as_secs_f64());
     }
 }
 

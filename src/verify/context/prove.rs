@@ -360,7 +360,7 @@ impl<'a> VerifyContext<'a> {
             );
         }
         self.scratch = Some(sc);
-        stats::bump(|s| s.graph_timing.0.scratch_clone += t_clone.elapsed().as_secs_f64());
+        stats::bump(|s| s.graph_timing.scratch_clone += t_clone.elapsed().as_secs_f64());
         stats::bump(|s| s.block_scratch_clones += 1);
     }
 

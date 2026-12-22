@@ -56,7 +56,7 @@ pub(crate) fn prove(
     obligation: Obligation,
 ) -> bool {
     let t_build = std::time::Instant::now();
-    let solve_before = stats::with_stats(|s| s.z3_timing.0.solve);
+    let solve_before = stats::with_stats(|s| s.z3_timing.solve);
     let logging = log::enabled();
     let rlimit_before = logging.then(|| ctxt.smt.solver.resources_used()).flatten();
 
@@ -78,13 +78,13 @@ pub(crate) fn prove(
     let key = query_key(ctxt, goal, pc);
     let failed = ctxt.smt.failed_before(&key);
     if failed.is_some_and(|tried| tried >= foralls) {
-        stats::bump(|s| s.z3_timing.0.failed_memo_hits += 1);
+        stats::bump(|s| s.z3_timing.failed_memo_hits += 1);
         return false;
     }
 
     let query = build_query(ctxt, goal, pc);
 
-    stats::bump(|s| s.z3_timing.0.build += t_build.elapsed().as_secs_f64());
+    stats::bump(|s| s.z3_timing.build += t_build.elapsed().as_secs_f64());
 
     // The first try is skipped if it failed on these facts already.
     let has_retry = foralls == Foralls::IfNeeded;
@@ -92,7 +92,7 @@ pub(crate) fn prove(
     let res = match first {
         Some(SatResult::Unsat) => SatResult::Unsat,
         _ if has_retry => {
-            stats::bump(|s| s.z3_timing.0.retries += u64::from(!needs_foralls));
+            stats::bump(|s| s.z3_timing.retries += u64::from(!needs_foralls));
             let t_retry = std::time::Instant::now();
             ctxt.smt.solver.push(1);
             assert_program_foralls(ctxt);
@@ -104,7 +104,7 @@ pub(crate) fn prove(
             for fact in &query {
                 ctxt.smt.assert(fact);
             }
-            stats::bump(|s| s.z3_timing.0.build += t_retry.elapsed().as_secs_f64());
+            stats::bump(|s| s.z3_timing.build += t_retry.elapsed().as_secs_f64());
             let res = check(ctxt, &[]);
             ctxt.smt.solver.pop(1);
             res
@@ -119,7 +119,6 @@ pub(crate) fn prove(
     let total_secs = t_build.elapsed().as_secs_f64();
     stats::bump(|s| {
         s.z3_by_origin
-            .0
             .entry(origin)
             .or_default()
             .record(res, retried, total_secs)
@@ -127,7 +126,7 @@ pub(crate) fn prove(
     if logging {
         // `check` adds each check's time to the stats sink, so the query's
         // solve time is what the sink grew by.
-        let solve_secs = stats::with_stats(|s| s.z3_timing.0.solve) - solve_before;
+        let solve_secs = stats::with_stats(|s| s.z3_timing.solve) - solve_before;
         let rlimit_used = rlimit_delta(rlimit_before, ctxt.smt.solver.resources_used());
         log::log_query(
             ctxt,
@@ -168,13 +167,13 @@ fn check(ctxt: &mut VerifyContext, query: &[Term]) -> SatResult {
     let t_solve = std::time::Instant::now();
     let res = ctxt.smt.solver.check_sat_assuming(query);
     stats::bump(|s| {
-        s.z3_timing.0.solve += t_solve.elapsed().as_secs_f64();
-        s.z3_timing.0.calls += 1;
-        s.z3_timing.0.facts += query.len() as u64;
+        s.z3_timing.solve += t_solve.elapsed().as_secs_f64();
+        s.z3_timing.calls += 1;
+        s.z3_timing.facts += query.len() as u64;
         match res {
-            SatResult::Unsat => s.z3_timing.0.unsat += 1,
-            SatResult::Sat => s.z3_timing.0.sat += 1,
-            SatResult::Unknown => s.z3_timing.0.unknown += 1,
+            SatResult::Unsat => s.z3_timing.unsat += 1,
+            SatResult::Sat => s.z3_timing.sat += 1,
+            SatResult::Unknown => s.z3_timing.unknown += 1,
         }
     });
     res

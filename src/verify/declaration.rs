@@ -1905,7 +1905,7 @@ fn unit_context<'a>(
 fn ground_timed<T>(f: impl FnOnce() -> T) -> T {
     let t = std::time::Instant::now();
     let out = f();
-    stats::bump(|s| s.graph_timing.0.ground += t.elapsed().as_secs_f64());
+    stats::bump(|s| s.graph_timing.ground += t.elapsed().as_secs_f64());
     out
 }
 

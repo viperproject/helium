@@ -1,5 +1,4 @@
 pub mod config;
-pub mod json;
 pub mod peak_memory;
 pub mod pipeline;
 /// Deterministic hash maps and sets for the whole crate. `std`'s default hasher

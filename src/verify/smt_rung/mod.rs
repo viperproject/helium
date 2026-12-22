@@ -115,7 +115,7 @@ fn new_solver(config: &SmtConfig) -> Box<dyn Solver> {
         #[cfg(not(feature = "cvc5"))]
         SmtSolver::Cvc5 => panic!("smt.solver = \"cvc5\" needs the Cargo feature `cvc5`"),
     };
-    stats::bump(|s| s.z3_timing.0.init += t.elapsed().as_secs_f64());
+    stats::bump(|s| s.z3_timing.init += t.elapsed().as_secs_f64());
     solver
 }
 
@@ -194,8 +194,8 @@ impl SmtTranslation {
         let t = std::time::Instant::now();
         self.solver.assert(fact);
         stats::bump(|s| {
-            s.z3_timing.0.assert += t.elapsed().as_secs_f64();
-            s.z3_timing.0.facts += 1;
+            s.z3_timing.assert += t.elapsed().as_secs_f64();
+            s.z3_timing.facts += 1;
         });
     }
 }

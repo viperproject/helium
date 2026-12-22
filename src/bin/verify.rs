@@ -37,10 +37,10 @@
 mod cli;
 
 use clap::Parser;
-use helium::json::Json;
 use helium::pipeline::{MemberResult, PhaseTimings, PipelineError};
 use helium::verify::VerifyStats;
 use helium::{Config, peak_memory, pipeline};
+use serde::{Serialize, Serializer};
 use std::{path::Path, process::ExitCode, time::Duration};
 
 /// What `--version` prints; the `helium-build` prefix makes it greppable.
@@ -131,12 +131,49 @@ fn exit_code(clean: bool) -> ExitCode {
     }
 }
 
-fn build_info() -> Vec<(&'static str, Json)> {
-    vec![
-        ("schema", Json::from(JSON_SCHEMA)),
-        ("commit", Json::from(env!("HELIUM_GIT_COMMIT"))),
-        ("dirty", Json::from(env!("HELIUM_GIT_DIRTY") == "true")),
-    ]
+/// The report of `--json` (see the module docs).
+#[derive(Serialize)]
+struct Report<'a> {
+    schema: u64,
+    commit: &'static str,
+    dirty: bool,
+    file: &'a str,
+    config: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    overrides: Vec<String>,
+    ok: bool,
+    /// Why nothing was verified. Then there is no `run`.
+    error: Option<String>,
+    #[serde(flatten)]
+    run: Option<Run<'a>>,
+    peak_rss_mb: Option<f64>,
+}
+
+/// What a verified file adds to a [`Report`].
+#[derive(Serialize)]
+struct Run<'a> {
+    results: Vec<MemberRow<'a>>,
+    #[serde(serialize_with = "seconds")]
+    phases: &'a [(&'static str, Duration)],
+    total: f64,
+    #[serde(serialize_with = "seconds")]
+    member_times: &'a [(String, Duration)],
+    stats: &'a VerifyStats,
+}
+
+#[derive(Serialize)]
+struct MemberRow<'a> {
+    name: &'a str,
+    status: &'static str,
+    detail: Option<String>,
+}
+
+/// Named times as an object of seconds.
+fn seconds<S: Serializer, K: Serialize>(
+    times: &&[(K, Duration)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(times.iter().map(|(name, d)| (name, d.as_secs_f64())))
 }
 
 /// `--json`: one JSON object on stdout (see the module docs).
@@ -146,83 +183,46 @@ fn report_json(
     overrides: Vec<String>,
     outcome: &Outcome,
 ) -> ExitCode {
-    let mut out = build_info();
-    out.push(("file", Json::from(args.file.as_str())));
-    out.push((
-        "config",
-        Json::opt(config, |p| Json::from(p.display().to_string())),
-    ));
-    if !overrides.is_empty() {
-        out.push((
-            "overrides",
-            Json::Arr(overrides.into_iter().map(Json::from).collect()),
-        ));
-    }
-    let clean = match outcome {
-        Err(e) => {
-            out.push(("ok", Json::Bool(false)));
-            out.push(("error", Json::from(e.to_string())));
-            false
-        }
-        Ok((results, timings, member_times, stats)) => {
-            let clean = results.iter().all(|(_, s)| s.is_ok());
-            out.push(("ok", Json::Bool(clean)));
-            out.push(("error", Json::Null));
-            out.push(("results", results_json(results)));
-            out.push((
-                "phases",
-                Json::obj(timings.phases.iter().map(|(name, d)| (*name, secs(*d)))),
-            ));
-            out.push(("total", secs(timings.total)));
-            out.push((
-                "member_times",
-                Json::obj(
-                    member_times
-                        .iter()
-                        .map(|(name, d)| (name.clone(), secs(*d))),
-                ),
-            ));
-            out.push(("stats", stats.to_json()));
-            clean
-        }
+    let run = outcome
+        .as_ref()
+        .ok()
+        .map(|(results, timings, member_times, stats)| Run {
+            results: results
+                .iter()
+                .map(|(name, status)| MemberRow {
+                    name,
+                    status: status.tag(),
+                    detail: Some(status.to_string()).filter(|d| !d.is_empty()),
+                })
+                .collect(),
+            phases: &timings.phases,
+            total: timings.total.as_secs_f64(),
+            member_times,
+            stats,
+        });
+    let clean = outcome
+        .as_ref()
+        .is_ok_and(|(results, ..)| results.iter().all(|(_, s)| s.is_ok()));
+    let report = Report {
+        schema: JSON_SCHEMA,
+        commit: env!("HELIUM_GIT_COMMIT"),
+        dirty: env!("HELIUM_GIT_DIRTY") == "true",
+        file: &args.file,
+        config: config.map(|p| p.display().to_string()),
+        overrides,
+        ok: clean,
+        error: outcome.as_ref().err().map(|e| e.to_string()),
+        run,
+        peak_rss_mb: peak_memory::peak_rss_bytes().map(|b| b as f64 / (1024.0 * 1024.0)),
     };
-    out.push((
-        "peak_rss_mb",
-        Json::opt(peak_memory::peak_rss_bytes(), |b| {
-            Json::from(b as f64 / (1024.0 * 1024.0))
-        }),
-    ));
-    println!("{}", Json::obj(out));
+    println!(
+        "{}",
+        serde_json::to_string(&report).expect("a report is plain data")
+    );
     if let (true, Ok((_, _, member_times, stats))) = (args.breakdown, outcome) {
         print_breakdown(member_times, stats);
     }
     exit_code(clean)
-}
-
-fn secs(d: Duration) -> Json {
-    Json::from(d.as_secs_f64())
-}
-
-/// Each member as `{name, status, detail}`; `detail` is null when empty.
-fn results_json(results: &[MemberResult]) -> Json {
-    Json::Arr(
-        results
-            .iter()
-            .map(|(name, status)| {
-                let detail = status.to_string();
-                let detail = if detail.is_empty() {
-                    Json::Null
-                } else {
-                    Json::from(detail)
-                };
-                Json::obj([
-                    ("name", Json::from(name.as_str())),
-                    ("status", Json::from(status.tag())),
-                    ("detail", detail),
-                ])
-            })
-            .collect(),
-    )
 }
 
 /// The default text rows on stdout, timings and counters on stderr.
@@ -253,6 +253,11 @@ fn report_text(outcome: &Outcome, breakdown: bool) -> ExitCode {
     if breakdown {
         print_breakdown(member_times, stats);
     }
+    // How long each rule took is left to `--breakdown`.
+    let stats = VerifyStats {
+        rule_timing: Default::default(),
+        ..stats.clone()
+    };
     eprintln!("[STATS] {stats:?}");
     exit_code(results.iter().all(|(_, s)| s.is_ok()))
 }
@@ -264,19 +269,19 @@ fn print_breakdown(member_times: &[(String, Duration)], stats: &VerifyStats) {
     for (name, dur) in &rows {
         eprintln!("  {name:<24} {dur:>10.3?}");
     }
-    let mut rules: Vec<_> = stats.rule_timing.0.iter().collect();
+    let mut rules: Vec<_> = stats.rule_timing.iter().collect();
     rules.sort_by(|a, b| b.1.total_cmp(a.1));
     eprintln!("[RULE-TIMING] (slowest first)");
     for (name, t) in rules.iter().take(20) {
         eprintln!("  {name:<40} {:>8.1}ms", *t * 1e3);
     }
-    let z3 = stats.z3_timing.0;
+    let z3 = stats.z3_timing;
     eprintln!(
         "[Z3-TIMING] build {:>8.1}ms  solve {:>8.1}ms",
         z3.build * 1e3,
         z3.solve * 1e3
     );
-    let mut origins: Vec<_> = stats.z3_by_origin.0.iter().collect();
+    let mut origins: Vec<_> = stats.z3_by_origin.iter().collect();
     origins.sort_by(|a, b| b.1.seconds.total_cmp(&a.1.seconds));
     eprintln!("[Z3-BY-ORIGIN] (unit/construct/obligation, slowest first)");
     for ((unit, construct, obligation), c) in origins {

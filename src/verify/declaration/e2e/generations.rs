@@ -71,10 +71,10 @@ method m()
     };
     let (results, stats) = verify_all(&program(MAX_GENERATION));
     assert!(outcome(&results, "m").is_ok());
-    assert_eq!(stats.z3_timing.0.retries, 0, "the e-graph derives it");
+    assert_eq!(stats.z3_timing.retries, 0, "the e-graph derives it");
     let (results, stats) = verify_all(&program(MAX_GENERATION + 1));
     assert!(outcome(&results, "m").is_ok());
-    assert_eq!(stats.z3_timing.0.retries, 1, "only Z3, with the axiom");
+    assert_eq!(stats.z3_timing.retries, 1, "only Z3, with the axiom");
 }
 
 /// An instance deferred at the bound is not forgotten: once the term it matched
@@ -110,10 +110,10 @@ method m(a: Ref, b: Ref, known: Bool)
     let (results, stats) = verify_all(&program(&format!("assert P(nx({frontier}))")));
     assert!(outcome(&results, "m").is_ok());
     assert!(stats.inst_deferred > 0);
-    assert_eq!(stats.z3_timing.0.retries, 1, "the e-graph alone stops");
+    assert_eq!(stats.z3_timing.retries, 1, "the e-graph alone stops");
     let named = format!("assume b == {frontier}\n    assert P(nx(b))");
     let (results, stats) = verify_all(&program(&named));
-    assert_eq!(stats.z3_timing.0.retries, 0, "the e-graph builds it");
+    assert_eq!(stats.z3_timing.retries, 0, "the e-graph builds it");
     assert!(
         outcome(&results, "m").is_ok(),
         "{:?}",
@@ -151,12 +151,12 @@ method m(a: Int) {{
     for (depth, reach) in stated {
         let (results, stats) = verify_all(&program(depth, reach));
         assert!(outcome(&results, "m").is_ok());
-        assert_eq!(stats.z3_timing.0.retries, 0, "the e-graph derives it");
+        assert_eq!(stats.z3_timing.retries, 0, "the e-graph derives it");
         assert_eq!(stats.inst_generation_peak, u64::from(reach));
 
         let (results, stats) = verify_all(&program(depth, reach + 1));
         assert!(outcome(&results, "m").is_ok());
-        assert_eq!(stats.z3_timing.0.retries, 1, "only Z3, with the axiom");
+        assert_eq!(stats.z3_timing.retries, 1, "only Z3, with the axiom");
         assert!(stats.inst_deferred > 0);
     }
 }
@@ -210,12 +210,12 @@ method m()
     };
     let (results, stats) = verify_all(&program(3));
     assert!(outcome(&results, "m").is_ok());
-    assert_eq!(stats.z3_timing.0.retries, 0, "the e-graph derives it");
+    assert_eq!(stats.z3_timing.retries, 0, "the e-graph derives it");
     assert_eq!(stats.inst_generation_peak, 3);
 
     let (results, stats) = verify_all(&program(4));
     assert!(outcome(&results, "m").is_ok());
-    assert_eq!(stats.z3_timing.0.retries, 1, "only Z3, with the quantifier");
+    assert_eq!(stats.z3_timing.retries, 1, "only Z3, with the quantifier");
     assert!(stats.inst_deferred > 0);
 }
 

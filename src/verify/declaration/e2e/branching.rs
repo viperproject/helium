@@ -441,7 +441,7 @@ method client(r: Ref, a: Int, b: Int, p: Bool)
         let (results, _, stats) =
             crate::verify::verify_with_stats(&analyzed, &crate::Config::default());
         let verified = results.iter().all(|(_, r)| r.is_ok());
-        (verified, stats.z3_timing.0.calls)
+        (verified, stats.z3_timing.calls)
     };
     // The e-graph's own proof is meant, not Z3's.
     assert_eq!(verify("a == b || !p"), (true, 0));
