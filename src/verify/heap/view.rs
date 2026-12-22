@@ -819,32 +819,41 @@ fn take_from_set(
 
 /// The value at a location from its `holders`. A location has one value, so
 /// any two holders with a positive share there agree; that is assumed here,
-/// under the pc. The value is the first holder's whose share is known positive,
-/// behind an `ite` on each holder before it that may be positive; fresh when no
-/// holder is known positive.
+/// under the pc. A holder known positive under the pc therefore names the value
+/// by itself. When none is known positive, the value is an `ite` on each holder
+/// that may be positive, and fresh where none is.
 fn value_at(ctx: &mut VerifyContext<'_>, holders: &[Share], ty: &Type, pc_lits: &[Lit]) -> Id {
     let perms = assume_pairwise(ctx, holders, pc_lits);
-    let positive: Vec<Id> = perms
-        .iter()
-        .map(|&p| expr!(ctx, (0 / 1) < r { p }))
-        .collect();
-    // Without the program's quantifiers: most holders asked here are drained
-    // ones, positive on no path, for which the quantified retry runs to
-    // `unknown`. Not a plain probe: a holder not known positive stays behind its
-    // own `ite` guard, which is sound but leaves the value an `ite` chain where
-    // the proof would name it, and later obligations on that value then fail
-    // (`functions.rs_m_test04_get_t`, a predicate exhale 70 instructions on).
-    let known = holders
-        .iter()
-        .position(|h| h.positive(ctx, pc_lits, Effort::QuantifierFree));
-    let (mut value, upto) = match known {
-        Some(k) => (holders[k].value, k),
-        None => (ctx.fresh_symbolic_value(ty.clone()), holders.len()),
-    };
-    for i in (0..upto).rev() {
-        value = ctx.add(Symbolic::Ite([positive[i], holders[i].value, value]));
+    if let Some(h) = known_positive(ctx, holders, pc_lits) {
+        return h.value;
+    }
+    let mut value = ctx.fresh_symbolic_value(ty.clone());
+    for (h, &p) in holders.iter().zip(&perms).rev() {
+        let positive = expr!(ctx, (0 / 1) < r { p });
+        value = ctx.add(Symbolic::Ite([positive, h.value, value]));
     }
     value
+}
+
+/// A holder known to hold a positive share under the pc, if there is one.
+///
+/// The e-graph is asked about every holder before Z3 is asked about any: a location
+/// can have many drained holders, positive on no path, and each would cost a query
+/// per read. The newest is asked first, since older ones tend to be the drained ones.
+///
+/// Z3 is still asked when the e-graph knows none: without a named holder the value
+/// is an `ite` chain, and later obligations on it can fail
+/// (`functions.rs_m_test04_get_t`, a predicate exhale 70 instructions on). There the
+/// oldest goes first: in those programs it is the one Z3 proves. The program's
+/// quantifiers are left out, whose retry runs to `unknown` on a drained holder.
+fn known_positive<'h>(
+    ctx: &mut VerifyContext<'_>,
+    holders: &'h [Share],
+    pc_lits: &[Lit],
+) -> Option<&'h Share> {
+    let mut known = |h: &&Share, effort| h.positive(ctx, pc_lits, effort);
+    let by_probe = holders.iter().rev().find(|h| known(h, Effort::Probe));
+    by_probe.or_else(|| holders.iter().find(|h| known(h, Effort::QuantifierFree)))
 }
 
 /// For every two `holders`, `pc ∧ 0 < p_i ∧ 0 < p_j ⇒ v_i == v_j`. Returns the

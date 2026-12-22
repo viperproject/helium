@@ -1,0 +1,25 @@
+// A chunk drained on a path stays in the heap with the value it had. A read there
+// must not take that value: the location's value is that of the chunk that holds it.
+field f: Int
+
+method back(x: Ref) returns (y: Ref)
+  requires acc(x.f)
+  ensures y == x && acc(y.f)
+
+method stale_in_branch(x: Ref, b: Bool)
+  requires acc(x.f) && x.f == 7
+{
+  if (b) {
+    var y: Ref
+    y := back(x)
+    assert x.f == 7 //~ ERROR: assertion failed
+  }
+}
+
+method stale_after_join(x: Ref, b: Bool)
+  requires acc(x.f) && x.f == 7
+{
+  var y: Ref
+  if (b) { y := back(x) }
+  assert x.f == 7 //~ ERROR: assertion failed
+}

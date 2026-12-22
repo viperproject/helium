@@ -1,0 +1,37 @@
+// suite: no-z3
+//
+// `x.f` is given up on one path after another and each time returned under another
+// name. A read then meets several chunks that may hold the location, the older ones
+// drained on the paths taken since. The chunk that came back last holds it and names
+// its value alone, whatever is left of the older ones.
+field f: Int
+
+method back(x: Ref) returns (y: Ref)
+  requires acc(x.f)
+  ensures y == x && acc(y.f) && y.f == 7
+
+method newest_holds(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  if (b) {
+    var y1: Ref
+    y1 := back(x)
+    var y2: Ref
+    y2 := back(x)
+    var y3: Ref
+    y3 := back(x)
+    assert x.f == 7
+  }
+}
+
+method after_join(x: Ref, b0: Bool, b1: Bool)
+  requires acc(x.f) && x.f == 7
+{
+  var y0: Ref
+  var y1: Ref
+  if (b0) { y0 := back(x) }
+  if (b1) {
+    y1 := back(x)
+    assert x.f == 7
+  }
+}
