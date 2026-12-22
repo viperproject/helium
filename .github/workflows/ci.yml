@@ -2,10 +2,11 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
-  # Pushes to this repository already run CI; this covers PRs from forks, whose
-  # commits never land on a branch here (the jobs below skip same-repo PRs).
+    branches: [main]
+  # Tests the PR merged with its base, not its branch alone.
   pull_request:
+  # The merge queue waits for these jobs.
+  merge_group:
   workflow_dispatch:
 
 concurrency:
@@ -25,7 +26,6 @@ env:
 jobs:
   fmt:
     name: rustfmt
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -35,7 +35,6 @@ jobs:
 
   clippy:
     name: clippy
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -49,7 +48,6 @@ jobs:
 
   test:
     name: regression tests
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -85,7 +83,6 @@ jobs:
 
   corpus:
     name: benchmark corpora
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

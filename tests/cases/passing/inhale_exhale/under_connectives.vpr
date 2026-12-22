@@ -1,6 +1,6 @@
 // The pair is an assertion, so it may sit under `&&`, the right of `==>`, the
-// branches of `?:`, and inside another pair. The side is chosen by the
-// direction of the whole assertion, wherever the pair is.
+// branches of `?:`, the body of a `let`, and inside another pair. The side is
+// chosen by the direction of the whole assertion, wherever the pair is.
 field f: Int
 
 method conjunct(x: Ref)
@@ -53,4 +53,24 @@ method nested(x: Int)
 
 method nested_client() {
   nested(2)
+}
+
+method bound(x: Ref)
+  requires let v == (1) in [acc(x.f) && x.f == v, true]
+{
+  assert x.f == 1
+}
+
+method bound_client(x: Ref) {
+  bound(x)
+}
+
+method bound_fact(x: Int)
+  requires let v == (x + 1) in [v == 2, v == 3]
+{
+  assert x == 1
+}
+
+method bound_fact_client() {
+  bound_fact(2)
 }

@@ -1,0 +1,7 @@
+// The caller must prove `B` with the bound variable's value.
+method m(x: Int)
+  requires let v == (x + 1) in [true, v > 1]
+
+method client() {
+  m(0) //~ ERROR: assertion failed
+}
