@@ -8,7 +8,8 @@
 //! another, or above zero ([`Step`]). A goal of this kind holds if a chain of known
 //! steps climbs at least as far ([`Steps::climb`]): `i < j` and `j < n` give `i < n`,
 //! and `0 <= i` and `i < n` give `0 < n`. A goal `a && b` holds if both parts do ([`Goal`]).
-//! `a == b` is `a <= b && b <= a`, as a goal and as a known comparison.
+//! `a == b` is `a <= b && b <= a`, as a goal and as a known comparison. A known `x == y`
+//! or `x == 5` is not two steps but one unknown or none ([`Same`], [`Lines::new`]).
 //!
 //! The known comparisons ([`Known`]) are those the graph has decided, which always
 //! hold, and those of the path condition. Nothing is written to the graph, nothing is
@@ -46,7 +47,7 @@ pub(crate) fn prove(
     let goal = (!refute).then(|| Goal::new(g, goal));
     if let Some(goal) = &goal {
         // Reading the facts is the bulk of the work, so only for a goal with a step.
-        let own = Lines::new(g, goal.comparisons());
+        let own = Lines::new(g, goal.comparisons(), &[]);
         if goal.comparisons().all(|c| own.step(c).is_none()) {
             return None;
         }
@@ -56,22 +57,25 @@ pub(crate) fn prove(
         read: HashSet::default(),
         guarded: HashMap::default(),
     };
-    let decided = known.comparisons(vec![(TRUE, true), (FALSE, false)]);
+    let decided = vec![(TRUE, true), (FALSE, false)];
     let assumed = pc.map(|(x, polarity)| (x, polarity == Polarity::Positive));
-    let assumed = known.comparisons(assumed.collect());
-
-    let goals = goal.iter().flat_map(Goal::comparisons);
-    let lines = Lines::new(g, goals.chain(&decided).chain(&assumed));
-    let mut steps = Steps::default();
-    for (facts, proof) in [(decided, Proof::Always), (assumed, Proof::UnderPc)] {
-        for fact in facts.iter().filter_map(|c| lines.step(c)) {
-            steps.add(fact);
-        }
+    let mut facts = Vec::new();
+    for (open, proof) in [
+        (decided, Proof::Always),
+        (assumed.collect(), Proof::UnderPc),
+    ] {
+        facts.extend(known.comparisons(open));
+        // Lines use the facts too, so those of the path condition get lines of their own.
+        let lines = Lines::new(g, goal.iter().flat_map(Goal::comparisons), &facts);
+        let (steps, same) = lines.steps(&facts);
         let proven = match &goal {
             None => steps.contradictory(),
             Some(goal) => goal.holds(
                 |claim| proof == Proof::UnderPc && known.read.contains(&claim),
-                |c| lines.step(c).is_some_and(|step| steps.give(&step)),
+                |c| {
+                    let step = lines.step(c);
+                    step.is_some_and(|step| steps.give(&same.step(&step)))
+                },
             ),
         };
         if proven {
@@ -88,6 +92,8 @@ struct Comparison {
     strict: bool,
     /// Whether this says that the two are integers. An equality does not say.
     int: bool,
+    /// Whether this is one half of an equality.
+    equal: bool,
 }
 
 /// What it means for `n` to be `is`, if it is a `<`.
@@ -101,6 +107,7 @@ fn less_than(n: Node<'_>, is: bool) -> Option<Comparison> {
         b,
         strict: is,
         int: op == BinOp::LtI,
+        equal: false,
     })
 }
 
@@ -115,6 +122,7 @@ fn equal(n: Node<'_>) -> Option<[Comparison; 2]> {
         b,
         strict: false,
         int: false,
+        equal: true,
     }))
 }
 
@@ -376,6 +384,8 @@ impl Equation {
 struct Lines<'g> {
     g: &'g EGraph,
     of: HashMap<Id, Line>,
+    /// Whether an integer is said to be a fraction.
+    broken: bool,
 }
 
 impl<'g> Lines<'g> {
@@ -383,17 +393,26 @@ impl<'g> Lines<'g> {
     /// class becomes an unknown of its own only when there is no such equation. So
     /// classes that define each other need no care, and an equation is looked at once
     /// for each of its classes.
-    fn new<'c>(g: &'g EGraph, comparisons: impl Iterator<Item = &'c Comparison>) -> Self {
+    ///
+    /// Of the goals and the known `facts`. A class that a fact says is a number has that
+    /// for its line.
+    fn new<'c>(
+        g: &'g EGraph,
+        goals: impl Iterator<Item = &'c Comparison>,
+        facts: &'c [Comparison],
+    ) -> Self {
         let mut lines = Lines {
             g,
             of: HashMap::default(),
+            broken: false,
         };
         let mut equations: Vec<Equation> = Vec::new();
         // The equations each class is in.
         let mut uses: HashMap<Id, Vec<usize>> = HashMap::default();
         // Every class, and whether it is an integer.
         let mut classes: BTreeMap<Id, bool> = BTreeMap::new();
-        let mut open: Vec<(Id, bool)> = comparisons
+        let mut open: Vec<(Id, bool)> = goals
+            .chain(facts)
             .flat_map(|c| [(c.a, c.int), (c.b, c.int)])
             .collect();
         while let Some((x, int)) = open.pop() {
@@ -422,6 +441,11 @@ impl<'g> Lines<'g> {
             .keys()
             .filter_map(|x| Some((*x, Line::constant(lines.literal(*x)?))))
             .collect();
+        let numbers = facts.iter().filter(|c| c.equal).filter_map(|c| {
+            let number = Line::constant(lines.literal(c.a)?);
+            Some((g.find(c.b), number))
+        });
+        let numbers: Vec<_> = numbers.collect();
         // The oldest class first: terms are built from older ones.
         let unknowns = classes.iter().map(|(class, int)| {
             let x = Unknown {
@@ -434,7 +458,7 @@ impl<'g> Lines<'g> {
             };
             (*class, line)
         });
-        for (class, line) in literals.into_iter().chain(unknowns) {
+        for (class, line) in literals.into_iter().chain(numbers).chain(unknowns) {
             let mut found = vec![(class, line)];
             while let Some((class, line)) = found.pop() {
                 if lines.of.contains_key(&class) {
@@ -445,6 +469,10 @@ impl<'g> Lines<'g> {
                 found.extend(uses.filter_map(|i| lines.solve(&equations[*i])));
             }
         }
+        lines.broken = classes.iter().any(|(class, int)| {
+            let line = &lines.of[class];
+            *int && line.x.is_none() && !line.c.is_integer()
+        });
         lines
     }
 
@@ -505,10 +533,46 @@ impl<'g> Lines<'g> {
         Some((x, found))
     }
 
+    fn line(&self, x: Id) -> &Line {
+        &self.of[&self.g.find(x)]
+    }
+
+    /// What `facts` say about the unknowns: which are the same, and the steps between
+    /// the others.
+    fn steps(&self, facts: &[Comparison]) -> (Steps, Same) {
+        let mut same = Same::default();
+        let mut far = Vec::new();
+        for fact in facts {
+            let [a, b] = [fact.a, fact.b].map(|x| self.line(x));
+            match (&a.x, &b.x) {
+                _ if fact.equal && a == b => {}
+                (Some((k, x)), Some((l, y))) if fact.equal && k == l && a.c == b.c => {
+                    same.merge(x.class, y.class);
+                }
+                _ => far.extend(self.step(fact)),
+            }
+        }
+        let mut steps = Steps::default();
+        if self.broken {
+            // Zero is above itself.
+            steps.add(Step {
+                low: None,
+                high: None,
+                by: Height {
+                    far: BigRational::one(),
+                    strict: 0,
+                },
+            });
+        }
+        for step in &far {
+            steps.add(same.step(step));
+        }
+        (steps, same)
+    }
+
     /// `c` as a step. `None` if it relates its unknowns in another way.
     fn step(&self, c: &Comparison) -> Option<Step> {
-        let line = |x: Id| &self.of[&self.g.find(x)];
-        let (a, b) = (line(c.a), line(c.b));
+        let (a, b) = (self.line(c.a), self.line(c.b));
         // `b - a` is `k * (x - y) + rest`, where no unknown stands for zero.
         let (k, x, y) = match (&b.x, &a.x) {
             (Some((k, x)), Some((l, y))) if x == y => (k - l, Some(*x), None),
@@ -583,6 +647,50 @@ impl Add for &Height {
         Height {
             far: &self.far + &o.far,
             strict: self.strict + o.strict,
+        }
+    }
+}
+
+/// Unknowns known to be the same. There are often hundreds of such equalities. As two
+/// steps each they would make the search walk back and forth between them.
+#[derive(Default)]
+struct Same {
+    /// The one that stands for each. One that is missing stands for itself.
+    of: HashMap<Id, Id>,
+    /// All that one stands for, itself included.
+    members: HashMap<Id, Vec<Id>>,
+}
+
+impl Same {
+    fn find(&self, x: Id) -> Id {
+        self.of.get(&x).copied().unwrap_or(x)
+    }
+
+    fn merge(&mut self, x: Id, y: Id) {
+        let [x, y] = [x, y].map(|x| self.find(x));
+        if x == y {
+            return;
+        }
+        let [xs, ys] = [x, y].map(|x| self.members.remove(&x).unwrap_or_else(|| vec![x]));
+        // Moving the fewer moves each only `log(unknowns)` times.
+        let (kept, mut all, moved) = if xs.len() >= ys.len() {
+            (x, xs, ys)
+        } else {
+            (y, ys, xs)
+        };
+        for x in &moved {
+            self.of.insert(*x, kept);
+        }
+        all.extend(moved);
+        self.members.insert(kept, all);
+    }
+
+    /// `step` between those that stand for its two.
+    fn step(&self, step: &Step) -> Step {
+        Step {
+            low: step.low.map(|x| self.find(x)),
+            high: step.high.map(|x| self.find(x)),
+            by: step.by.clone(),
         }
     }
 }
@@ -909,6 +1017,125 @@ mod tests {
             let under = |goal| prove(&g, goal, [(d_is_a, Polarity::Positive)].into_iter());
             assert_eq!(under(below_c), Some(Proof::UnderPc));
             assert_eq!(under(d_is_e), None);
+        }
+    }
+
+    /// 200 unknowns in a row, each one more than the one before, added in both orders.
+    #[test]
+    fn row_of_equalities() {
+        let mut g = graph();
+        let [zero, one, n] = [0, 1, 200].map(|i| g.add(Symbolic::Lit(Literal::Int(i.into()))));
+        let mut row = vec![zero];
+        let mut pc = Vec::new();
+        for i in 0..200 {
+            let [x] = fresh(&mut g);
+            let next = bin(&mut g, BinOp::AddI, row[i], one);
+            pc.push((bin(&mut g, BinOp::Eq, x, next), Polarity::Positive));
+            row.push(x);
+        }
+        let last = row[200];
+        let is_n = bin(&mut g, BinOp::Eq, last, n);
+        let below_n = bin(&mut g, BinOp::LtI, last, n);
+        let other = bin(&mut g, BinOp::Eq, last, one);
+        g.rebuild();
+        for _ in 0..2 {
+            pc.reverse();
+            let under = |goal| prove(&g, goal, pc.iter().copied());
+            assert_eq!(under(is_n), Some(Proof::UnderPc));
+            assert_eq!(under(below_n), None);
+            assert_eq!(under(FALSE), None);
+            let contradiction = pc.iter().copied().chain([(other, Polarity::Positive)]);
+            assert_eq!(prove(&g, FALSE, contradiction), Some(Proof::UnderPc));
+        }
+    }
+
+    /// `x == 5` as a fact: for terms of `x`, against another number, and not as something
+    /// that always holds when only the path condition says it.
+    #[test]
+    fn equal_to_a_number() {
+        let mut g = graph();
+        let [x, y] = fresh(&mut g);
+        let [five, six, seven] = [5, 6, 7].map(|i| g.add(Symbolic::Lit(Literal::Int(i.into()))));
+        let sum = bin(&mut g, BinOp::AddI, x, y);
+        let is_five = bin(&mut g, BinOp::Eq, x, five);
+        let is_six = bin(&mut g, BinOp::Eq, x, six);
+        let small = bin(&mut g, BinOp::LtI, y, six);
+        let shifted = bin(&mut g, BinOp::AddI, y, six);
+        let below = bin(&mut g, BinOp::LtI, sum, shifted);
+        let less = bin(&mut g, BinOp::LtI, x, seven);
+        g.rebuild();
+        let yes = |x| (x, Polarity::Positive);
+        let under = |goal, pc: &[_]| prove(&g, goal, pc.iter().copied());
+        for goal in [below, less, is_five] {
+            assert_eq!(under(goal, &[yes(is_five)]), Some(Proof::UnderPc));
+            assert_eq!(under(goal, &[yes(small)]), None);
+        }
+        assert_eq!(under(is_six, &[yes(is_five)]), None);
+        assert_eq!(under(FALSE, &[yes(is_five)]), None);
+        for pc in [[is_five, is_six], [is_six, is_five]] {
+            assert_eq!(under(FALSE, &pc.map(yes)), Some(Proof::UnderPc));
+        }
+    }
+
+    /// `2 * x == 5` contradicts itself for an integer, and not for a real.
+    #[test]
+    fn half_an_integer() {
+        for (times, less, five) in [
+            (BinOp::MulI, BinOp::LtI, Literal::Int(5.into())),
+            (
+                BinOp::MulR,
+                BinOp::LtR,
+                Literal::Real(BigRational::from_integer(5.into())),
+            ),
+        ] {
+            let is_int = times == BinOp::MulI;
+            let two = match &five {
+                Literal::Int(_) => Literal::Int(2.into()),
+                _ => Literal::Real(BigRational::from_integer(2.into())),
+            };
+            let mut g = graph();
+            let [x, y] = fresh(&mut g);
+            let [two, five] = [two, five].map(|l| g.add(Symbolic::Lit(l)));
+            let twice = bin(&mut g, times, two, x);
+            let same = bin(&mut g, BinOp::Eq, twice, five);
+            let unrelated = bin(&mut g, less, x, y);
+            g.rebuild();
+            for goal in [FALSE, unrelated] {
+                let proof = prove(&g, goal, [(same, Polarity::Positive)].into_iter());
+                // Any goal follows from a contradiction.
+                assert_eq!(proof, is_int.then_some(Proof::UnderPc));
+            }
+        }
+    }
+
+    /// 200 unknowns said to be the same one, and what is known of the ends.
+    #[test]
+    fn the_same_unknown() {
+        let mut g = graph();
+        let nine = g.add(Symbolic::Lit(Literal::Int(9.into())));
+        let all = fresh::<200>(&mut g);
+        let mut pc = Vec::new();
+        for i in 1..200 {
+            // Each with an earlier one, so that groups of all sizes meet.
+            let same = bin(&mut g, BinOp::Eq, all[i], all[i & (i - 1)]);
+            pc.push((same, Polarity::Positive));
+        }
+        let [other] = fresh(&mut g);
+        let [low, high] = [(nine, all[199]), (other, all[199])]
+            .map(|(x, y)| (bin(&mut g, BinOp::LtI, x, y), Polarity::Positive));
+        let above = bin(&mut g, BinOp::LtI, nine, all[127]);
+        let unrelated = bin(&mut g, BinOp::LtI, nine, other);
+        let below = bin(&mut g, BinOp::LtI, all[64], nine);
+        g.rebuild();
+        pc.extend([low, high]);
+        for _ in 0..2 {
+            pc.reverse();
+            let under = |goal| prove(&g, goal, pc.iter().copied());
+            assert_eq!(under(above), Some(Proof::UnderPc));
+            assert_eq!(under(unrelated), None);
+            assert_eq!(under(FALSE), None);
+            let contradiction = pc.iter().copied().chain([(below, Polarity::Positive)]);
+            assert_eq!(prove(&g, FALSE, contradiction), Some(Proof::UnderPc));
         }
     }
 
