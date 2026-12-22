@@ -14,7 +14,7 @@
 //! UPDATE_PERF_BASELINE=1 cargo test --test perf_regression
 //! ```
 //!
-//! and review the resulting diff. See `plans/verification-perf-regression.md`.
+//! and review the resulting diff.
 
 use std::path::{Path, PathBuf};
 

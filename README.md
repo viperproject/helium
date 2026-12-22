@@ -38,9 +38,7 @@ Helium was initially developed by Jakub Adam Trzykowski.
     - `failing/` – cases that are expected to be rejected
     - `known_limitations/` – tracked incompletenesses
     - `unsupported/` – unsupported constructs that must be reported cleanly
-- `benchmarks/` – benchmark suites and baseline snapshots (see `benchmarks/README.md`)
-- `bench/` – the benchmark runner (a separate workspace member): times rustc, Helium and Silicon per file, extracts Rust and Viper shape metrics, writes one JSON per run
-- `tools/bench/` – `run.py` / `backfill.py` record runs on the `benchmarks` branch; `site/` is the GitHub Pages site that plots them
+- `benchmarks/` – benchmark programs and their expected verdicts and cost counters (see `benchmarks/README.md`)
 - `vendor/egglog/` – the [egglog](https://github.com/egraphs-good/egglog) e-graph library, as a submodule of the fork [The-Ray-Man/egglog](https://github.com/The-Ray-Man/egglog); `src/verify/egraph/` is built on its `egglog-bridge`, the layer below its language
 - `Cargo.toml` – Rust project configuration
 - `rust-toolchain.toml` – pins the nightly toolchain
@@ -92,11 +90,10 @@ cargo run --bin verify -- --breakdown tests/cases/passing/field.vpr
 
 This prints the verification status of each member and, with `--breakdown`, the slowest verification steps, rule timings, and the time the SMT rung spent building and solving its problems. The SMT rung is on by default; turn it off in the [configuration](#configuration) to see what the e-graph tiers prove on their own.
 
-For tools, `--json` prints one JSON object instead (statuses, phase timings, per-member times, all verifier counters, peak memory, the build's git commit), and `--viper-metrics` prints shape metrics of the parsed program without verifying:
+For tools, `--json` prints one JSON object instead (statuses, phase timings, per-member times, all verifier counters, peak memory, the build's git commit):
 
 ```bash
 cargo run --release --bin verify -- --json tests/cases/passing/field.vpr
-cargo run --release --bin verify -- --viper-metrics tests/cases/passing/field.vpr
 ```
 
 ## Configuration
@@ -109,15 +106,11 @@ cargo run --release --bin verify -- --viper-metrics tests/cases/passing/field.vp
 
 Values use TOML syntax, including arrays. For example, `HELIUM_SMT_ENABLED=false verify -Hsmt.enabled=true -Hsmt.rlimit=500000 file.vpr` enables the SMT solver for one run. Use single quotes in the shell to pass an array such as `'-Hrewrite.drop_rules=["contra-congruence"]'`.
 
-Unknown keys in files or flags, bad types and unknown rule names are errors. `verify` reports overrides on stderr or in the JSON `overrides` array. `--suite` ignores the file and environment and rejects explicit settings. Standalone `--viper-metrics` without `--json` only parses the input and skips configuration entirely.
+Unknown keys in files or flags, bad types and unknown rule names are errors. `verify` reports overrides on stderr or in the JSON `overrides` array. `--suite` ignores the file and environment and rejects explicit settings.
 
 [`config.toml`](config.toml) is a template that lists and explains every key at its default. Copy it to `helium.toml` and edit it, or pass it with `--config`.
 
 The tests and perf baselines always use the defaults. Tracing and self-checks are not configuration: they stay environment variables named `HELIUM_*` (`HELIUM_VIZ`, `HELIUM_Z3_LOG`, `HELIUM_TRACE_QP`, ...).
-
-## Benchmark pipeline
-
-Per commit, `tools/bench/run.py` records how long Helium takes on every benchmark file next to `rustc` and Viper's Silicon, the verifier's cost counters, and each program's shape, on the `benchmarks` branch; its GitHub Pages site shows trends, commit-against-commit comparisons, scaling fits and metric correlations. See `benchmarks/README.md`.
 
 ## Typical workflow
 

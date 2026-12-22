@@ -147,7 +147,7 @@ impl Units {
 }
 
 /// The name a declaration is reported under.
-pub fn unit_name(decl: &Declaration) -> String {
+fn unit_name(decl: &Declaration) -> String {
     match decl {
         Declaration::Import(i) => format!("import {}", i.path),
         Declaration::Define(d) => ident_name(&d.name.0),

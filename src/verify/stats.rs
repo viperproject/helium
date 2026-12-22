@@ -1,7 +1,7 @@
 //! Cost metrics for one `verify::verify` run, used by the performance
 //! regression tests. The *deterministic* counters (the rules run on one thread, so
-//! a fixed rule set + input gives fixed counts) are gated as exact-match snapshots; the timing
-//! fields are a non-gating trend (see `plans/verification-perf-regression.md`).
+//! a fixed rule set + input gives fixed counts) are gated by `tests/perf_regression.rs`; the timing
+//! fields are a non-gating trend.
 
 use crate::verify::smt::SatResult;
 use std::cell::RefCell;
