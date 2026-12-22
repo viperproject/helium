@@ -1,0 +1,7 @@
+// suite: no-z3
+// Root cause: the linear tier takes the worst arm of each conditional on its own
+// (`verify::linear::ends`), also of two with the same condition. Z3 proves this.
+method m(p: Perm, b: Bool) {
+  inhale none < p
+  assert none < (b ? p : none) + (b ? none : p) //~ ERROR: assertion failed
+}

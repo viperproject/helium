@@ -1,0 +1,26 @@
+// Each goal is one off from what the arms and the bounds of the unknown give.
+method nothing_left(p: Perm, a: Ref, b: Ref) {
+  inhale none < p
+  assert none < p - p / 2 - (a == b ? p / 2 : none) //~ ERROR: assertion failed
+}
+
+method low_end(p: Perm, b: Bool) {
+  inhale none <= p
+  assert none < p - (b ? p / 2 : none) //~ ERROR: assertion failed
+}
+
+// Positive near both ends of one arm, but not at the high end of the other.
+method arms_cross(x: Int, b: Bool) {
+  inhale 0 < x && x <= 10
+  assert 0 < (b ? x : 10 - x) //~ ERROR: assertion failed
+}
+
+method unbounded(p: Perm, b: Bool) {
+  inhale none < p
+  assert none < (b ? p : write - p) //~ ERROR: assertion failed
+}
+
+method too_many_parts(p: Perm, a: Bool, b: Bool, c: Bool) {
+  inhale none < p
+  assert none <= p - (a ? p / 2 : none) - (b ? p / 2 : none) - (c ? p / 2 : none) //~ ERROR: assertion failed
+}

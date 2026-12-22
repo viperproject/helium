@@ -1,0 +1,25 @@
+// suite: no-z3
+// Amounts that depend on whether two references are the same.
+
+method part_taken_if_equal(p: Perm, a: Ref, b: Ref) {
+  inhale none < p
+  assert none < p - p / 66 - (a == b ? p / 66 : none)
+}
+
+method two_conditions(p: Perm, a: Ref, b: Ref, c: Ref) {
+  inhale none < p
+  assert none < p - (a == b ? p / 3 : none) - (a == c ? p / 2 : p / 4)
+}
+
+// Which arm is smaller depends on `x`.
+method arms_cross(x: Int, b: Bool) {
+  inhale 0 < x && x < 9
+  assert 0 < (b ? x : 10 - x)
+  assert (b ? x : 10 - x) < 11
+}
+
+method nested(p: Perm, b: Bool, c: Bool) {
+  inhale none <= p && p < write
+  assert (b ? p / 2 : (c ? p : none)) < write
+  assert none <= p - (b ? p / 2 : (c ? p : none))
+}
