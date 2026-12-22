@@ -1,5 +1,5 @@
 // QP medium: a conditional body — the distinguished member gets write, the
-// rest 1/2 (`flatten_qp` splits on the ternary's guard).
+// rest 1/2 (typechecking splits on the ternary's guard).
 //
 // Must VERIFY.
 field f: Int

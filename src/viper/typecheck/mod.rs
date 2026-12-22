@@ -272,7 +272,7 @@ impl<'g> LocalEnv<'g> {
         c.resolve_shared_destructors()?;
         c.resolve_arith()?;
         let table = c.tc.type_check().map_err(TypeError::from)?;
-        LoweringCtx::new(self, &table).lower_spatial::<Ext>(exp)
+        LoweringCtx::new(self, &table).lower_spatial::<Ext>(exp, false)
     }
 
     /// Typecheck a clause of a function postcondition. It is a pure fact, except
@@ -1534,7 +1534,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
 
         // An `acc`-free subtree is one pure fact: constrain it whole, so each
         // of its nodes gets a key. A quantified permission's pure leaf (e.g. a
-        // pure `c ==> e` or `a && b`) is lowered whole by `flatten_qp`, not
+        // pure `c ==> e` or `a && b`) is lowered whole (see `lower_spatial`), not
         // walked like the spatial `==>` / `&&` below.
         // A pair `[A, B]` is an assertion even when both sides are pure.
         let pure = !mentions_acc(exp) && !mentions_pair(exp);
@@ -1955,164 +1955,51 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         ))))
     }
 
-    /// Flatten the body of a quantified permission into its leaves, each
-    /// paired with the conjunction of the guards on its path. This is Silver's
-    /// `desugarSourceQuantifiedPermissionSyntax` (its `&&`, `==>` and `? :`
-    /// cases):
-    ///
-    /// | body | action |
-    /// |---|---|
-    /// | `acc`-free `e` | one [`QpLeaf::Pure`], `⋀conds ==> e` (just `e` if none) |
-    /// | `c ==> r` | push `c`, recurse into `r` |
-    /// | `c ? t : e` | push `c` for `t`, push `!c` for `e` |
-    /// | `l && r` | recurse into both |
-    /// | `acc(R, p)` / bare `P(..)` | one [`QpLeaf::Perm`], `cond = ⋀conds` (`true` if none) |
-    /// | anything else | rejected (e.g. a nested quantified permission) |
-    ///
-    /// Leaves come out in source order, so a pure leaf that reads a location
-    /// follows the leaf that grants it, as in `acc(x.f) && x.f == 1`.
-    ///
-    /// Everything is lowered with the host's extension `A`, so a heap read in
-    /// the condition, receiver or amount (e.g. `n.next.f`) is legal wherever
-    /// the host allows one; translation decides whether it can be lowered.
-    fn flatten_qp<A: PureExt>(
+    /// Lower an assertion. `in_qp` is set inside the body of a quantified
+    /// permission. There, an `acc`-free part is kept whole, so that it becomes
+    /// a single pure `forall` (see [`Self::distribute_forall`]), and a `let` or
+    /// `forall` that holds an `acc` is unsupported.
+    fn lower_spatial<Ext: PureExt>(
         &self,
         exp: &viper::Exp,
-        conds: &mut Vec<TypedPureExp<A>>,
-        out: &mut Vec<QpLeaf<A>>,
-    ) -> Result<(), TypeError> {
+        in_qp: bool,
+    ) -> Result<SpatialExp<Ext>, TypeError> {
+        use SpatialExpKind as S;
         use viper::ExpKind;
-        let conj = |conds: &[TypedPureExp<A>]| -> TypedPureExp<A> {
-            conds
-                .iter()
-                .cloned()
-                .reduce(|l, r| TypedPureExp {
-                    ty: Type::Bool,
-                    exp: Box::new(PureExpKind::Binary(BinOp::And, l, r)),
-                })
-                .unwrap_or(TypedPureExp {
-                    ty: Type::Bool,
-                    exp: Box::new(PureExpKind::Const(Literal::Bool(true))),
-                })
-        };
-        if !mentions_acc(exp) {
-            let body = self.lower_pure::<A>(exp)?;
-            let body = if conds.is_empty() {
-                body
-            } else {
-                TypedPureExp {
-                    ty: Type::Bool,
-                    exp: Box::new(PureExpKind::Binary(BinOp::Implies, conj(conds), body)),
-                }
-            };
-            out.push(QpLeaf::Pure(body));
-            return Ok(());
-        }
-        if let ExpKind::Call(call) = &*exp.kind
-            && matches!(call.kind, Some(viper::ExpCallKind::Predicate))
-        {
-            let res = self.lower_predicate_resource::<A>(call)?;
-            out.push(QpLeaf::Perm(conj(conds), res, write_perm()));
-            return Ok(());
-        }
-        match &*exp.kind {
-            ExpKind::Acc(acc_exp) => {
-                let res = self.lower_resource::<A>(&acc_exp.loc)?;
-                let perm = self.lower_pure::<A>(&acc_exp.perm)?;
-                out.push(QpLeaf::Perm(conj(conds), res, perm));
-                Ok(())
+
+        let lower = |e| self.lower_spatial::<Ext>(e, in_qp);
+        let kind = match &*exp.kind {
+            _ if in_qp && !mentions_acc(exp) => S::Pure(self.lower_pure(exp)?),
+            ExpKind::LetIn(..) | ExpKind::Quantifier(..) if in_qp => {
+                return Err(TypeError::Unsupported(
+                    "this `acc`-holding shape inside a quantified permission",
+                ));
             }
-            ExpKind::BinOp(viper::BinOp::And, l, r) => {
-                self.flatten_qp(l, conds, out)?;
-                self.flatten_qp(r, conds, out)
+            // A bare predicate call is shorthand for full permission.
+            ExpKind::Call(call) if matches!(call.kind, Some(viper::ExpCallKind::Predicate)) => {
+                S::Acc(self.lower_predicate_resource(call)?, write_perm())
+            }
+            ExpKind::Acc(acc) => {
+                S::Acc(self.lower_resource(&acc.loc)?, self.lower_pure(&acc.perm)?)
+            }
+            ExpKind::LetIn(binder, value, body) if mentions_acc(body) || mentions_pair(body) => {
+                S::LetIn(Ident(binder.0.id()), self.lower_pure(value)?, lower(body)?)
+            }
+            ExpKind::BinOp(viper::BinOp::And, l, r) => S::Conj(lower(l)?, lower(r)?),
+            ExpKind::BinOp(viper::BinOp::InhaleExhale, l, r) => {
+                S::InhaleExhale(lower(l)?, lower(r)?)
             }
             ExpKind::BinOp(viper::BinOp::Implies, c, r) => {
-                conds.push(self.lower_pure::<A>(c)?);
-                let res = self.flatten_qp(r, conds, out);
-                conds.pop();
-                res
+                S::Implies(self.lower_pure(c)?, lower(r)?)
             }
-            ExpKind::Ternary(c, then, else_) => {
-                let c = self.lower_pure::<A>(c)?;
-                conds.push(c.clone());
-                let res = self.flatten_qp(then, conds, out);
-                conds.pop();
-                res?;
-                conds.push(TypedPureExp {
-                    ty: Type::Bool,
-                    exp: Box::new(PureExpKind::Unary(UnOp::Not, c)),
-                });
-                let res = self.flatten_qp(else_, conds, out);
-                conds.pop();
-                res
-            }
-            _ => Err(TypeError::Unsupported(
-                "this `acc`-holding shape inside a quantified permission",
-            )),
-        }
-    }
-
-    fn lower_spatial<Ext: PureExt>(&self, exp: &viper::Exp) -> Result<SpatialExp<Ext>, TypeError> {
-        use viper::ExpKind;
-
-        if let ExpKind::Call(call) = &*exp.kind {
-            if matches!(call.kind, Some(viper::ExpCallKind::Predicate)) {
-                let resource = self.lower_predicate_resource::<Ext>(call)?;
-                return Ok(SpatialExp(Box::new(SpatialExpKind::Acc(
-                    resource,
-                    write_perm(),
-                ))));
-            }
-        }
-
-        match &*exp.kind {
-            ExpKind::LetIn(binder, value, body) if mentions_acc(body) || mentions_pair(body) => {
-                Ok(SpatialExp(Box::new(SpatialExpKind::LetIn(
-                    Ident(binder.0.id()),
-                    self.lower_pure::<Ext>(value)?,
-                    self.lower_spatial::<Ext>(body)?,
-                ))))
-            }
-            ExpKind::Acc(acc_exp) => {
-                let resource = self.lower_resource::<Ext>(&acc_exp.loc)?;
-                let perm_exp = self.lower_pure::<Ext>(&acc_exp.perm)?;
-                Ok(SpatialExp(Box::new(SpatialExpKind::Acc(
-                    resource, perm_exp,
-                ))))
-            }
-
-            ExpKind::BinOp(viper::BinOp::And, l, r) => {
-                let ls = self.lower_spatial::<Ext>(l)?;
-                let rs = self.lower_spatial::<Ext>(r)?;
-                Ok(SpatialExp(Box::new(SpatialExpKind::Conj(ls, rs))))
-            }
-
-            ExpKind::BinOp(viper::BinOp::InhaleExhale, l, r) => {
-                let ls = self.lower_spatial::<Ext>(l)?;
-                let rs = self.lower_spatial::<Ext>(r)?;
-                Ok(SpatialExp(Box::new(SpatialExpKind::InhaleExhale(ls, rs))))
-            }
-
-            ExpKind::BinOp(viper::BinOp::Implies, l, r) => {
-                let cond_exp = self.lower_pure::<Ext>(l)?;
-                let rs = self.lower_spatial::<Ext>(r)?;
-                Ok(SpatialExp(Box::new(SpatialExpKind::Implies(cond_exp, rs))))
-            }
-
-            ExpKind::Ternary(cond, then, else_) => {
-                let cond_exp = self.lower_pure::<Ext>(cond)?;
-                let then_s = self.lower_spatial::<Ext>(then)?;
-                let else_s = self.lower_spatial::<Ext>(else_)?;
-                Ok(SpatialExp(Box::new(SpatialExpKind::Ternary {
-                    if_: cond_exp,
-                    then: then_s,
-                    else_: else_s,
-                })))
-            }
+            ExpKind::Ternary(c, then, else_) => S::Ternary {
+                if_: self.lower_pure(c)?,
+                then: lower(then)?,
+                else_: lower(else_)?,
+            },
             // A quantified permission. Binders and triggers lower exactly as
-            // for a pure `forall` (innards in the host's `Ext`); the body is flattened
-            // into one `QuantPerm` per `acc` (see `flatten_qp`), joined by
-            // `Conj`. Unlike a pure `forall`, an empty trigger list is legal.
+            // for a pure `forall` (innards in the host's `Ext`). Unlike a pure
+            // `forall`, an empty trigger list is legal.
             ExpKind::Quantifier(QuantifierKind::Forall, bound_vars, triggers, body)
                 if mentions_acc(body) =>
             {
@@ -2135,66 +2022,101 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                         "@helium.depth on a quantified permission",
                     ));
                 }
+                let body = self.lower_spatial::<Ext>(body, true)?;
                 let mut leaves = Vec::new();
-                self.flatten_qp(body, &mut Vec::new(), &mut leaves)?;
-                let parts = leaves
+                self.distribute_forall(&bound, &lowered_triggers, None, body, &mut leaves)?;
+                return Ok(leaves
                     .into_iter()
-                    .map(|leaf| match leaf {
-                        QpLeaf::Perm(cond, res, perm) => Ok(SpatialExp(Box::new(
-                            SpatialExpKind::Forall(Box::new(typed::QuantPerm {
-                                bound: bound.clone(),
-                                location_trigger: lowered_triggers.is_empty()
-                                    && location_can_trigger(&bound, &res),
-                                triggers: lowered_triggers.clone(),
-                                cond,
-                                res,
-                                perm,
-                            })),
-                        ))),
-                        // A pure leaf is a pure `forall` over the same binders
-                        // and triggers. Like any pure `forall` it needs an
-                        // explicit trigger: the QP's location is not borrowed.
-                        QpLeaf::Pure(body) => {
-                            check_triggers(&bound, &lowered_triggers, self.env.interner)?;
-                            let forall = Ext::lower_forall(Box::new(typed::Forall {
-                                bound: bound.clone(),
-                                triggers: lowered_triggers.clone(),
-                                depths: vec![InstDepth::Default; lowered_triggers.len()],
-                                body,
-                            }));
-                            Ok(SpatialExp(Box::new(SpatialExpKind::Pure(TypedPureExp {
-                                ty: Type::Bool,
-                                exp: Box::new(PureExpKind::Ext(forall)),
-                            }))))
-                        }
-                    })
-                    .collect::<Result<Vec<_>, TypeError>>()?;
-                // `mentions_acc(body)` held, so a leaf without an `acc` means
-                // the `acc` hid in a shape `flatten_qp` rejects; it never gets
-                // here. `ok_or` keeps the old error should that change.
-                parts
-                    .into_iter()
-                    .tree_reduce(|l, r| SpatialExp(Box::new(SpatialExpKind::Conj(l, r))))
-                    .ok_or(TypeError::Unsupported(
-                        "quantified permission without an `acc`",
-                    ))
+                    .tree_reduce(|l, r| SpatialExp(Box::new(S::Conj(l, r))))
+                    .expect("an assertion has at least one leaf"));
             }
-
-            _ => {
-                let pure_exp = self.lower_pure::<Ext>(exp)?;
-                Ok(SpatialExp(Box::new(SpatialExpKind::Pure(pure_exp))))
-            }
-        }
+            _ => S::Pure(self.lower_pure(exp)?),
+        };
+        Ok(SpatialExp(Box::new(kind)))
     }
-}
 
-/// One leaf of a quantified permission's body (see `LoweringCtx::flatten_qp`).
-enum QpLeaf<A> {
-    /// `cond ==> acc(res, perm)`: becomes a [`typed::QuantPerm`].
-    Perm(TypedPureExp<A>, ResourceExp<A>, TypedPureExp<A>),
-    /// An `acc`-free conjunct, already guarded by its path's conditions:
-    /// becomes a pure `forall` over the QP's binders and triggers.
-    Pure(TypedPureExp<A>),
+    /// Push `forall bound :: {triggers} guard ==> body` down to the leaves of
+    /// `body`, appended to `out`. This is Silver's
+    /// `desugarSourceQuantifiedPermissionSyntax`:
+    ///
+    /// | body | leaves |
+    /// |---|---|
+    /// | `l && r` | those of `l`, then of `r` |
+    /// | `c ==> r` | those of `r` under `guard && c` |
+    /// | `c ? t : e` | those of `t` under `guard && c`, then of `e` under `guard && !c` |
+    /// | `acc(R, p)` | one [`typed::QuantPerm`] |
+    /// | a pure `e` | one pure `forall` of `guard ==> e` |
+    ///
+    /// Leaves keep their source order, so a pure fact that reads a location
+    /// follows the permission that grants it, as in `acc(x.f) && x.f == 1`.
+    fn distribute_forall<Ext: PureExt>(
+        &self,
+        bound: &[TypedIdent],
+        triggers: &[Vec<TriggerTerm<Ext>>],
+        guard: Option<TypedPureExp<Ext>>,
+        body: SpatialExp<Ext>,
+        out: &mut Vec<SpatialExp<Ext>>,
+    ) -> Result<(), TypeError> {
+        use SpatialExpKind as S;
+
+        let bool_exp = |kind| TypedPureExp {
+            ty: Type::Bool,
+            exp: Box::new(kind),
+        };
+        let and = |guard, c| {
+            Some(match guard {
+                None => c,
+                Some(g) => bool_exp(PureExpKind::Binary(BinOp::And, g, c)),
+            })
+        };
+        let mut distribute =
+            |guard, body| self.distribute_forall(bound, triggers, guard, body, out);
+        let leaf = match *body.0 {
+            S::Conj(l, r) => {
+                distribute(guard.clone(), l)?;
+                return distribute(guard, r);
+            }
+            S::Implies(c, r) => return distribute(and(guard, c), r),
+            S::Ternary { if_, then, else_ } => {
+                distribute(and(guard.clone(), if_.clone()), then)?;
+                let not = bool_exp(PureExpKind::Unary(UnOp::Not, if_));
+                return distribute(and(guard, not), else_);
+            }
+            S::Acc(res, perm) => S::Forall(Box::new(typed::QuantPerm {
+                bound: bound.to_vec(),
+                location_trigger: triggers.is_empty() && location_can_trigger(bound, &res),
+                triggers: triggers.to_vec(),
+                cond: guard.unwrap_or_else(|| bool_exp(PureExpKind::Const(Literal::Bool(true)))),
+                res,
+                perm,
+            })),
+            // The result is an ordinary pure `forall`, so it needs an explicit
+            // trigger: the quantified permission's location is not borrowed.
+            S::Pure(body) => {
+                check_triggers(bound, triggers, self.env.interner)?;
+                let body = match guard {
+                    None => body,
+                    Some(g) => bool_exp(PureExpKind::Binary(BinOp::Implies, g, body)),
+                };
+                S::Pure(bool_exp(PureExpKind::Ext(Ext::lower_forall(Box::new(
+                    typed::Forall {
+                        bound: bound.to_vec(),
+                        triggers: triggers.to_vec(),
+                        depths: vec![InstDepth::Default; triggers.len()],
+                        body,
+                    },
+                )))))
+            }
+            S::LetIn(..) | S::InhaleExhale(..) | S::Forall(_) => {
+                unreachable!(
+                    "in a quantified permission, `lower_spatial` rejects `let` and `forall`, \
+                     and `constrain_spatial` rejects `[A, B]`"
+                )
+            }
+        };
+        out.push(SpatialExp(Box::new(leaf)));
+        Ok(())
+    }
 }
 
 // ==========================================
