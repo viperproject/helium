@@ -27,7 +27,7 @@ pub(crate) struct ScratchScope {
 /// learns about them has to go with the clone; that the constants stay declared
 /// says nothing about them.
 pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
-    ctxt.smt.solver.push(1);
+    ctxt.smt.solver.push();
     ctxt.smt.failed = FailedQueries::default();
     let tr = &ctxt.smt;
     ScratchScope {
@@ -50,7 +50,7 @@ pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
 /// scope was popped with it.
 pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, scope: ScratchScope) {
     let tr = &mut ctxt.smt;
-    tr.solver.pop(1);
+    tr.solver.pop();
     tr.failed = FailedQueries::default();
     if tr.max_node_id != scope.max_node_id || tr.max_merges_is != scope.max_merges_is {
         stats::bump(|s| s.z3_timing.scratch_scopes += 1);

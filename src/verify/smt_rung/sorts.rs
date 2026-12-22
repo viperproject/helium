@@ -162,6 +162,7 @@ fn declare_datatypes(ctxt: &mut VerifyContext, root: &Type) {
     }
     ctxt.smt
         .solver
+        .get()
         .declare(&Declaration::Datatypes(datatypes.clone()));
     ctxt.smt.adts.extend(group.into_keys().zip(datatypes));
 }

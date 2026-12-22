@@ -4,6 +4,35 @@
 
 use super::*;
 
+/// Only a unit that asks the solver something makes one. The quantified
+/// permission is there because it is checked in a throwaway graph, which opens
+/// a solver scope.
+#[test]
+fn a_solver_is_made_only_for_a_query() {
+    let z3_timing = |assertion: &str| {
+        let input = format!(
+            r#"
+field f: Int
+method client(s: Set[Ref], x: Int, y: Int)
+    requires forall r: Ref :: {{ r.f }} r in s ==> acc(r.f)
+    requires x > 2 && y > x
+{{
+    assert {assertion}
+}}
+"#
+        );
+        let analyzed = crate::vmir::analyze(lower(&input)).expect("acyclic");
+        let (results, _, stats) =
+            crate::verify::verify_with_stats(&analyzed, &crate::Config::default());
+        assert!(results.iter().all(|(_, r)| r.is_ok()), "{results:?}");
+        stats.z3_timing
+    };
+    let unasked = z3_timing("x > 2");
+    assert_eq!((unasked.calls, unasked.init), (0, 0.0));
+    let asked = z3_timing("x + y > 5");
+    assert!(asked.calls > 0 && asked.init > 0.0, "{asked:?}");
+}
+
 #[test]
 fn branch_selects_predicate_instance_by_argument() {
     // Which predicate instance gets folded depends on the branch; using

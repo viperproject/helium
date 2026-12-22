@@ -71,6 +71,7 @@ pub(super) fn assert_unique_sort(ctxt: &mut VerifyContext, ty: &Type) {
         let enumeration = DatatypeDec::new(format!("Unique@{ty}"), constructors);
         ctxt.smt
             .solver
+            .get()
             .declare(&Declaration::Datatypes(vec![enumeration.clone()]));
         let domain = sort(ctxt, ty);
         let ret = Sort::Named(enumeration.name.clone());
