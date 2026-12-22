@@ -1,0 +1,13 @@
+// See `value.vpr`. With a reference the wrong value is a location, and the
+// permission to it is taken where the program holds none.
+
+field f: Int
+
+method taken_through_jumped_over_reference(b: Bool, r: Ref)
+  requires acc(r.f)
+{
+  if (b) { goto end }
+  var x: Ref := r
+  label end
+  exhale acc(x.f) //~ ERROR: insufficient permission
+}

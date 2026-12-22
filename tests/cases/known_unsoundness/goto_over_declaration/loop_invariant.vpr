@@ -1,0 +1,14 @@
+// See `value.vpr`. A loop after the label does not write `x`, so its value
+// before the loop is used in the invariant and after the loop.
+
+method into_loop(b: Bool) {
+  if (b) { goto start }
+  var x: Int := 5
+  label start
+  var i: Int := 0
+  while (i < 3)
+    invariant x == 5 //~ ERROR: assertion failed
+  {
+    i := i + 1
+  }
+}

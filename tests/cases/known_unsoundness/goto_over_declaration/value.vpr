@@ -1,0 +1,19 @@
+// A `goto` that jumps over a declaration leaves the variable with an arbitrary
+// value. The join at the label took the value of the path that declares it for
+// both paths.
+
+method jumped_over(b: Bool) {
+  if (b) { goto end }
+  var x: Int := 5
+  label end
+  assert x == 5 //~ ERROR: assertion failed
+}
+
+// Three edges into the label: one join per pair of edges.
+method jumped_over_twice(b: Bool, c: Bool) {
+  if (b) { goto end }
+  if (c) { goto end }
+  var x: Int := 5
+  label end
+  assert x == 5 //~ ERROR: assertion failed
+}
