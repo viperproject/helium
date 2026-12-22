@@ -39,11 +39,9 @@ impl Scan {
     }
 }
 
-/// Whether an expression mentions `acc(..)` anywhere, or asserts a predicate
-/// by its shorthand `P(..)` (`acc(P(..), write)`) — what makes a `forall` body
-/// a quantified permission rather than a pure fact. The predicate an
-/// `unfolding` or `perm` names is a pure use, so those are not descended into
-/// (an `unfolding`'s body still is).
+/// Whether the expression asserts a permission via `acc(..)` or the shorthand
+/// `P(..)`. Predicates in triggers, `unfolding` targets and `perm` queries
+/// do not assert permissions. A `let` binding's value must itself be pure.
 pub(crate) fn mentions_acc(exp: &Exp) -> bool {
     struct FindAcc(bool);
     impl<'a> AstWalker<'a> for FindAcc {
@@ -53,7 +51,9 @@ pub(crate) fn mentions_acc(exp: &Exp) -> bool {
                 ExpKind::Call(call) if matches!(call.kind, Some(ExpCallKind::Predicate)) => {
                     self.0 = true
                 }
-                ExpKind::HeapUpdate(_, _, body) => return body.walk(self),
+                ExpKind::LetIn(_, _, body)
+                | ExpKind::Quantifier(_, _, _, body)
+                | ExpKind::HeapUpdate(_, _, body) => return body.walk(self),
                 ExpKind::UnOp(UnOp::Perm, _) => return,
                 _ => {}
             }

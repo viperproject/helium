@@ -1,0 +1,8 @@
+// An asserted `acc` under a `let` is about the bound location
+// (`tests/cases/passing/let/acc_in_let_positions.vpr`).
+
+field f: Int
+method m(x: Ref, z: Ref) {
+  inhale acc(x.f)
+  assert let y == (z) in acc(y.f) //~ ERROR: assertion failed
+}

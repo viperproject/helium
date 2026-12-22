@@ -1,0 +1,11 @@
+predicate P(r: Ref) { true }
+
+// A predicate trigger in the value does not make the let body spatial.
+method pure_trigger() {
+  assert let b == (forall r: Ref :: { P(r) } true) in b
+}
+
+// Neither does a trigger nested in the body.
+method nested_trigger() {
+  assert let b == (true) in (forall r: Ref :: { P(r) } (forall s: Ref :: { P(s) } b))
+}

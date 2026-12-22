@@ -1,0 +1,43 @@
+// suite: no-z3
+// Permissions under a let in contracts, predicates and statements.
+// Negative cases live in tests/cases/failing/let/.
+
+field f: Int
+
+predicate P(x: Ref) { let y == (x) in acc(y.f) && y.f > 0 }
+
+function get(x: Ref): Int
+  requires let y == (x) in acc(y.f)
+{ x.f }
+
+// Both conjuncts use the permission held before the exhale.
+method take(x: Ref)
+  requires acc(x.f)
+{
+  exhale let p == (perm(x.f)) in acc(x.f, p / 2) && acc(x.f, p / 2)
+  assert perm(x.f) == none
+}
+
+method pre(x: Ref)
+  requires let y == (x) in acc(y.f, 1/2) && y.f == 3
+  ensures let z == (x) in acc(z.f, 1/2) && z.f == 3
+{
+  assert let y == (x) in acc(y.f, 1/2) && x.f == 3
+  assert get(x) == 3
+  exhale let y == (x) in acc(y.f, 1/4)
+  inhale let y == (x) in acc(y.f, 1/4)
+}
+
+method pred(x: Ref)
+  requires acc(x.f) && x.f == 2
+{
+  fold P(x)
+  unfold P(x)
+  assert x.f == 2
+}
+
+method twice(x: Ref, n: Int)
+  requires acc(x.f)
+{
+  assert let k == (n + 1) in (k > n ==> acc(x.f, 1/2)) && k == n + 1
+}

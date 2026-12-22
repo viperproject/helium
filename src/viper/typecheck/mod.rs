@@ -829,18 +829,8 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             }
 
             ExpKind::LetIn(binder, value, body) => {
-                let value_key = self.constrain_pure(value)?;
-                let binder_spur = binder.0.id();
-                // Error if binder would shadow a currently in-scope name.
-                // Sibling scopes are fine: after the body, binder_spur is removed/restored.
-                if self.env.declared(binder_spur) || self.let_bindings.contains_key(&binder_spur) {
-                    return Err(TypeError::ShadowedName(
-                        self.env.interner.resolve(&binder_spur).to_string(),
-                    ));
-                }
-                self.let_bindings.insert(binder_spur, value_key);
-                let body_key = self.constrain_pure(body)?;
-                self.let_bindings.remove(&binder_spur);
+                let body_key =
+                    self.with_let(binder.0.id(), value, |this| this.constrain_pure(body))?;
                 self.tc.impose(key.equate_with(body_key))?;
             }
 
@@ -1577,6 +1567,25 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         Ok(())
     }
 
+    /// Constrain `body` with `name` bound to `value` (a `let`).
+    fn with_let<T>(
+        &mut self,
+        name: Spur,
+        value: &mut viper::Exp,
+        body: impl FnOnce(&mut Self) -> Result<T, TypeError>,
+    ) -> Result<T, TypeError> {
+        let value_key = self.constrain_pure(value)?;
+        if self.env.declared(name) || self.let_bindings.contains_key(&name) {
+            return Err(TypeError::ShadowedName(
+                self.env.interner.resolve(&name).to_string(),
+            ));
+        }
+        self.let_bindings.insert(name, value_key);
+        let result = body(self);
+        self.let_bindings.remove(&name);
+        result
+    }
+
     fn constrain_spatial(&mut self, exp: &mut viper::Exp) -> Result<(), TypeError> {
         use viper::ExpKind;
 
@@ -1616,6 +1625,9 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                     .impose(cond_key.concretizes_explicit(ViperTcType::Bool))?;
                 self.constrain_spatial(then)?;
                 self.constrain_spatial(else_)
+            }
+            ExpKind::LetIn(binder, value, body) => {
+                self.with_let(binder.0.id(), value, |this| this.constrain_spatial(body))
             }
             // A quantified permission: the body is spatial (it holds the `acc`),
             // constrained inside the binder scope. An `acc`-free `forall` is a
@@ -2105,6 +2117,15 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         }
 
         match &*exp.kind {
+            ExpKind::LetIn(binder, value, body)
+                if crate::viper::unsupported::mentions_acc(body) =>
+            {
+                Ok(SpatialExp(Box::new(SpatialExpKind::LetIn(
+                    Ident(binder.0.id()),
+                    self.lower_pure::<Ext>(value)?,
+                    self.lower_spatial::<Ext>(body)?,
+                ))))
+            }
             ExpKind::Acc(acc_exp) => {
                 let resource = self.lower_resource::<Ext>(&acc_exp.loc)?;
                 let perm_exp = self.lower_pure::<Ext>(&acc_exp.perm)?;

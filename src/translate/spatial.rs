@@ -92,7 +92,7 @@ pub(crate) fn spatial_contains_acc<Ext>(exp: &typed::SpatialExp<Ext>) -> bool {
         S::Acc(..) => true,
         S::Pure(_) => false,
         S::Conj(l, r) => spatial_contains_acc(l) || spatial_contains_acc(r),
-        S::Implies(_, r) => spatial_contains_acc(r),
+        S::LetIn(_, _, r) | S::Implies(_, r) => spatial_contains_acc(r),
         S::Ternary { then, else_, .. } => spatial_contains_acc(then) || spatial_contains_acc(else_),
         S::Forall(_) => true,
     }
@@ -261,6 +261,10 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
             };
 
             Ok((h_out, b_sum))
+        }
+        S::LetIn(binder, value, body) => {
+            let inner = pure_exp::bind_let(b, env, sink, hctx, *binder, value)?;
+            lower_spatial(b, &inner, sink, acc_heap, mode, old, body)
         }
         S::Implies(cond, body) => {
             let c = pure_exp::lower(b, env, sink, hctx, cond)?;
@@ -489,6 +493,10 @@ pub(crate) fn lower_assertion_bool<Ext: PureExt>(
                     Some(sink.emit_pure(Type::Bool, PureInst::Ternary(vl, vr, FALSE)))
                 }
             })
+        }
+        S::LetIn(binder, value, body) => {
+            let inner = pure_exp::bind_let(b, env, sink, hctx, *binder, value)?;
+            lower_assertion_bool(b, &inner, sink, heap, old, body)
         }
         S::Implies(cond, body) => {
             let c = pure_exp::lower(b, env, sink, hctx, cond)?;
