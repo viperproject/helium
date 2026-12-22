@@ -3,24 +3,23 @@
 //! ADT operations (`PureInst::{AdtCons,AdtProj,AdtIs}` and predicate snapshots)
 //! are interpreted as `Symbolic::FuncApp`s over **verifier-minted** function ids,
 //! distinct from any VMIR declaration id — so no synthetic tester/`@dtor`/
-//! constructor declarations exist. Ids are allocated per **concept**
-//! `(adt-head)`; minting one mints its whole concept (every constructor, tester
-//! and projection) and records the [`Role`] of each, which is all the structural
-//! rules know of them.
+//! constructor declarations exist. The registry mints the constructors, testers and
+//! projections of every ADT when it is built and records the [`Role`] of each,
+//! which is all the structural rules know of them.
 //!
-//! The e-graph is **polymorphic**, not monomorphized: a generic op gets **one** id
-//! per concept, and its ground type arguments are part of the application
+//! The e-graph is **polymorphic**, not monomorphized: a generic operation gets
+//! **one** id, and its ground type arguments are part of the application
 //! (`Symbolic::FuncApp(FuncId, Box<[Type]>, _)`), not children. That keeps
 //! instantiations apart (`Box[Int]` vs `Box[Bool]`), and the reductions are
 //! instantiation-agnostic.
 //!
 //! The allocator is owned by `verify::verify` and threaded `&mut` through each
-//! (sequential) verification unit, so a concept gets the **same** id wherever it
+//! (sequential) verification unit, so a function gets the **same** id wherever it
 //! appears — required for a resource certificate's grafted nodes to
 //! congruence-match the caller.
 
 use crate::dhash::{HashMap, HashSet};
-use std::sync::Arc;
+use std::{fmt::Debug, hash::Hash, sync::Arc};
 
 use crate::verify::egraph::symbols::{Role, Symbols};
 use crate::verify::heap::LocationKind;
@@ -92,6 +91,13 @@ impl FuncPreToken {
     }
 }
 
+/// The id minted for `key`, which starts with the ADT's head.
+fn adt_function<K: Eq + Hash + Debug>(ids: &HashMap<K, FuncId>, what: &str, key: K) -> FuncId {
+    *ids.get(&key).unwrap_or_else(|| {
+        panic!("no {what} {key:?} in the ADTs and the snapshots of self-framed resources")
+    })
+}
+
 /// Allocates and names the verifier ids for polymorphic ADT constructors /
 /// testers / projections, and records their roles for the rules.
 pub struct FuncRegistry {
@@ -130,22 +136,11 @@ pub struct FuncRegistry {
     names: HashMap<FuncId, String>,
     /// What the structural rules know of each function: the constructors, testers
     /// and projections of every ADT, and the unique constants. Complete once
-    /// [`FuncRegistry::new`] returns, which mints every head eagerly, because
-    /// the interner built from it ([`Self::symbols`]) is shared by every e-graph
-    /// of the program.
+    /// [`FuncRegistry::new`] returns, because the interner built from it
+    /// ([`Self::symbols`]) is shared by every e-graph of the program.
     roles: HashMap<FuncId, Role>,
     /// The program's interner, made on first use.
     symbols: std::sync::OnceLock<Arc<Symbols>>,
-    /// Per ADT *head* (an `Adt` decl id, or a predicate's own Resource id for its
-    /// snapshot ADT — see `Type::Snap`), its per-variant field counts — the shape
-    /// needed to mint an instance.
-    shapes: HashMap<MemberId, Vec<usize>>,
-    /// Base display name per ADT head.
-    head_names: HashMap<MemberId, String>,
-    /// Per ADT head, the source constructor name of each variant (`None` for a
-    /// synthetic variant — e.g. a snapshot's sole constructor). Drives minted-id
-    /// names: `Adt::Ctor` when named, `Adt#i` when anonymous.
-    variant_names: HashMap<MemberId, Vec<Option<String>>>,
     /// The ids of every `unique` domain function (`vmir::Function::unique`).
     unique_fns: HashSet<FuncId>,
     /// The `forall`s **reached so far**, compiled on demand (see
@@ -196,85 +191,52 @@ pub const BUILTIN_OPTION_IS_NONE: FuncId = FuncId(usize::MAX - 5);
 pub const BUILTIN_OPTION_HEAD: MemberId = MemberId(usize::MAX);
 
 impl FuncRegistry {
-    /// Build an allocator for `program`: records the shape of every ADT head
-    /// (ADT declarations and predicate snapshots, keyed by the predicate's own
-    /// Resource id) so instances can be minted on demand. Mints nothing yet.
+    /// Registers the functions of `program`'s declarations, and mints the
+    /// constructors, testers and projections of every ADT head (an ADT
+    /// declaration, or a predicate for its snapshot, see [`Type::Snap`]).
+    /// Everything else is minted when a body first needs it.
     pub fn new(program: &Program) -> Self {
-        let mut shapes = HashMap::default();
-        let mut head_names = HashMap::default();
-        let mut variant_names: HashMap<MemberId, Vec<Option<String>>> = HashMap::default();
-        let vname = |adt: &crate::vmir::Adt| -> Vec<Option<String>> {
-            adt.variants
-                .iter()
-                .map(|v| v.name.map(|n| program.interner.resolve(&n).to_string()))
-                .collect()
-        };
-
-        for (id, decl) in program.decls.iter_enumerated() {
-            if let Declaration::Adt(adt) = decl {
-                shapes.insert(
-                    id,
-                    adt.variants.iter().map(|v| v.field_types.len()).collect(),
-                );
-                head_names.insert(id, program.name(id).to_string());
-                variant_names.insert(id, vname(adt));
-            }
-        }
-        for (id, decl) in program.decls.iter_enumerated() {
-            if let Declaration::Resource(r) = decl
-                && let Some(adt) = r.derive_snapshot()
-            {
-                shapes.insert(
-                    id,
-                    adt.variants.iter().map(|v| v.field_types.len()).collect(),
-                );
-                head_names.insert(id, format!("{}@snap", program.name(id)));
-                variant_names.insert(id, vname(&adt));
-            }
-        }
-
         let mut registry = FuncRegistry {
             next: program.decls.len(),
-            shapes,
-            head_names,
-            variant_names,
             ..Self::empty()
         };
-        // Declaration-backed ids are never minted: `func_id_for_member` reuses the
-        // member index. Every `Function` (plain, domain, contract) and every
-        // `Resource` (its field/predicate location function) can be applied, so
-        // each gets its `Decl` kind here.
         for (id, decl) in program.decls.iter_enumerated() {
-            if let Declaration::Function(_) | Declaration::Resource(_) = decl {
-                registry
-                    .kind
-                    .insert(func_id_for_member(id), FuncKind::Decl(id));
+            // Declaration-backed ids are never minted: `func_id_for_member` reuses
+            // the member index. Every `Function` (plain, domain, contract) and every
+            // `Resource` (its field/predicate location function) can be applied, so
+            // each gets its `Decl` kind here.
+            let func = func_id_for_member(id);
+            match decl {
+                Declaration::Function(f) => {
+                    registry.kind.insert(func, FuncKind::Decl(id));
+                    if f.unique {
+                        assert!(
+                            f.params.is_empty() && f.body.is_none(),
+                            "unique function `{}` must be a nullary abstract constant",
+                            program.name(id)
+                        );
+                        registry.unique_fns.insert(func);
+                        registry.roles.insert(func, Role::Unique);
+                    }
+                    // The opaque functions are recorded explicitly now; every other
+                    // function's `f%pre` is minted lazily by `fn_pre_token`, so the ids
+                    // of the tokens actually used keep their first-use order.
+                    if FuncPreToken::is_opaque(f) {
+                        registry.fn_pre_token.insert(id, FuncPreToken::Opaque);
+                    }
+                }
+                Declaration::Resource(r) => {
+                    registry.kind.insert(func, FuncKind::Decl(id));
+                    if let Some(snapshot) = r.derive_snapshot() {
+                        let label = format!("{}@snap", program.name(id));
+                        registry.mint_adt(id, &label, &snapshot, program);
+                    }
+                }
+                Declaration::Adt(adt) => {
+                    registry.mint_adt(id, program.name(id), adt, program);
+                }
+                Declaration::Domain(_) | Declaration::Axiom(_) | Declaration::Method(_) => {}
             }
-            if let Declaration::Function(f) = decl
-                && f.unique
-            {
-                assert!(
-                    f.params.is_empty() && f.body.is_none(),
-                    "unique function `{}` must be a nullary abstract constant",
-                    program.name(id)
-                );
-                registry.unique_fns.insert(func_id_for_member(id));
-                registry.roles.insert(func_id_for_member(id), Role::Unique);
-            }
-            // The opaque functions are recorded explicitly now; every other
-            // function's `f%pre` is minted lazily by `fn_pre_token`, so the ids
-            // of the tokens actually used keep their first-use order.
-            if let Declaration::Function(f) = decl
-                && FuncPreToken::is_opaque(f)
-            {
-                registry.fn_pre_token.insert(id, FuncPreToken::Opaque);
-            }
-        }
-        // Mint every head up front: the roles must be complete before the first
-        // e-graph exists (see `roles`).
-        let heads: Vec<MemberId> = registry.shapes.keys().copied().collect();
-        for head in heads {
-            registry.ensure(head);
         }
         registry
     }
@@ -362,9 +324,6 @@ impl FuncRegistry {
             names,
             roles,
             symbols: Default::default(),
-            shapes: HashMap::default(),
-            head_names: HashMap::default(),
-            variant_names: HashMap::default(),
             unique_fns: HashSet::default(),
             quant_table: Default::default(),
             skolems: Vec::new(),
@@ -374,25 +333,22 @@ impl FuncRegistry {
         }
     }
 
-    /// Constructor id for variant `variant` of `adt` (minting the concept on first
-    /// use). Polymorphic — one id for every instantiation; the ground type args
-    /// are part of the application, never key the id.
-    pub fn cons(&mut self, adt: MemberId, variant: usize) -> FuncId {
-        self.ensure(adt);
-        self.cons[&(adt, variant)]
+    /// Constructor id for variant `variant` of `adt`. Polymorphic — one id for
+    /// every instantiation; the ground type args are part of the application,
+    /// never key the id.
+    pub fn cons(&self, adt: MemberId, variant: usize) -> FuncId {
+        adt_function(&self.cons, "constructor", (adt, variant))
     }
 
     /// Field-`field` projection id of variant `variant` of `adt`.
-    pub fn proj(&mut self, adt: MemberId, variant: usize, field: usize) -> FuncId {
-        self.ensure(adt);
-        self.proj[&(adt, variant, field)]
+    pub fn proj(&self, adt: MemberId, variant: usize, field: usize) -> FuncId {
+        adt_function(&self.proj, "projection", (adt, variant, field))
     }
 
     /// Tester id `Adt::Ctor?` of variant `variant` of `adt`: the `Bool`
     /// discriminator a VMIR `AdtIs` / `TrigHead::AdtIs` lowers to.
-    pub fn adt_is(&mut self, adt: MemberId, variant: usize) -> FuncId {
-        self.ensure(adt);
-        self.adt_is[&(adt, variant)]
+    pub fn adt_is(&self, adt: MemberId, variant: usize) -> FuncId {
+        adt_function(&self.adt_is, "tester", (adt, variant))
     }
 
     /// The limited-function twin id `f'` of recursive function `func` (minting it
@@ -608,17 +564,17 @@ impl FuncRegistry {
     // axiomatized in `verify::builtin_axioms`.)
 
     /// Constructor id of `Some` (variant 0) of `Option`.
-    pub fn option_some(&mut self) -> FuncId {
+    pub fn option_some(&self) -> FuncId {
         BUILTIN_OPTION_SOME
     }
 
     /// Constructor id of `None` (variant 1) of `Option`.
-    pub fn option_none(&mut self) -> FuncId {
+    pub fn option_none(&self) -> FuncId {
         BUILTIN_OPTION_NONE
     }
 
     /// Projection id recovering the `Some` payload of `Option`.
-    pub fn option_value(&mut self) -> FuncId {
+    pub fn option_value(&self) -> FuncId {
         BUILTIN_OPTION_VALUE
     }
 
@@ -647,67 +603,43 @@ impl FuncRegistry {
         self.names.get(&f).map(String::as_str)
     }
 
-    /// Mint the **concept** `adt` (every constructor, tester and projection, with
-    /// its [`Role`]) if not already present. One concept covers every
-    /// instantiation; the ground type args are carried by the application.
-    fn ensure(&mut self, adt: MemberId) {
-        if self.adt_is.contains_key(&(adt, 0usize)) {
-            return;
-        }
-        let counts = self
-            .shapes
-            .get(&adt)
-            .unwrap_or_else(|| panic!("unknown ADT head {}", adt.0))
-            .clone();
-        let label = self.label(adt);
-
-        assert!(
-            self.symbols.get().is_none(),
-            "an ADT was minted after the interner took the roles"
-        );
-        let mut projections = Vec::with_capacity(counts.len());
-        for (variant, &fields) in counts.iter().enumerate() {
-            // `Adt::Ctor` for a named constructor, `Adt::#i` for an anonymous one.
-            let cons_label = match self.variant_name(adt, variant) {
-                Some(name) => format!("{label}::{name}"),
+    /// Mint the **concept** of ADT head `head`, displayed as `label`: every
+    /// constructor, tester and projection of `adt`, with its [`Role`]. One concept
+    /// covers every instantiation; the ground type args are carried by the
+    /// application.
+    fn mint_adt(&mut self, head: MemberId, label: &str, adt: &crate::vmir::Adt, program: &Program) {
+        let (mut ctors, mut testers, mut projections) = (Vec::new(), Vec::new(), Vec::new());
+        for (variant, v) in adt.variants.iter().enumerate() {
+            // `Adt::Ctor` for a named constructor, `Adt::#i` for an anonymous one
+            // (a snapshot's sole constructor).
+            let cons_label = match &v.name {
+                Some(name) => format!("{label}::{}", program.interner.resolve(name)),
                 None => format!("{label}::#{variant}"),
             };
             let is_id = self.mint(
                 format!("{cons_label}?"),
-                FuncKind::IsVariant { head: adt, variant },
+                FuncKind::IsVariant { head, variant },
             );
-            self.adt_is.insert((adt, variant), is_id);
+            self.adt_is.insert((head, variant), is_id);
+            testers.push(is_id);
 
-            let cons_id = self.mint(cons_label.clone(), FuncKind::Cons { head: adt, variant });
-            self.cons.insert((adt, variant), cons_id);
+            let cons_id = self.mint(cons_label.clone(), FuncKind::Cons { head, variant });
+            self.cons.insert((head, variant), cons_id);
+            ctors.push(cons_id);
 
-            let mut accessors = Vec::with_capacity(fields);
-            for field in 0..fields {
-                let proj_id = self.mint(
-                    format!("{cons_label}.{field}"),
-                    FuncKind::Proj {
-                        head: adt,
-                        variant,
-                        field,
-                    },
-                );
-                self.proj.insert((adt, variant, field), proj_id);
-                accessors.push(proj_id);
-            }
-            projections.push(accessors);
+            let accessors = (0..v.field_types.len()).map(|field| {
+                let kind = FuncKind::Proj {
+                    head,
+                    variant,
+                    field,
+                };
+                let proj_id = self.mint(format!("{cons_label}.{field}"), kind);
+                self.proj.insert((head, variant, field), proj_id);
+                proj_id
+            });
+            projections.push(accessors.collect());
         }
-
-        let testers: Vec<FuncId> = (0..counts.len()).map(|v| self.adt_is[&(adt, v)]).collect();
-        let ctors: Arc<[FuncId]> = (0..counts.len()).map(|v| self.cons[&(adt, v)]).collect();
-        add_roles(&mut self.roles, adt, &ctors, &testers, &projections);
-    }
-
-    /// The source constructor name of `adt`'s `variant`, if any.
-    fn variant_name(&self, adt: MemberId, variant: usize) -> Option<&str> {
-        self.variant_names
-            .get(&adt)
-            .and_then(|v| v.get(variant))
-            .and_then(|n| n.as_deref())
+        add_roles(&mut self.roles, head, &ctors.into(), &testers, &projections);
     }
 
     fn mint(&mut self, name: String, kind: FuncKind) -> FuncId {
@@ -716,15 +648,6 @@ impl FuncRegistry {
         self.names.insert(id, name);
         self.kind.insert(id, kind);
         id
-    }
-
-    /// A readable label for the head `adt`, e.g. `Option` or `Box`. One id now
-    /// serves every instantiation, so the label carries no type arguments.
-    fn label(&self, adt: MemberId) -> String {
-        self.head_names
-            .get(&adt)
-            .cloned()
-            .unwrap_or_else(|| format!("d{}", adt.0))
     }
 
     /// Looks up the function kind

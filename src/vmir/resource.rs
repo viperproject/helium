@@ -69,7 +69,7 @@ impl Resource {
     /// `None` for a non self-framed resource (two-state; no foldable snapshot)
     /// — that [`Precond::Ctx`] case is now the *only* reason this returns
     /// `None`. Not stored in the IR — the verifier mints the snapshot's
-    /// constructor/projection ids from this on demand.
+    /// constructor/projection ids from this.
     ///
     /// Only `with self` binds contribute slots. Track the value type of
     /// each address by temp index. Heap results (including the option from
