@@ -7,7 +7,7 @@
 //! A comparison of two lines with the same `k` says how far one unknown is above
 //! another, or above zero ([`Step`]). A goal of this kind holds if a chain of known
 //! steps climbs at least as far ([`Steps::climb`]): `i < j` and `j < n` give `i < n`,
-//! and `0 <= i` and `i < n` give `0 < n`.
+//! and `0 <= i` and `i < n` give `0 < n`. A goal `a && b` holds if both parts do ([`Goal`]).
 //!
 //! The known comparisons ([`Known`]) are those the graph has decided, which always
 //! hold, and those of the path condition. Nothing is written to the graph, nothing is
@@ -41,21 +41,13 @@ pub(crate) fn prove(
     goal: Id,
     pc: impl Iterator<Item = (Id, Polarity)>,
 ) -> Option<Proof> {
-    // `false` holds if the known comparisons contradict each other. Any one of these
-    // proves another goal.
+    // `false` holds if the known comparisons contradict each other.
     let refute = g.truth(goal) == Some(false);
-    let mut goals: Vec<Comparison> = Vec::new();
-    if !refute {
-        for n in g.members(goal) {
-            goals.extend(less_than(n, true));
-            if let Some(c) = negated(g, n) {
-                goals.extend(g.members(c).filter_map(|n| less_than(n, false)));
-            }
-        }
-        // Reading the facts is the bulk of the work, so only for a goal that is a step.
-        let own = Lines::new(g, goals.iter());
-        goals.retain(|c| own.step(c).is_some());
-        if goals.is_empty() {
+    let goal = (!refute).then(|| Goal::new(g, goal));
+    if let Some(goal) = &goal {
+        // Reading the facts is the bulk of the work, so only for a goal with a step.
+        let own = Lines::new(g, goal.comparisons());
+        if goal.comparisons().all(|c| own.step(c).is_none()) {
             return None;
         }
     }
@@ -68,14 +60,21 @@ pub(crate) fn prove(
     let assumed = pc.map(|(x, polarity)| (x, polarity == Polarity::Positive));
     let assumed = known.comparisons(assumed.collect());
 
-    let lines = Lines::new(g, goals.iter().chain(&decided).chain(&assumed));
-    let goals: Vec<Step> = goals.iter().filter_map(|c| lines.step(c)).collect();
+    let goals = goal.iter().flat_map(Goal::comparisons);
+    let lines = Lines::new(g, goals.chain(&decided).chain(&assumed));
     let mut steps = Steps::default();
     for (facts, proof) in [(decided, Proof::Always), (assumed, Proof::UnderPc)] {
         for fact in facts.iter().filter_map(|c| lines.step(c)) {
             steps.add(fact);
         }
-        if (refute && steps.contradictory()) || goals.iter().any(|goal| steps.give(goal)) {
+        let proven = match &goal {
+            None => steps.contradictory(),
+            Some(goal) => goal.holds(
+                |claim| proof == Proof::UnderPc && known.read.contains(&claim),
+                |c| lines.step(c).is_some_and(|step| steps.give(&step)),
+            ),
+        };
+        if proven {
             return Some(proof);
         }
     }
@@ -105,11 +104,119 @@ fn less_than(n: Node<'_>, is: bool) -> Option<Comparison> {
     })
 }
 
-/// `c`, if `n` is `!c`.
-fn negated(g: &EGraph, n: Node<'_>) -> Option<Id> {
-    match n {
-        Node::Ite([c, t, e]) if g.truth(t) == Some(false) && g.truth(e) == Some(true) => Some(c),
-        _ => None,
+/// The two booleans that have these values exactly if `n` is `is`. `a && b` is true if
+/// both are, and `a || b` and `a ==> b` are false in one case only. All are `ite`s, and
+/// one that is `is` while an arm is not took the other arm. `!a` has a constant for `b`.
+fn both(g: &EGraph, n: Node<'_>, is: bool) -> Option<[(Id, bool); 2]> {
+    let Node::Ite([c, t, e]) = n else { return None };
+    if g.truth(t) == Some(!is) {
+        Some([(c, false), (e, is)])
+    } else if g.truth(e) == Some(!is) {
+        Some([(c, true), (t, is)])
+    } else {
+        None
+    }
+}
+
+/// The ways to prove a goal: a comparison, or both parts of a conjunction.
+struct Goal {
+    /// That a class has a value. The goal is the first, the others are parts of it.
+    claims: Vec<(Id, bool)>,
+    ways: Vec<Way>,
+}
+
+/// A claim, by its index, holds if all of `parts` and the comparison do.
+struct Way {
+    claim: usize,
+    parts: Vec<usize>,
+    comparison: Option<Comparison>,
+}
+
+impl Goal {
+    fn new(g: &EGraph, goal: Id) -> Self {
+        let mut claims = vec![(g.find(goal), true)];
+        let mut index = HashMap::default();
+        index.insert(claims[0], 0);
+        let mut ways = Vec::new();
+        let mut claim = 0;
+        // Each class is read at most once for each value, however often it is a part.
+        while let Some((x, is)) = claims.get(claim).copied() {
+            for n in g.members(x) {
+                if let Some(comparison) = less_than(n, is) {
+                    ways.push(Way {
+                        claim,
+                        parts: Vec::new(),
+                        comparison: Some(comparison),
+                    });
+                }
+                let Some(parts) = both(g, n, is) else {
+                    continue;
+                };
+                if parts.iter().any(|(x, is)| g.truth(*x) == Some(!is)) {
+                    continue;
+                }
+                let open = parts.iter().filter(|(x, _)| g.truth(*x).is_none());
+                let parts = open.map(|(x, is)| {
+                    let part = (g.find(*x), *is);
+                    *index.entry(part).or_insert_with(|| {
+                        claims.push(part);
+                        claims.len() - 1
+                    })
+                });
+                ways.push(Way {
+                    claim,
+                    parts: parts.collect(),
+                    comparison: None,
+                });
+            }
+            claim += 1;
+        }
+        Goal { claims, ways }
+    }
+
+    fn comparisons(&self) -> impl Iterator<Item = &Comparison> {
+        self.ways.iter().filter_map(|way| way.comparison.as_ref())
+    }
+
+    /// Whether the goal follows from the claims that are `known` and the comparisons
+    /// that are `given`. Works up from the parts, so a claim that is its own part does
+    /// not prove itself.
+    fn holds(
+        &self,
+        known: impl Fn((Id, bool)) -> bool,
+        given: impl Fn(&Comparison) -> bool,
+    ) -> bool {
+        let mut holds = vec![false; self.claims.len()];
+        let mut open: Vec<usize> = Vec::new();
+        for (i, claim) in self.claims.iter().enumerate() {
+            if known(*claim) {
+                open.push(i);
+            }
+        }
+        // The ways each claim is a part of, and how many parts each way still lacks.
+        let mut uses: Vec<Vec<usize>> = vec![Vec::new(); self.claims.len()];
+        let mut lacks: Vec<usize> = Vec::new();
+        for (i, way) in self.ways.iter().enumerate() {
+            lacks.push(way.parts.len());
+            for part in &way.parts {
+                uses[*part].push(i);
+            }
+            if way.parts.is_empty() && way.comparison.as_ref().is_none_or(&given) {
+                open.push(way.claim);
+            }
+        }
+        while let Some(claim) = open.pop() {
+            if std::mem::replace(&mut holds[claim], true) {
+                continue;
+            }
+            for way in &uses[claim] {
+                lacks[*way] -= 1;
+                if lacks[*way] == 0 {
+                    open.push(self.ways[*way].claim);
+                }
+            }
+        }
+        holds[0]
     }
 }
 
@@ -127,9 +234,8 @@ impl Known<'_> {
     /// The comparisons that follow from each boolean in `open` having its value and
     /// were not returned before.
     ///
-    /// `a && b`, `a || b`, `!a` and `a ==> b` are `ite`s. One that is `v` while an arm
-    /// is `!v` took the other arm, so its condition and that arm are known too. The
-    /// rules would derive the same, but have not run yet on what was just assumed.
+    /// Takes booleans apart ([`both`]). The rules would derive the same, but have not
+    /// run yet on what was just assumed.
     fn comparisons(&mut self, mut open: Vec<(Id, bool)>) -> Vec<Comparison> {
         let g = self.g;
         let mut out = Vec::new();
@@ -141,21 +247,17 @@ impl Known<'_> {
             open.extend(self.guarded.remove(&(x, is)).into_iter().flatten());
             for n in g.members(x) {
                 out.extend(less_than(n, is));
-                if let Node::Ite([c, t, e]) = n {
-                    if g.truth(t) == Some(!is) {
-                        open.extend([(c, false), (e, is)]);
-                    } else if g.truth(e) == Some(!is) {
-                        open.extend([(c, true), (t, is)]);
-                    } else {
-                        for (taken, arm) in [(true, t), (false, e)] {
-                            let when = (g.find(c), taken);
-                            if g.truth(arm).is_some() {
-                                continue;
-                            } else if self.read.contains(&when) {
-                                open.push((arm, is));
-                            } else {
-                                self.guarded.entry(when).or_default().push((arm, is));
-                            }
+                if let Some(parts) = both(g, n, is) {
+                    open.extend(parts);
+                } else if let Node::Ite([c, t, e]) = n {
+                    for (taken, arm) in [(true, t), (false, e)] {
+                        let when = (g.find(c), taken);
+                        if g.truth(arm).is_some() {
+                            continue;
+                        } else if self.read.contains(&when) {
+                            open.push((arm, is));
+                        } else {
+                            self.guarded.entry(when).or_default().push((arm, is));
                         }
                     }
                 }
@@ -744,6 +846,54 @@ mod tests {
             assert_eq!(under(Polarity::Negative), Some(Proof::UnderPc));
             assert_eq!(under(Polarity::Positive), None);
         }
+    }
+
+    /// `x < 9 && y < 9`: from both, from one and the path condition, and not from one.
+    #[test]
+    fn conjunction() {
+        let mut g = graph();
+        let [x, y, z] = fresh(&mut g);
+        let [nine, ten] = [9, 10].map(|i| g.add(Symbolic::Lit(Literal::Int(i.into()))));
+        assume_less(&mut g, x, nine);
+        assume_less(&mut g, y, nine);
+        let [of_x, of_y, of_z] = [x, y, z].map(|x| bin(&mut g, BinOp::LtI, x, ten));
+        let and = |g: &mut EGraph, a, b| g.add(Symbolic::Ite([a, b, FALSE]));
+        let known = and(&mut g, of_x, of_y);
+        let unknown = and(&mut g, known, of_z);
+        // `!(!x || !y)`
+        let [not_x, not_y] = [of_x, of_y].map(|a| g.add(Symbolic::Ite([a, FALSE, TRUE])));
+        let either = g.add(Symbolic::Ite([not_x, TRUE, not_y]));
+        let neither = g.add(Symbolic::Ite([either, FALSE, TRUE]));
+        // A class that is a part of itself.
+        let [circle] = fresh(&mut g);
+        let own_part = and(&mut g, circle, of_x);
+        g.union(circle, own_part);
+        g.rebuild();
+        let under_z = |goal| prove(&g, goal, [(of_z, Polarity::Positive)].into_iter());
+        assert!(always(&g, known));
+        assert!(always(&g, neither));
+        assert!(!always(&g, unknown));
+        assert_eq!(under_z(unknown), Some(Proof::UnderPc));
+        assert_eq!(under_z(circle), None);
+    }
+
+    /// 100 conjunctions, each of the two before: `2^100` parts if each were read wherever
+    /// it is used.
+    #[test]
+    fn shared_parts() {
+        let mut g = graph();
+        let [x] = fresh(&mut g);
+        let [nine, ten] = [9, 10].map(|i| g.add(Symbolic::Lit(Literal::Int(i.into()))));
+        assume_less(&mut g, x, nine);
+        let mut goal = bin(&mut g, BinOp::LtI, x, ten);
+        let mut other = bin(&mut g, BinOp::LtI, x, nine);
+        for _ in 0..100 {
+            let both = g.add(Symbolic::Ite([goal, other, FALSE]));
+            other = g.add(Symbolic::Ite([other, goal, FALSE]));
+            goal = both;
+        }
+        g.rebuild();
+        assert!(always(&g, goal));
     }
 
     /// `b ==> c ==> x < 9` is a fact about `x` only where `b` and `c` hold.

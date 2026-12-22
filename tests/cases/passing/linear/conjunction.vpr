@@ -1,0 +1,21 @@
+// suite: no-z3
+// Conjunctions of comparisons.
+
+method invariant_is_kept(i: Int, n: Int) {
+  inhale 0 <= i && i <= n
+  if (i < n) {
+    assert 0 <= i + 1 && i + 1 <= n
+  }
+}
+
+method negated_disjunction(x: Int, y: Int, z: Int) {
+  inhale x < y && y < z
+  assert !(z <= x || y <= x)
+}
+
+method known_part(x: Int, b: Bool) {
+  inhale x < 5
+  if (b) {
+    assert b && x < 6
+  }
+}
