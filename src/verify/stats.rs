@@ -13,10 +13,7 @@ thread_local! {
     /// on one thread, and parallel tests must not bleed into each other.
     ///
     /// A sink rather than a field, so counting needs no `&mut` threaded through
-    /// the call graph. It previously lived on `FuncRegistry` purely because the
-    /// allocator happened to be the per-run shared state already being passed
-    /// around — which made `&mut FuncRegistry` look load-bearing at 22 call sites
-    /// when only the ADT id minting actually needs it.
+    /// the call graph.
     static STATS: RefCell<VerifyStats> = RefCell::new(VerifyStats::default());
 }
 

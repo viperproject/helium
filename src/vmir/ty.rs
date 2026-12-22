@@ -17,7 +17,7 @@ pub enum Type {
     /// The snapshot type of a predicate, identified by the predicate's own
     /// Resource id (the snapshot ADT head). A single-variant ADT whose fields are
     /// the predicate's footprint slot types (`Resource.snapshot.field_types`);
-    /// the verifier mints its constructor/projection ids on demand (see
+    /// the verifier mints its constructor/projection ids (see
     /// `verify::func_registry`). No `@snap` declaration is emitted — this is derived.
     Snap(MemberId),
     /// `Option[T]` — a builtin parametric type (like the collections, [`Type::Coll`]): a

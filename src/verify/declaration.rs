@@ -2111,7 +2111,7 @@ fn grow_base<'a>(
 /// (`TrigTerm::Read`) becomes what `read` says the body's read of that heap
 /// and (prepared) location resolved to.
 pub(crate) fn prepare_trig_term(
-    alloc: &mut crate::verify::func_registry::FuncRegistry,
+    alloc: &crate::verify::func_registry::FuncRegistry,
     term: &vmir::TrigTerm,
     binder_base: usize,
     slot: &crate::dhash::HashMap<usize, usize>,
