@@ -1,0 +1,17 @@
+// The cycle is found only after `ill_typed` has been rejected and the rest of
+// the file lowered again. Both are reported.
+field data: Int
+field next: Ref
+
+method ill_typed()
+{
+  var x: Int
+  x := true //~ ERROR: type mismatch
+}
+
+predicate sorted(this: Ref) { //~ ERROR: unsupported: circular dependency: `sorted`
+  acc(this.data) && acc(this.next) &&
+  (this.next != null ==>
+    acc(sorted(this.next)) &&
+    unfolding acc(sorted(this.next)) in this.data <= this.next.data)
+}

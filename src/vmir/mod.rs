@@ -22,7 +22,7 @@ pub use pure::{
 
 pub use adt::TyParams;
 pub use adt::{Adt, AdtVariant};
-pub use analyze::{AnalysisError, AnalyzedProgram, DepGraph, analyze};
+pub use analyze::{AnalysisError, AnalyzedProgram, Cycle, DepGraph, analyze};
 pub use domain::{Axiom, Domain};
 pub use function::{
     Args, ContractArg, ContractCall, Function, FunctionBody, FunctionCall, Params, Requires,

@@ -51,13 +51,48 @@ impl AnalyzedProgram {
     }
 }
 
+/// A dependency cycle that cannot be ordered for verification.
+#[derive(Debug)]
+pub struct Cycle {
+    /// The source declarations on the cycle, in declaration order. A contract
+    /// (`f#requires`, `f#ensures`) counts as the declaration it belongs to.
+    pub declarations: Vec<String>,
+}
+
+impl Cycle {
+    fn new(program: &Program, scc: &[MemberId]) -> Self {
+        let mut members = scc.to_vec();
+        members.sort();
+        let mut declarations: Vec<String> = Vec::new();
+        for id in members {
+            let name = program.name(id);
+            let source = name.split_once('#').map_or(name, |(owner, _)| owner);
+            if !declarations.iter().any(|d| d == source) {
+                declarations.push(source.to_string());
+            }
+        }
+        Cycle { declarations }
+    }
+}
+
+impl std::fmt::Display for Cycle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "circular dependency: `{}`",
+            self.declarations.join("`, `")
+        )
+    }
+}
+
 #[derive(Debug)]
 pub enum AnalysisError {
-    /// A cyclic dependency that cannot be ordered for verification: either a
+    /// Cyclic dependencies that cannot be ordered for verification: a
     /// resource/method recursion, or a function recursion that drags in a
     /// non-function member. (Function-only cycles are permitted — the
-    /// limited-function encoding handles them.) Carries the member names.
-    CircularDependency(Vec<String>),
+    /// limited-function encoding handles them.) Carries every such cycle in the
+    /// program, so that a caller can drop them all at once.
+    CircularDependencies(Vec<Cycle>),
     /// A permission temp read outside the block that defines it. Permissions are
     /// **block-local** by construction: a permission has no join (heaps own
     /// those), so nothing may carry one across a block boundary. Carries the
@@ -77,8 +112,9 @@ impl std::fmt::Display for AnalysisError {
                     target.0
                 )
             }
-            Self::CircularDependency(names) => {
-                write!(f, "circular resource dependency: {}", names.join(" -> "))
+            Self::CircularDependencies(cycles) => {
+                let cycles: Vec<String> = cycles.iter().map(Cycle::to_string).collect();
+                write!(f, "{}", cycles.join("; "))
             }
             Self::PermTempEscapesBlock(name, i) => {
                 write!(f, "{name}: permission temp p{i} read outside its block")
@@ -98,16 +134,19 @@ pub fn analyze(program: Program) -> Result<AnalyzedProgram, AnalysisError> {
     // is permitted only if every member is a function — the limited-function
     // encoding handles those. Anything else (recursive resource/method, or a
     // function cycle dragging in a non-function) is rejected.
-    for scc in &scc_order {
-        let cyclic = scc.len() > 1 || dep_graph.contains_edge(scc[0], scc[0]);
-        if cyclic
-            && !scc
-                .iter()
-                .all(|&id| matches!(program.decls[id], Declaration::Function(_)))
-        {
-            let names = scc.iter().map(|&id| program.name(id).to_string()).collect();
-            return Err(AnalysisError::CircularDependency(names));
-        }
+    let cycles: Vec<Cycle> = scc_order
+        .iter()
+        .filter(|scc| {
+            let cyclic = scc.len() > 1 || dep_graph.contains_edge(scc[0], scc[0]);
+            cyclic
+                && !scc
+                    .iter()
+                    .all(|&id| matches!(program.decls[id], Declaration::Function(_)))
+        })
+        .map(|scc| Cycle::new(&program, scc))
+        .collect();
+    if !cycles.is_empty() {
+        return Err(AnalysisError::CircularDependencies(cycles));
     }
     for id in program.decls.keys() {
         check_instructions(&program, id)?;
@@ -524,9 +563,9 @@ mod tests {
             vec![resource_requiring(Some(b)), resource_requiring(Some(a))],
         );
         match analyze(prog) {
-            Err(AnalysisError::CircularDependency(names)) => {
-                assert!(names.contains(&"A".to_string()));
-                assert!(names.contains(&"B".to_string()));
+            Err(AnalysisError::CircularDependencies(cycles)) => {
+                assert_eq!(cycles.len(), 1);
+                assert_eq!(cycles[0].declarations, ["A", "B"]);
             }
             other => panic!("expected circular dependency, got {other:?}"),
         }
@@ -604,8 +643,30 @@ mod tests {
         );
         assert!(matches!(
             analyze(prog),
-            Err(AnalysisError::CircularDependency(_))
+            Err(AnalysisError::CircularDependencies(_))
         ));
+    }
+
+    #[test]
+    fn every_circular_dependency_is_reported() {
+        // P <-> f#ensures and Q <-> Q; the contract is reported as `f`.
+        let p = MemberId(0);
+        let ens = MemberId(1);
+        let q = MemberId(2);
+        let prog = program(
+            &["P", "f#ensures", "Q"],
+            vec![
+                resource_requiring(Some(ens)),
+                function_calling(p),
+                resource_requiring(Some(q)),
+            ],
+        );
+        let Err(AnalysisError::CircularDependencies(cycles)) = analyze(prog) else {
+            panic!("expected circular dependencies");
+        };
+        let mut found: Vec<Vec<String>> = cycles.into_iter().map(|c| c.declarations).collect();
+        found.sort();
+        assert_eq!(found, [vec!["P", "f"], vec!["Q"]]);
     }
 
     #[test]

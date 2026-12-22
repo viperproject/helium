@@ -1850,7 +1850,7 @@ predicate Q(x: Ref) { acc(P(x), write) && (unfolding acc(P(x), write) in true) }
     assert!(
         matches!(
             crate::vmir::analyze(program),
-            Err(crate::vmir::AnalysisError::CircularDependency(_))
+            Err(crate::vmir::AnalysisError::CircularDependencies(_))
         ),
         "mutually-unfolding predicates should be a circular dependency"
     );

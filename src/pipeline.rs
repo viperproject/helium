@@ -9,16 +9,17 @@
 //!
 //! A unit is rejected when it mentions a construct this verifier does not
 //! implement ([`viper::unsupported::scan_declaration`]), when it misuses an
-//! annotation ([`viper::annotations::check_declaration`]), or when typechecking
-//! or translation refuses it. Every unit that uses a name the rejected unit
-//! provided is then reported as skipped, transitively: a method calling a
-//! rejected method cannot be said to verify, and claiming otherwise is the
-//! failure mode this design exists to rule out.
+//! annotation ([`viper::annotations::check_declaration`]), when typechecking or
+//! translation refuses it, or when it is on a dependency cycle that cannot be
+//! ordered for verification ([`vmir::Cycle`]). Every unit that uses a name the
+//! rejected unit provided is then reported as skipped, transitively: a method
+//! calling a rejected method cannot be said to verify, and claiming otherwise is
+//! the failure mode this design exists to rule out.
 //!
 //! Because a translation failure leaves an unfilled slot in the builder, the
-//! typecheck/translate stages run in a loop: reject the named units, drop them
-//! and their dependents, and lower again. The loop runs at most once per
-//! rejected unit and terminates because every round removes at least one.
+//! typecheck/translate/analyze stages run in a loop: reject the named units,
+//! drop them and their dependents, and lower again. The loop runs at most once
+//! per rejected unit and terminates because every round removes at least one.
 
 use crate::config::Config;
 use crate::dhash::HashSet;
@@ -29,6 +30,7 @@ use crate::viper::{
     GlobalsCollector, IdentCollector, annotations, disambiguate_reporting, inline_macros,
     typecheck_program_reporting, units::Units, unsupported::scan_declaration, walk::AstWalkable,
 };
+use crate::vmir::AnalysisError;
 use crate::{translate, verify, viper_parser, vmir};
 
 #[derive(Debug)]
@@ -188,11 +190,11 @@ pub fn run_file_timed(
         }
     }
 
-    // The lowering loop: typecheck and translate what is left, rejecting any
-    // unit those stages refuse and trying again without it. Dependents of a
-    // rejected unit are dropped too — their names really are gone, so leaving
-    // them in would produce a cascade of "undefined" errors that name the
-    // wrong thing.
+    // The lowering loop: typecheck, translate and analyze what is left,
+    // rejecting any unit those stages refuse and trying again without it.
+    // Dependents of a rejected unit are dropped too — their names really are
+    // gone, so leaving them in would produce a cascade of "undefined" errors
+    // that name the wrong thing.
     let analyzed = loop {
         let dropped = dropped_units(&units, &rejected);
         let mut program = filtered(&parsed, &units, &dropped);
@@ -266,10 +268,17 @@ pub fn run_file_timed(
             }
         };
 
-        break phase!(
-            "analyze",
-            vmir::analyze(vmir).map_err(|e| PipelineError::Analyze(e.to_string()))?
-        );
+        match phase!("analyze", vmir::analyze(vmir)) {
+            Ok(analyzed) => break analyzed,
+            Err(e) => {
+                if let AnalysisError::CircularDependencies(cycles) = &e
+                    && reject(&units, &mut rejected, cycles.iter().flat_map(on_cycle))
+                {
+                    continue;
+                }
+                return Err(PipelineError::Analyze(e.to_string()));
+            }
+        }
     };
 
     let (verified, member_times, stats) = {
@@ -387,4 +396,14 @@ fn named_translation_error(e: &(String, translate::TranslationError)) -> (&str, 
         MemberStatus::Rejected(err.to_string())
     };
     (name.as_str(), status)
+}
+
+/// Every declaration on a dependency cycle, as unsupported: none of them can be
+/// verified before the others.
+fn on_cycle(cycle: &vmir::Cycle) -> impl Iterator<Item = (&str, MemberStatus)> {
+    let message = format!("unsupported: {cycle}");
+    cycle
+        .declarations
+        .iter()
+        .map(move |name| (name.as_str(), MemberStatus::Unsupported(message.clone())))
 }
