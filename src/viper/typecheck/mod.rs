@@ -2160,9 +2160,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         }
 
         match &*exp.kind {
-            ExpKind::LetIn(binder, value, body)
-                if crate::viper::unsupported::mentions_acc(body) =>
-            {
+            ExpKind::LetIn(binder, value, body) if mentions_acc(body) || mentions_pair(body) => {
                 Ok(SpatialExp(Box::new(SpatialExpKind::LetIn(
                     Ident(binder.0.id()),
                     self.lower_pure::<Ext>(value)?,

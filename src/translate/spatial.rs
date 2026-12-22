@@ -109,7 +109,7 @@ pub(crate) fn spatial_contains_pair<Ext>(exp: &typed::SpatialExp<Ext>) -> bool {
         S::InhaleExhale(..) => true,
         S::Acc(..) | S::Pure(_) | S::Forall(_) => false,
         S::Conj(l, r) => spatial_contains_pair(l) || spatial_contains_pair(r),
-        S::Implies(_, r) => spatial_contains_pair(r),
+        S::LetIn(_, _, r) | S::Implies(_, r) => spatial_contains_pair(r),
         S::Ternary { then, else_, .. } => {
             spatial_contains_pair(then) || spatial_contains_pair(else_)
         }
