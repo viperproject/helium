@@ -146,30 +146,18 @@ impl Units {
     }
 }
 
-/// The name a declaration is reported under.
+/// The name a declaration is reported under. A domain member is reported under its domain.
 fn unit_name(decl: &Declaration) -> String {
-    match decl {
-        Declaration::Import(i) => format!("import {}", i.path),
-        Declaration::Define(d) => ident_name(&d.name.0),
-        Declaration::Domain(d) => ident_name(&d.name.0),
-        Declaration::DomainElement(de) => ident_name(&de.domain),
-        Declaration::Field(f) => ident_name(&f.0.idn.0),
-        Declaration::Function(f) => ident_name(&f.signature.name.0),
-        Declaration::Predicate(p) => ident_name(&p.signature.name.0),
-        Declaration::Method(m) => ident_name(&m.signature.name.0),
-        Declaration::Adt(a) => ident_name(&a.name.0),
-        Declaration::AdtConstructor(c) => ident_name(&c.signature.name.0),
-    }
+    unit_name_with(decl, ident_name)
 }
 
-/// The name a declaration is reported under, resolving interned identifiers —
-/// the form the passes that run after interning need. Agrees with
-/// [`unit_name`] on the same declaration.
+/// [`unit_name`], resolving interned identifiers: the form the passes that run
+/// after interning need.
 pub fn unit_name_interned(decl: &Declaration, interner: &crate::viper::Interner) -> String {
-    let ident = |i: &Ident| match i {
-        Ident::Raw(s) => s.clone(),
-        Ident::Interned(spur) => interner.resolve(spur).to_string(),
-    };
+    unit_name_with(decl, |i| interner.resolve(&i.id()).to_string())
+}
+
+fn unit_name_with(decl: &Declaration, ident: impl Fn(&Ident) -> String) -> String {
     match decl {
         Declaration::Import(i) => format!("import {}", i.path),
         Declaration::Define(d) => ident(&d.name.0),

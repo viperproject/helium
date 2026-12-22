@@ -12,6 +12,7 @@ use crate::viper::{
         MethodEnsuresExt, PredicateWithPerm, PureExpKind, ResourceExp, ResourceExpKind, SeqIndexOp,
         SpatialExp, SpatialExpKind, TrigNode, TriggerTerm, Type, TypedIdent, TypedPureExp, UnOp,
     },
+    units::unit_name_interned,
     unsupported::{mentions_acc, mentions_acc_in_pair, mentions_pair},
 };
 
@@ -67,10 +68,6 @@ fn check_type(
     use crate::viper::parsed::ast::Type as P;
     match ty {
         P::Bool | P::Int | P::Real | P::Ref => Ok(()),
-        P::Generic(id) if is_param(id.id()) => Ok(()),
-        P::Generic(id) => Err(TypeError::UnboundTypeParam(
-            interner.resolve(&id.id()).to_string(),
-        )),
         P::Domain(id, args) => {
             let name = id.id();
             if args.is_empty() && is_param(name) {
@@ -767,7 +764,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
 
             ExpKind::Field(base, field_name) => self.constrain_field(base, field_name, key)?,
 
-            ExpKind::HeapUpdate(viper::HeapUpdateOp::Unfold, acc_exp, body) => {
+            ExpKind::Unfolding(acc_exp, body) => {
                 self.constrain_acc(acc_exp)?;
                 let body_key = self.constrain_pure(body)?;
                 self.tc.impose(key.equate_with(body_key))?;
@@ -921,7 +918,6 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             ExpKind::Acc(_)
             | ExpKind::ForPerm(_, _, _)
             | ExpKind::MagicWand(_, _)
-            | ExpKind::HeapUpdate(_, _, _)
             | ExpKind::Unsupported(_) => {
                 return Err(TypeError::Other(format!(
                     "unsupported pure expression: {}",
@@ -1671,7 +1667,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 Ok(PureExpKind::Ext(Ext::lower_heap(node)?))
             }
 
-            ExpKind::HeapUpdate(viper::HeapUpdateOp::Unfold, acc_exp, body) => {
+            ExpKind::Unfolding(acc_exp, body) => {
                 let resource = self.lower_resource::<Ext>(&acc_exp.loc)?;
                 let perm = self.lower_pure::<Ext>(&acc_exp.perm)?;
                 let pred_call = match *resource.0 {
@@ -2149,7 +2145,6 @@ fn describe_exp(exp: &viper::ExpKind) -> &'static str {
         viper::ExpKind::ForPerm(..) => "forperm",
         viper::ExpKind::Index(..) => "collection indexing",
         viper::ExpKind::Acc(..) => "a permission in a pure expression",
-        viper::ExpKind::HeapUpdate(..) => "folding/applying/packaging",
         _ => "this expression",
     }
 }
@@ -2547,7 +2542,6 @@ fn type_with_generics(ty: &viper::Type, type_params: &[lasso::Spur]) -> Type {
         P::Int => Type::Int,
         P::Real => Type::Real,
         P::Ref => Type::Ref,
-        P::Generic(id) => Type::Generic(Ident(id.id())),
         P::Domain(id, args) if args.is_empty() && type_params.contains(&id.id()) => {
             Type::Generic(Ident(id.id()))
         }
@@ -3124,7 +3118,7 @@ pub fn typecheck_program_reporting(
         let placed = wildcard::check_wildcard_usage(decl)
             .and_then(|()| Ok(annotations::check_depths(decl)?));
         if let Err(e) = placed {
-            errors.push((decl_name(decl, &interner), e));
+            errors.push((unit_name_interned(decl, &interner), e));
             misplaced.insert(i);
         }
     }
@@ -3237,7 +3231,7 @@ pub fn typecheck_program_reporting(
         match result {
             Ok(Some(d)) => decls.push(d),
             Ok(None) => {}
-            Err(e) => errors.push((decl_name(decl, &interner), e)),
+            Err(e) => errors.push((unit_name_interned(decl, &interner), e)),
         }
     }
 
@@ -3246,24 +3240,6 @@ pub fn typecheck_program_reporting(
         .map(|(name, e)| (name, e.with_names(&interner)))
         .collect();
     (typed::Program { decls, interner }, errors)
-}
-
-/// The name a declaration is reported under, matching `viper::units::unit_name`
-/// (a domain member is reported under its domain).
-fn decl_name(decl: &viper::Declaration, interner: &Interner) -> String {
-    let spur = match decl {
-        viper::Declaration::Import(i) => return format!("import {}", i.path),
-        viper::Declaration::Define(d) => d.name.0.id(),
-        viper::Declaration::Domain(d) => d.name.0.id(),
-        viper::Declaration::DomainElement(de) => de.domain.id(),
-        viper::Declaration::Field(f) => f.0.idn.0.id(),
-        viper::Declaration::Function(f) => f.signature.name.0.id(),
-        viper::Declaration::Predicate(p) => p.signature.name.0.id(),
-        viper::Declaration::Method(m) => m.signature.name.0.id(),
-        viper::Declaration::Adt(a) => a.name.0.id(),
-        viper::Declaration::AdtConstructor(c) => c.signature.name.0.id(),
-    };
-    interner.resolve(&spur).to_string()
 }
 
 /// All-or-nothing typechecking: the whole program, or every error it found.

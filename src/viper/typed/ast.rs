@@ -47,7 +47,6 @@ impl From<&crate::viper::parsed::ast::Type> for Type {
             A::Int => Type::Int,
             A::Real => Type::Real,
             A::Ref => Type::Ref,
-            A::Generic(id) => Type::Generic(Ident(id.id())),
             A::Domain(id, args) => {
                 Type::Domain(Ident(id.id()), args.iter().map(Self::from).collect())
             }

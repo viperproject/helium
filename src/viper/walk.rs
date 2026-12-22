@@ -16,7 +16,6 @@ macro_rules! walk_children {
 
 pub trait AstWalker<'a>: Sized {
     walk_children!(walk_program, 'a, Program);
-    walk_children!(walk_pre_post_dec, 'a, PrePostDec);
     walk_children!(walk_decreases, 'a, Decreases);
     walk_children!(walk_decreases_kind, 'a, DecreasesKind);
     walk_children!(walk_ident, 'a, Ident);
@@ -39,7 +38,6 @@ pub trait AstWalker<'a>: Sized {
     walk_children!(walk_exp_call, 'a, ExpCall);
     walk_children!(walk_stmt_call, 'a, StmtCall);
     walk_children!(walk_const, 'a, ConstKind);
-    walk_children!(walk_heap_op_kind, 'a, HeapUpdateOp);
     walk_children!(walk_quantifier_kind, 'a, QuantifierKind);
     walk_children!(walk_acc_exp, 'a, AccExp);
     walk_children!(walk_bin_op, 'a, BinOp);
@@ -73,7 +71,6 @@ pub trait AstWalker<'a>: Sized {
     walk_children!(walk_big_int, 'a, BigInt);
     walk_children!(walk_big_rational, 'a, BigRational);
     walk_children!(walk_spur, 'a, Spur);
-    walk_children!(walk_usize, 'a, usize);
 }
 
 macro_rules! walk_mut_children {
@@ -86,7 +83,6 @@ macro_rules! walk_mut_children {
 
 pub trait AstWalkerMut<'a>: Sized {
     walk_mut_children!(walk_mut_program, 'a, Program);
-    walk_mut_children!(walk_mut_pre_post_dec, 'a, PrePostDec);
     walk_mut_children!(walk_mut_decreases, 'a, Decreases);
     walk_mut_children!(walk_mut_decreases_kind, 'a, DecreasesKind);
     walk_mut_children!(walk_mut_ident, 'a, Ident);
@@ -109,7 +105,6 @@ pub trait AstWalkerMut<'a>: Sized {
     walk_mut_children!(walk_mut_exp_call, 'a, ExpCall);
     walk_mut_children!(walk_mut_stmt_call, 'a, StmtCall);
     walk_mut_children!(walk_mut_const, 'a, ConstKind);
-    walk_mut_children!(walk_mut_heap_op_kind, 'a, HeapUpdateOp);
     walk_mut_children!(walk_mut_quantifier_kind, 'a, QuantifierKind);
     walk_mut_children!(walk_mut_acc_exp, 'a, AccExp);
     walk_mut_children!(walk_mut_bin_op, 'a, BinOp);
@@ -143,7 +138,6 @@ pub trait AstWalkerMut<'a>: Sized {
     walk_mut_children!(walk_mut_big_int, 'a, BigInt);
     walk_mut_children!(walk_mut_big_rational, 'a, BigRational);
     walk_mut_children!(walk_mut_spur, 'a, Spur);
-    walk_mut_children!(walk_mut_usize, 'a, usize);
 }
 
 pub trait AstWalkable {
@@ -199,35 +193,7 @@ macro_rules! walk_enum {
     };
 }
 
-#[allow(unused_macros)]
-macro_rules! walk_box {
-    ($name:ident, $walk:ident, $walk_mut:ident) => {
-        impl AstWalkable for $name {
-            fn walk<'a>(&'a self, walker: &mut impl AstWalker<'a>) {
-                walker.$walk(self);
-            }
-            fn walk_mut<'a>(&'a mut self, walker: &mut impl AstWalkerMut<'a>) {
-                walker.$walk_mut(self);
-            }
-            fn walk_children<'a>(&'a self, walker: &mut impl AstWalker<'a>) {
-                (**self).walk(walker);
-            }
-            fn walk_mut_children<'a>(&'a mut self, walker: &mut impl AstWalkerMut<'a>) {
-                (**self).walk_mut(walker);
-            }
-        }
-    };
-}
-
 walk_struct!(Program, walk_program, walk_mut_program, 0);
-walk_enum!(
-    PrePostDec,
-    walk_pre_post_dec,
-    walk_mut_pre_post_dec,
-    Pre(e),
-    Post(e),
-    Decreases(d)
-);
 walk_struct!(Decreases, walk_decreases, walk_mut_decreases, kind, guard);
 walk_enum!(
     DecreasesKind,
@@ -324,7 +290,7 @@ walk_enum!(
     Call(a),
     AdtDestructor(e, i),
     AdtDiscriminator(e, i),
-    HeapUpdate(kind, acc_exp, e),
+    Unfolding(acc_exp, e),
     Quantifier(kind, vars, triggers, e),
     ForPerm(vars, p, e),
     MagicWand(l, r),
@@ -372,15 +338,6 @@ walk_enum!(
     Null,
     Epsilon,
     Wildcard
-);
-walk_enum!(
-    HeapUpdateOp,
-    walk_heap_op_kind,
-    walk_mut_heap_op_kind,
-    Unfold,
-    Fold,
-    Apply,
-    Package
 );
 walk_enum!(
     QuantifierKind,
@@ -550,7 +507,6 @@ walk_enum!(
     Int,
     Real,
     Ref,
-    Generic(g),
     Domain(i, ts),
     Seq(t),
     Set(t),
@@ -631,27 +587,6 @@ impl<T: AstWalkable> AstWalkable for Option<T> {
     }
 }
 
-impl<T: AstWalkable, U: AstWalkable> AstWalkable for Result<T, U> {
-    fn walk<'a>(&'a self, walker: &mut impl AstWalker<'a>) {
-        self.walk_children(walker);
-    }
-    fn walk_mut<'a>(&'a mut self, walker: &mut impl AstWalkerMut<'a>) {
-        self.walk_mut_children(walker);
-    }
-    fn walk_children<'a>(&'a self, walker: &mut impl AstWalker<'a>) {
-        match self {
-            Ok(item) => item.walk(walker),
-            Err(item) => item.walk(walker),
-        }
-    }
-    fn walk_mut_children<'a>(&'a mut self, walker: &mut impl AstWalkerMut<'a>) {
-        match self {
-            Ok(item) => item.walk_mut(walker),
-            Err(item) => item.walk_mut(walker),
-        }
-    }
-}
-
 impl<T: AstWalkable, U: AstWalkable> AstWalkable for (T, U) {
     fn walk<'a>(&'a self, walker: &mut impl AstWalker<'a>) {
         self.walk_children(walker);
@@ -683,4 +618,3 @@ walk_struct!(bool, walk_bool, walk_mut_bool);
 walk_struct!(BigInt, walk_big_int, walk_mut_big_int);
 walk_struct!(BigRational, walk_big_rational, walk_mut_big_rational);
 walk_struct!(Spur, walk_spur, walk_mut_spur);
-walk_struct!(usize, walk_usize, walk_mut_usize);

@@ -400,12 +400,6 @@ impl FunctionBody {
         }
     }
 
-    /// Record every `Generic(i)` this pure body mentions (see
-    /// [`FunctionBody::for_each_type`]).
-    pub fn collect_generics(&self, out: &mut crate::dhash::HashSet<usize>) {
-        self.for_each_type(&mut |t| t.collect_generics(out));
-    }
-
     /// This pure body with every `Generic(i)` replaced by `tys[i]`, nested
     /// quantifiers included. Panics on a quantifier that binds types: its
     /// `Generic`s are its own, not the ones being substituted.

@@ -1,13 +1,6 @@
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum PrePostDec {
-    Pre(Exp),
-    Post(Exp),
-    Decreases(Decreases),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Decreases {
     pub kind: Option<DecreasesKind>,
     pub guard: Option<Exp>,
@@ -24,7 +17,6 @@ pub enum DecreasesKind {
 pub enum InferenceType {
     Unknown,
     Infer(rusttyc::TcKey),
-    Computed(Type),
     Impure,
 }
 
@@ -73,8 +65,8 @@ pub enum ExpKind {
     /// adt.isCons
     AdtDiscriminator(Exp, Ident),
 
-    /// unfolding(e) in E, and similarly for folding, applying, and packaging.
-    HeapUpdate(HeapUpdateOp, AccExp, Exp),
+    /// unfolding e in E
+    Unfolding(AccExp, Exp),
     /// forall/exists x: T, y: U, ... :: { trigger } e
     Quantifier(QuantifierKind, Vec<IdnDeclTyped>, Vec<Trigger>, Exp),
     /// Quantified permissions. forperm x: T, y: U, ... [Perm] :: e1
@@ -140,14 +132,6 @@ pub enum ConstKind {
     Null,
     Epsilon,
     Wildcard,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HeapUpdateOp {
-    Unfold,
-    Fold,
-    Apply,
-    Package,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

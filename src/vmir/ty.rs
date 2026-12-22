@@ -117,14 +117,6 @@ impl Type {
         }
     }
 
-    /// The inner `T` of an `Option[T]`, or `None` for any other type.
-    pub fn option_inner(&self) -> Option<&Type> {
-        match self {
-            Type::Option(inner) => Some(inner),
-            _ => None,
-        }
-    }
-
     /// The held value type `T` of an address `&[g] T @ b`, else `None`.
     pub fn addr_value(&self) -> Option<&Type> {
         match self {

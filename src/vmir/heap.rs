@@ -1,5 +1,5 @@
 use crate::vmir::display::VmirDisplay;
-use crate::vmir::{MemberId, QuantChunks, ResourceCall, Type, Val};
+use crate::vmir::{MemberId, QuantChunks, ResourceCall, Val};
 use std::fmt::{self, Display, Formatter};
 
 /// Heap-typed value.
@@ -273,23 +273,6 @@ impl HeapInst {
         self.frame_exhale().is_none()
     }
 
-    /// A yielding subtraction discovers the optional value at its address.
-    /// A snapshot exhale returns the resource's snapshot directly.
-    pub fn val_yield(&self, val_ty: impl Fn(&Val) -> Option<Type>) -> Option<Type> {
-        match self {
-            HeapInst::Sub {
-                loc,
-                yields_value: true,
-                ..
-            } => {
-                let held = val_ty(loc)?.addr_value()?.clone();
-                Some(Type::Option(Box::new(held)))
-            }
-            HeapInst::Sub { .. } => None,
-            _ => self.snap_yield().map(Type::Snap),
-        }
-    }
-
     pub fn snap_yield(&self) -> Option<MemberId> {
         match self {
             HeapInst::Exhale {
@@ -418,59 +401,6 @@ impl<'a> Display for VmirDisplay<'a, &'a HeapInst> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vmir::{Bound, PermVal};
-    use lasso::Rodeo;
-
-    fn addr_ty(value: Type) -> Type {
-        let mut groups: Rodeo<lasso::Spur> = Rodeo::new();
-        Type::Addr {
-            group: groups.get_or_intern("f"),
-            value: Box::new(value),
-            bound: Bound::Bounded(num::BigRational::from(num::BigInt::from(1))),
-        }
-    }
-
-    /// `Sub` yields `Option<T>` for the *held value* type of its location — the
-    /// one place presence is discovered rather than supplied.
-    #[test]
-    fn sub_yields_option_of_the_held_value_type() {
-        let inst = HeapInst::Sub {
-            base: HeapVal::Empty,
-            loc: Val::Temp(0),
-            perm: PermVal::write(),
-            yields_value: true,
-        };
-        let got = inst.val_yield(|_| Some(addr_ty(Type::Int)));
-        assert_eq!(got, Some(Type::Option(Box::new(Type::Int))));
-    }
-
-    /// A predicate location yields `Option<Snap(P)>`, which is what makes the
-    /// desugared `unfold` able to hand the snapshot to its paired `inhale`.
-    #[test]
-    fn sub_on_a_predicate_location_yields_option_of_its_snapshot() {
-        let pred = MemberId(7);
-        let inst = HeapInst::Sub {
-            base: HeapVal::Empty,
-            loc: Val::Temp(0),
-            perm: PermVal::write(),
-            yields_value: true,
-        };
-        let got = inst.val_yield(|_| Some(addr_ty(Type::Snap(pred))));
-        assert_eq!(got, Some(Type::Option(Box::new(Type::Snap(pred)))));
-    }
-
-    /// `Add` supplies its value through `bind`, so it discovers nothing and
-    /// yields nothing.
-    #[test]
-    fn add_yields_nothing() {
-        let inst = HeapInst::Add {
-            base: HeapVal::Empty,
-            loc: Val::Temp(0),
-            perm: PermVal::write(),
-            bind: Bind::Fresh,
-        };
-        assert_eq!(inst.val_yield(|_| Some(addr_ty(Type::Int))), None);
-    }
 
     /// A bind renders as `with <source>`, and the `Fresh` case is never silent.
     #[test]

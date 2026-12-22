@@ -5,11 +5,6 @@ use crate::viper::interner::Interner;
 
 #[derive(Debug, Clone)]
 pub enum TypeError {
-    TypeMismatch {
-        expected: ViperTcType,
-        found: ViperTcType,
-        context: &'static str,
-    },
     UndefinedVariable(String),
     PredicateInPureContext(String),
     PermissionInPureContext,
@@ -18,7 +13,6 @@ pub enum TypeError {
         expected: usize,
         found: usize,
     },
-    FieldBaseNotRef,
     IllegalOldUsage,
     IllegalLabeledOldUsage,
     IllegalResultUsage,
@@ -190,16 +184,6 @@ impl From<TcErr<ViperTcType>> for TypeError {
 impl std::fmt::Display for TypeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TypeError::TypeMismatch {
-                expected,
-                found,
-                context,
-            } => {
-                write!(
-                    f,
-                    "Type mismatch in {context}: expected {expected:?}, found {found:?}"
-                )
-            }
             TypeError::UndefinedVariable(name) => write!(f, "Undefined variable: {name}"),
             TypeError::PredicateInPureContext(name) => {
                 write!(f, "Predicate `{name}` used in pure expression context")
@@ -212,7 +196,6 @@ impl std::fmt::Display for TypeError {
             } => {
                 write!(f, "`{name}` expects {expected} args, got {found}")
             }
-            TypeError::FieldBaseNotRef => write!(f, "Field access base must have type Ref"),
             TypeError::IllegalOldUsage => write!(f, "`old` not allowed in this context"),
             TypeError::IllegalLabeledOldUsage => {
                 write!(f, "labeled `old` not allowed in this context")

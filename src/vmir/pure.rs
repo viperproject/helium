@@ -58,11 +58,6 @@ impl BinOp {
     pub fn is_div_or_mod(self) -> bool {
         matches!(self, BinOp::DivI | BinOp::DivR | BinOp::Mod)
     }
-
-    /// Whether this is one of the additive operators, in either sort.
-    pub fn is_additive(self) -> bool {
-        matches!(self, BinOp::AddI | BinOp::AddR | BinOp::SubI | BinOp::SubR)
-    }
 }
 
 /// Pick the sort-tagged operator for `ty`. Each panics on a non-numeric operand
@@ -809,20 +804,6 @@ impl PureInst {
         );
         PureInst::Coll { tys, op, args }
     }
-
-    /// The singleton `kind(elem)`. Panics for a kind without one (a `Map`).
-    pub fn coll_lit(kind: CollKind, elem_ty: Type, elem: Val) -> PureInst {
-        assert!(
-            kind.has_unit(),
-            "`{}` has no one-element literal",
-            kind.name()
-        );
-        PureInst::CollLit {
-            kind,
-            elem_ty,
-            elem,
-        }
-    }
 }
 
 // ======================
@@ -1064,12 +1045,6 @@ mod tests {
     #[should_panic(expected = "takes 2 type arguments")]
     fn coll_checks_map_type_arity() {
         PureInst::coll([Type::Int], MapOp::Card, vec![Val::Temp(0)]);
-    }
-
-    #[test]
-    #[should_panic(expected = "has no one-element literal")]
-    fn map_has_no_unit() {
-        PureInst::coll_lit(CollKind::Map, Type::Int, Val::Temp(0));
     }
 
     const MULTISET_OPS: [MultisetOp; 9] = [

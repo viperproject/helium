@@ -21,8 +21,6 @@ pub enum StatementKind {
     Var(Vec<IdnDeclTyped>, Option<AssignRhs>),
     While(Exp, Vec<Invariant>, Vec<Decreases>, StmtBlock),
     If(Exp, StmtBlock, Option<StmtBlock>),
-    // Package(AccExp, Option<StmtBlock>),
-    // Apply(AccExp),
     Assign(Vec<AssignLhs>, AssignRhs),
     Block(StmtBlock),
     /// A statement the verifier does not implement (`package`, `apply`,

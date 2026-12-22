@@ -28,58 +28,9 @@ impl Ident {
     }
 }
 
-impl ConstKind {
-    pub fn bool(b: bool) -> Self {
-        ConstKind::Bool(b)
-    }
-
-    pub fn rational(n: isize) -> num::BigRational {
-        num::BigInt::from(n).into()
-    }
-
-    pub fn none() -> Self {
-        ConstKind::Real(ConstKind::rational(0))
-    }
-
-    pub fn write() -> Self {
-        ConstKind::Real(ConstKind::rational(1))
-    }
-
-    pub fn wildcard() -> Self {
-        ConstKind::Wildcard
-    }
-}
-
-impl From<ConstKind> for Exp {
-    fn from(value: ConstKind) -> Self {
-        Exp::impure(ExpKind::Const(value))
-    }
-}
-
 impl ExpKind {
-    pub fn bool(b: bool) -> Exp {
-        ConstKind::bool(b).into()
-    }
-
-    pub fn none() -> Exp {
-        ConstKind::none().into()
-    }
-
+    /// The full permission `write`, which an access gets if the source gives no amount.
     pub fn write() -> Exp {
-        ConstKind::write().into()
-    }
-
-    pub fn wildcard() -> Exp {
-        ConstKind::wildcard().into()
-    }
-}
-
-impl Signature {
-    pub fn field(f: IdnDeclTyped) -> Self {
-        Self {
-            name: f.idn,
-            args: vec![ArgOrType::Type(Type::Ref)],
-            ret: vec![ArgOrType::Type(f.ty)],
-        }
+        Exp::impure(ExpKind::Const(ConstKind::Real(num::BigInt::from(1).into())))
     }
 }

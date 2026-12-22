@@ -59,12 +59,6 @@ pub struct Timing {
     pub rebuild: f64,
 }
 
-impl Timing {
-    pub fn total(&self) -> f64 {
-        self.rules + self.rebuild
-    }
-}
-
 /// Verifier work performed over a run. The non-`timing` fields are deterministic
 /// and form the gated cost snapshot. The field names are the keys in
 /// `verify --json`, which tools outside this repository read.
