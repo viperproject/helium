@@ -455,7 +455,8 @@ fn heap_subtract_summarized_fallbacks(
     //    while the full permission sits in another.
     //
     //    Consuming through it goes down the invariant-7 path: sufficiency is proven
-    //    under the pc and the debit is **gated** by the pc, so off-path — where the
+    //    under the pc and the debit is **gated** by the pc (without what holds
+    //    wherever the chunk is read, see `Shares::take`), so off-path — where the
     //    addresses are unrelated — nothing is taken, and ground never consolidates
     //    two chunks that are only conditionally equal.
     let partners = pc_alias_partners(ctx, h1.chunks_of(kind), addr, pc_lits);

@@ -69,14 +69,14 @@ pub(in crate::verify::heap) fn chunk_share_at(
 /// graph — the address `add`ed for the read is congruent to a held chunk's
 /// address. Zero extra cost, no clone.
 ///
-/// Slow path (a miss, and only then): clone, assume the path condition, and
-/// saturate. An assumed `x == y` fires `eq-true-union`, congruence then merges
-/// `f(x)` and `f(y)`, so the chunk `acc(x.f)` answers a read of `y.f` — which is
-/// what lets a predicate body like `acc(x.f) && x == y && y.f == 10` frame its
-/// `y.f` deref.
+/// Slow path (a miss, and only then): a chunk that aliases `addr` under the path
+/// condition ([`pc_alias_partners`]). An assumed `x == y` makes `f(x)` and `f(y)`
+/// congruent, so the chunk `acc(x.f)` answers a read of `y.f`, which is what lets a
+/// predicate body like `acc(x.f) && x == y && y.f == 10` frame its `y.f` deref.
+/// Any of several will do: the caller asks all holders if this one is not positive.
 ///
-/// The returned chunk's `perm`/`value` ids are live-graph ids (the probe never
-/// touches live state), so they are valid to discharge obligations over.
+/// The returned chunk's `perm`/`value` ids are live-graph ids, so they are valid to
+/// discharge obligations over.
 pub(in crate::verify::heap) fn chunk_under_pc<'c>(
     ctx: &mut VerifyContext<'_>,
     chunks: &'c [Chunk],
@@ -84,36 +84,19 @@ pub(in crate::verify::heap) fn chunk_under_pc<'c>(
     pc_lits: &[(Id, Polarity)],
 ) -> Option<&'c Chunk> {
     let canon = ctx.egraph.find(addr);
-    if let Some(c) = chunks.iter().find(|c| ctx.egraph.find(c.addr) == canon) {
-        return Some(c);
-    }
-    // No unconditional match. Aliasing under the path condition can only help
-    // if there is one; a truly-unheld location stays a miss.
-    if pc_lits.is_empty() {
-        return None;
-    }
-    let mut probe = ctx.egraph.scratch_clone();
-    for (id, pol) in pc_lits {
-        let want_true = matches!(pol, Polarity::Positive);
-        // An unsatisfiable path condition makes every read vacuous — leave
-        // the resolution to the (vacuous-pc) obligation check, don't invent
-        // a chunk here.
-        if probe.truth(*id) == Some(!want_true) {
-            return None;
-        }
-        probe.union(*id, if want_true { TRUE } else { FALSE });
-    }
-    ctx.run_probe(&mut probe);
-    let canon = probe.find(addr);
-    chunks.iter().find(move |c| probe.find(c.addr) == canon)
+    let on_ground = chunks.iter().find(|c| ctx.egraph.find(c.addr) == canon);
+    on_ground.or_else(|| {
+        let partners = pc_alias_partners(ctx, chunks, addr, pc_lits);
+        chunks.iter().find(|c| partners.contains(&c.addr))
+    })
 }
 
 /// The chunks that alias `addr` **only under `pc_lits`** — pc-equal but not
-/// ground-equal. These are the partners a consume may draw on (invariant 7): at
-/// a state where the pc holds they are the *same* location as `addr`, so their
-/// fractions add, while on ground they stay distinct and must not be merged.
-/// Returns their addresses (stable keys into the heap group). Same probe shape as
-/// [`Self::chunk_under_pc`], but collects every match: sufficiency needs the sum.
+/// ground-equal. A take may draw on them (invariant 7), and a read that finds nothing
+/// on ground looks among them: at a state where the pc holds they are the *same*
+/// location as `addr`, so their fractions add, while on ground they stay distinct and
+/// must not be merged. Returns their addresses (stable keys into the heap group),
+/// every one of them: a take needs the sum.
 pub(super) fn pc_alias_partners(
     ctx: &mut VerifyContext<'_>,
     chunks: &[Chunk],
@@ -124,12 +107,9 @@ pub(super) fn pc_alias_partners(
         return Vec::new();
     }
     // Inside a method block the answer is already sitting in the block scratch: it is
-    // ground with this block's cube assumed and saturated, warm from the sufficiency
-    // proof that got us here. Reading the coincidence off it costs a `find` per
-    // chunk, where the clone+saturate below is a full probe — half of every probe
-    // saturation on the enum grid was this one lookup (40 of `enum_v8_p1`'s 80,
-    // 16.8s of its 70.5s). Measured to return the identical partner set on every
-    // call it was asked (55/55 across `structs_enums` and `enum_v5_p1`).
+    // ground with this block's cube assumed, and saturated at most once per change.
+    // Reading the coincidence off it costs a `find` per chunk, where the
+    // clone+saturate below is a full probe on every call.
     //
     // Only when the instruction's pc *is* the block cube: a wider pc would ask the
     // scratch about literals it never assumed.
@@ -143,7 +123,7 @@ pub(super) fn pc_alias_partners(
     let mut probe = ctx.egraph.scratch_clone();
     for (id, pol) in pc_lits {
         let want_true = matches!(pol, Polarity::Positive);
-        // Unsatisfiable pc: the consume is vacuous, so inventing partners would
+        // Unsatisfiable pc: the take or read is vacuous, so inventing partners would
         // only mask that — leave it to the (vacuous-pc) obligation check.
         if probe.truth(*id) == Some(!want_true) {
             return Vec::new();
@@ -163,6 +143,7 @@ pub(super) fn pc_alias_partners(
 /// heap records a pc-alias consume as a **guarded** debit (invariant 7) — the
 /// full amount comes off the demanded chunk where the pc holds, and nothing comes
 /// off where it does not (there the chunks are distinct and nothing was given up).
+/// `Shares::take` leaves out the literals that hold wherever the chunk is read.
 pub(in crate::verify::heap) fn gate_amount_by_pc(
     ctx: &mut VerifyContext<'_>,
     amount: Id,

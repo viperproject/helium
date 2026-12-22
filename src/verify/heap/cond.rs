@@ -90,6 +90,13 @@ impl Cube {
             .all(|&lit| lit_holds_under(ctx, pc, lit, effort))
     }
 
+    /// This cube without the literals that `known` has: the same wherever `known`
+    /// holds.
+    pub(crate) fn without(&self, ctx: &VerifyContext<'_>, known: &[Lit]) -> Cube {
+        let new = self.iter().copied().filter(|&l| !contains(ctx, known, l));
+        Cube::from(new.collect::<Vec<Lit>>())
+    }
+
     /// `pc ∧ self`, `pc`'s literals first (the order the block scratch's prefix
     /// test expects), or `None` when the two are disjoint.
     pub(crate) fn within(&self, ctx: &VerifyContext<'_>, pc: &[Lit]) -> Option<Vec<Lit>> {
