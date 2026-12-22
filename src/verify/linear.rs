@@ -8,14 +8,14 @@
 //! another, or above zero ([`Step`]). A goal of this kind holds if a chain of known
 //! steps climbs at least as far ([`Steps::climb`]): `i < j` and `j < n` give `i < n`,
 //! and `0 <= i` and `i < n` give `0 < n`. A goal `a && b` holds if both parts do ([`Goal`]).
+//! `a == b` is `a <= b && b <= a`, as a goal and as a known comparison.
 //!
 //! The known comparisons ([`Known`]) are those the graph has decided, which always
 //! hold, and those of the path condition. Nothing is written to the graph, nothing is
 //! assumed and no case is split.
 //!
 //! Incomplete by design. A comparison of three unknowns, or of two with different
-//! factors, is not used. Neither is an equality before the graph has merged its two
-//! sides. The other tiers and Z3 get what is left.
+//! factors, is not used. The other tiers and Z3 get what is left.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Add;
@@ -86,7 +86,7 @@ struct Comparison {
     a: Id,
     b: Id,
     strict: bool,
-    /// Whether the two are integers.
+    /// Whether this says that the two are integers. An equality does not say.
     int: bool,
 }
 
@@ -104,6 +104,20 @@ fn less_than(n: Node<'_>, is: bool) -> Option<Comparison> {
     })
 }
 
+/// `a <= b` and `b <= a`, if `n` is `a == b`. Of classes that are not numbers too: they
+/// are in no `<`, and equalities alone chain just as well.
+fn equal(n: Node<'_>) -> Option<[Comparison; 2]> {
+    let Node::Bin(BinOp::Eq, [a, b]) = n else {
+        return None;
+    };
+    Some([(a, b), (b, a)].map(|(a, b)| Comparison {
+        a,
+        b,
+        strict: false,
+        int: false,
+    }))
+}
+
 /// The two booleans that have these values exactly if `n` is `is`. `a && b` is true if
 /// both are, and `a || b` and `a ==> b` are false in one case only. All are `ite`s, and
 /// one that is `is` while an arm is not took the other arm. `!a` has a constant for `b`.
@@ -118,18 +132,19 @@ fn both(g: &EGraph, n: Node<'_>, is: bool) -> Option<[(Id, bool); 2]> {
     }
 }
 
-/// The ways to prove a goal: a comparison, or both parts of a conjunction.
+/// The ways to prove a goal: a comparison, two for an equality, or both parts of a
+/// conjunction.
 struct Goal {
     /// That a class has a value. The goal is the first, the others are parts of it.
     claims: Vec<(Id, bool)>,
     ways: Vec<Way>,
 }
 
-/// A claim, by its index, holds if all of `parts` and the comparison do.
+/// A claim, by its index, holds if all of `parts` and `comparisons` do.
 struct Way {
     claim: usize,
     parts: Vec<usize>,
-    comparison: Option<Comparison>,
+    comparisons: Vec<Comparison>,
 }
 
 impl Goal {
@@ -142,12 +157,28 @@ impl Goal {
         // Each class is read at most once for each value, however often it is a part.
         while let Some((x, is)) = claims.get(claim).copied() {
             for n in g.members(x) {
-                if let Some(comparison) = less_than(n, is) {
+                let mut compare = |comparisons| {
                     ways.push(Way {
                         claim,
                         parts: Vec::new(),
-                        comparison: Some(comparison),
+                        comparisons,
                     });
+                };
+                if let Some(comparison) = less_than(n, is) {
+                    compare(vec![comparison]);
+                }
+                if let Some(weak) = equal(n) {
+                    if is {
+                        compare(weak.into());
+                    } else {
+                        // `a != b` if either is below the other.
+                        for comparison in weak {
+                            compare(vec![Comparison {
+                                strict: true,
+                                ..comparison
+                            }]);
+                        }
+                    }
                 }
                 let Some(parts) = both(g, n, is) else {
                     continue;
@@ -166,7 +197,7 @@ impl Goal {
                 ways.push(Way {
                     claim,
                     parts: parts.collect(),
-                    comparison: None,
+                    comparisons: Vec::new(),
                 });
             }
             claim += 1;
@@ -175,7 +206,7 @@ impl Goal {
     }
 
     fn comparisons(&self) -> impl Iterator<Item = &Comparison> {
-        self.ways.iter().filter_map(|way| way.comparison.as_ref())
+        self.ways.iter().flat_map(|way| &way.comparisons)
     }
 
     /// Whether the goal follows from the claims that are `known` and the comparisons
@@ -201,7 +232,7 @@ impl Goal {
             for part in &way.parts {
                 uses[*part].push(i);
             }
-            if way.parts.is_empty() && way.comparison.as_ref().is_none_or(&given) {
+            if way.parts.is_empty() && way.comparisons.iter().all(&given) {
                 open.push(way.claim);
             }
         }
@@ -247,6 +278,11 @@ impl Known<'_> {
             open.extend(self.guarded.remove(&(x, is)).into_iter().flatten());
             for n in g.members(x) {
                 out.extend(less_than(n, is));
+                // The sides of most known equalities are merged, and say nothing more.
+                if is {
+                    let new = |c: &Comparison| g.find(c.a) != g.find(c.b);
+                    out.extend(equal(n).into_iter().flatten().filter(new));
+                }
                 if let Some(parts) = both(g, n, is) {
                     open.extend(parts);
                 } else if let Node::Ite([c, t, e]) = n {
@@ -362,7 +398,10 @@ impl<'g> Lines<'g> {
             .collect();
         while let Some((x, int)) = open.pop() {
             let x = g.find(x);
-            if classes.insert(x, int).is_some() || lines.literal(x).is_some() {
+            // Said by any one of the places a class is found in.
+            let old = classes.get(&x).copied();
+            classes.insert(x, int || old == Some(true));
+            if old.is_some() || lines.literal(x).is_some() {
                 continue;
             }
             for n in g.members(x) {
@@ -845,6 +884,53 @@ mod tests {
             let under = |polarity| prove(&g, goal, [(outside, polarity)].into_iter());
             assert_eq!(under(Polarity::Negative), Some(Proof::UnderPc));
             assert_eq!(under(Polarity::Positive), None);
+        }
+    }
+
+    /// `a == b` from `a <= b <= a`, `a != b` from `a < b`, and both as facts.
+    #[test]
+    fn equalities() {
+        for op in [BinOp::LtI, BinOp::LtR] {
+            let mut g = graph();
+            let [a, b, c, d, e] = fresh(&mut g);
+            for (x, y, less) in [(b, a, false), (a, b, false), (b, c, true)] {
+                let known = bin(&mut g, op, x, y);
+                g.union(known, if less { TRUE } else { FALSE });
+            }
+            let eq = |g: &mut EGraph, x, y| bin(g, BinOp::Eq, x, y);
+            let same = eq(&mut g, a, b);
+            let [a_is_c, d_is_a, d_is_e] = [(a, c), (d, a), (d, e)].map(|(x, y)| eq(&mut g, x, y));
+            let not_c = g.add(Symbolic::Ite([a_is_c, FALSE, TRUE]));
+            let below_c = bin(&mut g, op, d, c);
+            g.rebuild();
+            assert!(always(&g, same));
+            assert!(always(&g, not_c));
+            assert!(!always(&g, a_is_c) && !always(&g, d_is_a) && !always(&g, d_is_e));
+            let under = |goal| prove(&g, goal, [(d_is_a, Polarity::Positive)].into_iter());
+            assert_eq!(under(below_c), Some(Proof::UnderPc));
+            assert_eq!(under(d_is_e), None);
+        }
+    }
+
+    /// `2 * x < 5` gives `x <= 2`, however the class of `x` is found first: an equality
+    /// does not say that it is an integer.
+    #[test]
+    fn equality_of_integers() {
+        for eq_first in [false, true] {
+            let mut g = graph();
+            let [x, y] = fresh(&mut g);
+            let [two, three, five] =
+                [2, 3, 5].map(|i| g.add(Symbolic::Lit(Literal::Int(i.into()))));
+            let twice = bin(&mut g, BinOp::MulI, two, x);
+            let small = bin(&mut g, BinOp::LtI, twice, five);
+            let same = bin(&mut g, BinOp::Eq, x, y);
+            let goal = bin(&mut g, BinOp::LtI, y, three);
+            g.rebuild();
+            let mut pc = [(small, Polarity::Positive), (same, Polarity::Positive)];
+            if eq_first {
+                pc.reverse();
+            }
+            assert_eq!(prove(&g, goal, pc.into_iter()), Some(Proof::UnderPc));
         }
     }
 
