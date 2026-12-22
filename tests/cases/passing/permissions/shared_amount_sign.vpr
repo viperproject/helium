@@ -1,0 +1,79 @@
+// suite: no-z3
+// Every amount uses the one before it twice, so `p64` reaches `p0` along 2^64 paths.
+// That `p64` is positive has to be decided once per amount, not once per path.
+
+field f: Int
+
+method squared(x: Ref, p0: Perm)
+  requires none < p0
+{
+  var p1: Perm := p0 * p0
+  var p2: Perm := p1 * p1
+  var p3: Perm := p2 * p2
+  var p4: Perm := p3 * p3
+  var p5: Perm := p4 * p4
+  var p6: Perm := p5 * p5
+  var p7: Perm := p6 * p6
+  var p8: Perm := p7 * p7
+  var p9: Perm := p8 * p8
+  var p10: Perm := p9 * p9
+  var p11: Perm := p10 * p10
+  var p12: Perm := p11 * p11
+  var p13: Perm := p12 * p12
+  var p14: Perm := p13 * p13
+  var p15: Perm := p14 * p14
+  var p16: Perm := p15 * p15
+  var p17: Perm := p16 * p16
+  var p18: Perm := p17 * p17
+  var p19: Perm := p18 * p18
+  var p20: Perm := p19 * p19
+  var p21: Perm := p20 * p20
+  var p22: Perm := p21 * p21
+  var p23: Perm := p22 * p22
+  var p24: Perm := p23 * p23
+  var p25: Perm := p24 * p24
+  var p26: Perm := p25 * p25
+  var p27: Perm := p26 * p26
+  var p28: Perm := p27 * p27
+  var p29: Perm := p28 * p28
+  var p30: Perm := p29 * p29
+  var p31: Perm := p30 * p30
+  var p32: Perm := p31 * p31
+  var p33: Perm := p32 * p32
+  var p34: Perm := p33 * p33
+  var p35: Perm := p34 * p34
+  var p36: Perm := p35 * p35
+  var p37: Perm := p36 * p36
+  var p38: Perm := p37 * p37
+  var p39: Perm := p38 * p38
+  var p40: Perm := p39 * p39
+  var p41: Perm := p40 * p40
+  var p42: Perm := p41 * p41
+  var p43: Perm := p42 * p42
+  var p44: Perm := p43 * p43
+  var p45: Perm := p44 * p44
+  var p46: Perm := p45 * p45
+  var p47: Perm := p46 * p46
+  var p48: Perm := p47 * p47
+  var p49: Perm := p48 * p48
+  var p50: Perm := p49 * p49
+  var p51: Perm := p50 * p50
+  var p52: Perm := p51 * p51
+  var p53: Perm := p52 * p52
+  var p54: Perm := p53 * p53
+  var p55: Perm := p54 * p54
+  var p56: Perm := p55 * p55
+  var p57: Perm := p56 * p56
+  var p58: Perm := p57 * p57
+  var p59: Perm := p58 * p58
+  var p60: Perm := p59 * p59
+  var p61: Perm := p60 * p60
+  var p62: Perm := p61 * p61
+  var p63: Perm := p62 * p62
+  var p64: Perm := p63 * p63
+  // The `acc` needs this, and it is not proven without Z3. The read needs more: that
+  // `p64` is positive.
+  inhale none <= p64
+  inhale acc(x.f, p64)
+  var v: Int := x.f
+}
