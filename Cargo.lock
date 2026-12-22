@@ -922,7 +922,6 @@ dependencies = [
  "hashbrown 0.16.1",
  "im",
  "indexmap",
- "itertools",
  "lasso",
  "nonmax",
  "num",

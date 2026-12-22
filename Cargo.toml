@@ -26,7 +26,6 @@ lasso = "0.7.3"
 petgraph = "0.6"
 rusttyc = "0.5.0"
 im = "15.1.0"
-itertools = "0.13"
 rustc-hash = "2"
 z3 = { version = "0.21.1", features = ["gh-release", "num"] }
 serde = { version = "1.0.230", features = ["derive"] }

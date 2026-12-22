@@ -1,16 +1,15 @@
 //! Applications of Helium's functions: uninterpreted ones, and the
 //! constructors, projections and testers of datatypes.
 
-use super::classes::class_const_given_sort;
+use super::classes::operand_consts;
 use super::expr::{Expr, app};
-use super::sorts::{datatype, sort};
+use super::sorts::{datatype, sort, type_args};
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::func_registry::FuncKind;
 use crate::verify::lang::FuncId;
 use crate::verify::smt::{Sort, Term};
 use crate::vmir::Type;
-use itertools::Itertools;
 
 /// `⟦f[ty](args)⟧` for e-class arguments: each class read at its parameter's
 /// sort, then [`apply_function`].
@@ -21,14 +20,7 @@ pub(super) fn translate_function(
     args: &[Id],
 ) -> Expr {
     let params = param_types(ctxt, f_id, ty);
-    let args: Vec<Expr> = args
-        .iter()
-        .zip_eq(&params)
-        .map(|(arg, ty)| {
-            let s = sort(ctxt, ty);
-            class_const_given_sort(ctxt, *arg, &s)
-        })
-        .collect();
+    let args = operand_consts(ctxt, args, &params);
     apply_function(ctxt, f_id, ty, &args)
 }
 
@@ -134,11 +126,7 @@ fn uninterpreted_app(
     let decl = cached(ctxt).unwrap_or_else(|| {
         let domain: Vec<Sort> = params.iter().map(|t| sort(ctxt, t)).collect();
         let range = sort(ctxt, ret);
-        let name = if tys.is_empty() {
-            format!("fn{}", f.0)
-        } else {
-            format!("fn{}<{}>", f.0, tys.iter().join(","))
-        };
+        let name = format!("fn{}{}", f.0, type_args(tys));
         let decl = ctxt.smt.declare_fun(name, domain, &range);
         ctxt.smt
             .func_cache

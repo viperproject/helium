@@ -5,7 +5,7 @@ use super::collections::{coll_to_smt_checked, coll_unit_checked};
 use super::expr::{Expr, app, binary, ite, to_real};
 use super::functions::{apply_function_checked, param_types};
 use super::nodes::literal_to_smt;
-use super::sorts::sort;
+use super::sorts::{sort, type_args};
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::lang::RecipeId;
@@ -13,7 +13,6 @@ use crate::verify::quant::RecipeTable;
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
 use crate::verify::smt::{Binder, Op, Quantifier, Sort, Symbol, Term};
 use crate::vmir::{BinOp, Type, Val};
-use itertools::Itertools;
 
 /// The weight of a collection axiom's Z3 quantifier: an instance costs this
 /// much more than its generation, so Z3 stops instantiating sooner along a
@@ -156,11 +155,7 @@ fn translate_for_all(
         0
     };
     // Named after the recipe and its type arguments, for Z3's `smt.qi.profile`.
-    let name = if tys.is_empty() {
-        format!("forall#{}", rid.0)
-    } else {
-        format!("forall#{}<{}>", rid.0, tys.iter().join(","))
-    };
+    let name = format!("forall#{}{}", rid.0, type_args(tys));
     let quantifier = |bounds: Vec<(Symbol, Sort)>, patterns: Vec<Vec<Term>>| -> Term {
         let quantifier = Quantifier::new(Binder::Forall, bounds, body.clone())
             .weight(weight)

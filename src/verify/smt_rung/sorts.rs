@@ -4,7 +4,6 @@ use crate::verify::context::VerifyContext;
 use crate::verify::smt::{ConstructorDec, DatatypeDec, Declaration, Sort};
 use crate::vmir::Type;
 use crate::{HashMap, vmir};
-use itertools::Itertools;
 use std::borrow::Cow;
 
 pub(super) fn sort(ctxt: &mut VerifyContext, ty: &Type) -> Sort {
@@ -23,6 +22,8 @@ pub(super) fn sort(ctxt: &mut VerifyContext, ty: &Type) -> Sort {
             vmir::Declaration::Domain(d) => {
                 // A generic domain is one sort per instantiation: `Box<Int>` and
                 // `Box<Bool>` must not collapse onto a single sort.
+                // Not `type_args`, which puts no space after a comma: a changed name can
+                // cost a proof that is near the solver's limit.
                 let args = if args.is_empty() {
                     String::new()
                 } else {
@@ -49,6 +50,16 @@ pub(super) fn sort(ctxt: &mut VerifyContext, ty: &Type) -> Sort {
     };
     ctxt.smt.sorts.insert(ty.clone(), sort.clone());
     sort
+}
+
+/// The type arguments in the solver's name for an instance of a function, a datatype
+/// or a quantifier, `<Int,Bool>`; empty without any.
+pub(super) fn type_args(tys: &[Type]) -> String {
+    if tys.is_empty() {
+        return String::new();
+    }
+    let tys: Vec<String> = tys.iter().map(Type::to_string).collect();
+    format!("<{}>", tys.join(","))
 }
 
 /// The datatype for `ty`, declared on first use. Its constructors and fields
@@ -98,12 +109,7 @@ fn datatype_shape(ctxt: &VerifyContext, ty: &Type) -> Option<DatatypeShape> {
         },
         _ => return None,
     };
-    let base = format!("adt@{}", interner.resolve(&adt.name));
-    let name = if args.is_empty() {
-        base
-    } else {
-        format!("{base}<{}>", args.iter().join(","))
-    };
+    let name = format!("adt@{}{}", interner.resolve(&adt.name), type_args(args));
     let mut variants = Vec::new();
     for (v, variant) in adt.variants.iter().enumerate() {
         let ctor = match variant.name {

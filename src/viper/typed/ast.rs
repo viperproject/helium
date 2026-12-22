@@ -386,14 +386,14 @@ pub enum Statement {
     /// jump target for `goto`.
     ///
     /// A label may carry loop invariants (`label L invariant A invariant B`) —
-    /// Silver's `Label(name, invs)`. They are the invariants of the loop whose
-    /// head this label is, and every `goto L` reaching it must re-establish
-    /// them. This is how Prusti transmits loop invariants, since it emits
+    /// Silver's `Label(name, invs)`, conjoined here. They are the invariants of the
+    /// loop whose head this label is, and every `goto L` reaching it must
+    /// re-establish them. This is how Prusti transmits loop invariants, since it emits
     /// goto-CFGs with no `while` at all.
-    Label(Spur, Vec<SpatialMethodExp>),
+    Label(Spur, Option<SpatialMethodExp>),
     /// `goto L`: unconditional jump to the block labelled `L`.
     Goto(Spur),
-    /// `while (c) invariant A { .. }`.
+    /// `while (c) invariant A { .. }`, the invariants conjoined.
     ///
     /// Kept structured all the way to CFG construction: a `while` head needs no
     /// name, so an earlier `label`+`goto` rewrite would mint a synthetic identifier
@@ -403,7 +403,7 @@ pub enum Statement {
     ///
     /// `decreases` clauses are dropped by typechecking.
     // TODO(loops): termination — `decreases` is parsed and ignored.
-    While(PureMethodExp, Vec<SpatialMethodExp>, StmtBlock),
+    While(PureMethodExp, Option<SpatialMethodExp>, StmtBlock),
 }
 
 #[derive(Debug, Clone, PartialEq)]

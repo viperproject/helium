@@ -1,6 +1,6 @@
 //! One e-node as a term over its operands' class constants.
 
-use super::classes::{class_const, class_const_given_sort, class_type};
+use super::classes::{class_const, class_const_given_sort, class_type, operand_consts};
 use super::collections::{CollFn, coll_apply, coll_to_smt};
 use super::expr::{Expr, binary, ite, to_real};
 use super::functions::translate_function;
@@ -9,7 +9,6 @@ use crate::verify::context::VerifyContext;
 use crate::verify::lang::Symbolic;
 use crate::verify::smt::{Sort, Term};
 use crate::vmir::{Literal, Type};
-use itertools::Itertools;
 
 /// `⟦symbol⟧`, or `None` when an operand's sort is not certain.
 pub(super) fn symbol_to_smt(ctxt: &mut VerifyContext, symbol: &Symbolic) -> Option<Expr> {
@@ -48,16 +47,7 @@ pub(super) fn symbol_to_smt(ctxt: &mut VerifyContext, symbol: &Symbolic) -> Opti
             unreachable!("a quantifier is asserted per instance (`forall_fact`)")
         }
         Symbolic::Coll(tys, op, args) => {
-            // Each operand read at the sort the operation takes it at.
-            let params = op.operand_types(tys);
-            let args: Vec<Expr> = args
-                .iter()
-                .zip_eq(&params)
-                .map(|(arg, ty)| {
-                    let s = sort(ctxt, ty);
-                    class_const_given_sort(ctxt, *arg, &s)
-                })
-                .collect();
+            let args = operand_consts(ctxt, args, &op.operand_types(tys));
             coll_to_smt(ctxt, tys, *op, &args)
         }
         Symbolic::CollLit(kind, elem_ty, elem) => {

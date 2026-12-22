@@ -8,7 +8,6 @@
 use crate::dhash::{HashMap, HashSet};
 use std::marker::PhantomData;
 
-use itertools::Itertools;
 use lasso::Spur;
 use typed_index_collections::TiVec;
 
@@ -625,7 +624,7 @@ pub(crate) fn lower_method(
         };
         let h_in = if let Some(l) = cfg.loops.at_head(bid) {
             let mark = sink.insts.len();
-            let invs = cfg.blocks[bid].invs.clone();
+            let invariant = cfg.blocks[bid].invariant.as_ref();
             // The cube rides in the pc — these insts land in the *join* phase,
             // where the verifier has no ambient cube, so the pc is the only proof
             // context for the exhale's sufficiency check and the re-inhale's
@@ -646,7 +645,7 @@ pub(crate) fn lower_method(
                 // loop simply names it (Silicon needs an `invariantContexts`
                 // stack here only because its heap threads implicitly).
                 let frame = sink.with_origin(vmir::Origin::LoopInvEntry, |sink| {
-                    lower_invariant(b, &env, sink, h_in, &invs, true, &old)
+                    lower_invariant(b, &env, sink, h_in, invariant, true, &old)
                 })?;
                 let prev = sink.set_origin(vmir::Origin::LoopInvHead);
                 for name in loop_written_vars(&cfg, l) {
@@ -663,7 +662,7 @@ pub(crate) fn lower_method(
                 }
                 // The body's heap *is* the invariant: an empty heap plus what the
                 // invariant grants, at the havoc'd values.
-                let h = lower_invariant(b, &env, sink, HeapVal::Empty, &invs, false, &old);
+                let h = lower_invariant(b, &env, sink, HeapVal::Empty, invariant, false, &old);
                 sink.set_origin(prev);
                 Ok::<_, TranslationError>((frame, h?))
             })?;
@@ -759,8 +758,8 @@ pub(crate) fn lower_method(
                         baseline,
                         labeled: &labeled,
                     };
-                    let invs = &cfg.blocks[*t].invs;
-                    heap = lower_invariant(b, &env, sink, heap, invs, true, &old)?;
+                    let invariant = cfg.blocks[*t].invariant.as_ref();
+                    heap = lower_invariant(b, &env, sink, heap, invariant, true, &old)?;
                     None
                 }
                 Terminator::Goto(_) => None,
@@ -853,10 +852,9 @@ fn collect_var_types(
     }
 }
 
-/// Inhale or exhale a loop invariant against `heap`. The clauses are
-/// conjoined into a single assertion tree (`A && B && ...`) and lowered in
-/// one `lower_spatial` call — exactly as a single `invariant A && B` would be
-/// — rather than lowered clause by clause with a separate `lower_spatial`
+/// Inhale or exhale a loop invariant against `heap`. All its clauses are one
+/// assertion (`A && B && ...`), lowered in one `lower_spatial` call — exactly
+/// as a single `invariant A && B` would be — rather than in a separate
 /// call per clause. The latter would re-fix `value_heap` (the heap pure
 /// sub-expressions read from) to the *post-previous-clause* heap on every
 /// iteration, so an exhale's later clause would see the permission its
@@ -869,16 +867,11 @@ fn lower_invariant(
     env: &HashMap<Spur, Val>,
     sink: &mut Sink,
     heap: HeapVal,
-    invs: &[typed::SpatialMethodExp],
+    invariant: Option<&typed::SpatialMethodExp>,
     exhale: bool,
     old: &pure_exp::OldHeaps<'_>,
 ) -> Result<HeapVal, TranslationError> {
-    // Balanced, like `combine_spatial`'s contract clauses.
-    let Some(conj) = invs
-        .iter()
-        .cloned()
-        .tree_reduce(|l, r| typed::SpatialExp(Box::new(typed::SpatialExpKind::Conj(l, r))))
-    else {
+    let Some(invariant) = invariant else {
         return Ok(heap);
     };
     let mode = if exhale {
@@ -892,7 +885,7 @@ fn lower_invariant(
         PairSide::Inhale
     };
     let (h_out, bv) = sink.with_pair_side(side, |sink| {
-        spatial::lower_spatial(b, env, sink, heap, mode, Some(old), &conj)
+        spatial::lower_spatial(b, env, sink, heap, mode, Some(old), invariant)
     })?;
     if let Some(v) = bv {
         if exhale {
