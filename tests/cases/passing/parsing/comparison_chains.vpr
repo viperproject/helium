@@ -1,0 +1,54 @@
+// A chain of comparisons holds when every comparison in it does. `in` is one
+// of them, `==` is not.
+
+field f: Int
+
+method links(a: Int, b: Int, c: Int, d: Int)
+  requires a < b <= c > d
+{
+  assert a < b
+  assert b <= c
+  assert c > d
+}
+
+method chain_from_links(a: Int, b: Int, c: Int)
+  requires a < b && b < c
+{
+  assert a < b < c
+}
+
+method membership(a: Seq[Int], b: Seq[Seq[Int]], c: Set[Seq[Seq[Int]]])
+  requires a in b in c
+{
+  assert a in b
+  assert b in c
+}
+
+// `(a < b) == (c > d)`
+method equality_ends_a_chain(a: Int, b: Int, c: Int, d: Int)
+  requires a < b == c > d
+  requires c > d
+{
+  assert a < b
+}
+
+method parentheses(x: Int, m: Multiset[Int], a: Int, b: Int)
+  requires (x in m) <= a < b
+{
+  assert (x in m) <= a
+  assert a < b
+}
+
+method heap_operand(x: Ref)
+  requires acc(x.f) && 0 <= x.f < 10
+  ensures acc(x.f) && 0 < x.f <= 10
+{
+  x.f := x.f + 1
+}
+
+method quantified(xs: Seq[Int])
+  requires forall i: Int :: { xs[i] } 0 <= i < |xs| ==> 0 < xs[i] < 10
+  requires |xs| == 3
+{
+  assert xs[1] < 10
+}

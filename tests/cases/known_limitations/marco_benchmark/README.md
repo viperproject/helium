@@ -49,7 +49,7 @@ upper bounds.
 | `macro_bound_variable_clash.vpr` | name already declared in this scope | 19 | 0 | 407 | Flow framework |
 | `macro_field_parameter.vpr` | unknown field `$field$` | 17 | 1 | 420 | reachability preamble |
 | `quasihavoc.vpr` | `quasihavoc`, `quasihavocall` | 17 | 0 | 437 | Voila |
-| `chained_comparison.vpr` | cannot unify `Bool` and a number | 13 | 9 | 450 | `Vi/viper/dp` |
+| *(fixed: `passing/parsing/chained_comparison_in_precondition.vpr`)* | cannot unify `Bool` and a number | 13 | 9 | 450 | `Vi/viper/dp` |
 | `forperm.vpr` | unsupported construct: `forperm` | 13 | 13 | 463 | RSL2Viper |
 | `acc_in_let.vpr` | unsupported pure expression: a permission in a pure expression | 9 | 5 | 472 | Gobra |
 | *(fixed: `passing/permissions/int_times_perm_amount.vpr`)* | cannot unify `Int` and `Perm` | 7 | 4 | 479 | 2vyper |

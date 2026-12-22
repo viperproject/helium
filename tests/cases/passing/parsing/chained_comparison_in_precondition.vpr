@@ -1,0 +1,14 @@
+// Must VERIFY. Was a known limitation (`known_limitations/marco_benchmark/`):
+// Helium parsed `0 <= a <= b` as `0 <= (a <= b)` and rejected its types.
+//
+// The dynamic-programming examples under `Vi/viper/dp` (`coins_rec`,
+// `frog_rec`, `allElemsLTSum`, ...) write their bounds this way.
+function f(a: Int, b: Int): Int
+  requires 0 <= a <= b
+{
+  b - a
+}
+
+method m() {
+  assert f(1, 3) == 2
+}
