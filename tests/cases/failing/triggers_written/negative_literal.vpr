@@ -1,0 +1,22 @@
+// A trigger with a negative literal matches that value and no other.
+domain D {
+  function p(i: Int, j: Int): Bool
+
+  axiom { forall i: Int :: { p(i, -1) } p(i, -1) }
+}
+
+method positive() {
+  assert p(3, 1) //~ ERROR: assertion failed
+}
+
+method next_to_a_match() {
+  assert p(3, -1)
+  assert p(3, -2) //~ ERROR: assertion failed
+}
+
+predicate P(i: Int, j: Int)
+
+method location() {
+  inhale forall i: Int :: acc(P(i, -1))
+  exhale P(3, 1) //~ ERROR: insufficient permission
+}

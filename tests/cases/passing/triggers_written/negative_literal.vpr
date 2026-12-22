@@ -1,0 +1,42 @@
+// suite: no-z3
+// A trigger may contain a literal, and a negative number is one, however it is
+// written.
+domain D {
+  function p(i: Int, j: Int): Bool
+  function q(i: Int, a: Perm): Bool
+
+  axiom { forall i: Int :: { p(i, -1) } p(i, -1) }
+}
+
+method instantiated() {
+  assert p(3, -1)
+  assert p(4, 1 - 2)
+}
+
+define SEVEN 7
+
+method spellings() {
+  assume forall i: Int :: { p(i, - 2) } p(i, - 2)
+  assume forall i: Int :: { p(i, -(3)) } p(i, -(3))
+  assume forall i: Int :: { p(i, --4) } p(i, --4)
+  assume forall i: Int :: { p(i, @a("x") -5) } p(i, @a("x") -5)
+  assume forall i: Int :: { p(i, -@a("x") 6) } p(i, -@a("x") 6)
+  assume forall i: Int :: { p(i, -SEVEN) } p(i, -SEVEN)
+  assume forall i: Int :: { q(i, -write) } q(i, -write)
+  assert p(0, -2) && p(0, -3) && p(0, 4) && p(0, -5) && p(0, -6) && p(0, -7)
+  assert q(0, -write)
+}
+
+method in_exists() {
+  assume p(3, -8)
+  assert exists i: Int :: { p(i, -8) } p(i, -8)
+}
+
+predicate P(i: Int, j: Int)
+
+// The location of a quantified permission serves as its trigger.
+method location() {
+  inhale forall i: Int :: acc(P(i, -1))
+  exhale P(3, -1)
+  assert perm(P(2, -1)) == write
+}

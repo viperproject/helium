@@ -1,0 +1,23 @@
+// Inside a function, a positive amount counts as `wildcard`. A negative constant
+// is not one, so it gives no access.
+field f: Int
+
+function read(x: Ref): Int
+  requires acc(x.f, -1/2)
+{
+  x.f //~ ERROR: insufficient permission
+}
+
+function read_whole(x: Ref): Int
+  requires acc(x.f, -write)
+{
+  x.f //~ ERROR: insufficient permission
+}
+
+predicate P(x: Ref) { acc(x.f) }
+
+function unfolded(x: Ref): Int
+  requires P(x)
+{
+  unfolding acc(P(x), -1/2) in x.f //~ ERROR: permission must be positive
+}
