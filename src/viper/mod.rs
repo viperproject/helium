@@ -13,7 +13,6 @@ mod parser;
 mod typecheck;
 
 pub use parsed::*;
-pub use typed::{Show, show};
 
 pub use globals::{GlobalSignature, Globals, GlobalsCollector};
 pub use interner::{IdentCollector, Interner};
