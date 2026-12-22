@@ -93,8 +93,8 @@ fn map_eq(m1: STerm, m2: STerm) -> STerm {
 }
 
 /// A map axiom over `vars`.
-fn map_ax(name: &'static str, vars: &[VarSort]) -> Ax {
-    Ax::new(name, CollKind::Map, vars)
+fn map_ax(name: &'static str, vars: &[VarSort]) -> CollAxiom {
+    CollAxiom::new(name, CollKind::Map, vars)
 }
 
 pub(super) fn build() -> Vec<CollAxiom> {
@@ -108,15 +108,13 @@ pub(super) fn build() -> Vec<CollAxiom> {
         //   forall m :: {|m|} 0 <= |m|
         map_ax("map-card-nonneg", &[Map])
             .trig(vec![card(m.clone())])
-            .then([le(int(0), card(m.clone()))])
-            .done(),
+            .then([le(int(0), card(m.clone()))]),
         // A map has as many entries as keys.
         //   forall m :: {|domain(m)|} {|m|} |domain(m)| == |m|
         map_ax("map-domain-card", &[Map])
             .trig(vec![domain_card(m.clone())])
             .trig(vec![card(m.clone())])
-            .then([eq(domain_card(m.clone()), card(m.clone()))])
-            .done(),
+            .then([eq(domain_card(m.clone()), card(m.clone()))]),
         // End cardinality
         // Start the empty map. `k` is variable 0.
         //
@@ -124,43 +122,35 @@ pub(super) fn build() -> Vec<CollAxiom> {
         //   forall k :: {k in domain(Map())} !(k in domain(Map()))
         map_ax("map-empty-domain", &[Key])
             .trig(vec![has_key(empty(), v(0))])
-            .then([not(has_key(empty(), v(0)))])
-            .done(),
+            .then([not(has_key(empty(), v(0)))]),
         // The empty map has cardinality 0. (Not in the Dafny domain; see the
         // module docs.)
         //   |Map()| == 0
         map_ax("map-empty-card", &[])
             .trig(vec![empty()])
-            .then([eq(card(empty()), int(0))])
-            .done(),
+            .then([eq(card(empty()), int(0))]),
         // Only the empty map has cardinality 0.
         //   forall m :: {|m|} |m| == 0 ==> m == Map()
         map_ax("map-card-zero", &[Map])
             .trig(vec![card(m.clone())])
-            .when([eq(card(m.clone()), int(0))])
-            .guard_when()
-            .then([eq(m.clone(), empty())])
-            .done(),
+            .when_known([eq(card(m.clone()), int(0))])
+            .then([eq(m.clone(), empty())]),
         // A map of nonzero cardinality has a key, the witness
         // `Map_skolem_member(m)` (Dafny's `exists u :: u in domain(m)`).
         //   forall m :: {|m|} |m| != 0 ==> Map_skolem_member(m) in domain(m)
         map_ax("map-card-nonzero", &[Map])
             .trig(vec![card(m.clone())])
-            .when([ne(card(m.clone()), int(0))])
-            .guard_when()
+            .when_known([ne(card(m.clone()), int(0))])
             .then([has_key(
                 m.clone(),
                 skolem(Witness::MapMember, vec![m.clone()]),
-            )])
-            .done(),
+            )]),
         // A map with a key has nonzero cardinality.
         //   forall m, u :: {u in domain(m)} u in domain(m) ==> |m| != 0
         map_ax("map-card-key", &[Map, Key])
             .trig(vec![has_key(m.clone(), v(1))])
-            .when([has_key(m.clone(), v(1))])
-            .guard_when()
-            .then([ne(card(m.clone()), int(0))])
-            .done(),
+            .when_known([has_key(m.clone(), v(1))])
+            .then([ne(card(m.clone()), int(0))]),
         // End the empty map
         // Start equality. `Map_equal(m1, m2)` is the program's `MapOp::Eq`,
         // which shares its e-class with `m1 == m2`, so `Map_equal_ext` holds
@@ -178,8 +168,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
         //     ((d in domain(m1)) != (d in domain(m2)) || d in domain(m1) && m1[d] != m2[d])
         map_ax("map-equal-diff", &[Map, Map])
             .trig(vec![map_eq(v(0), v(1))])
-            .when([ne(v(0), v(1))])
-            .guard_when()
+            .when_known([ne(v(0), v(1))])
             .then({
                 let d = || skolem(Witness::MapDiff, vec![v(0), v(1)]);
                 [
@@ -189,8 +178,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
                         and(has_key(v(0), d()), ne(lookup(v(0), d()), lookup(v(1), d()))),
                     ),
                 ]
-            })
-            .done(),
+            }),
         // The same fact read the other way, which is the one that *proves* an
         // equality: maps that agree at `d` are equal. (Were they different,
         // `map-equal-diff` would make them differ at `d`.) Agreeing means
@@ -209,8 +197,7 @@ pub(super) fn build() -> Vec<CollAxiom> {
                         implies(has_key(v(0), d()), eq(lookup(v(0), d()), lookup(v(1), d()))),
                     ),
                 )]
-            })
-            .done(),
+            }),
         // End equality
         // Start update. `k1` is variable 1, `k2` variable 2, `v` variable 3;
         // `u` is `m[k1 := v]`. The three trigger groups are Dafny's.
@@ -222,10 +209,8 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .trig(update_triggers())
             .trig(vec![has_key(m.clone(), v(2)), upd()])
             .trig(vec![lookup(upd(), v(2))])
-            .when([eq(v(1), v(2))])
-            .guard_when()
-            .then([has_key(upd(), v(2)), eq(lookup(upd(), v(2)), v(3))])
-            .done(),
+            .when_known([eq(v(1), v(2))])
+            .then([has_key(upd(), v(2)), eq(lookup(upd(), v(2)), v(3))]),
         // Another key is a key of `u` exactly when it is one of `m`.
         //   forall m, k1, k2, v :: (same triggers)
         //     k1 != k2 ==> (k2 in domain(u) <==> k2 in domain(m))
@@ -233,10 +218,8 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .trig(update_triggers())
             .trig(vec![has_key(m.clone(), v(2)), upd()])
             .trig(vec![lookup(upd(), v(2))])
-            .when([ne(v(1), v(2))])
-            .guard_when()
-            .then([eq(has_key(upd(), v(2)), has_key(m.clone(), v(2)))])
-            .done(),
+            .when_known([ne(v(1), v(2))])
+            .then([eq(has_key(upd(), v(2)), has_key(m.clone(), v(2)))]),
         // Another key of `m` keeps its value in `u`.
         //   forall m, k1, k2, v :: (same triggers)
         //     k1 != k2 && k2 in domain(m) ==> u[k2] == m[k2]
@@ -244,10 +227,8 @@ pub(super) fn build() -> Vec<CollAxiom> {
             .trig(update_triggers())
             .trig(vec![has_key(m.clone(), v(2)), upd()])
             .trig(vec![lookup(upd(), v(2))])
-            .when([ne(v(1), v(2)), has_key(m.clone(), v(2))])
-            .guard_when()
-            .then([eq(lookup(upd(), v(2)), lookup(m.clone(), v(2)))])
-            .done(),
+            .when_known([ne(v(1), v(2)), has_key(m.clone(), v(2))])
+            .then([eq(lookup(upd(), v(2)), lookup(m.clone(), v(2)))]),
         // `k` is variable 1, `v` variable 2 from here.
         //
         // Updating a key of `m` keeps its cardinality.
@@ -256,23 +237,19 @@ pub(super) fn build() -> Vec<CollAxiom> {
         map_ax("map-update-card-existing", &[Map, Key, Value])
             .trig(vec![card(update(m.clone(), v(1), v(2)))])
             .trig(vec![card(m.clone()), update(m.clone(), v(1), v(2))])
-            .when([has_key(m.clone(), v(1))])
-            .guard_when()
-            .then([eq(card(update(m.clone(), v(1), v(2))), card(m.clone()))])
-            .done(),
+            .when_known([has_key(m.clone(), v(1))])
+            .then([eq(card(update(m.clone(), v(1), v(2))), card(m.clone()))]),
         // Updating a new key adds one.
         //   forall m, k, v :: (same triggers)
         //     !(k in domain(m)) ==> |m[k := v]| == |m| + 1
         map_ax("map-update-card-new", &[Map, Key, Value])
             .trig(vec![card(update(m.clone(), v(1), v(2)))])
             .trig(vec![card(m.clone()), update(m.clone(), v(1), v(2))])
-            .when([not(has_key(m.clone(), v(1)))])
-            .guard_when()
+            .when_known([not(has_key(m.clone(), v(1)))])
             .then([eq(
                 card(update(m.clone(), v(1), v(2))),
                 add(card(m.clone()), int(1)),
-            )])
-            .done(),
+            )]),
         // End update
         // Start values. `v` is variable 1 in `map-values-contains`, `k`
         // variable 1 after it.
@@ -283,22 +260,18 @@ pub(super) fn build() -> Vec<CollAxiom> {
         //     Map_range_domain_skolem(m, v) in domain(m) && v == m[Map_range_domain_skolem(m, v)]
         map_ax("map-values-contains", &[Map, Value])
             .trig(vec![has_value(m.clone(), v(1))])
-            .when([has_value(m.clone(), v(1))])
-            .guard_when()
+            .when_known([has_value(m.clone(), v(1))])
             .then({
                 let k = || skolem(Witness::MapRangeKey, vec![m.clone(), v(1)]);
                 [has_key(m.clone(), k()), eq(v(1), lookup(m.clone(), k()))]
-            })
-            .done(),
+            }),
         // A map with a key has a value.
         //   forall m, k :: {m[k]} {k in domain(m)} k in domain(m) ==> |range(m)| > 0
         map_ax("map-values-nonempty", &[Map, Key])
             .trig(vec![lookup(m.clone(), v(1))])
             .trig(vec![has_key(m.clone(), v(1))])
-            .when([has_key(m.clone(), v(1))])
-            .guard_when()
-            .then([gt(range_card(m.clone()), int(0))])
-            .done(),
+            .when_known([has_key(m.clone(), v(1))])
+            .then([gt(range_card(m.clone()), int(0))]),
         // The value of a key is a value of the map. (Dafny's second
         // `Map_values_contains`. It triggers on the lookup only: the domain
         // dropped the trigger `{k in domain(m)}`, which loops when two maps
@@ -307,10 +280,8 @@ pub(super) fn build() -> Vec<CollAxiom> {
         //   forall m, k :: {m[k]} k in domain(m) ==> m[k] in range(m)
         map_ax("map-values-lookup", &[Map, Key])
             .trig(vec![lookup(m.clone(), v(1))])
-            .when([has_key(m.clone(), v(1))])
-            .guard_when()
-            .then([has_value(m.clone(), lookup(m.clone(), v(1)))])
-            .done(),
+            .when_known([has_key(m.clone(), v(1))])
+            .then([has_value(m.clone(), lookup(m.clone(), v(1)))]),
         // End values
     ]
 }
