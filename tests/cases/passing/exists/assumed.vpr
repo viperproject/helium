@@ -1,9 +1,7 @@
-// An `exists` is proved from a witness. An assumed one gets a fresh witness
-// from the SMT solver.
+// An assumed `exists` gets a fresh witness from the SMT solver.
 // The option axiom nests it inside a universal, as in Gobra.
 // Rejected counterparts: `tests/cases/failing/exists/`.
 
-function f(i: Int): Int
 function p(i: Int): Bool
 function q(): Bool
 
@@ -17,12 +15,6 @@ domain Opt[T] {
   axiom { forall o: Opt[T] :: { isNone(o) } o == optNone() || (exists e: T :: { optSome(e) } o == optSome(e)) }
 }
 
-method witness()
-  requires f(3) > 0
-{
-  assert exists x: Int :: { f(x) } f(x) > 0
-}
-
 method use_exists()
   requires exists x: Int :: { p(x) } p(x)
   requires forall x: Int :: { p(x) } p(x) ==> q()
@@ -34,10 +26,4 @@ method option(o: Opt[Int])
   requires !isNone(o)
 {
   assert optSome(get(o)) == o
-}
-
-method exists_negated()
-  requires !(exists x: Int :: { p(x) } p(x))
-{
-  assert !p(4)
 }

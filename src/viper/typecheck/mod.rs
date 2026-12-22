@@ -423,7 +423,8 @@ trait PureExt: typed::TriggerExt + Clone {
     /// Lift a heap-reading construct (`e.f`, `function` call, `unfolding`) into
     /// this context's extension. A domain axiom allows only a `function` call.
     fn lower_heap(node: typed::HeapNode<Self>) -> Result<Self, TypeError>;
-    /// Lift a quantifier into this context's extension.
+    /// Lift a `forall` into this context's extension. An `exists` is
+    /// already a negated `forall` here.
     fn lower_forall(quantifier: Box<typed::Forall<Self>>) -> Self;
     /// Whether this context has a heap, so that a trigger may be a location
     /// (a field read or a predicate instance, [`TriggerTerm::Location`]).
@@ -432,7 +433,7 @@ trait PureExt: typed::TriggerExt + Clone {
 
 /// Domain axioms: Viper `function` calls allowed (the no-precondition check
 /// happens after lowering, in `typecheck_program`), everything else
-/// heap-flavoured rejected. Pure `forall` quantifiers allowed.
+/// heap-flavoured rejected. Pure quantifiers allowed.
 impl PureExt for typed::AxiomExt {
     fn lower_old(
         _label: Option<Spur>,
@@ -625,7 +626,7 @@ fn combine_spatial<Ext: PureExt>(
 impl<'a, 'g> ConstraintCtx<'a, 'g> {
     /// Open a quantifier's binder scope: impose each binder's declared type like
     /// a let-binder, constrain the trigger terms inside that scope, run `body`,
-    /// then restore the previous bindings. Shared by the pure `forall` and the
+    /// then restore the previous bindings. Shared by the pure quantifiers and the
     /// quantified permission in `constrain_spatial`.
     ///
     /// A binder may not shadow anything in scope, an enclosing binder or one of
@@ -1867,7 +1868,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         }
     }
 
-    /// Lower a quantifier's trigger groups (shared by the pure `forall` and the
+    /// Lower a quantifier's trigger groups (shared by the pure quantifiers and the
     /// quantified permission). Their shape is checked by [`check_triggers`].
     fn lower_triggers<Ext: PureExt>(
         &self,
@@ -2906,7 +2907,7 @@ fn typecheck_method(
     }))
 }
 
-/// Validate a `forall`'s triggers. Triggers are **never inferred**: a quantifier
+/// Validate a quantifier's triggers. Triggers are **never inferred**: a quantifier
 /// with no trigger group is rejected, and so is a group we could not match on.
 /// Every group must be usable (none is silently dropped) — the verifier mints one
 /// instantiation rule per group, so all of them reach VMIR.

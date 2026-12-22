@@ -22,7 +22,7 @@ use crate::viper::walk::{AstWalkable, AstWalker};
 /// The prefix of the keys that are Helium's own.
 pub const NAMESPACE: &str = "helium.";
 
-/// On a `forall`: for each of its trigger sets, in source order, how long a
+/// On a quantifier: for each of its trigger sets, in source order, how long a
 /// chain of instances made by matches of that set may be ([`InstDepth`]). A
 /// set of depth `n` does not match a term that has `n` such instances on the
 /// way to it. Each value is a number or `"inf"`:
@@ -32,15 +32,15 @@ pub const NAMESPACE: &str = "helium.";
 ///   { get(set(m, k, v), j) } { set(m, k, v), get(m, j) } ..
 /// ```
 ///
-/// It changes how the quantifier is instantiated, not what it says: a `forall`
-/// is the same quantifier whatever depths it states. Where one quantifier is
+/// It changes how the quantifier is instantiated, not what it says: it is the
+/// same quantifier whatever depths it states. Where one quantifier is
 /// written in several places with different depths (a loop invariant and a
 /// precondition), each trigger set has the largest depth stated for it.
 ///
-/// Instances are counted by the shape of the quantifier: two `forall`s that
+/// Instances are counted by the shape of the quantifier: two quantifiers that
 /// differ only in the values they mention (the same frame condition over `m1`
 /// and over `m2`) count as one, and an instance of either is on the way for
-/// both. The depth is still that of the `forall` whose trigger set matches.
+/// both. The depth is still that of the quantifier whose trigger set matches.
 pub const DEPTH: &str = "helium.depth";
 
 /// What [`DEPTH`] states for one trigger set.
@@ -93,7 +93,7 @@ impl fmt::Display for AnnotationError {
     }
 }
 
-/// What [`DEPTH`] states for a `forall` with `trigger_sets` trigger sets: the
+/// What [`DEPTH`] states for a quantifier with `trigger_sets` trigger sets: the
 /// default for each, if it is not there.
 pub fn inst_depths(
     annotations: &Annotations,
@@ -112,7 +112,7 @@ pub fn inst_depths(
     if values.len() != trigger_sets {
         return Err(AnnotationError::Misused(
             DEPTH,
-            "needs exactly one value for each trigger set of the `forall`",
+            "needs exactly one value for each trigger set of the quantifier",
         ));
     }
     let depth = |value: &str| {
@@ -154,7 +154,7 @@ impl Written {
             .iter()
             .try_for_each(|annotation| match annotation.key.as_str() {
                 DEPTH if on_expression => Ok(()),
-                DEPTH => Err(AnnotationError::Misused(DEPTH, "is for a `forall`")),
+                DEPTH => Err(AnnotationError::Misused(DEPTH, "is for a quantifier")),
                 key if key.starts_with(NAMESPACE) => Err(AnnotationError::Unknown(key.to_string())),
                 _ => Ok(()),
             });
@@ -185,10 +185,10 @@ impl<'a> AstWalker<'a> for Expanded {
                 ExpKind::Quantifier(QuantifierKind::Forall, _, _, body) if mentions_acc(body) => {
                     Ok(())
                 }
-                ExpKind::Quantifier(QuantifierKind::Forall, _, triggers, _) => {
+                ExpKind::Quantifier(_, _, triggers, _) => {
                     inst_depths(&exp.annotations, triggers.len()).map(drop)
                 }
-                _ => Err(AnnotationError::Misused(DEPTH, "is for a `forall`")),
+                _ => Err(AnnotationError::Misused(DEPTH, "is for a quantifier")),
             };
         }
         exp.kind.walk(self);

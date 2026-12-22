@@ -1,0 +1,25 @@
+// suite: no-z3
+//
+// The e-graph proves an `exists` from a witness that its trigger matches, and
+// instantiates one that is known to be false like any `forall`.
+
+function f(i: Int): Int
+function p(i: Int): Bool
+
+method witness()
+  requires f(3) > 0
+{
+  assert exists x: Int :: { f(x) } f(x) > 0
+}
+
+method witness_in_seq(s: Seq[Int])
+  requires 0 < |s| && s[0] == 7
+{
+  assert exists i: Int :: { s[i] } 0 <= i && i < |s| && s[i] == 7
+}
+
+method negated()
+  requires !(exists x: Int :: { p(x) } p(x))
+{
+  assert !p(4)
+}

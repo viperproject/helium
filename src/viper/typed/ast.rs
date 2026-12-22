@@ -194,7 +194,7 @@ pub enum SeqIndexOp<Ext> {
 
 /// The heap-reading expression constructs, shared by every heap-bearing context
 /// (`Ext`): a field dereference, a Viper `function` call, and `unfolding`. A
-/// pure context omits these by construction (its `Ext` has no `Heap` variant).
+/// domain axiom has only the call (see [`AxiomExt`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum HeapNode<Ext> {
     /// Heap field access: `e.f` where `f` is a Viper `field` declaration.

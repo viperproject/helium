@@ -1,4 +1,4 @@
-// `@helium.depth` is for a `forall`, with one value (a number or "inf") for
+// `@helium.depth` is for a quantifier, with one value (a number or "inf") for
 // each of its trigger sets. Each member below misuses it, and is rejected
 // or reported as unsupported; `D` and `fine` use it as meant.
 
@@ -19,6 +19,11 @@ domain TooManyValues {
   axiom { @helium.depth("2", "2") forall x: Int :: { f2(x) } f2(x) == x } //~ ERROR: `@helium.depth` needs exactly one value for each trigger set
 }
 
+domain TooManyValuesOnAnExists {
+  function f6(x: Int): Int
+  axiom { @helium.depth("2", "2") exists x: Int :: { f6(x) } f6(x) == x } //~ ERROR: `@helium.depth` needs exactly one value for each trigger set
+}
+
 domain NotANumber {
   function f3(x: Int): Int
   axiom { @helium.depth("deep") forall x: Int :: { f3(x) } f3(x) == x } //~ ERROR: `@helium.depth` takes a number or "inf"
@@ -26,25 +31,20 @@ domain NotANumber {
 
 domain OnTheAxiom {
   function f4(x: Int): Int
-  @helium.depth("2") axiom { forall x: Int :: { f4(x) } f4(x) == x } //~ ERROR: `@helium.depth` is for a `forall`
+  @helium.depth("2") axiom { forall x: Int :: { f4(x) } f4(x) == x } //~ ERROR: `@helium.depth` is for a quantifier
 }
 
 domain OnATriggerTerm {
   function f5(x: Int): Int
-  axiom { forall x: Int :: { @helium.depth("2") f5(x) } f5(x) == x } //~ ERROR: `@helium.depth` is for a `forall`
+  axiom { forall x: Int :: { @helium.depth("2") f5(x) } f5(x) == x } //~ ERROR: `@helium.depth` is for a quantifier
 }
 
-domain OnAnExists {
-  function f6(x: Int): Int
-  axiom { @helium.depth("2") exists x: Int :: { f6(x) } f6(x) == x } //~ ERROR: `@helium.depth` is for a `forall`
-}
-
-@helium.depth("2") //~ ERROR: `@helium.depth` is for a `forall`
+@helium.depth("2") //~ ERROR: `@helium.depth` is for a quantifier
 method on_a_method() { assert true }
 
-method on_a_statement() { @helium.depth("2") assert true } //~ ERROR: `@helium.depth` is for a `forall`
+method on_a_statement() { @helium.depth("2") assert true } //~ ERROR: `@helium.depth` is for a quantifier
 
-method on_another_expression(x: Int) { assert @helium.depth("2") x == x } //~ ERROR: `@helium.depth` is for a `forall`
+method on_another_expression(x: Int) { assert @helium.depth("2") x == x } //~ ERROR: `@helium.depth` is for a quantifier
 
 field val: Int
 
@@ -69,7 +69,7 @@ method on_a_quantified_predicate(s: Set[Ref])
 define not_a_forall(a) (a == a)
 
 method on_a_macro_that_is_no_forall(x: Int)
-  requires @helium.depth("2") not_a_forall(x) //~ ERROR: `@helium.depth` is for a `forall`
+  requires @helium.depth("2") not_a_forall(x) //~ ERROR: `@helium.depth` is for a quantifier
 { assert true }
 
 // One in a macro and one before its use do not add up to one that states both.
