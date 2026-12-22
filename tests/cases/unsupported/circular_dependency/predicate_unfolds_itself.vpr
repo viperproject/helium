@@ -1,0 +1,32 @@
+// `sorted` unfolds another instance of itself, so verifying its body needs its
+// own verified definition. The recursion in `list` is fine: `acc(list(..))`
+// only names the predicate. The rest of the file is still verified.
+field data: Int
+field next: Ref
+
+predicate list(this: Ref) {
+  acc(this.data) && acc(this.next) &&
+  (this.next != null ==> acc(list(this.next)))
+}
+
+predicate sorted(this: Ref) { //~ ERROR: unsupported: circular dependency: `sorted`
+  acc(this.data) && acc(this.next) &&
+  (this.next != null ==>
+    acc(sorted(this.next)) &&
+    unfolding acc(sorted(this.next)) in this.data <= this.next.data)
+}
+
+method uses_sorted(x: Ref) //~ NOTE: depends on `sorted`, which was not verified
+  requires acc(sorted(x))
+{
+  unfold acc(sorted(x))
+}
+
+method still_verified(x: Ref)
+  requires acc(list(x))
+  ensures  acc(list(x))
+{
+  unfold acc(list(x))
+  x.data := 1
+  fold acc(list(x))
+}

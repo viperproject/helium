@@ -1,0 +1,21 @@
+// A cycle without a predicate: the precondition of `a` holds a permission and
+// calls `b`, whose body calls `a`. Recursion through function bodies alone is
+// supported, as in `count`.
+field f: Int
+
+function a(x: Ref): Int //~ ERROR: unsupported: circular dependency: `a`, `b`
+  requires acc(x.f) && b(x) > 0
+{
+  x.f
+}
+
+function b(x: Ref): Int //~ ERROR: unsupported: circular dependency: `a`, `b`
+  requires acc(x.f)
+{
+  x.f > 0 ? a(x) : 0
+}
+
+function count(n: Int): Int
+{
+  n <= 0 ? 0 : 1 + count(n - 1)
+}
