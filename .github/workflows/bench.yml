@@ -2,14 +2,14 @@ name: Benchmark
 
 # Runs the full benchmark suite (runner/suite.ci.json of the Data repo) on the
 # self-hosted benchmark machine, for exactly:
-# - the head commit of a PR when it is opened, reopened or new commits are
-#   (force) pushed to it; earlier heads' runs are kept;
+# - the head commit of a PR when it gets the label `benchmark`, and again for
+#   every (force) push while it has the label; earlier heads' runs are kept;
 # - the last commit of every push to main (one squash commit per merge).
 # Closing a PR (merged or not) removes the runs of all its heads. Main runs
 # are never removed.
 on:
   pull_request:
-    types: [opened, reopened, synchronize, closed]
+    types: [labeled, synchronize, closed]
   push:
     branches: [main]
 
@@ -25,8 +25,11 @@ jobs:
     # PRs from forks never run on the self-hosted runner: it would run their code.
     if: >-
       github.event_name == 'push' ||
-      (github.event.action != 'closed' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.state == 'open' &&
+       (github.event.label.name == 'benchmark' ||
+        (github.event.action == 'synchronize' &&
+         contains(github.event.pull_request.labels.*.name, 'benchmark'))))
     runs-on: [ self-hosted, bench ]
     timeout-minutes: 7200 # 5 days, the limit for self-hosted runners
 
