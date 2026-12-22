@@ -36,6 +36,9 @@ antecedent_triggers = true
 assume_injectivity_on_inhale = false
 # Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`.
 ite_decompose = true
+# Whether a goal `forall x :: e` may be proved by proving `e` at a fresh value.
+# Conditions in `e` are assumed only with `ite_decompose`.
+forall_intro = true
 
 # The e-graph's rewrite rules.
 [rewrite]

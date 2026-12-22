@@ -28,6 +28,8 @@
 //! past [`MAX_GENERATION`] instances in all, or past its trigger set's limit
 //! of instances made by that same set
 //! ([`RecipeTable::limits`](crate::verify::quant::RecipeTable::limits)).
+//!
+//! [`open_goal`] is the other direction, for a quantifier to be proved.
 
 use std::sync::Arc;
 
@@ -483,6 +485,51 @@ impl Match<'_> {
         b.host.building = outer;
         Ok(())
     }
+}
+
+/// Replace the goal `quantifier`, the id a quantifier was built as, by its
+/// body at binders of which nothing is known: fresh values, one per binder. If
+/// the result is true, so is the quantifier. `None` for a quantifier whose type
+/// parameters are still open, which is a schema and has no body to prove.
+///
+/// The body is built as [`Match::instantiate`] builds an instance, but not
+/// behind the quantifier, whose truth is the question. So the tokens of its
+/// calls are assumed under the body's own conditions alone. That is sound
+/// where the quantifier is well-formed: there the precondition of every call
+/// in it holds at any binders under those conditions (`eval::check_forall_wd`).
+///
+/// A goal is well-formed where it is asked. So is a quantifier the goal is only
+/// known to equal: whatever says so (an assumption, the body of a function whose
+/// precondition holds) says it where the quantifier was checked, and an
+/// axiom calls no function that has a precondition.
+///
+/// What this adds is as deep as the goal, not one deeper: a goal of the input
+/// becomes terms of the input, on which the program's quantifiers have their
+/// whole allowance. So generations do not stop a caller from opening quantifiers
+/// for ever where opening one brings about the next. The caller has to bound that.
+pub(crate) fn open_goal(g: &mut EGraph, quantifier: Id) -> Option<Id> {
+    let symbols = Arc::clone(g.symbols());
+    let mut b = g.builder();
+    let Node::App(head, tys, caps) = b.host.node(quantifier) else {
+        panic!("only a quantifier can be opened");
+    };
+    let Head::Forall(rid) = symbols.head_of(head) else {
+        panic!("only a quantifier can be opened");
+    };
+    if !symbols.types(tys).iter().all(is_ground) {
+        return None;
+    }
+    let mut vals: Vec<Id> = caps.iter().map(|&c| b.host.find(c)).collect();
+    let generation = b.host.generation(quantifier);
+    let recipe = symbols.recipe(rid);
+    let outer = std::mem::replace(&mut b.host.building, generation);
+    for _ in recipe.n_caps..recipe.n_seed {
+        vals.push(b.host.new_fresh());
+    }
+    recipe.body.build(&mut b, tys, &mut vals, None);
+    let body = b.operand(&vals, recipe.res);
+    b.host.building = outer;
+    Some(body)
 }
 
 /// What the answer of a guard depends on: it may hold once any of it is

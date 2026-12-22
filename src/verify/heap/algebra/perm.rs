@@ -525,7 +525,7 @@ pub(in crate::verify::heap) fn prove_sufficient_aligned(
 /// `1/1 ≥ 1/1` under the condition, and `0 ≥ 1/1` under its negation, the
 /// second discharged exactly when assuming the negation **refutes itself**.
 ///
-/// That is the same step [`VerifyContext::prove_by_ite_decomposition`] makes for
+/// That is the same step [`VerifyContext::prove_by_decomposition`] makes for
 /// boolean goals, and the same one a branch-splitting verifier gets for free by
 /// evaluating the ternary per branch. It is a fallback, not the first move: the
 /// flat prove closes the overwhelming majority of leaves, and only the ones it

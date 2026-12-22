@@ -420,7 +420,7 @@ method client(b: Bool)
 /// A path whose last literal is *negative* is contradictory: from `c || p` and
 /// `c || !p`, `!c` refutes itself, which shows only once `!c` is assumed. The goal
 /// `!c ==> false` (the permission is held only under `c`) is `c` itself, so the prover has no conditional to read the
-/// assumption off and must assume the goal false (`prove_by_ite_decomposition`,
+/// assumption off and must assume the goal false (`prove_by_decomposition`,
 /// `refuting`).
 #[test]
 fn a_path_is_refuted_through_a_negative_literal() {

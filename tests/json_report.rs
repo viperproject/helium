@@ -21,8 +21,8 @@ const SCHEMA_2: &[(&str, &str)] = &[
          inst_guard_skips inst_matches inst_memo_hits inst_generation_peak egraph_nodes_peak \
          egraph_classes_peak insts_processed rule_applications per_rule prove_calls \
          prove_inconsistent prove_dead_block prove_goal_true prove_memo prove_saturate \
-         prove_probe prove_ite_decompose prove_perm_positive_structural prove_z3_skipped \
-         prove_refuted timing graph_timing z3_timing z3_by_origin rule_timing",
+         prove_probe prove_ite_decompose prove_forall_intro prove_perm_positive_structural \
+         prove_z3_skipped prove_refuted timing graph_timing z3_timing z3_by_origin rule_timing",
     ),
     ("/stats/timing", "rules rebuild"),
     ("/stats/graph_timing", "ground scratch probe scratch_clone"),

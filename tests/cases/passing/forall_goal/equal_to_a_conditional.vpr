@@ -1,0 +1,23 @@
+// Under `c` the goal equals `u(1) ==> f(1) == 1`, which the rules only find by
+// instantiating the second precondition. The proof assumes `u(1)`, where `idf(1)`
+// unfolds. Replacing the quantifier by its body before that would lose it, and
+// the solver could not help: it does not get the definition of `idf`. So this case
+// guards the order of the steps; it verifies without `prover.forall_intro` too.
+// suite: no-z3
+
+domain D {
+  function f(x: Int): Int
+  function g(x: Int): Int
+  function p(x: Int): Bool
+  function u(x: Int): Bool
+}
+
+function idf(v: Int): Int { v }
+
+method client(c: Bool)
+  requires p(1) == (forall x: Int :: { g(x) } f(x) == 7)
+  requires c ==> (forall y: Int :: { p(y) } p(y) == (u(y) ==> f(y) == y))
+  requires forall y: Int :: { u(y) } u(y) ==> f(y) == idf(y)
+{
+  assert c ==> (forall x: Int :: { g(x) } f(x) == 7)
+}

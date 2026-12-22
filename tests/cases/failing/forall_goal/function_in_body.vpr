@@ -1,0 +1,53 @@
+// A call in the body of a quantified goal says of the fresh value what the
+// function does, and only where its precondition holds.
+
+domain D {
+  function t(i: Int): Bool
+}
+
+function plus_two(v: Int): Int
+{ v + 2 }
+
+function positive(v: Int): Int
+  requires 0 < v
+  ensures 0 < result
+{ v }
+
+function never(v: Int): Int
+  requires false
+  ensures false
+
+method wrong_value()
+{
+  assert forall i: Int :: { t(i) } t(i) ==> plus_two(i) == i + 3 //~ ERROR: assertion failed
+}
+
+method wrong_value_under_the_condition()
+{
+  assert forall i: Int :: { t(i) } 0 < i ==> positive(i) == i + 1 //~ ERROR: assertion failed
+}
+
+// The contradiction `never(i)` stands for stays behind `!t(i)`.
+method contradiction_behind_a_condition(a: Int)
+  requires t(a)
+  requires forall i: Int :: { t(i) } t(i)
+{
+  assert forall i: Int :: { t(i) } (!t(i) ==> never(i) == 0) && i == 0 //~ ERROR: assertion failed
+}
+
+// The quantifier in this body is well-formed where `0 < x` only.
+function all_positive_from(x: Int): Bool
+  requires 0 < x
+{ forall i: Int :: { t(i) } 0 <= i ==> 0 < positive(x + i) }
+
+method known_to_be_the_body_under_a_condition(a: Int, r: Bool)
+{
+  inhale 0 < a ==> r == all_positive_from(a)
+  assert r //~ ERROR: assertion failed
+}
+
+method known_to_equal_under_a_condition(a: Int, r: Bool)
+  requires 0 < a ==> r == (forall i: Int :: { t(i) } 0 <= i ==> 0 < positive(a + i))
+{
+  assert r //~ ERROR: assertion failed
+}

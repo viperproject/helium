@@ -1,0 +1,18 @@
+// suite: no-z3
+//
+// The truth of an asserted `forall` can need a function unfolded that nothing
+// outside the quantifier applies. The goal is proved at a fresh value, where
+// the call in its body unfolds. The solver could not tell: it is given what
+// the e-graph holds, and not the definition of `idf`.
+
+field val: Int
+
+function idf(v: Int): Int { v }
+
+domain D { function t(i: Int): Bool }
+
+method heapfree(y: Ref)
+  requires acc(y.val) && y.val == 5
+{
+  assert forall i: Int :: { t(i) } t(i) ==> idf(y.val) == 5
+}

@@ -1,0 +1,50 @@
+// The value a quantified goal is proved at stands for every value: nothing is
+// known of it but what the goal's own conditions say.
+
+domain D {
+  function f(x: Int): Int
+  function p(x: Int): Bool
+  function r(x: Int, y: Int): Bool
+}
+
+// Known of one value only.
+method one_value(a: Int)
+  requires f(a) == 7
+{
+  assert forall x: Int :: { f(x) } f(x) == 7 //~ ERROR: assertion failed
+}
+
+// The condition of the assumed quantifier is not one of the goal.
+method condition_missing()
+  requires forall x: Int :: { f(x) } p(x) ==> f(x) == 7
+{
+  assert forall x: Int :: { f(x) } f(x) == 7 //~ ERROR: assertion failed
+}
+
+// Two binders are two values.
+method diagonal_only()
+  requires forall x: Int :: { r(x, x) } r(x, x)
+{
+  assert forall x: Int, y: Int :: { r(x, y) } r(x, y) //~ ERROR: assertion failed
+}
+
+// The outer value does not stand for the inner one.
+method diagonal_only_nested()
+  requires forall x: Int :: { r(x, x) } r(x, x)
+{
+  assert forall x: Int :: { p(x) } (forall y: Int :: { r(x, y) } r(x, y)) //~ ERROR: assertion failed
+}
+
+// The goal is no fact about the value it is proved at.
+method not_from_itself()
+{
+  assert forall x: Int :: { p(x) } p(x) //~ ERROR: assertion failed
+}
+
+// What was assumed for one goal is gone for the next.
+method condition_does_not_leak(a: Int)
+  requires forall x: Int :: { p(x) } p(x) ==> f(x) == 7
+{
+  assert forall x: Int :: { p(x) } p(x) ==> f(x) == 7
+  assert p(a) //~ ERROR: assertion failed
+}

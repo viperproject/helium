@@ -1,0 +1,42 @@
+// Proving `p(a)` ends, though the body of the quantifier `p(a)` equals holds
+// another `p`, which equals another quantifier, and so on.
+
+domain D {
+  function p(x: Int): Bool
+  function q(x: Int): Bool
+  function r(x: Int): Bool
+
+  axiom {
+    forall x: Int :: { p(x) } p(x) == (forall y: Int :: { p(y) } x < y ==> p(y))
+  }
+
+  // Each of these two builds what the other one matches.
+  axiom {
+    forall x: Int :: { q(x) } q(x) == (forall y: Int :: { r(y) } x < y ==> r(y))
+  }
+  axiom {
+    forall x: Int :: { r(x) } r(x) == (forall y: Int :: { q(y) } x < y ==> q(y))
+  }
+
+  function s(x: Int): Bool
+
+  // As deep as every quantifier may go.
+  axiom {
+    @helium.depth("inf") forall x: Int :: { s(x) } s(x) == (forall y: Int :: { s(y) } x < y ==> s(y))
+  }
+}
+
+method one(a: Int)
+{
+  assert p(a) //~ ERROR: assertion failed
+}
+
+method two(a: Int)
+{
+  assert q(a) //~ ERROR: assertion failed
+}
+
+method deep(a: Int)
+{
+  assert s(a) //~ ERROR: assertion failed
+}

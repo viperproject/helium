@@ -28,7 +28,7 @@ pub(crate) mod structural;
 pub(crate) use function::{CompiledDef, PublishedDef, install_post, install_unfold};
 pub(crate) use quantifier::{
     CompiledRecipe, PreparedTerm, PreparedTrigger, TermHead, Waiting, install_quantifier,
-    retry_waiting,
+    open_goal, retry_waiting,
 };
 pub(crate) use recipe::{AxiomInst, AxiomPure, build_instance_releasing_tokens};
 pub(crate) use structural::{install_arity, install_structural, static_rule_names};
