@@ -1,0 +1,12 @@
+// suite: no-z3
+//
+// The split-off pure `forall` has no trigger of its own: `{ x in s }` and
+// `{ x.f }` are inferred from `x in s ==> x.f == 1`.
+field f: Int
+
+method m(s: Set[Ref], a: Ref)
+  requires forall x: Ref :: x in s ==> acc(x.f) && x.f == 1
+  requires a in s
+{
+  assert a.f == 1
+}

@@ -61,9 +61,11 @@ pub enum TypeError {
     ///
     /// [`annotations::check_depths`]: crate::viper::annotations::check_depths
     Annotation(crate::viper::annotations::AnnotationError),
-    /// A quantifier with no trigger group (or an empty one). Triggers are never
-    /// inferred — every quantifier must state how it is instantiated.
+    /// A quantifier with no trigger group for which none can be inferred
+    /// (`typecheck::trigger_inference`).
     MissingTrigger,
+    /// A trigger group without terms, `{ }`.
+    EmptyTrigger,
     /// A trigger term whose root is not an application (a function, domain
     /// function, ADT constructor/destructor/discriminator call).
     TriggerNotAnApplication,
@@ -110,17 +112,18 @@ impl TypeError {
     /// unsupported declaration as such instead of as a type error.
     ///
     /// The test is what Viper itself would say. A program Silver accepts and we
-    /// refuse is our limitation, whatever phase catches it: an inferred trigger,
-    /// `perm()` in a contract, a labelled `old` in a postcondition, an axiom over
-    /// a function with a precondition, a call in an axiom that leans on Silver's
-    /// `ground()` rule. A program Silver also rejects — `old` where there is no
-    /// pre-state, a field read in an axiom, `unfold` of a bodyless predicate — is
-    /// an error in the input and stays one.
+    /// refuse is our limitation, whatever phase catches it: a quantifier we find no
+    /// trigger for, `perm()` in a contract, a labelled `old` in a postcondition,
+    /// an axiom over a function with a precondition, a call in an axiom that
+    /// leans on Silver's `ground()` rule. A program Silver also rejects — `old`
+    /// where there is no pre-state, a field read in an axiom, `unfold` of a
+    /// bodyless predicate — is an error in the input and stays one.
     pub fn is_unsupported(&self) -> bool {
         matches!(
             self,
             TypeError::Unsupported(_)
                 | TypeError::MissingTrigger
+                | TypeError::EmptyTrigger
                 | TypeError::TriggerNotAnApplication
                 | TypeError::TriggerBadSubterm
                 | TypeError::TriggerNotCovering(_)
@@ -264,8 +267,9 @@ impl std::fmt::Display for TypeError {
             TypeError::Annotation(e) => write!(f, "{e}"),
             TypeError::MissingTrigger => write!(
                 f,
-                "a quantifier needs an explicit trigger — triggers are never inferred, write `{{ f(x) }}`"
+                "a quantifier needs an explicit trigger such as `{{ f(x) }}`: none can be inferred from its body"
             ),
+            TypeError::EmptyTrigger => write!(f, "a trigger must contain at least one term"),
             TypeError::TriggerNotAnApplication => write!(
                 f,
                 "a trigger term must be a function, domain-function or ADT application"

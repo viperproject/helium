@@ -37,7 +37,7 @@ upper bounds.
 
 | Case | Error | Blocked | Sole | Cumulative | Main sources |
 |---|---|---|---|---|---|
-| `axiom_without_trigger.vpr` | a quantifier needs an explicit trigger | 261 | 95 | 95 | Nagini, Mendel, `Vi/viper`, `DaV/viper` |
+| *(fixed unless a binder occurs only in arithmetic or comparisons: `passing/quantifiers/axiom_without_trigger.vpr`, `unsupported/no_inferable_trigger.vpr`)* | a quantifier needs an explicit trigger | 261 | 95 | 95 | Nagini, Mendel, `Vi/viper`, `DaV/viper` |
 | `inhale_exhale_expression.vpr` | inhale-exhale expression `[A, B]` (supported since; see below) | 178 | 38 | 218 | Nagini, Ru1 Prusti, Voila |
 | *(no case: timeouts)* | over 180 s | 61 | 61 | 279 | Ru2 Prusti (30), Nagini (28), Gobra Dafny-book chap05 / chap10 |
 | *(no case: see below)* | cannot find callable | 40 | 14 | 294 | reachability and flow preambles |
@@ -107,7 +107,7 @@ errors as well, so they are not ranked above.
 | `recursive_call_in_own_postcondition.vpr` | assertion failed | VerCors `Util.isPrefix` and its lemmas |
 | `unfolding_reads_permission_held_outside_predicate.vpr` | insufficient permission | AVLTree.iterative `has` (invariant; this file is not in the current export) |
 | `../domain_tag_exhaustiveness_with_partial_arg.vpr` (existing) | assertion failed | Dafny-book chap04 `Eval`, `EvalList` |
-| `5_unfolding_in_quantifier.vpr` | unsupported: `unfolding` inside a quantifier | linkedlists `test02` (now rejected earlier, for a missing trigger) |
+| `5_unfolding_in_quantifier.vpr` | unsupported: `unfolding` inside a quantifier | linkedlists `test02` |
 
 - `PP/mpp/toplas_p3_no_heap/pldi16_so_PokerHand_true` (`compare`): Silicon
   needs over 100 s, too slow as a reduction oracle. Helium fails the

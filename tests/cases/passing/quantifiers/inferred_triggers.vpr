@@ -1,0 +1,129 @@
+// suite: no-z3
+//
+// Triggers inferred for a `forall` that states none
+// (`typecheck::trigger_inference`), one method per kind.
+field v: Int
+
+domain D {
+  function f(x: Int): Int
+  function g(x: Int): Int
+  function h(x: Int, y: Int): Int
+  function le(x: Int, y: Int): Bool
+}
+
+// `{ f(x) }` and `{ g(x) }`: either is enough.
+method alternatives()
+  requires forall x: Int :: f(x) == g(x)
+  requires f(1) == 5
+  requires g(2) == 6
+{
+  assert g(1) == 5
+  assert f(2) == 6
+}
+
+// `{ f(x), g(y) }` next to `{ h(x, y) }`, of which there is no term here.
+method combination(r: Bool)
+  requires forall x: Int, y: Int :: f(x) == g(y) ==> h(x, y) > 0 && r
+  requires f(1) == g(2)
+{
+  assert r
+}
+
+// `{ f(u) }` where `u` is `x + 1`.
+method sum()
+  requires forall x: Int :: x >= 0 ==> f(x + 1) == g(x)
+{
+  assert f(5) == g(4)
+}
+
+// `{ h(u, w) }` where `u - 1` and `w + 1` are the same `x`.
+method two_sums()
+  requires forall x: Int :: h(x + 1, x - 1) == f(x)
+{
+  assert h(5, 3) == f(4)
+}
+
+// `{ h(x, b) }` for any `b`: the trigger cannot say that it is `n + 1`.
+method other_operator(n: Int, a: Int)
+  requires forall x: Int :: h(x, n + 1) == f(x)
+  requires h(a, n + 1) == 6
+{
+  assert f(a) == 6
+}
+
+// `{ le(x, y), le(y, z) }` and others: no application mentions all three.
+method multi_pattern(a: Int, b: Int, c: Int)
+  requires forall x: Int, y: Int, z: Int :: le(x, y) && le(y, z) ==> le(x, z)
+  requires le(a, b) && le(b, c)
+{
+  assert le(a, c)
+}
+
+// `{ h(x, y) }`, with `y` pulled out of the nested `forall`.
+method nested(a: Int, b: Int)
+  requires forall x: Int :: 0 <= x ==> (forall y: Int :: 0 <= y ==> h(x, y) == 7)
+  requires 0 <= a && 0 <= b
+{
+  assert h(a, b) == 7
+}
+
+// `{ g(f(x)) }`: the `let` is expanded.
+method let_value(a: Int)
+  requires forall x: Int :: let y == (f(x)) in g(y) == y
+{
+  assert g(f(a)) == f(a)
+}
+
+// `y` is mentioned nowhere, so `{ f(x) }` is enough.
+method unmentioned_binder(b: Bool)
+  requires forall x: Int, y: Int :: f(x) == 1
+  requires forall x: Int :: b
+{
+  assert f(4) == 1
+  assert b
+}
+
+// `{ s[i] }`
+method sequence(s: Seq[Int])
+  requires |s| == 4
+  requires forall i: Int :: 0 <= i && i < |s| ==> s[i] == 3
+{
+  assert s[2] == 3
+}
+
+// `{ x in s }`, also for the value in the old heap.
+method keeps_values(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.v)
+  ensures forall x: Ref :: x in s ==> acc(x.v)
+  ensures forall x: Ref :: x in s ==> x.v == old(x.v)
+
+// `{ x.v }`: there is nothing else to match.
+method field_read(a: Ref)
+  requires acc(a.v)
+  requires forall x: Ref :: x == a ==> x.v == 3
+{
+  assert a.v == 3
+}
+
+method old_heap(s: Set[Ref], a: Ref)
+  requires a in s
+  requires forall x: Ref :: x in s ==> acc(x.v)
+{
+  inhale a.v == 3
+  keeps_values(s)
+  assert a.v == 3
+}
+
+// `{ f(x) }`, which matches the witness `f(1)`.
+method exists_witness()
+  requires f(1) == 7
+{
+  assert exists x: Int :: f(x) == 7
+}
+
+// `{ f(u) }` where `u` is `x + 1`.
+method exists_sum()
+  requires f(5) == 7
+{
+  assert exists x: Int :: f(x + 1) == 7
+}

@@ -1,0 +1,65 @@
+// The quantifiers of `passing/quantifiers/inferred_triggers.vpr` do not
+// contradict themselves, and say nothing about what their guards exclude.
+domain D {
+  function f(x: Int): Int
+  function g(x: Int): Int
+  function h(x: Int, y: Int): Int
+  function le(x: Int, y: Int): Bool
+}
+
+method alternatives()
+  requires forall x: Int :: f(x) == g(x)
+  requires f(1) == 5
+{
+  assert g(1) == 5
+  assert false //~ ERROR: assertion failed
+}
+
+// `x + 1` in the trigger is not `x` in the body.
+method sum()
+  requires forall x: Int :: x >= 0 ==> f(x + 1) == g(x)
+{
+  assert f(0) == g(-1) //~ ERROR: assertion failed
+}
+
+method other_sum()
+  requires forall x: Int :: h(x + 1, x - 1) == f(x)
+{
+  assert h(5, 3) == f(4)
+  assert h(5, 4) == f(4) //~ ERROR: assertion failed
+}
+
+method other_operator(n: Int, a: Int)
+  requires forall x: Int :: h(x, n + 1) == f(x)
+{
+  assert h(a, n) == f(a) //~ ERROR: assertion failed
+}
+
+method multi_pattern(a: Int, b: Int, c: Int)
+  requires forall x: Int, y: Int, z: Int :: le(x, y) && le(y, z) ==> le(x, z)
+  requires le(a, b) && le(b, c)
+{
+  assert le(a, c)
+  assert le(c, a) //~ ERROR: assertion failed
+}
+
+method nested(a: Int, b: Int)
+  requires forall x: Int :: 0 <= x ==> (forall y: Int :: 0 <= y ==> h(x, y) == 7)
+  requires 0 <= a
+{
+  assert h(a, b) == 7 //~ ERROR: assertion failed
+}
+
+// Only the first of two `forall`s over a `y` is pulled: one side or the other
+// for each `y` is not one side for all of them.
+method disjunction()
+  requires forall x: Int, y: Int :: { h(x, y) } { h(y, x) } h(x, y) == 7 || h(y, x) == 8
+{
+  assert forall x: Int :: (forall y: Int :: h(x, y) == 7) || (forall y: Int :: h(y, x) == 8) //~ ERROR: assertion failed
+}
+
+method exists_sum()
+  requires f(1) == 7
+{
+  assert exists x: Int :: x > 0 && f(x + 1) == 7 //~ ERROR: assertion failed
+}

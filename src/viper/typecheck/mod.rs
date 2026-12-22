@@ -19,6 +19,7 @@ use annotations::InstDepth;
 
 mod error;
 mod lattice;
+mod trigger_inference;
 mod wildcard;
 
 use crate::viper::typed::BuiltinCollection;
@@ -1715,17 +1716,11 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                     .collect();
                 let lowered_triggers = self.lower_triggers::<Ext>(triggers)?;
                 let mut body = self.lower_pure::<Ext>(body)?;
-                check_triggers(&bound, &lowered_triggers, self.env.interner)?;
                 let depths = annotations::inst_depths(&exp.annotations, triggers.len())?;
                 if exists {
                     body = bool_exp(PureExpKind::Unary(UnOp::Not, body));
                 }
-                let forall = PureExpKind::Ext(Ext::lower_forall(Box::new(typed::Forall {
-                    bound,
-                    triggers: lowered_triggers,
-                    depths,
-                    body,
-                })));
+                let forall = self.forall(bound, lowered_triggers, depths, body)?;
                 Ok(if exists {
                     PureExpKind::Unary(UnOp::Not, bool_exp(forall))
                 } else {
@@ -1874,6 +1869,39 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         }
     }
 
+    /// The pure `forall` with these lowered parts. Stated triggers are checked,
+    /// and if there are none, they are inferred. A `forall` without stated
+    /// triggers whose body mentions no binder becomes just its body.
+    fn forall<Ext: PureExt>(
+        &self,
+        bound: Vec<TypedIdent>,
+        triggers: Vec<Vec<TriggerTerm<Ext>>>,
+        depths: Vec<InstDepth>,
+        body: TypedPureExp<Ext>,
+    ) -> Result<PureExpKind<Ext>, TypeError> {
+        let forall = if triggers.is_empty() {
+            let q = trigger_inference::infer(bound, body, self.env.interner)
+                .ok_or(TypeError::MissingTrigger)?;
+            if q.bound.is_empty() {
+                return Ok(*q.body.exp);
+            }
+            if let Err(e) = check_triggers(&q.bound, &q.triggers, self.env.interner) {
+                panic!("an inferred trigger must be a valid one: {e}");
+            }
+            q
+        } else {
+            check_triggers(&bound, &triggers, self.env.interner)?;
+            typed::Forall {
+                bound,
+                triggers,
+                inferred: false,
+                depths,
+                body,
+            }
+        };
+        Ok(PureExpKind::Ext(Ext::lower_forall(Box::new(forall))))
+    }
+
     /// Lower a quantifier's trigger groups (shared by the pure quantifiers and the
     /// quantified permission). Their shape is checked by [`check_triggers`].
     fn lower_triggers<Ext: PureExt>(
@@ -2004,8 +2032,9 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 else_: lower(else_)?,
             },
             // A quantified permission. Binders and triggers lower exactly as
-            // for a pure `forall` (innards in the host's `Ext`). Unlike a pure
-            // `forall`, an empty trigger list is legal.
+            // for a pure `forall` (innards in the host's `Ext`). Without
+            // triggers, each permission is triggered by its location; triggers
+            // are inferred only for the pure facts.
             ExpKind::Quantifier(QuantifierKind::Forall, bound_vars, triggers, body)
                 if mentions_acc(body) =>
             {
@@ -2096,22 +2125,21 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 res,
                 perm,
             })),
-            // The result is an ordinary pure `forall`, so it needs an explicit
-            // trigger: the quantified permission's location is not borrowed.
+            // The result is an ordinary pure `forall`. Without triggers, they are
+            // inferred from it alone: the quantified permission's location is not
+            // borrowed.
             S::Pure(body) => {
-                check_triggers(bound, triggers, self.env.interner)?;
                 let body = match guard {
                     None => body,
                     Some(g) => bool_exp(PureExpKind::Binary(BinOp::Implies, g, body)),
                 };
-                S::Pure(bool_exp(PureExpKind::Ext(Ext::lower_forall(Box::new(
-                    typed::Forall {
-                        bound: bound.to_vec(),
-                        triggers: triggers.to_vec(),
-                        depths: vec![InstDepth::Default; triggers.len()],
-                        body,
-                    },
-                )))))
+                let depths = vec![InstDepth::Default; triggers.len()];
+                S::Pure(bool_exp(self.forall(
+                    bound.to_vec(),
+                    triggers.to_vec(),
+                    depths,
+                    body,
+                )?))
             }
             S::LetIn(..) | S::InhaleExhale(..) | S::Forall(_) => {
                 unreachable!(
@@ -2835,8 +2863,9 @@ fn typecheck_method(
     }))
 }
 
-/// Validate a quantifier's triggers. Triggers are **never inferred**: a quantifier
-/// with no trigger group is rejected, and so is a group we could not match on.
+/// Validate a quantifier's triggers, stated or inferred. There must be a group
+/// ([`LoweringCtx::forall`] infers them if the program states none), and one we
+/// could not match on is rejected.
 /// Every group must be usable (none is silently dropped) — the verifier mints one
 /// instantiation rule per group, so all of them reach VMIR.
 ///
@@ -2849,8 +2878,9 @@ fn check_triggers<Ext: PureExt>(
     triggers: &[Vec<TriggerTerm<Ext>>],
     interner: &Interner,
 ) -> Result<(), TypeError> {
-    if triggers.is_empty() || triggers.iter().any(|g| g.is_empty()) {
-        return Err(TypeError::MissingTrigger);
+    assert!(!triggers.is_empty(), "no triggers to check");
+    if triggers.iter().any(|g| g.is_empty()) {
+        return Err(TypeError::EmptyTrigger);
     }
     for group in triggers {
         let mut covered: HashSet<Spur> = HashSet::default();
@@ -3120,6 +3150,7 @@ pub fn typecheck_program_reporting(
     mut interner: Interner,
     globals: &Globals,
 ) -> (typed::Program, Vec<(String, TypeError)>) {
+    trigger_inference::intern_fresh_names(&mut interner);
     let mut decls = Vec::new();
     let mut errors: Vec<(String, TypeError)> = Vec::new();
 
@@ -3300,7 +3331,7 @@ mod tests {
         walk::AstWalkable,
     };
 
-    fn run_pipeline(input: &str) -> Result<typed::Program, Vec<TypeError>> {
+    pub(super) fn run_pipeline(input: &str) -> Result<typed::Program, Vec<TypeError>> {
         let mut program = viper_parser::vpr_program(input).expect("parse failed");
         let mut ident_collector = IdentCollector::default();
         program.walk_mut(&mut ident_collector);
@@ -3423,22 +3454,6 @@ domain D { function f(i: Int): Bool  axiom q { forall x: Int :: {f(x)} f(x) } }
 "#,
         );
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
-    }
-
-    #[test]
-    fn forall_without_trigger_rejected() {
-        // Triggers are never inferred.
-        let result = run_pipeline(
-            r#"
-domain D { function f(i: Int): Bool  axiom q { forall x: Int :: f(x) } }
-"#,
-        );
-        assert!(
-            result
-                .as_ref()
-                .is_err_and(|es| es.iter().any(|e| matches!(e, TypeError::MissingTrigger))),
-            "expected MissingTrigger, got: {result:?}"
-        );
     }
 
     #[test]
@@ -3755,7 +3770,7 @@ function g(i: Int): Int requires forall x: Int :: result == x { i }
     }
 
     #[test]
-    fn exists_without_trigger_rejected() {
+    fn exists_without_inferable_trigger_rejected() {
         let result = run_pipeline(
             r#"
 method m() { inhale exists x: Int :: x == 0 }

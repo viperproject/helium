@@ -1,13 +1,23 @@
 //! The trigger shapes shared by type checking and VMIR translation.
 
 use super::{
-    AxiomExt, Call, FuncEnsuresExt, HeapExt, HeapNode, MethodBodyExt, MethodEnsuresExt,
-    PureExpKind, TypedPureExp,
+    AxiomExt, Call, Forall, FuncEnsuresExt, HeapExt, HeapNode, MethodBodyExt, MethodEnsuresExt,
+    PredicateWithPerm, PureExpKind, ResourceExp, TypedPureExp,
 };
 use lasso::Spur;
 
-pub(crate) trait TriggerExt: Sized {
-    fn trig_node(&self) -> TrigNode<'_, Self>;
+/// An extension node, whichever context it is from (see
+/// [`TriggerExt::ext_node`]).
+pub(crate) enum ExtNode<'a, Ext> {
+    /// A Viper `function` application.
+    Call(&'a Call<Ext>),
+    /// A field read `base.field`.
+    Read(&'a TypedPureExp<Ext>, Spur),
+    Unfolding(&'a PredicateWithPerm<Ext>, &'a TypedPureExp<Ext>),
+    /// `old(e)`, or `old[l](e)` with its label.
+    Old(Option<Spur>, &'a TypedPureExp<Ext>),
+    Perm(&'a ResourceExp<Ext>),
+    Forall(&'a Forall<Ext>),
 }
 
 /// The trigger view of an extension node (see [`TriggerExt::trig_node`]).
@@ -24,71 +34,85 @@ pub(crate) enum TrigNode<'a, Ext> {
     NotMatchable,
 }
 
-/// [`TriggerExt::trig_node`] of a heap node.
-fn heap_trig_node<Ext>(node: &HeapNode<Ext>) -> TrigNode<'_, Ext> {
-    match node {
-        HeapNode::FunctionCall(call) => TrigNode::Call(call),
-        HeapNode::Field(base, id) => TrigNode::Read(base, id.0),
-        HeapNode::Unfolding(..) => TrigNode::NotMatchable,
+pub(crate) trait TriggerExt: Sized {
+    fn ext_node(&self) -> ExtNode<'_, Self>;
+
+    fn trig_node(&self) -> TrigNode<'_, Self> {
+        match self.ext_node() {
+            ExtNode::Call(call) => TrigNode::Call(call),
+            ExtNode::Read(base, field) => TrigNode::Read(base, field),
+            ExtNode::Old(None, inner) => old_call(inner),
+            ExtNode::Old(Some(_), _)
+            | ExtNode::Unfolding(..)
+            | ExtNode::Perm(_)
+            | ExtNode::Forall(_) => TrigNode::NotMatchable,
+        }
     }
 }
 
 fn old_call<Ext: TriggerExt>(inner: &TypedPureExp<Ext>) -> TrigNode<'_, Ext> {
     match inner.exp.as_ref() {
         PureExpKind::DomainFunctionCall(call) => TrigNode::OldCall(call),
-        PureExpKind::Ext(ext) if let TrigNode::Call(call) = ext.trig_node() => {
+        PureExpKind::Ext(ext) if let ExtNode::Call(call) = ext.ext_node() => {
             TrigNode::OldCall(call)
         }
         _ => TrigNode::NotMatchable,
     }
 }
 
+fn heap_node<Ext>(node: &HeapNode<Ext>) -> ExtNode<'_, Ext> {
+    match node {
+        HeapNode::FunctionCall(call) => ExtNode::Call(call),
+        HeapNode::Field(base, id) => ExtNode::Read(base, id.0),
+        HeapNode::Unfolding(pred, body) => ExtNode::Unfolding(pred, body),
+    }
+}
+
 impl TriggerExt for HeapExt {
-    fn trig_node(&self) -> TrigNode<'_, Self> {
+    fn ext_node(&self) -> ExtNode<'_, Self> {
         match self {
-            HeapExt::Heap(node) => heap_trig_node(node),
-            HeapExt::Forall(_) => TrigNode::NotMatchable,
+            HeapExt::Heap(node) => heap_node(node),
+            HeapExt::Forall(q) => ExtNode::Forall(q),
         }
     }
 }
 
 impl TriggerExt for AxiomExt {
-    fn trig_node(&self) -> TrigNode<'_, Self> {
+    fn ext_node(&self) -> ExtNode<'_, Self> {
         match self {
-            AxiomExt::FunctionCall(call) => TrigNode::Call(call),
-            AxiomExt::Forall(_) => TrigNode::NotMatchable,
+            AxiomExt::FunctionCall(call) => ExtNode::Call(call),
+            AxiomExt::Forall(q) => ExtNode::Forall(q),
         }
     }
 }
 
 impl TriggerExt for MethodEnsuresExt {
-    fn trig_node(&self) -> TrigNode<'_, Self> {
+    fn ext_node(&self) -> ExtNode<'_, Self> {
         match self {
-            MethodEnsuresExt::Heap(node) => heap_trig_node(node),
-            MethodEnsuresExt::Old(inner) => old_call(inner),
-            MethodEnsuresExt::Forall(_) => TrigNode::NotMatchable,
+            MethodEnsuresExt::Heap(node) => heap_node(node),
+            MethodEnsuresExt::Old(inner) => ExtNode::Old(None, inner),
+            MethodEnsuresExt::Forall(q) => ExtNode::Forall(q),
         }
     }
 }
 
 impl TriggerExt for MethodBodyExt {
-    fn trig_node(&self) -> TrigNode<'_, Self> {
+    fn ext_node(&self) -> ExtNode<'_, Self> {
         match self {
-            MethodBodyExt::Heap(node) => heap_trig_node(node),
-            MethodBodyExt::Old(None, inner) => old_call(inner),
-            MethodBodyExt::Old(Some(_), _) | MethodBodyExt::Perm(_) | MethodBodyExt::Forall(_) => {
-                TrigNode::NotMatchable
-            }
+            MethodBodyExt::Heap(node) => heap_node(node),
+            MethodBodyExt::Old(label, inner) => ExtNode::Old(*label, inner),
+            MethodBodyExt::Perm(res) => ExtNode::Perm(res),
+            MethodBodyExt::Forall(q) => ExtNode::Forall(q),
         }
     }
 }
 
 impl TriggerExt for FuncEnsuresExt {
-    fn trig_node(&self) -> TrigNode<'_, Self> {
+    fn ext_node(&self) -> ExtNode<'_, Self> {
         match self {
-            FuncEnsuresExt::Heap(node) => heap_trig_node(node),
-            FuncEnsuresExt::Old(inner) => old_call(inner),
-            FuncEnsuresExt::Forall(_) => TrigNode::NotMatchable,
+            FuncEnsuresExt::Heap(node) => heap_node(node),
+            FuncEnsuresExt::Old(inner) => ExtNode::Old(None, inner),
+            FuncEnsuresExt::Forall(q) => ExtNode::Forall(q),
         }
     }
 }

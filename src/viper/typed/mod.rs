@@ -5,4 +5,4 @@ pub mod ast;
 mod trigger;
 
 pub use ast::*;
-pub(crate) use trigger::{TrigNode, TriggerExt};
+pub(crate) use trigger::{ExtNode, TrigNode, TriggerExt};
