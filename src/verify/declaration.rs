@@ -2335,10 +2335,6 @@ type EvalFn = fn(
 /// obligation added to `inst_obligations` cannot be skipped by one driver.
 ///
 /// `eval` selects the per-inst semantics (method/function vs resource body).
-/// `footprint_ops`, when `Some`, collects each `acc`'s `(loc, perm)` operand in
-/// body order — the resource driver's one extra responsibility (drives the
-/// fold/unfold snapshot layout); `None` for method and function bodies.
-#[allow(clippy::too_many_arguments)]
 fn walk_body(
     ctx: &mut VerifyContext<'_>,
     program: &vmir::Program,
@@ -2347,17 +2343,9 @@ fn walk_body(
     insts: &[Inst],
     certs: &HashMap<MemberId, ResourceDefinition>,
     eval: EvalFn,
-    mut footprint_ops: Option<&mut Vec<(Val, vmir::PermVal)>>,
 ) -> Result<(), VerifyError> {
     for (inst_idx, inst) in insts.iter().enumerate() {
         assert_statement_pc_is_block_cube(ctx, inst);
-        if let (
-            Some(ops),
-            InstKind::Heap(HeapInst::Add { loc, perm, .. } | HeapInst::Sub { loc, perm, .. }),
-        ) = (&mut footprint_ops, &inst.kind)
-        {
-            ops.push((loc.clone(), perm.clone()));
-        }
         let vals_before = state.vals.len();
         let heaps_before = state.heaps.len();
         // Rendering the instruction (and cloning heaps for the viz snapshot) is
@@ -2518,7 +2506,6 @@ pub(crate) fn verify_method(
             &block.join,
             certs,
             eval_method_inst,
-            None,
         )?;
         // Record this block's cube for the per-block scratch. All body insts
         // share it (vmir::Block::cube), so the scratch assumes it once, or
@@ -2534,7 +2521,6 @@ pub(crate) fn verify_method(
             &block.body,
             certs,
             eval_method_inst,
-            None,
         )?;
         // Dead-arm tagging: if the block's cube is now refuted in the ground
         // graph (an unreachable arm — e.g. after `inhale false` unioned a reach
@@ -2630,7 +2616,6 @@ pub(crate) fn verify_resource(
         &body.insts,
         certs,
         eval_resource_body_inst,
-        None,
     )?;
 
     // Capture the body as a pure recipe (add-only; imports no e-classes). Each
@@ -2789,7 +2774,6 @@ pub(crate) fn verify_function(
         &body.insts,
         certs,
         eval_method_inst,
-        None,
     )?;
 
     // The walk mirrored the body into a pure, add-only recipe (params → args

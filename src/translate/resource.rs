@@ -93,17 +93,3 @@ pub(crate) fn field_addr(
 ) -> Result<Val, TranslationError> {
     addr_call(b, sink, fname, vec![base])
 }
-
-/// Lower `acc(base.fname, perm)` to its `(loc, perm)`: the field's address
-/// function applied to `base`, paired with the permission amount. The caller
-/// emits the `HeapInst::Add`. Shared by `new(...)` lowering.
-pub(crate) fn field_acc(
-    b: &TranslationContext<'_>,
-    sink: &mut Sink,
-    base: Val,
-    fname: Spur,
-    perm: Val,
-) -> Result<(Val, Val), TranslationError> {
-    let addr = field_addr(b, sink, base, fname)?;
-    Ok((addr, perm))
-}

@@ -801,13 +801,8 @@ function get(x: Int): Int
         matches!(&body.insts[n - 1].kind, vmir::InstKind::Assert(_)),
         "exit must assert the postcondition"
     );
-    // Contract links on the main decl: requires over the params, ensures over
-    // params ++ result.
-    let Some(vmir::Requires::Pure(rq)) = get.requires.as_ref() else {
-        panic!("heap-free function links a boolean requires function");
-    };
-    assert_eq!(rq.member, req_id);
-    assert_eq!(rq.args, vec![vmir::Val::Temp(0)]);
+    // The main decl names its `#requires`, and links `#ensures` over params ++ result.
+    assert_eq!(get.requires, Some(req_id));
     let en = get.ensures.as_ref().expect("ensures link");
     assert_eq!(en.member, ens_id);
     assert_eq!(
@@ -822,7 +817,7 @@ function get(x: Int): Int
     let vmir::Declaration::Function(ens) = &p.decls[ens_id] else {
         unreachable!()
     };
-    assert_eq!(ens.requires.as_ref().map(|r| r.member()), Some(req_id));
+    assert_eq!(ens.requires, Some(req_id));
     assert!(
         ens.body
             .as_ref()

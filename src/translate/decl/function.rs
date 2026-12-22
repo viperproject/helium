@@ -257,25 +257,6 @@ impl FunctionTranslator<'_, Metaed> {
         let param_vals: Vec<vmir::Val> = (0..n_params).map(vmir::Val::Temp).collect();
         // `#requires`' arguments where this function's own definition assumes it.
         let body_req_args: Vec<vmir::Val> = param_vals.iter().chain(&as_body).cloned().collect();
-        // Contract link over the leading params — set on the main decl AND on
-        // the `#ensures` decl itself (whose facts are proven under the entry
-        // pre assumption, so the verifier must guard them by this pre-token).
-        // A heap-dependent link additionally names the decl's own snapshot
-        // param, which sits at a different index in the two decls (trailing on
-        // the main one, after `result` on `#ensures`).
-        let requires_link = |snap: Option<vmir::Val>| -> Option<vmir::Requires> {
-            let m = meta_requires?;
-            // The link is what a caller has proven.
-            let args = param_vals.iter().chain(&as_caller).cloned().collect();
-            Some(match snap {
-                Some(snap) => vmir::Requires::Framed {
-                    resource: m,
-                    args,
-                    snap,
-                },
-                None => vmir::Requires::Pure(vmir::ContractCall { member: m, args }),
-            })
-        };
 
         // #ensures: a boolean function `(params ++ result) -> Bool`, with the
         // `is_caller` flag and a heap-dependent function's snapshot appended, if
@@ -299,7 +280,6 @@ impl FunctionTranslator<'_, Metaed> {
             });
             let mut val_base = ens_params.len();
             let mut snap_entry = None;
-            let mut ens_snap = None;
             if let Some(snap_ty) = &snap_ty {
                 ens_params.push(snap_ty.clone());
                 let vmir::Type::Snap(req_id) = snap_ty else {
@@ -309,9 +289,8 @@ impl FunctionTranslator<'_, Metaed> {
                 snap_entry = Some(pure_exp::SnapEntry {
                     resource: *req_id,
                     args: body_req_args.clone(),
-                    snap: snap_val.clone(),
+                    snap: snap_val,
                 });
-                ens_snap = Some(snap_val);
                 val_base += 1;
             }
             // WF context (heap-free): the postcondition's side conditions may
@@ -345,7 +324,7 @@ impl FunctionTranslator<'_, Metaed> {
                     params: ens_params.into(),
                     ret: vmir::Type::Bool,
                     body: Some(body),
-                    requires: requires_link(ens_snap),
+                    requires: meta_requires,
                     ensures: None,
                     unique: false,
                 },
@@ -384,7 +363,7 @@ impl FunctionTranslator<'_, Metaed> {
             ensures: meta_ensures,
             params: param_vals.clone(),
             is_caller: as_body,
-            snap: contract_snap.clone(),
+            snap: contract_snap,
         };
         let body = match &f.body {
             None => None,
@@ -409,13 +388,10 @@ impl FunctionTranslator<'_, Metaed> {
         // caller learns. `Result` is the one place `ContractArg::Result` is
         // expressible.
         let ensures_link = meta_ensures.map(|m| {
-            let mut args: Vec<vmir::ContractArg> = param_vals
-                .iter()
-                .cloned()
-                .map(vmir::ContractArg::Val)
-                .collect();
+            let mut args: Vec<vmir::ContractArg> =
+                param_vals.into_iter().map(vmir::ContractArg::Val).collect();
             args.push(vmir::ContractArg::Result);
-            args.extend(as_caller.clone().map(vmir::ContractArg::Val));
+            args.extend(as_caller.map(vmir::ContractArg::Val));
             if heap_dep {
                 args.push(vmir::ContractArg::Val(vmir::Val::Temp(n_params)));
             }
@@ -429,7 +405,7 @@ impl FunctionTranslator<'_, Metaed> {
                 params: fn_params.into(),
                 ret,
                 body,
-                requires: requires_link(contract_snap),
+                requires: meta_requires,
                 ensures: ensures_link,
                 unique: false,
             },
