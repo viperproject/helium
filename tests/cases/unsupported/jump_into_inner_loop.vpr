@@ -1,0 +1,15 @@
+// The jump gives the inner loop a second entry. The outer loop still has one.
+method nested(a: Bool, b: Bool, c: Bool) //~ ERROR: unsupported: method control flow
+{
+  while (a) {
+    if (b) { goto L }
+    while (c) {
+      label L
+    }
+  }
+}
+
+method rest_of_file(x: Int)
+{
+  assert x == x
+}

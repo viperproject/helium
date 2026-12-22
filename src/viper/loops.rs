@@ -12,9 +12,9 @@
 //!
 //! # What the caller gets
 //!
-//! - [`Loops::back_edges`] — the edges to cut. Removing them leaves a DAG, which
-//!   keeps the topological block order (and the `preds precede` invariant the VMIR
-//!   lowering and verifier both assume) valid.
+//! - [`Loops::back_edges`] — the edges to cut. Removing them leaves a DAG.
+//! - [`Loops::order`] — a topological order of that DAG, in which the VMIR
+//!   lowering and the verifier take the blocks.
 //! - [`Loops::loops`] — one [`Loop`] per head, with its natural-loop body.
 //! - [`Loops::classify`] — per edge: which loops it leaves and which it enters,
 //!   innermost-first and outermost-first respectively. An edge leaving two loops
@@ -24,7 +24,7 @@
 use crate::dhash::{HashMap, HashSet};
 use std::hash::Hash;
 
-use petgraph::algo::{dominators, tarjan_scc};
+use petgraph::algo::{dominators, toposort};
 use petgraph::prelude::DiGraphMap;
 
 /// A natural loop: a header plus every block that can reach one of the header's
@@ -70,15 +70,6 @@ impl EdgeClass {
     }
 }
 
-/// Why a CFG cannot be handled.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LoopError<N> {
-    /// A cycle with more than one entry point from outside. Rust MIR from
-    /// `loop`/`while`/`for` is always reducible, so this only arises from
-    /// hand-written `goto` spaghetti. Carries the entry blocks.
-    Irreducible(Vec<N>),
-}
-
 /// The loop structure of a CFG.
 #[derive(Debug, Clone)]
 pub struct Loops<N> {
@@ -87,6 +78,9 @@ pub struct Loops<N> {
     pub loops: Vec<Loop<N>>,
     /// Every back edge, as `(tail, head)`.
     pub back_edges: HashSet<(N, N)>,
+    /// Every node, each before its successors when the back edges are cut: a
+    /// loop head precedes its body.
+    pub order: Vec<N>,
     /// Index into `loops` for each header, for O(1) lookup.
     head_index: HashMap<N, usize>,
 }
@@ -95,29 +89,32 @@ impl<N> Loops<N>
 where
     N: Copy + Ord + Hash,
 {
-    /// Detect every natural loop reachable from `entry`.
-    ///
-    /// Unreachable blocks are ignored: they are dead code a `goto` left behind
-    /// and are dropped before lowering anyway, and `simple_fast` reports no
-    /// dominators for them.
-    pub fn detect(graph: &DiGraphMap<N, ()>, entry: N) -> Result<Self, LoopError<N>> {
-        check_reducible(graph, entry)?;
-
+    /// Detect every natural loop of `graph`, all of whose nodes are reachable
+    /// from `entry`. `None` if it is irreducible: a cycle is entered at more than
+    /// one point.
+    pub fn detect(graph: &DiGraphMap<N, ()>, entry: N) -> Option<Self> {
         let doms = dominators::simple_fast(graph, entry);
 
-        // A back edge is `n → h` with `h` dominating `n`. `dominators` yields
-        // `None` for an unreachable node, which correctly excludes dead code.
+        // A back edge is `n → h` with `h` dominating `n`.
         let mut back_edges: HashSet<(N, N)> = HashSet::default();
         let mut tails_of: HashMap<N, Vec<N>> = HashMap::default();
         for (u, v, _) in graph.all_edges() {
-            let Some(mut ds) = doms.dominators(u) else {
-                continue; // unreachable tail
-            };
+            let mut ds = doms
+                .dominators(u)
+                .expect("every node is reachable from the entry");
             if ds.any(|d| d == v) {
                 back_edges.insert((u, v));
                 tails_of.entry(v).or_default().push(u);
             }
         }
+
+        // A cycle without a back edge has no node that dominates the others: it
+        // is entered at more than one point.
+        let mut forward = graph.clone();
+        for &(u, v) in &back_edges {
+            forward.remove_edge(u, v);
+        }
+        let order = toposort(&forward, None).ok()?;
 
         let mut loops: Vec<Loop<N>> = tails_of
             .into_iter()
@@ -144,9 +141,10 @@ where
 
         let head_index = loops.iter().enumerate().map(|(i, l)| (l.head, i)).collect();
 
-        Ok(Self {
+        Some(Self {
             loops,
             back_edges,
+            order,
             head_index,
         })
     }
@@ -227,58 +225,6 @@ where
     body
 }
 
-/// Reject irreducible CFGs: a cycle entered at more than one point.
-///
-/// Tested per non-trivial strongly-connected component — an SCC is reducible iff
-/// exactly one of its nodes is reachable from outside it (counting the CFG entry
-/// as an outside reference when it lies inside the component). Nested loops share
-/// one SCC and still have a single entry, so this does not reject them.
-///
-/// **Only live nodes count.** Dead code is not control flow, so a `goto` from an
-/// unreachable block into a loop is not a second door. Prusti emits exactly that
-/// shape: an `if` whose arms both `goto` leaves an unreachable fall-through
-/// continuation, and that continuation flows into the next labelled block, which
-/// may be a loop header. Everything downstream agrees — [`Loops::detect`] skips a
-/// back edge with an unreachable tail, and the lowering never walks a block
-/// `Cfg::reachable` excludes.
-fn check_reducible<N>(graph: &DiGraphMap<N, ()>, entry: N) -> Result<(), LoopError<N>>
-where
-    N: Copy + Ord + Hash,
-{
-    let mut live: HashSet<N> = HashSet::default();
-    let mut stack = vec![entry];
-    while let Some(n) = stack.pop() {
-        if live.insert(n) && graph.contains_node(n) {
-            stack.extend(graph.neighbors(n));
-        }
-    }
-    for scc in tarjan_scc(graph) {
-        let members: HashSet<N> = scc.into_iter().filter(|n| live.contains(n)).collect();
-        let cyclic = members.len() > 1
-            || members
-                .iter()
-                .next()
-                .is_some_and(|&n| graph.contains_edge(n, n));
-        if !cyclic {
-            continue;
-        }
-        let mut doors: Vec<N> = Vec::new();
-        for &n in &members {
-            let entered_from_outside = graph
-                .neighbors_directed(n, petgraph::Direction::Incoming)
-                .any(|p| live.contains(&p) && !members.contains(&p));
-            if entered_from_outside || n == entry {
-                doors.push(n);
-            }
-        }
-        if doors.len() > 1 {
-            doors.sort();
-            return Err(LoopError::Irreducible(doors));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,17 +270,13 @@ mod tests {
         assert!(!ls.is_back_edge(1, 2));
     }
 
-    /// Cutting the back edges must leave a DAG — the invariant the whole
-    /// lowering strategy rests on.
+    /// A loop head comes before its body and before what follows the loop.
     #[test]
-    fn cutting_back_edges_leaves_a_dag() {
-        let graph = g(&[(0, 1), (1, 2), (2, 1), (1, 3), (3, 4), (4, 3)]);
-        let ls = Loops::detect(&graph, 0).unwrap();
-        let mut cut = graph.clone();
-        for &(u, v) in &ls.back_edges {
-            cut.remove_edge(u, v);
-        }
-        assert!(petgraph::algo::toposort(&cut, None).is_ok());
+    fn order_is_topological_without_the_back_edges() {
+        let ls = Loops::detect(&g(&[(0, 1), (1, 2), (2, 1), (1, 3), (3, 4), (4, 3)]), 0).unwrap();
+        let at = |n| ls.order.iter().position(|&m| m == n).unwrap();
+        assert_eq!(ls.order.len(), 5);
+        assert!(at(0) < at(1) && at(1) < at(2) && at(1) < at(3) && at(3) < at(4));
     }
 
     #[test]
@@ -443,48 +385,14 @@ mod tests {
     #[test]
     fn irreducible_is_rejected() {
         let r = Loops::detect(&g(&[(0, 1), (0, 2), (1, 2), (2, 1)]), 0);
-        assert!(matches!(r, Err(LoopError::Irreducible(_))));
+        assert!(r.is_none());
     }
 
-    /// Nested loops share one SCC but have a single entry — must NOT be
-    /// mistaken for irreducible.
+    /// The inner cycle `2 ⇄ 3` is entered at both of its nodes, although the
+    /// loop around it has the single entry `1`.
     #[test]
-    fn nested_loops_are_not_irreducible() {
-        assert!(
-            Loops::detect(
-                &g(&[(0, 1), (1, 2), (2, 3), (3, 2), (2, 4), (4, 1), (1, 5)]),
-                0
-            )
-            .is_ok()
-        );
-    }
-
-    /// A `goto` from *dead* code into a loop is not a second entry. This is the
-    /// shape Prusti emits — the unreachable fall-through continuation of an `if`
-    /// whose arms both `goto` flows into the next labelled block, here the loop
-    /// header `1`. The loop is still single-entry and must be accepted.
-    #[test]
-    fn dead_edge_into_a_loop_is_not_a_second_entry() {
-        // live: 0 → 1 → 2 → 1 (back edge), 1 → 3.  dead: 4 → 2.
-        let r = Loops::detect(&g(&[(0, 1), (1, 2), (2, 1), (1, 3), (4, 2)]), 0);
-        let ls = r.expect("a dead in-edge does not make the loop irreducible");
-        assert_eq!(ls.loops.len(), 1);
-        assert_eq!(ls.loops[0].head, 1);
-    }
-
-    /// The liveness filter must not let a *genuinely* irreducible cycle through:
-    /// both doors of `1 ⇄ 2` are reachable here.
-    #[test]
-    fn irreducible_with_dead_code_present_is_still_rejected() {
-        let r = Loops::detect(&g(&[(0, 1), (0, 2), (1, 2), (2, 1), (9, 1)]), 0);
-        assert!(matches!(r, Err(LoopError::Irreducible(_))));
-    }
-
-    /// Dead code behind a `goto` has no dominators; it must be skipped rather
-    /// than panicking or inventing a loop.
-    #[test]
-    fn unreachable_cycle_is_ignored() {
-        let ls = Loops::detect(&g(&[(0, 1), (7, 8), (8, 7)]), 0).unwrap();
-        assert!(ls.is_empty());
+    fn irreducible_inside_a_loop_is_rejected() {
+        let r = Loops::detect(&g(&[(0, 1), (1, 2), (1, 3), (2, 3), (3, 2), (3, 1)]), 0);
+        assert!(r.is_none());
     }
 }

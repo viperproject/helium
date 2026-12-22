@@ -1,0 +1,19 @@
+// `old[E]` can be translated only after the block of `E`. Neither `E` nor `T` leads to the
+// other, so the order in which the blocks are created decides which comes first. This
+// pins that `E` does.
+
+field f: Int
+
+method m(c: Bool, r: Ref)
+  requires acc(r.f)
+{
+  goto S
+  label T
+  assert !c ==> old[E](r.f) == 0
+  goto H
+  label S
+  label H
+    invariant acc(r.f)
+  if (c) { goto T }
+  label E
+}
