@@ -1,6 +1,7 @@
 // KNOWN LIMITATION: "unsupported construct: quasihavoc" (and `quasihavocall`).
 //
-// All 17 listed Voila files (`Vo/voila`) use `quasihavoc` or `quasihavocall`.
+// The Voila files (`Vo/voila`) use both. They do not count as wrong answers in
+// the README, because Silicon rejects them for a different reason.
 field f: Int
 
 method m(x: Ref)

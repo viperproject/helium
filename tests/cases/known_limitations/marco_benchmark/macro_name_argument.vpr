@@ -1,0 +1,51 @@
+// KNOWN LIMITATION: a name passed to a macro is not put in place of the
+// parameter in some positions.
+//
+// `nested_label`: "label `pre` is not defined in this method", for the label in
+// `old[pre]` of a macro used by another macro.
+// `assignment_target`: "Undefined variable: t", for a parameter that the macro
+// assigns to.
+// `declares_twice`: "name `l` already declared in this scope". The label that a
+// macro declares keeps the parameter's name, so a second use clashes.
+//
+// Seen in the flow framework (`Flo/last-edge`: `_post_code_sync`,
+// `_replacement_theorem`) and RSL2Viper (`CAS`, `fetchUpdate`).
+field f: Int
+
+define INNER(x, pre) {
+  assert x.f == old[pre](x.f)
+}
+
+define OUTER(x, l) {
+  label l
+  INNER(x, l)
+}
+
+define SET(t) {
+  t := 1
+}
+
+define SYNC(x, l) {
+  label l
+  assert x.f == old[l](x.f)
+}
+
+method nested_label(x: Ref) //~ ERROR: label `pre` is not defined in this method
+  requires acc(x.f)
+{
+  OUTER(x, here)
+}
+
+method assignment_target() //~ ERROR: Undefined variable: t
+{
+  var v: Int
+  SET(v)
+  assert v == 1
+}
+
+method declares_twice(x: Ref) //~ ERROR: name `l` already declared in this scope
+  requires acc(x.f)
+{
+  SYNC(x, a)
+  SYNC(x, b)
+}

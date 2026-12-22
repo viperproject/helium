@@ -1,11 +1,9 @@
-// KNOWN LIMITATION: "a quantifier needs an explicit trigger — triggers are never
-// inferred". Silicon infers `{ p(x) }` here.
+// KNOWN LIMITATION: "a quantifier needs an explicit trigger — triggers are
+// never inferred". Silicon infers `{ p(x) }` here.
 //
-// Nagini's prelude (`PredicateInstancesNestedRelation.nestedReflex`, `PyType`,
-// `tuple_types`) and Gobra's Dafny-book output have trigger-less axioms. With
-// trigger-less quantifiers in contracts and bodies (Mendel, `Vi/viper`,
-// `DaV/viper`, VerCors), this error blocks 261 of the 1017 re-run
-// marco_benchmark files and is the only error in 89.
+// Mendel (`Ru3/mendel`) leaves out triggers in most files; so do some
+// `Vi/viper`, 2vyper and flow-framework files. The same error is reported for
+// quantifiers in axioms, contracts and method bodies.
 domain D {
   function p(x: Int): Bool
 

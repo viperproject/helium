@@ -1,0 +1,12 @@
+// KNOWN LIMITATION: "unsupported: wildcard literal" for `acc(.., wildcard)` in
+// an `assert`.
+//
+// Seen in the VerCors output under
+// `Vi/viper/all/third_party/stefan_recent`.
+field f: Int
+
+method m(x: Ref)
+  requires acc(x.f)
+{
+  assert acc(x.f, wildcard) //~ ERROR: unsupported: wildcard literal
+}

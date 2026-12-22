@@ -1,0 +1,17 @@
+// KNOWN LIMITATION: "`perm` not allowed here" in a contract.
+//
+// A contract becomes a resource, which cannot see the heap of its user, and
+// that heap is what `perm` asks about. The pair `[A, B]` itself is supported
+// (`passing/inhale_exhale/`). `unsupported/perm_in_pair.vpr` pins the rejection;
+// this case pins that the program should verify.
+//
+// Nagini's `Lock_release` (`PyP/nagini/sif_prob`). Nagini's other contracts use
+// `perm` next to `forperm`, and `forperm` is reported first (`forperm.vpr`).
+field f: Int
+
+method m(x: Ref)
+  requires [true, perm(x.f) == none] //~ ERROR: `perm` not allowed here
+
+method client(x: Ref) { //~ NOTE: depends on `m`, which was not verified
+  m(x)
+}

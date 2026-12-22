@@ -1,0 +1,27 @@
+// KNOWN LIMITATION: "insufficient permission" for a call under a quantifier in
+// a function's postcondition, when the permission amount is itself a function
+// call.
+//
+// With `1/2` in place of `rd()`, it verifies.
+//
+// Prusti's `snap$` function of a slice, where the amount is `read$()`
+// (`Ru1/prusti/verify_overflow/pass`: the binary searches).
+field f: Int
+
+domain S {
+  function at(s: S, i: Int): Int
+}
+
+predicate Slice(s: Ref) {
+  acc(s.f)
+}
+
+function rd(): Perm
+  ensures none < result && result < write
+
+function lookup(s: Ref, i: Int): Int
+  requires acc(Slice(s), rd())
+
+function snapshot(s: Ref): S
+  requires acc(Slice(s), rd())
+  ensures [forall i: Int :: { at(result, i) } at(result, i) == lookup(s, i), true] //~ ERROR: insufficient permission

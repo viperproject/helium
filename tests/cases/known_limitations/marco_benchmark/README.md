@@ -1,116 +1,119 @@
 # marco_benchmark known limitations
 
-Minimal programs, one per root cause, for the files of the
-`marco_benchmark-importResolved` suite (`../HeliumBenchmarkData`) that Helium
-does not verify. The file list is the union of two exports from the benchmark
-database, `marco_benchmark_inconclusive.csv` (765 files, Helium crashed or
-reported an unsupported construct) and `marco_benchmark_incomplete.csv` (252
-files, Helium reported a failed check). The export names 1052 files; 35 Ru1
-Prusti names in it match no file in the suite and are left out.
+What Helium cannot do yet on the `marco_benchmark-importResolved` suite of
+[HeliumBenchmarkData](https://github.com/The-Ray-Man/HeliumBenchmarkData), with a
+minimal program for each cause that could be reduced.
 
-Measured on `main` at 4dfd65a6 with `verify --json`, 8 files at a time, 180 s
-per file:
+The numbers come from the benchmark run of `c531250c` (2026-12-22), compared with
+Silicon's latest verdict on the same file, 600 s timeout. The suite has 4034
+different files.
 
-| | Files | Verify | Fail | Timeout |
-|---|---|---|---|---|
-| inconclusive | 765 | 0 | 745 | 20 |
-| incomplete | 252 | 82 | 129 | 41 |
-| **total** | **1017** | **82** | **874** | **61** |
+| Helium | Silicon | Files | |
+|---|---|---|---|
+| verified | verified | 2970 | correct |
+| failed | failed | 455 | correct |
+| rejected | invalid program | 118 | correct, see [below](#not-counted) |
+| **undecided** | **verified** | **265** | **wrong** |
+| **undecided** | **failed** | **85** | **wrong** |
+| **failed** | **verified** | **73** | **wrong** |
+| any | timeout or crash | 68 | nothing to compare with |
 
-The 82 files that now verify were fixed after the export was taken.
+No file verifies in Helium and fails in Silicon.
 
-Each program fails in Helium with the error named in its header, and the
-program is valid Viper that should verify. When one starts verifying,
-the suite fails: move it to `tests/cases/passing/`.
-Silicon was not run on the new cases. They follow Viper semantics: chained
-comparisons, `Int * Perm`, macros that take a field name and macro-bound
-variables are part of Viper.
+The 423 files with a wrong answer fall into two groups:
 
-## Ranked by how many files they block
+- **[Unsupported](#unsupported)** (365 files): the file uses a construct that
+  Helium rejects. The member that uses it, and everything that depends on it, is
+  not verified.
+- **[Incomplete](#incomplete)** (73 files): Helium accepts the member but does
+  not find a proof that Silicon finds.
 
-**Blocked** counts files that report the error at least once. **Sole** counts
-files where it is the only error, so fixing it alone makes them verify.
-**Cumulative** counts files that verify after fixing that row and every row
-above it. A `SKIP` (a member that depends on a rejected one) is not counted as
-an error. Fixing one cause can reveal a failure it hid, so treat the counts as
-upper bounds.
+15 files are in both groups.
 
-| Case | Error | Blocked | Sole | Cumulative | Main sources |
+Every program in this directory fails in Helium with the error in its header and
+verifies in Silicon. When one starts to verify, the suite fails: move it to
+`tests/cases/passing/` and remove its row here.
+
+## Unsupported
+
+- **Files**: files that report the error at least once.
+- **Only cause**: files that report nothing else.
+- **Cumulative**: files left without any error once this row and all rows above
+  it are supported.
+
+Supporting one construct can reveal an error it hid, so the last two are upper
+bounds.
+
+| Construct | Files | Only cause | Cumulative | Main sources | Case |
 |---|---|---|---|---|---|
-| `axiom_without_trigger.vpr` | a quantifier needs an explicit trigger | 261 | 95 | 95 | Nagini, Mendel, `Vi/viper`, `DaV/viper` |
-| `inhale_exhale_expression.vpr` | inhale-exhale expression `[A, B]` (supported since; see below) | 178 | 38 | 218 | Nagini, Ru1 Prusti, Voila |
-| *(no case: timeouts)* | over 180 s | 61 | 61 | 279 | Ru2 Prusti (30), Nagini (28), Gobra Dafny-book chap05 / chap10 |
-| *(no case: see below)* | cannot find callable | 40 | 14 | 294 | reachability and flow preambles |
-| *(fixed: `passing/qp/trigger_field_read_binder_free.vpr`)* | a trigger may only contain variables, literals and nested applications | 37 | 4 | 299 | Flow framework, Voila, Ru1 Prusti |
-| *(no case: see below)* | unsupported construct: `exists` (supported since) | 31 | 1 | 311 | Voila, reachability, Nagini, Mendel |
-| *(no case: Ru2 lifetime tokens)* | insufficient permission | 27 | 27 | 338 | Ru2 Prusti |
-| *(no case: see below)* | assertion failed | 26 | 6 | 362 | Nagini, Ru2 Prusti, single files |
-| `magic_wand.vpr` | magic wand `--*`, `package`, `apply` | 23 | 16 | 384 | Ru1 / Ru2 Prusti pledges |
-| `macro_bound_variable_clash.vpr` | name already declared in this scope | 19 | 0 | 407 | Flow framework |
-| `macro_field_parameter.vpr` | unknown field `$field$` | 17 | 1 | 420 | reachability preamble |
-| `quasihavoc.vpr` | `quasihavoc`, `quasihavocall` | 17 | 0 | 437 | Voila |
-| *(fixed: `passing/parsing/chained_comparison_in_precondition.vpr`)* | cannot unify `Bool` and a number | 13 | 9 | 450 | `Vi/viper/dp` |
-| `forperm.vpr` | unsupported construct: `forperm` | 13 | 13 | 463 | RSL2Viper |
-| *(fixed: `passing/marco_benchmark/acc_in_let.vpr`)* | unsupported pure expression: a permission in a pure expression | 9 | 5 | 472 | Gobra |
-| *(fixed: `passing/permissions/int_times_perm_amount.vpr`)* | cannot unify `Int` and `Perm` | 7 | 4 | 479 | 2vyper |
-| *(no case)* | 11 smaller errors, listed below | 26 | 2 | 505 | |
+| `forperm` | 139 | 133 | 133 | Nagini (124), RSL2Viper (13) | `forperm.vpr` |
+| `old` in a trigger, other than an unlabelled `old` around a function call | 77 | 75 | 208 | Prusti (73) | `trigger_old.vpr` |
+| Quantifier without a trigger | 65 | 53 | 261 | Mendel (45), `Vi/viper` (8), 2vyper (7) | `axiom_without_trigger.vpr` |
+| Magic wands: `--*`, `package`, `apply` | 36 | 35 | 296 | Prusti pledges (34) | `magic_wand.vpr` |
+| Macro body with a name that is only known where the macro is used | 17 | 14 | 310 | Reachability (12), flow framework (5) | `macro_body_with_unresolved_name.vpr`, `macro_field_parameter.vpr` |
+| `perm` inside a quantifier | 14 | 10 | 323 | 2vyper | `../qp/4_perm_in_quantifier.vpr` |
+| Names that clash or get lost when a macro is expanded | 11 | 6 | 331 | Flow framework (5), RSL2Viper (3), `Vi/viper/dp` (3) | `macro_bound_variable_clash.vpr`, `macro_name_argument.vpr` |
+| Circular dependency through a predicate or a precondition | 7 | 4 | 337 | `Vi/viper` | `../../unsupported/circular_dependency/` |
+| Quantified permission in `assert` / `assume` | 4 | 1 | 341 | 2vyper (3), Gobra (1) | `quantified_permission_in_assert.vpr` |
+| `define` inside a method body | 3 | 2 | 344 | `Vi/viper` | `local_define.vpr` |
+| `acc(.., wildcard)` in `assert` | 3 | 2 | 347 | `Vi/viper` (VerCors output) | `wildcard_in_assert.vpr` |
+| Heap read in a nested quantifier | 2 | 0 | 349 | Nagini | `../qp/3_nested_quantifier_heap_read.vpr` |
+| `unfolding` inside a quantifier | 2 | 0 | 349 | Prusti (1), `Vi/viper` (1) | `unfolding_in_quantifier.vpr` |
+| `perm` in a contract | 2 | 1 | 350 | Nagini | `perm_in_contract.vpr` |
+| `let` that reuses a name from a block that has ended | 1 | 0 | 350 | Gobra | `let_reuses_inner_scope_name.vpr` |
 
+The other 15 files also have a failed proof, so they stay wrong until that is
+fixed as well.
 
-The pair `[A, B]` itself is supported in statements, loop invariants, method
-contracts and function contracts (there without permissions in the precondition)
-since this table was measured. `inhale_exhale_expression.vpr` stays because it
-uses `perm` in a contract, which is still rejected. How many of the 178 files
-remain blocked has not been measured again.
+## Incomplete
 
-`exists` is supported since then as well (`tests/cases/passing/exists/`). The
-program that stood for its row is gone: it asserted that some `s[i]` equals
-`s[0]`, with the trigger `{ s[i] }`. `s[0]` occurs only in the quantifier's
-body, where the trigger does not match it. Silicon does not prove it either.
+| Missing reasoning | Error | Files | Where | Case |
+|---|---|---|---|---|
+| Definition of a function at a quantified variable | assertion failed | 5 | `Vi/viper/dp`: `frog_dp`, `med_dp`, `frogVar_dp`, `RC_general_dp_seqs`, `dpRodCut_general_arrays` | `recursive_function_in_quantified_goal.vpr` |
+| Quantified permission over a sequence stored in a field | insufficient permission | 5 | VerCors kernels in `Vi/viper/quantifiedpermissions/third_party`: `max-two-range`, `test_binomial_auto`, `test_forward_dep_pvl`, `test_kernel_example_pvl`, `test_kernel_example_v2_pvl` | `quantified_permission_over_field_sequence.vpr` |
+| Call in a postcondition whose precondition quantifies over a set | snap value outside footprint | 4 | Flow framework: `b-tree`, `composite`, `dijkstra`, `pip` | `set_function_in_postcondition.vpr` |
+| Permission amount given by a function, under a quantifier | insufficient permission | 4 | Prusti binary searches in `Ru1/prusti/verify_overflow/pass` | `permission_amount_from_function.vpr` |
+| Call whose precondition needs a permission only conditionally | snap value outside footprint | 1 | Nagini `secc-ct.py` (`abs_max_list`) | `conditional_precondition_permission.vpr` |
+| `old` read covered through an alias | deref outside footprint | 1 | `arrays_quickselect_rec_index-shifting` (`swap`) | `old_read_through_alias.vpr` |
+| `a != b` from permission amounts collected in two branches | assertion failed | 1 | `test_backward_dep_c` | `disequality_from_split_permission.vpr` |
+| `acc(t.f)` implies `t != null` | assertion failed | 1 | `0075_AVLTree.nokeys` (`rebalance*`) | `field_permission_implies_non_null.vpr` |
+| Function through a nested `fold` | assertion failed | 1 | `linkedlists` (`append`, `insert`) | `function_through_nested_fold.vpr` |
+| Recursive call in the function's own postcondition | assertion failed | 1 | VerCors `RedBlack/Util.java` | `recursive_call_in_own_postcondition.vpr` |
+| Not reduced | | 49 | [below](#not-reduced) | |
+
+A case shows the first gap of a file. Closing it does not have to make the whole
+file verify: the five `Vi/viper/dp` files, for example, fail a later check once
+the base case is asserted.
 
 ### Not reduced
 
-- **Ru2 lifetime tokens** (`insufficient permission`, 27 files, all sole):
-  the failing exhale is a `lft_tok_sep_return$N` call or the exhale of the
-  full `LifetimeToken` amount at the end of the method. Example:
-  `Ru2/new/viper_programs/004/purification.rs_m_test5_fail-MemorySafety-Regular-MemorySafety`.
-  It needs the whole method: cutting it after any earlier statement makes it
-  verify, and the take/return pattern on its own (with `newlft`, symbolic
-  amounts `p / 24`, `intersect(Set(..))` lifetimes) verifies too. The file
-  takes about 2 minutes, which makes delta reduction slow.
-- **`assertion failed`** (26 files): 15
-  Nagini recursive functions fail `#requires` (`fib`, `fib4__rec`,
-  `popcount`, ...). A reduction to the `int___ge__(n, __prim__int___box__(0))`
-  subtype obligation verifies. The others are the single-file reductions in
-  the next section.
-- **`cannot find callable`** (40 files): mostly preamble files of
-  `Rea/reachability` and `Flo/` that are not complete programs (for example
-  `_preambles/common/zopg` uses `exists_DEP` without declaring it).
-- **11 smaller errors** (26 files): `Undefined variable` (7, RSL2Viper),
-  `undeclared type` (7, preambles and Dafny-book chapter 10),
-  `` `child` is a macro, not a field`` (4, reachability), `cannot unify Perm and Int` (4, RSL2Viper), purify:
-  deref outside footprint (3, the PVL kernels; fixed, see below), and one file each for
-  `insufficient permission`, a heap read in a nested quantifier, a `wildcard`
-  literal, a quantified permission in `assert` / `assume` and a sibling-scope
-  redeclaration (fixed, see `tests/cases/passing/sibling_scope_redeclaration.vpr`).
-- **Timeouts** (61 files): a case that times out would only slow the suite
-  down. With 8 files at a time, some of them may finish alone.
+- **Prusti raw pointers and slices** (20 files, assertion failed): `array_list`
+  (10), `realloc3` (5), `realloc2` (2), `bam_load` (2) and `bool.rs` (1), all in
+  `Ru2/new/viper_programs`.
+- **Prusti lifetime tokens** (9 files, insufficient permission): `purification`
+  (3) and `branch` (6) in `Ru2/new/viper_programs`. The failing check is the
+  precondition of `lft_tok_sep_return$N` or `endlft`.
+- **`Vi/viper`** (8 files, assertion failed): `coins_dp`, `lis_dp`, `frog_memo`,
+  `fib_memo_arr`, `graph-copy`, `arraylist-quantified-permissions`,
+  `sequence_incompletenesses`, `testHistogram`.
+- **Nagini** (5 files): `007-filter_by_substring.py` (`InArray`) and
+  `029-filter_by_prefix.py` (`starts__with`), both functions that quantify over
+  list elements; `secc-db-pred.py`, `secc-encrypt.py` and `secc-cddc.py`.
+- **Gobra** (5 files): `chap10`, `list_of_interfaces`, `pair_insertion_sort`,
+  `relaxed_prefix`, `scion_select_getInterfaceState`.
+- **Single files** (2): Prusti's `bisect.rs`, and `pldi16_so_PokerHand_true`
+  (`compare`) in `PP/mpp`.
 
-## Reasoning gaps (reduced from single benchmark files)
+## Not counted
 
-These files are still in the list and still fail as described, but with other
-errors as well, so they are not ranked above.
-
-| Case | Error | Source |
-|---|---|---|
-| `field_permission_implies_non_null.vpr` | assertion failed: `acc(t.h)` does not give `t != null` | AVLTree.nokeys `rebalance*` |
-| `function_through_nested_fold.vpr` | assertion failed | linkedlists `append`, `insert` |
-| `recursive_call_in_own_postcondition.vpr` | assertion failed | VerCors `Util.isPrefix` and its lemmas |
-| `unfolding_reads_permission_held_outside_predicate.vpr` | insufficient permission | AVLTree.iterative `has` (invariant; this file is not in the current export) |
-| `../domain_tag_exhaustiveness_with_partial_arg.vpr` (existing) | assertion failed | Dafny-book chap04 `Eval`, `EvalList` |
-| `5_unfolding_in_quantifier.vpr` | unsupported: `unfolding` inside a quantifier | linkedlists `test02` (now rejected earlier, for a missing trigger) |
-
-- `PP/mpp/toplas_p3_no_heap/pldi16_so_PokerHand_true` (`compare`): Silicon
-  needs over 100 s, too slow as a reduction oracle. Helium fails the
-  invariant-preservation check of the method's second loop, yet verifies that
-  loop extracted into a method of its own, so the cause depends on the
-  surrounding method.
+- **Invalid programs** (118 files). Silicon rejects these before it verifies
+  anything, so rejecting them is the correct answer: 49 Voila files use `perm`
+  inside `forperm`, 44 Dafny-book files (`DaV/viper`) declare a function called
+  `asserting`, and 25 have undeclared or duplicate names, malformed triggers or
+  syntax errors.
+  The Voila files also use `quasihavoc` and `quasihavocall`, which Helium does not
+  support (`quasihavoc.vpr`).
+- **No verdict from Silicon** (68 files): it timed out on 65 and crashed on 3.
+  Helium verifies 23 of them, fails 26 and does not decide 19.
+- Files are compared as a whole. A file that both tools fail counts as correct,
+  even if Helium fails more members than Silicon.

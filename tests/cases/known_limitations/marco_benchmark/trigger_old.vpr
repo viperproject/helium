@@ -1,0 +1,41 @@
+// KNOWN LIMITATION: "a trigger term must be a function, domain-function or ADT
+// application" and "a trigger may only contain variables, literals, nested
+// applications and field reads outside `old`".
+//
+// Only one form of `old` works in a trigger: an unlabelled `old` around a
+// function call at the root of the term. A labelled `old[l](..)`, an `old`
+// nested inside another application, and an `old` around a sequence lookup or
+// a field read are rejected.
+//
+// Prusti writes such triggers for its memory blocks
+// (`Byte$read_byte(old(MemoryBlock$bytes(..)), ..)`) and for pure functions on
+// earlier states (`old[l](f(..))`).
+field f: Int
+
+domain D {
+  function h(x: Int, i: Int): Bool
+}
+
+function g(x: Ref, i: Int): Int
+  requires acc(x.f)
+
+method labelled(x: Ref)
+  requires acc(x.f) && (forall i: Int :: { g(x, i) } g(x, i) == i)
+{
+  label l
+  x.f := 0
+  assert forall i: Int :: { old[l](g(x, i)) } old[l](g(x, i)) == i //~ ERROR: a trigger term must be
+}
+
+method nested(x: Ref)
+  requires acc(x.f)
+  ensures acc(x.f)
+  ensures forall i: Int :: { h(old(g(x, 0)), i) } h(old(g(x, 0)), i) ==> h(old(g(x, 0)), i) //~ ERROR: a trigger may only contain
+{
+}
+
+method lookup(s: Seq[Int])
+  requires |s| == 1 && s[0] == 1
+  ensures forall i: Int :: { old(s[i]) } 0 <= i && i < 1 ==> s[i] == 1 //~ ERROR: a trigger term must be
+{
+}

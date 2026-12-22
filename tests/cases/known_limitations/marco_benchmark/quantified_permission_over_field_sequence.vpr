@@ -1,0 +1,20 @@
+// KNOWN LIMITATION: "insufficient permission" for `x.a[k].v` when the sequence
+// of receivers is itself read from the heap.
+//
+// The permission is quantified over the elements of `x.a`. With a parameter
+// `a: Seq[Ref]` in place of the field `x.a`, the same program verifies.
+//
+// VerCors' GPU kernels keep their arrays in fields
+// (`Vi/viper/quantifiedpermissions/third_party`: `test_kernel_example_pvl`,
+// `test_forward_dep_pvl`, ...).
+field a: Seq[Ref]
+field v: Int
+
+method m(x: Ref) //~ NOTE: depends on `m#requires`, which was not verified
+  requires acc(x.a)
+  requires forall i: Int, j: Int :: { x.a[i], x.a[j] }
+    0 <= i && i < |x.a| && 0 <= j && j < |x.a| && i != j ==> x.a[i] != x.a[j]
+  requires forall t: Int :: 0 <= t && t < |x.a| ==> acc(x.a[t].v)
+  requires forall k: Int :: { x.a[k] } 0 <= k && k < |x.a| ==> x.a[k].v == k //~ ERROR: insufficient permission
+{
+}

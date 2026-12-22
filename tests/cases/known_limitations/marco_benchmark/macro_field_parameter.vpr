@@ -3,8 +3,7 @@
 // `NODE_for(next, x, write)` becomes `acc(x.next, write)`.
 //
 // The reachability preamble (`Rea/reachability/_preambles/memspecs`:
-// `NODE_for`, `NODES_for`, `CLOSED_for`, ...) is written this way, and every
-// reachability example that imports it fails on it.
+// `NODE_for`, `NODES_for`, `CLOSED_for`, ...) is written this way.
 field next: Ref
 
 define NODE_for($field$, node, p) (acc(node.$field$, p)) //~ ERROR: unknown field `$field$`

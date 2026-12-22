@@ -1,11 +1,11 @@
 // KNOWN LIMITATION: "name `z` already declared in this scope" when a macro
-// whose body quantifies over `z` is used under a quantifier that also binds
-// `z`. Silver renames the macro's bound variables on expansion, so the two
-// `z` do not clash.
+// whose body quantifies over `z` is used where `z` is already bound, by a
+// quantifier or by a local variable. Silver renames the macro's bound variables
+// on expansion, so the two `z` do not clash.
 //
-// The flow-framework examples (`Flo/acyclic`, `Flo/last-edge`: `alloc`,
-// `aquire`) use `node(x)`, whose body has `forall z`, inside
-// `forall z :: z in X1 ==> node(z)`.
+// `dijkstra` in `Flo/last-edge` uses `node(x)`, whose body has `forall z`, inside
+// `forall z :: z in X ==> node(z)`. In `Vi/viper/dp` (`RC_dp_seq`), `allPos` binds
+// `i` in a method with a local variable `i`.
 domain D {
   function g(x: Int, y: Int): Bool
 }

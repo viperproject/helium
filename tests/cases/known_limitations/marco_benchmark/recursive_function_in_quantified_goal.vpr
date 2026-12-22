@@ -1,0 +1,22 @@
+// KNOWN LIMITATION: "assertion failed" on a quantified goal that needs the
+// definition of a function at the bound variable.
+//
+// `j` can only be 0, where the body of `r` gives 0. Helium does not unfold
+// `r(j)` under the quantifier. For a parameter `j` it does, and it also proves
+// the goal after `assert s[0] == r(0)`, which puts the base case into the
+// state.
+//
+// This is the first check that fails in five dynamic-programming files
+// (`Vi/viper/dp`: `frog_dp`, `med_dp`, `frogVar_dp`, `RC_general_dp_seqs`,
+// `dpRodCut_general_arrays`): on loop entry the invariant says that the table
+// holds the base case.
+function r(n: Int): Int
+{
+  n <= 0 ? 0 : r(n - 1)
+}
+
+method m(s: Seq[Int])
+  requires |s| == 5 && s[0] == 0
+{
+  assert forall j: Int :: { s[j] } 0 <= j && j < 1 ==> s[j] == r(j) //~ ERROR: assertion failed
+}

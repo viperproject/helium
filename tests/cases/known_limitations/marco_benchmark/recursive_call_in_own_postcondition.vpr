@@ -7,7 +7,7 @@
 // not identified with the call in the body.
 //
 // Reduced from `VeC/vercors/publications/RedBlack/Util.java`
-// (`method_Util_isPrefix`, `isInfix` and the lemmas over them).
+// (`method_Util_isPrefix`, for `Node` and for `Integer`).
 function f(n: Int): Bool
   decreases _
   ensures result && 0 < n ==> f(n - 1) //~ ERROR: assertion failed
