@@ -1,0 +1,43 @@
+// Each goal is one off from what the chain of comparisons gives.
+method weak_chain(x: Int, y: Int, z: Int) {
+  inhale x <= y && y <= z
+  assert x < z //~ ERROR: assertion failed
+}
+
+method offsets(x: Int, y: Int, z: Int) {
+  inhale x + 3 <= y && y < z - 2
+  assert x + 7 <= z //~ ERROR: assertion failed
+}
+
+method real_steps_are_not_rounded(x: Perm, y: Perm, z: Perm) {
+  inhale x < y && y < z
+  assert x + 1/1 <= z //~ ERROR: assertion failed
+}
+
+method wrong_way(x: Int, y: Int, z: Int) {
+  inhale x < y && z < y
+  assert x < z //~ ERROR: assertion failed
+}
+
+method negative_factor(x: Int, y: Int) {
+  inhale x < y
+  assert -x < -y //~ ERROR: assertion failed
+}
+
+method different_factors(x: Int, y: Int) {
+  inhale x < y
+  assert x < 2 * y //~ ERROR: assertion failed
+}
+
+method weak_circle(x: Perm, y: Perm) {
+  inhale x <= y && y <= x
+  assert false //~ ERROR: assertion failed
+}
+
+method step_of_another_path(x: Int, y: Int, z: Int, b: Bool) {
+  inhale x < y
+  if (b) {
+    inhale y < z
+  }
+  assert x < z //~ ERROR: assertion failed
+}

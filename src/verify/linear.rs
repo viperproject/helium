@@ -1,19 +1,24 @@
-//! Decides a comparison from the bounds of **one** unknown.
+//! Decides a comparison by chaining the known comparisons.
 //!
 //! Every number is written as `k * x + c` ([`Line`]), with `k` and `c` known: `p / 6`
 //! is `1/6 * p`, and `p - p / 6` is `5/6 * p`. A sum of two unknowns is an unknown of
-//! its own. If the two sides of the goal share their unknown, the bounds the known
-//! comparisons put on it decide the goal, or it is not decided here.
+//! its own.
+//!
+//! A comparison of two lines with the same `k` says how far one unknown is above
+//! another, or above zero ([`Step`]). A goal of this kind holds if a chain of known
+//! steps climbs at least as far ([`Steps::climb`]): `i < j` and `j < n` give `i < n`,
+//! and `0 <= i` and `i < n` give `0 < n`.
 //!
 //! The known comparisons ([`Known`]) are those the graph has decided, which always
 //! hold, and those of the path condition. Nothing is written to the graph, nothing is
 //! assumed and no case is split.
 //!
-//! Incomplete by design. It does not chain comparisons: `i < j` and `j < n` do not give
-//! `i < n`. It uses an equality only once the graph has merged its two sides. The other
-//! tiers and Z3 get what is left.
+//! Incomplete by design. A comparison of three unknowns, or of two with different
+//! factors, is not used. Neither is an equality before the graph has merged its two
+//! sides. The other tiers and Z3 get what is left.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::ops::Add;
 
 use num::{BigRational, One, Signed, Zero};
 
@@ -36,23 +41,23 @@ pub(crate) fn prove(
     goal: Id,
     pc: impl Iterator<Item = (Id, Polarity)>,
 ) -> Option<Proof> {
-    // Any one of these proves the goal, and one bound of its unknown decides each.
+    // `false` holds if the known comparisons contradict each other. Any one of these
+    // proves another goal.
+    let refute = g.truth(goal) == Some(false);
     let mut goals: Vec<Comparison> = Vec::new();
-    // Many terms can negate one class: every decided condition, if `goal` is `false`.
-    let mut negated_classes = HashSet::default();
-    for n in g.members(goal) {
-        goals.extend(less_than(n, true));
-        if let Some(c) = negated(g, n)
-            && negated_classes.insert(g.find(c))
-        {
-            goals.extend(g.members(c).filter_map(|n| less_than(n, false)));
+    if !refute {
+        for n in g.members(goal) {
+            goals.extend(less_than(n, true));
+            if let Some(c) = negated(g, n) {
+                goals.extend(g.members(c).filter_map(|n| less_than(n, false)));
+            }
         }
-    }
-    // Reading the facts is the bulk of the work, so not for a goal about two unknowns.
-    let own = Lines::new(g, goals.iter());
-    goals.retain(|c| own.positive(c).is_some());
-    if goals.is_empty() {
-        return None;
+        // Reading the facts is the bulk of the work, so only for a goal that is a step.
+        let own = Lines::new(g, goals.iter());
+        goals.retain(|c| own.step(c).is_some());
+        if goals.is_empty() {
+            return None;
+        }
     }
     let mut known = Known {
         g,
@@ -63,13 +68,13 @@ pub(crate) fn prove(
     let assumed = known.comparisons(assumed.collect());
 
     let lines = Lines::new(g, goals.iter().chain(&decided).chain(&assumed));
-    let mut bounds = HashMap::default();
+    let goals: Vec<Step> = goals.iter().filter_map(|c| lines.step(c)).collect();
+    let mut steps = Steps::default();
     for (facts, proof) in [(decided, Proof::Always), (assumed, Proof::UnderPc)] {
-        for fact in facts.iter().filter_map(|c| lines.positive(c)) {
-            fact.bound(&mut bounds);
+        for fact in facts.iter().filter_map(|c| lines.step(c)) {
+            steps.add(fact);
         }
-        let mut goals = goals.iter().filter_map(|c| lines.positive(c));
-        if goals.any(|goal| goal.holds(&bounds)) {
+        if (refute && steps.contradictory()) || goals.iter().any(|goal| steps.give(goal)) {
             return Some(proof);
         }
     }
@@ -342,82 +347,160 @@ impl<'g> Lines<'g> {
         Some((x, found))
     }
 
-    /// `c` as `b - a` being positive. `None` if the two have different unknowns.
-    fn positive(&self, c: &Comparison) -> Option<Positive> {
+    /// `c` as a step. `None` if it relates its unknowns in another way.
+    fn step(&self, c: &Comparison) -> Option<Step> {
         let line = |x: Id| &self.of[&self.g.find(x)];
-        Some(Positive {
-            line: line(c.b).minus(line(c.a))?,
-            strict: c.strict,
+        let (a, b) = (line(c.a), line(c.b));
+        // `b - a` is `k * (x - y) + rest`, where no unknown stands for zero.
+        let (k, x, y) = match (&b.x, &a.x) {
+            (Some((k, x)), Some((l, y))) if x == y => (k - l, Some(*x), None),
+            (Some((k, x)), Some((l, y))) if k == l => (k.clone(), Some(*x), Some(*y)),
+            (Some(_), Some(_)) => return None,
+            (Some((k, x)), None) => (k.clone(), Some(*x), None),
+            (None, Some((l, y))) => (-l, Some(*y), None),
+            (None, None) => (BigRational::zero(), None, None),
+        };
+        let rest = &b.c - &a.c;
+        let (k, x) = if k.is_zero() {
+            (BigRational::one(), None)
+        } else {
+            (k, x)
+        };
+        let mut far = -rest / k.abs();
+        let mut strict = c.strict;
+        if [x, y].iter().flatten().all(|x| x.int) {
+            // Integers are a whole number apart.
+            far = if strict {
+                far.floor() + BigRational::one()
+            } else {
+                far.ceil()
+            };
+            strict = false;
+        }
+        let [x, y] = [x, y].map(|x| x.map(|x| x.class));
+        let (low, high) = if k.is_positive() { (y, x) } else { (x, y) };
+        Some(Step {
+            low,
+            high,
+            by: Height {
+                far,
+                strict: usize::from(strict),
+            },
         })
     }
 }
 
-/// `line > 0`, or `line >= 0` if not `strict`.
-struct Positive {
-    line: Line,
-    strict: bool,
+/// An unknown, or zero.
+type Place = Option<Id>;
+
+/// `high >= low + by`.
+struct Step {
+    low: Place,
+    high: Place,
+    by: Height,
 }
 
-/// The tightest bounds of an unknown: a number, and whether it is excluded.
-#[derive(Default)]
-struct Bounds {
-    low: Option<(BigRational, bool)>,
-    high: Option<(BigRational, bool)>,
+/// How far a chain climbs: at least `far`, and more than that if one of its steps is
+/// strict. The strict steps are counted, not only noted, so that going round a cycle
+/// with one always gets higher, which is how [`Steps::climb`] finds a contradiction.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Height {
+    far: BigRational,
+    strict: usize,
 }
 
-impl Positive {
-    /// Take in the bound this fact puts on its unknown.
-    fn bound(&self, bounds: &mut HashMap<Id, Bounds>) {
-        let Some((k, x)) = &self.line.x else { return };
-        let mut at = -&self.line.c / k;
-        let mut excluded = self.strict;
-        let is_low = k.is_positive();
-        if x.int {
-            at = match (is_low, excluded) {
-                (true, true) => at.floor() + BigRational::one(),
-                (true, false) => at.ceil(),
-                (false, true) => at.ceil() - BigRational::one(),
-                (false, false) => at.floor(),
-            };
-            excluded = false;
+impl Height {
+    fn zero() -> Self {
+        Height {
+            far: BigRational::zero(),
+            strict: 0,
         }
-        let of_x = bounds.entry(x.class).or_default();
-        let new = (at, excluded);
-        if is_low {
-            // Of two equal bounds the one that excludes its number is the tighter.
-            if of_x.low.as_ref().is_none_or(|old| new > *old) {
-                of_x.low = Some(new);
-            }
-        } else if of_x
-            .high
-            .as_ref()
-            .is_none_or(|old| (&new.0, !new.1) < (&old.0, !old.1))
-        {
-            of_x.high = Some(new);
+    }
+}
+
+impl Add for &Height {
+    type Output = Height;
+
+    fn add(self, o: &Height) -> Height {
+        Height {
+            far: &self.far + &o.far,
+            strict: self.strict + o.strict,
+        }
+    }
+}
+
+/// The known steps, by where they start. Of two between the same places, the higher.
+#[derive(Default)]
+struct Steps {
+    from: BTreeMap<Place, BTreeMap<Place, Height>>,
+}
+
+impl Steps {
+    fn add(&mut self, step: Step) {
+        self.from.entry(step.high).or_default();
+        let to = self.from.entry(step.low).or_default();
+        let by = to.entry(step.high).or_insert_with(|| step.by.clone());
+        if step.by > *by {
+            *by = step.by;
         }
     }
 
-    /// Whether it holds for every number within `bounds`.
-    fn holds(&self, bounds: &HashMap<Id, Bounds>) -> bool {
-        // The least value of the line, and whether it stays above that.
-        let (least, above) = match &self.line.x {
-            None => (self.line.c.clone(), false),
-            Some((k, x)) => {
-                let of_x = bounds.get(&x.class);
-                let end = of_x.and_then(|b| {
-                    if k.is_positive() {
-                        b.low.as_ref()
-                    } else {
-                        b.high.as_ref()
-                    }
-                });
-                let Some((at, excluded)) = end else {
-                    return false;
-                };
-                (k * at + &self.line.c, *excluded)
+    /// Whether `goal` follows.
+    fn give(&self, goal: &Step) -> bool {
+        self.climb([goal.low], |place, height| {
+            place == goal.high && *height >= goal.by
+        })
+    }
+
+    /// Whether no numbers satisfy all steps.
+    fn contradictory(&self) -> bool {
+        self.climb(self.from.keys().copied(), |_, _| false)
+    }
+
+    /// Climbs from `starts` as high as the steps lead. Whether that reaches a place and
+    /// height that are `enough`, or shows that the steps contradict each other.
+    ///
+    /// This is the Bellman-Ford algorithm with a queue. A place is left again only after
+    /// it was reached at a greater height. So a chain that comes back to a place has
+    /// climbed since, which puts the place above itself. A chain with as many steps as
+    /// there are places has come back to one, so the search ends after at most
+    /// `places * steps` steps.
+    fn climb(
+        &self,
+        starts: impl IntoIterator<Item = Place>,
+        enough: impl Fn(Place, &Height) -> bool,
+    ) -> bool {
+        // The greatest height of each place, and the length of the chain that gave it.
+        let mut best: HashMap<Place, (Height, usize)> = HashMap::default();
+        let mut open = VecDeque::new();
+        let mut is_open = HashSet::default();
+        for start in starts {
+            if enough(start, &Height::zero()) {
+                return true;
             }
-        };
-        least.is_positive() || (least.is_zero() && (above || !self.strict))
+            best.insert(start, (Height::zero(), 0));
+            is_open.insert(start);
+            open.push_back(start);
+        }
+        while let Some(low) = open.pop_front() {
+            is_open.remove(&low);
+            let (at, length) = best[&low].clone();
+            for (high, by) in self.from.get(&low).into_iter().flatten() {
+                let height = &at + by;
+                if best.get(high).is_some_and(|(old, _)| *old >= height) {
+                    continue;
+                }
+                let length = length + 1;
+                if length >= self.from.len() || enough(*high, &height) {
+                    return true;
+                }
+                best.insert(*high, (height, length));
+                if is_open.insert(*high) {
+                    open.push_back(*high);
+                }
+            }
+        }
+        false
     }
 }
 
@@ -554,6 +637,59 @@ mod tests {
         g.rebuild();
         assert!(always(&g, known));
         assert!(!always(&g, unknown));
+    }
+
+    /// `x0 < x1 < .. < xn`, stated in either order. The ends are `n` apart and no more.
+    #[test]
+    fn long_chain() {
+        const N: usize = 2_000;
+        for backwards in [false, true] {
+            let mut g = graph();
+            let xs: [Id; N + 1] = fresh(&mut g);
+            let [n, more] =
+                [N, N + 1].map(|i| g.add(Symbolic::Lit(Literal::Int((i as i64).into()))));
+            let mut pairs: Vec<_> = xs.windows(2).map(|w| (w[0], w[1])).collect();
+            if backwards {
+                pairs.reverse();
+            }
+            for (a, b) in pairs {
+                assume_less(&mut g, a, b);
+            }
+            let [far, too_far] = [n, more].map(|by| {
+                let up = bin(&mut g, BinOp::AddI, xs[0], by);
+                bin(&mut g, BinOp::LtI, xs[N], up)
+            });
+            // `!(xs[N] < xs[0] + n)` is `xs[0] + n <= xs[N]`.
+            let [far, too_far] = [far, too_far].map(|x| g.add(Symbolic::Ite([x, FALSE, TRUE])));
+            g.rebuild();
+            assert!(always(&g, far));
+            assert!(!always(&g, too_far));
+        }
+    }
+
+    /// Steps that go in a circle contradict each other only if they climb: `a <= b <= a`
+    /// does not, and `a < b <= a` does, also for reals, where `<` climbs by no number.
+    #[test]
+    fn circles() {
+        for op in [BinOp::LtI, BinOp::LtR] {
+            for strict in [false, true] {
+                let mut g = graph();
+                let [a, b, c, d] = fresh(&mut g);
+                let below = |g: &mut EGraph, a, b, strict: bool| {
+                    let (l, r, truth) = if strict { (a, b, TRUE) } else { (b, a, FALSE) };
+                    let less = bin(g, op, l, r);
+                    g.union(less, truth);
+                };
+                below(&mut g, c, a, true);
+                below(&mut g, a, b, strict);
+                below(&mut g, b, a, false);
+                let unrelated = bin(&mut g, op, c, d);
+                g.rebuild();
+                assert_eq!(always(&g, FALSE), strict);
+                // What the circle can be reached from follows as well.
+                assert_eq!(always(&g, unrelated), strict);
+            }
+        }
     }
 
     /// The goal `false` when thousands of conditions are known: its class has the

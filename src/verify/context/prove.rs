@@ -73,9 +73,9 @@ impl<'a> VerifyContext<'a> {
     ///    after the rules have run on it.
     /// 4. `memo`: the live graph knows, before that run, that the path condition
     ///    implies the goal: it was proven before, or is trivial.
-    /// 5. `linear`: the goal follows from the bounds of one unknown, by the
-    ///    comparisons the live graph has decided and those of the path condition
-    ///    ([`crate::verify::linear`]). Only reads the graph, so before the rules run.
+    /// 5. `linear`: the goal follows by chaining the comparisons the live graph has
+    ///    decided and those of the path condition ([`crate::verify::linear`]). Only
+    ///    reads the graph, so before the rules run.
     /// 6. `folding`: the path condition and the goal being false contradict each
     ///    other by folding alone ([`EGraph::decide`]). In a block this is asked of the
     ///    block's copy. If there is none yet, or the rules have not run on it since it
