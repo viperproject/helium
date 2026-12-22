@@ -1,7 +1,7 @@
 //! Parse + typecheck + translate + verify.
 //!
 //! Usage: `cargo run --bin verify -- [--suite | [--config <helium.toml>] [-Hsection.key=value]...] [--breakdown] [--json]
-//! [--viper-metrics] cases/foo.vpr`
+//! cases/foo.vpr`
 //!
 //! `--config` names the config file ([`helium::config`]); without it,
 //! `helium.toml` in the current directory is used if there is one, else the
@@ -27,17 +27,12 @@
 //! member's status, the phase timings, per-member verify times, the full
 //! [`VerifyStats`](helium::verify::VerifyStats), peak memory and the git
 //! commit the binary was built from. Nothing is printed on stderr unless
-//! `--breakdown` asks for it. This is the interface the `bench` runner reads.
-//!
-//! `--viper-metrics` prints shape metrics of the parsed program (sizes, member
-//! counts, fold/unfold, inhale/exhale, `acc`, quantifiers, labels and gotos,
-//! calls; totals and per member) as JSON, without verifying. Combined with
-//! `--json` the metrics are included in the verification report instead.
+//! `--breakdown` asks for it. This is the interface the benchmark runner reads.
 //!
 //! Exit status is 1 if any row is not `[OK]` — an unproved obligation, an
 //! unsupported construct, a declaration skipped because one it depends on was
 //! rejected, or a file that could not be parsed at all. 0 only when every unit
-//! of the file verified. `--viper-metrics` alone exits 1 only on a parse error.
+//! of the file verified.
 
 mod cli;
 
@@ -45,8 +40,7 @@ use clap::Parser;
 use helium::json::Json;
 use helium::pipeline::{MemberResult, PhaseTimings, PipelineError};
 use helium::verify::VerifyStats;
-use helium::viper::metrics::ViperMetrics;
-use helium::{Config, peak_memory, pipeline, viper_parser};
+use helium::{Config, peak_memory, pipeline};
 use std::{path::Path, process::ExitCode, time::Duration};
 
 /// What `--version` prints; the `helium-build` prefix makes it greppable.
@@ -92,9 +86,6 @@ struct Args {
     /// Emit a machine-readable verification report.
     #[arg(long)]
     json: bool,
-    /// Report program metrics. Without --json, skip verification.
-    #[arg(long = "viper-metrics")]
-    metrics: bool,
 }
 
 fn main() -> ExitCode {
@@ -107,9 +98,6 @@ fn main() -> ExitCode {
         }
         Err(e) => e.exit(),
     };
-    if args.metrics && !args.json {
-        return report_metrics(&args.file);
-    }
     let (config, config_path, overrides) = if args.suite {
         (Config::for_suite(Path::new(&args.file)), None, Vec::new())
     } else {
@@ -149,30 +137,6 @@ fn build_info() -> Vec<(&'static str, Json)> {
         ("commit", Json::from(env!("HELIUM_GIT_COMMIT"))),
         ("dirty", Json::from(env!("HELIUM_GIT_DIRTY") == "true")),
     ]
-}
-
-fn viper_metrics(file: &str) -> Result<ViperMetrics, String> {
-    let source = std::fs::read_to_string(file).map_err(|e| format!("IO: {e}"))?;
-    let program = viper_parser::vpr_program(&source).map_err(|e| format!("parse: {e}"))?;
-    Ok(ViperMetrics::of(&source, &program))
-}
-
-/// `--viper-metrics` alone: the program's shape, without verifying it.
-fn report_metrics(file: &str) -> ExitCode {
-    let mut out = build_info();
-    out.push(("file", Json::from(file)));
-    let ok = match viper_metrics(file) {
-        Ok(m) => {
-            out.push(("viper_metrics", m.to_json()));
-            true
-        }
-        Err(e) => {
-            out.push(("error", Json::from(e)));
-            false
-        }
-    };
-    println!("{}", Json::obj(out));
-    exit_code(ok)
 }
 
 /// `--json`: one JSON object on stdout (see the module docs).
@@ -228,10 +192,6 @@ fn report_json(
             Json::from(b as f64 / (1024.0 * 1024.0))
         }),
     ));
-    if args.metrics {
-        let m = viper_metrics(&args.file);
-        out.push(("viper_metrics", m.map_or(Json::Null, |m| m.to_json())));
-    }
     println!("{}", Json::obj(out));
     if let (true, Ok((_, _, member_times, stats))) = (args.breakdown, outcome) {
         print_breakdown(member_times, stats);

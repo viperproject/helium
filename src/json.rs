@@ -1,9 +1,9 @@
-//! A minimal JSON value and writer, for the machine-readable output of the
-//! command-line tools (`verify --json`, `verify --viper-metrics`).
+//! A minimal JSON value and writer, for the machine-readable output of
+//! `verify --json` and the Z3 query log.
 //!
 //! Hand-rolled rather than `serde_json` so the verifier crate does not gain a
 //! dependency for what is a few dozen lines of output code. Only writing is
-//! supported; the consumers (the `bench` runner) parse with a real library.
+//! supported; the benchmark runner parses with a real library.
 
 use std::fmt::{self, Write};
 

@@ -19,8 +19,8 @@
 # therefore not fatal as long as the program was dumped.
 #
 # Prusti reads every PRUSTI_* environment variable as a config flag and panics on
-# unknown ones, so our own tooling variables (PRUSTI_RUSTC, PRUSTI_ENCODE,
-# PRUSTI_ENCODE_VERIFY) are removed from its environment.
+# unknown ones, so our own variables (PRUSTI_RUSTC, PRUSTI_ENCODE_VERIFY) are removed
+# from its environment.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -60,7 +60,7 @@ fi
 status=0
 (
     cd "$TMP_DIR"
-    env -u PRUSTI_RUSTC -u PRUSTI_ENCODE -u PRUSTI_ENCODE_VERIFY \
+    env -u PRUSTI_RUSTC -u PRUSTI_ENCODE_VERIFY \
         PRUSTI_DUMP_VIPER_PROGRAM=true \
         PRUSTI_EXTRA_VERIFIER_ARGS="$SILICON_ARGS" \
         PRUSTI_CHECK_OVERFLOWS="${PRUSTI_CHECK_OVERFLOWS:-false}" \
