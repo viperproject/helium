@@ -1,0 +1,43 @@
+// suite: no-z3
+// All that is held of `x.f` is taken, and then nothing more of it, since the condition in
+// front of the second permission is false.
+
+field f: Int
+
+function half(): Perm
+  ensures result == 1/2
+
+predicate P(x: Ref, c: Bool) {
+  acc(x.f, 1/2) && (c ==> acc(x.f, 1/2))
+}
+
+predicate Q(x: Ref, c: Bool) {
+  acc(x.f, half()) && (c ==> acc(x.f, 1/2))
+}
+
+method folds(x: Ref)
+  requires acc(x.f, half())
+{
+  fold P(x, false)
+}
+
+method folds_again(x: Ref, c: Bool)
+  requires Q(x, c) && !c
+{
+  unfold Q(x, c)
+  fold Q(x, c)
+}
+
+method exhales(x: Ref, c: Bool)
+  requires acc(x.f, half()) && !c
+{
+  exhale acc(x.f, 1/2) && (c ==> acc(x.f, 1/2))
+}
+
+method in_a_branch(x: Ref, c: Bool)
+  requires acc(x.f, half())
+{
+  if (!c) {
+    exhale acc(x.f, 1/2) && (c ==> acc(x.f, 1/2))
+  }
+}

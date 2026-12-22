@@ -1,0 +1,25 @@
+// The other side of `passing/permissions/exhale_of_nothing_beside_a_set.vpr`: the `exhale`
+// takes nothing, so all of `y.f` is still held.
+
+field f: Int
+
+method nothing_was_taken(s: Set[Ref], y: Ref, b: Bool, c: Bool)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  requires y in s && !b && !c
+{
+  exhale (c ==> (forall x: Ref :: { x in s } x in s ==> acc(x.f))) && (b ==> acc(y.f, 1/2))
+  assert perm(y.f) == none //~ ERROR: assertion failed
+}
+
+method in_a_loop(s: Set[Ref], y: Ref, b: Bool, c: Bool)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  requires y in s && !b && !c
+{
+  var q: Bool
+  while (q)
+    invariant (c ==> (forall x: Ref :: { x in s } x in s ==> acc(x.f))) && (b ==> acc(y.f, 1/2))
+  {
+    q := false
+  }
+  assert perm(y.f) == none //~ ERROR: assertion failed
+}

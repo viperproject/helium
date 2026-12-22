@@ -1,0 +1,128 @@
+// suite: no-z3
+// Taking no permission from a location that is not held is fine, whatever it is that
+// makes the amount zero. `exhale_of_nothing_by_arithmetic.vpr` has what needs Z3.
+
+field f: Int
+
+method zero_by_contract(x: Ref, p: Perm, b: Bool)
+  requires none <= p
+  requires b ==> p == none
+{
+  if (b) {
+    exhale acc(x.f, p)
+  }
+}
+
+method zero_by_branch(x: Ref, p: Perm)
+  requires none <= p
+{
+  if (p == none) {
+    exhale acc(x.f, p)
+  }
+}
+
+method zero_by_assumption(x: Ref, b: Bool)
+{
+  assume !b
+  exhale b ==> acc(x.f, 1/2)
+}
+
+// The same after a proof in another branch, which must not change the verdict.
+method zero_after_an_assert(x: Ref, b: Bool, c: Bool)
+{
+  assume !b
+  if (c) { assert c }
+  exhale b ==> acc(x.f, 1/2)
+}
+
+method zero_by_gate(x: Ref, p: Perm, b: Bool)
+  requires none < p
+{
+  if (!b) {
+    exhale acc(x.f, b ? p : none)
+  }
+}
+
+// Zero on both arms of its gate, for different reasons.
+method needs_if(x: Ref, p: Perm, b: Bool)
+  requires none <= p
+  requires b ==> acc(x.f, p)
+
+method zero_on_each_arm(x: Ref, p: Perm, b: Bool)
+  requires none <= p
+  requires b ==> p == none
+{
+  needs_if(x, p, b)
+}
+
+// Settling the first exhale must leave behind what the second one needs.
+method zero_twice(x: Ref, p: Perm, b: Bool)
+  requires none <= p && p <= none
+{
+  exhale b ==> acc(x.f, p)
+  exhale acc(x.f, b ? p : none)
+}
+
+method zero_in_postcondition(x: Ref, p: Perm)
+  requires none <= p
+  ensures p == none ==> acc(x.f, p)
+{
+}
+
+method zero_in_invariant(x: Ref, p: Perm)
+  requires none <= p
+  requires p == none
+{
+  var i: Int := 0
+  while (i < 3)
+    invariant acc(x.f, p)
+  {
+    i := i + 1
+  }
+}
+
+// No execution gets here, so nothing is taken either.
+method unreachable_exhale(x: Ref, p: Perm, b: Bool)
+  requires b ==> p == none
+{
+  if (b && none < p) {
+    exhale acc(x.f)
+  }
+}
+
+method zero_next_to_a_set(xs: Set[Ref], x: Ref, p: Perm, b: Bool)
+  requires forall y: Ref :: { y.f } y in xs ==> acc(y.f)
+  requires none <= p
+  requires b ==> p == none
+{
+  if (b) {
+    exhale acc(x.f, p)
+  }
+}
+
+predicate cell(x: Ref) {
+  acc(x.f)
+}
+
+method zero_of_a_predicate(x: Ref, p: Perm, b: Bool)
+  requires none <= p
+  requires b ==> p == none
+{
+  if (b) {
+    exhale acc(cell(x), p)
+  }
+}
+
+// Held or not makes no difference. Once `r` is taken, `1/2 - r` is left at `x.f`. The
+// e-graph cannot compare that with `p`, so only `p` being zero helps.
+method zero_of_a_held_location(x: Ref, p: Perm, r: Perm, b: Bool)
+  requires none <= p
+  requires b ==> p == none
+  requires none <= r && r <= 1/2
+  requires acc(x.f, 1/2)
+{
+  exhale acc(x.f, r)
+  if (b) {
+    exhale acc(x.f, p)
+  }
+}

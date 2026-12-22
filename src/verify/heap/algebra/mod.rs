@@ -478,4 +478,29 @@ mod tests {
             VerifyError::InsufficientPermission
         ));
     }
+
+    // A demand that is zero under the pc needs no permission, also when the graph is
+    // already saturated as the consume starts.
+    #[test]
+    fn heap_subtract_zero_demand_on_saturated_graph() {
+        let interner = lasso::Rodeo::new();
+        let mut ctx = fresh_ctx(&interner);
+
+        let a = ctx.add(Symbolic::Fresh(0));
+        let c = ctx.add(Symbolic::Fresh(1));
+        let (one, zero) = (real(&mut ctx, 1, 1), real(&mut ctx, 0, 1));
+        let demand = expr!(&mut ctx, if {c} then {one} else {zero});
+        ctx.saturate();
+
+        heap_subtract(
+            &mut ctx,
+            &Heap::empty(),
+            &test_kind(),
+            a,
+            ChunkPerm::leaf(demand),
+            &[(c, Polarity::Negative)],
+            Demand::Concrete,
+        )
+        .expect("the demand is zero under the pc");
+    }
 }

@@ -9,6 +9,7 @@ use crate::verify::{
     lang::Symbolic,
 };
 use crate::vmir::{BinOp, Bound, Literal, Polarity};
+use num::Signed;
 
 /// The structural **sum** of two permission trees, distributing `AddR` over
 /// `Select` so the branch structure survives into the result instead of being
@@ -153,6 +154,11 @@ fn positivity_known(ctx: &VerifyContext<'_>, id: Id, pc: &[Lit]) -> bool {
         return false;
     };
     ctx.egraph.truth(lt) == Some(true) || contains(ctx, pc, (lt, Polarity::Positive))
+}
+
+/// Whether `id` is a positive literal, or stated to be positive ([`positivity_known`]).
+fn stated_positive(ctx: &VerifyContext<'_>, id: Id) -> bool {
+    known_real(ctx, id).map_or_else(|| positivity_known(ctx, id, &[]), |r| r.is_positive())
 }
 
 /// `strict`: `0 < t`. Otherwise `0 ≤ t`, which additionally admits `0` itself and
@@ -502,6 +508,27 @@ pub(in crate::verify::heap) enum WildcardAsks {
     AnyShare,
 }
 
+/// Whether the demanded `amount` is zero under `pc_lits`: then nothing need be held.
+/// A probe skips an amount that is stated to be positive: that is zero only on a dead
+/// path, which `subtract_location` asks about last.
+pub(in crate::verify::heap) fn demands_nothing(
+    ctx: &mut VerifyContext<'_>,
+    amount: Id,
+    pc_lits: &[(Id, Polarity)],
+    effort: Effort,
+) -> bool {
+    if effort == Effort::Probe && stated_positive(ctx, amount) {
+        return false;
+    }
+    let nothing = expr!(ctx, not((0 / 1) < r { amount }));
+    ctx.prove_under_pc(
+        nothing,
+        pc_lits,
+        effort,
+        crate::verify::origin::Obligation::PermEmpty,
+    )
+}
+
 /// `held ≥ needed` descending the **demand's** branch structure as well as the
 /// held one — the dual of [`prove_perm_leaves`], which splits only what the heap
 /// holds.
@@ -794,7 +821,7 @@ pub(in crate::verify::heap) fn perm_all_zero(ctx: &VerifyContext<'_>, perm: &Chu
 /// This is the one place the Σ-ite summary is materialized **eagerly**, because it
 /// is the one place the user asked for the permission *value* rather than for a
 /// consume to succeed. Heap operations reach for the summary only as a fallback
-/// ([`heap_subtract_inner`]), matching Silicon's split between greedy chunk
+/// ([`heap_subtract`]), matching Silicon's split between greedy chunk
 /// matching and `--exhaleMode=1`.
 pub(in crate::verify::heap) fn perm_value(ctx: &mut VerifyContext<'_>, total: &PermSum) -> Id {
     // `perm(loc)` is asked for as a *value*, so the branch structure has to be
