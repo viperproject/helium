@@ -323,7 +323,6 @@ impl Sink {
         self.next_perm_temp()
     }
 
-    /// Map a lowered permission *value* to a [`PermVal`], applying the read-only
     /// The [`Bind`] for a footprint `acc` emitted by this sink: the enclosing
     /// resource's next own slot inside a resource body, an unconstrained fresh
     /// value in a method body. There is no third case — a bind to a named term
@@ -336,17 +335,17 @@ impl Sink {
         }
     }
 
-    /// (function) policy when [`Sink::read_only`] is set: a constant `0` stays
-    /// `0`; a constant nonzero amount becomes `wildcard`; any other (symbolic)
-    /// amount `p` becomes `p > 0 ? wildcard : 0`. Outside read-only context the
-    /// amount is kept exactly ([`PermVal::Amount`]).
+    /// Map a lowered permission *value* to a [`PermVal`], applying the read-only
+    /// (function) policy when [`Sink::read_only`] is set: an amount `p` becomes
+    /// `p > 0 ? wildcard : 0`, decided here if `p` is a literal. Outside
+    /// read-only context the amount is kept exactly ([`PermVal::Amount`]).
     pub(crate) fn perm_amount(&mut self, p: Val) -> PermVal {
         if !self.read_only {
             return PermVal::Amount(p);
         }
         match &p {
             Val::Literal(Literal::Real(r)) => {
-                if *r == num::BigRational::from(num::BigInt::from(0)) {
+                if *r <= num::BigRational::from(num::BigInt::from(0)) {
                     PermVal::none()
                 } else {
                     PermVal::Wildcard

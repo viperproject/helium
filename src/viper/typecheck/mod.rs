@@ -1814,10 +1814,16 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 UnOp::Not,
                 self.lower_pure::<Ext>(inner)?,
             )),
-            viper::UnOp::Neg => Ok(PureExpKind::Unary(
-                UnOp::Neg,
-                self.lower_pure::<Ext>(inner)?,
-            )),
+            viper::UnOp::Neg => {
+                let inner = self.lower_pure::<Ext>(inner)?;
+                // A negative number is a literal, which a trigger may contain; a
+                // negation it may not.
+                Ok(match *inner.exp {
+                    PureExpKind::Const(Literal::Int(n)) => PureExpKind::Const(Literal::Int(-n)),
+                    PureExpKind::Const(Literal::Real(r)) => PureExpKind::Const(Literal::Real(-r)),
+                    _ => PureExpKind::Unary(UnOp::Neg, inner),
+                })
+            }
             viper::UnOp::Perm => {
                 let resource = self.lower_resource::<Ext>(inner)?;
                 Ok(PureExpKind::Ext(Ext::lower_perm(resource)?))
