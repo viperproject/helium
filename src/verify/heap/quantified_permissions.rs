@@ -625,8 +625,9 @@ where
     }
 }
 
-/// What stands for a location of `kind` only several holders of `h` frame
-/// together under `pc`: their spread map, and its recipe in a certificate walk.
+/// What stands for a location of `kind` that no single holder of `h` is shown to
+/// frame under `pc`: the spread map of all of them, and its recipe in a
+/// certificate walk.
 fn spread_stand(
     ctx: &mut VerifyContext<'_>,
     h: &Heap,
@@ -674,10 +675,11 @@ where
 
     /// The call's frame-only exhale at the walked binding: framing and the
     /// precondition checked under the call's pc, as at a call outside a
-    /// quantifier. Its snapshot is rebuilt from the holders that frame its
-    /// slots, each resolved like a read, so it reads the same locations of the
-    /// same heap as the check. A call that names no binder is no different:
-    /// its slots are framed by the same holders for every binding.
+    /// quantifier. That is the only check: what follows chooses which holders
+    /// stand for the slots. The snapshot is rebuilt from those, each slot
+    /// resolved like a read, so it reads the same locations of the same heap as
+    /// the check. A call that names no binder is no different: its slots are
+    /// framed by the same holders for every binding.
     fn call(
         &mut self,
         ctx: &mut VerifyContext<'_>,
@@ -701,15 +703,19 @@ where
             let frame = frame
                 .as_ref()
                 .expect("a checked frame-only exhale frames every slot");
-            // The one holder that frames the slot for every binding: of its
-            // location for a single slot, of its whole set for a quantified
-            // one (whose value is then that holder's map, not a lookup in it).
+            // The one holder that frames the slot for every binding where it is
+            // present: of its location for a single slot, of its whole set for a
+            // quantified one (whose value is then that holder's map, not a lookup
+            // in it).
             let (kind, one) = match frame {
-                SlotFrame::Single(loc) => (
-                    &loc.kind,
-                    h.covering_holder(ctx, loc, pc)?
-                        .map(|(at, value)| stand_of(&h, &loc.kind, at, value)),
-                ),
+                // The value matters only where the slot is present, so the holder
+                // is looked for under that condition.
+                SlotFrame::Single { loc, present } => {
+                    let where_present = [pc, &[(*present, Polarity::Positive)]].concat();
+                    let one = h.holder_alone(ctx, loc, &where_present)?;
+                    let stand = one.map(|(at, value)| stand_of(&h, &loc.kind, at, value));
+                    (&loc.kind, stand)
+                }
                 SlotFrame::Set { kind, cover } => (kind, cover.0.map(|i| set_stand(&h, kind, i))),
             };
             let (stand, recipe) = match one {

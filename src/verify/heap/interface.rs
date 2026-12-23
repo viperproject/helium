@@ -5,6 +5,7 @@
 //! | operation                 | method                 |
 //! |---------------------------|------------------------|
 //! | read a location           | [`Heap::read`], [`Heap::framing`], [`Heap::covering_holder`] |
+//! | who frames it, checked already | [`Heap::holder_alone`] |
 //! | `perm(loc)`               | [`Heap::perm`]         |
 //! | add permission            | [`Heap::produce`]      |
 //! | take permission / frame   | [`Heap::consume`]      |
@@ -332,10 +333,25 @@ impl Heap {
         }))
     }
 
-    /// The one holder that frames a read of `loc` on its own: the first of the
-    /// [`Heap::read`] holders whose share is positive under `pc`, with its value
-    /// there. `Ok(None)` when only several holders together frame it;
-    /// `InsufficientPermission` when they do not.
+    /// The one holder that frames `loc` on its own under `pc`: the first of the
+    /// [`Heap::read`] holders whose share is positive there, with its value.
+    /// `None` when no holder is shown to frame it alone. This is no check: the
+    /// caller must have shown already that the holders together frame `loc`
+    /// where it is needed.
+    pub(super) fn holder_alone(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        loc: &Loc,
+        pc: &[(Id, Polarity)],
+    ) -> Result<Option<(HolderAt, Id)>, VerifyError> {
+        let pc = &self.effective_pc(ctx, pc)[..];
+        let shares = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
+        Ok(shares.holder_alone(ctx))
+    }
+
+    /// Check that a read of `loc` is framed under `pc`, and hand back
+    /// [`Heap::holder_alone`]. `InsufficientPermission` when not even all
+    /// holders together frame it.
     pub(super) fn covering_holder(
         &self,
         ctx: &mut VerifyContext<'_>,
@@ -344,18 +360,8 @@ impl Heap {
     ) -> Result<Option<(HolderAt, Id)>, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
         let shares = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
-        // A probe per share: all but the covering one are expected to fail,
-        // and with none the spread map stands for the value.
-        if let Some(s) = shares.iter().find(|s| {
-            prove_perm_positive(
-                ctx,
-                &PermSum::of(&s.perm),
-                pc,
-                Effort::Probe,
-                crate::verify::origin::Obligation::PermPositive,
-            )
-        }) {
-            return Ok(Some((s.at, s.value)));
+        if let Some(alone) = shares.holder_alone(ctx) {
+            return Ok(Some(alone));
         }
         match prove_perm_positive(
             ctx,

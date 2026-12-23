@@ -1,7 +1,7 @@
 // A read in a quantifier body (`read`), and a footprint slot of a
 // heap-dependent call in a body (`call`), framed only by several holders
 // together: over `s union Set(y)` the set over `s` and the chunk at `y` frame
-// `x.f` only together (`covering_holder` answers `Ok(None)`). The read stands
+// `x.f` only together (no holder frames it alone). The read stands
 // for the spread map of those holders (`spread::spread_value`).
 field f: Int
 

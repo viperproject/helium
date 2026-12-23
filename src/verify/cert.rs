@@ -249,12 +249,6 @@ pub(crate) struct PermRecipe<A = BodyRecipe> {
 }
 
 impl<A> PermRecipe<A> {
-    /// Whether any leaf of this permission is a `wildcard`. Shape-only, so it
-    /// serves both spaces — the same predicate the IR side asks.
-    pub(crate) fn has_wildcard(&self) -> bool {
-        self.res.is_wildcard() || self.steps.iter().any(PermInst::has_wildcard_arm)
-    }
-
     /// Rebuild with every operand mapped through `f` (one `slice` per operand
     /// when going from body temps to standalone recipes), shape preserved.
     pub(crate) fn try_map<B, E>(
