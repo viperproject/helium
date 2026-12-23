@@ -42,6 +42,7 @@ use crate::verify::heap::cond::Lit;
 use crate::verify::heap::interface::Value;
 use crate::verify::heap::{Heap, LocationKind};
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
+use crate::verify::quant::DEFAULT_SET_LIMIT;
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
 use crate::vmir::{BinOp, Type, Val};
 
@@ -173,7 +174,15 @@ fn map_function(
             PreparedTerm::Bound(0),
         ],
     };
-    let def = push_recipe(ctx, n_caps, &loc_ty, vec![vec![trigger]], steps.insts, res);
+    let def = push_recipe(
+        ctx,
+        n_caps,
+        &loc_ty,
+        vec![vec![trigger]],
+        steps.insts,
+        res,
+        DEFAULT_SET_LIMIT,
+    );
     let mut definitions = b.defs().to_vec();
     definitions.push((def, (0..n_caps).collect()));
     ctx.alloc.define_spread_map(map_fn, definitions);

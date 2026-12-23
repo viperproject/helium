@@ -1,0 +1,46 @@
+// The set kept a share of everything in the part, so it is the same to a
+// function that reads all of it.
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+
+method readPart(s: Set[Ref], t: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f, 1/2)
+  ensures forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f, 1/2)
+
+method shareOfAPartKeepsAllValues(s: Set[Ref], t: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var v: Int := sum(s)
+  readPart(s, t)
+  assert sum(s) == v
+}
+
+method all(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+
+method two(x: Ref, y: Ref, p: Perm)
+  requires none < p && acc(x.f, p) && acc(y.f, p)
+  ensures acc(x.f, p) && acc(y.f, p)
+
+// A share that is no number, and twice the same one.
+method equalShares(s: Set[Ref], a: Ref, b: Ref, p: Perm)
+  requires a in s && b in s && none < p && p < 1/2
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  two(a, a, p)
+  two(b, b, p)
+  two(a, a, p)
+  two(b, b, p)
+  two(a, a, p)
+  two(b, b, p)
+  two(a, a, p)
+  two(b, b, p)
+  exhale acc(a.f, 1/4)
+  exhale acc(a.f, p)
+  inhale acc(a.f, 1/4)
+  inhale acc(a.f, p)
+  all(s)
+}

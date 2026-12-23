@@ -1,0 +1,488 @@
+// suite: no-z3
+// A permission that is given back to the set it was taken from restores the
+// set, so the next call finds what the one before it found.
+field f: Int
+
+domain Arr {
+  function loc(a: Arr, i: Int): Ref
+  function arr(r: Ref): Arr
+  function idx(r: Ref): Int
+  axiom { forall a: Arr, i: Int :: { loc(a, i) } arr(loc(a, i)) == a && idx(loc(a, i)) == i }
+}
+
+method set(x: Ref, v: Int)
+  requires acc(x.f)
+  ensures acc(x.f) && x.f == v
+
+method read(x: Ref)
+  requires acc(x.f, 1/2)
+  ensures acc(x.f, 1/2)
+
+method locations(s: Set[Ref], a: Ref, b: Ref, c: Ref, d: Ref, e: Ref, g: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  requires a in s && b in s && c in s && d in s && e in s && g in s
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  set(a, 1) set(b, 2) set(c, 3) set(d, 4) set(e, 5) set(g, 6)
+  assert g.f == 6 && (e != g ==> e.f == 5)
+}
+
+method shareKeepsValue(s: Set[Ref], a: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  a.f := 1
+  read(a)
+  assert a.f == 1
+  a.f := 2
+}
+
+method onABranch(s: Set[Ref], a: Ref, b: Ref, c: Bool, d: Bool)
+  requires a in s && b in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  if (c) { set(a, 1) }
+  if (d) { set(b, 2) }
+  if (c && !d) { assert a.f == 1 }
+  if (d) { assert b.f == 2 }
+  a.f := 3
+}
+
+// Taken before a branch and given back on both arms.
+method acrossABranch(s: Set[Ref], a: Ref, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale acc(a.f)
+  if (c) { inhale acc(a.f) } else { inhale acc(a.f) }
+}
+
+// A loop takes what its invariant names and gives it back at its end.
+method byLoops(s: Set[Ref], a: Ref, b: Ref, n: Int)
+  requires a in s && b in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var i: Int := 0
+  while (i < n) invariant acc(a.f) { set(a, i) i := i + 1 }
+  while (i > 0) invariant acc(b.f) { set(b, i) i := i - 1 }
+  a.f := i
+  while (i < n) invariant acc(a.f) && a.f == i { i := i + 1 a.f := i }
+  assert a.f == i
+}
+
+// Off the condition nothing was taken, and the value is known.
+method underACondition(s: Set[Ref], a: Ref, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && a.f == 1
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale c ==> acc(a.f)
+  inhale c ==> acc(a.f)
+  assert !c ==> a.f == 1
+  a.f := 2
+}
+
+// Taken one after the other, given back in the same order.
+method inTurns(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && a != b
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale acc(a.f)
+  exhale acc(b.f)
+  inhale acc(a.f)
+  a.f := 3
+  inhale acc(b.f)
+  b.f := 4
+  assert a.f == 3
+}
+
+function sum(s: Set[Ref]): Int
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+
+// The set kept a share, so it is the same to a function that reads all of it.
+method shareKeepsAllValues(s: Set[Ref], a: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var v: Int := sum(s)
+  read(a)
+  assert sum(s) == v
+}
+
+method setPart(s: Set[Ref], t: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f)
+  ensures forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f)
+
+// Parts of the set, taken and given back in turn. Values outside them are kept.
+method parts(s: Set[Ref], t: Set[Ref], u: Set[Ref], a: Ref)
+  requires a in s && !(a in t) && !(a in u)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  a.f := 1
+  setPart(s, t) setPart(s, u) setPart(s, t) setPart(s, u)
+  assert a.f == 1
+}
+
+// Only on one branch: after the join, too, `a` is known to be outside the part.
+method partOnABranch(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool)
+  requires a in s && !(a in t)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  a.f := 1
+  if (c) { setPart(s, t) }
+  assert a.f == 1
+}
+
+method same(x: Ref) returns (y: Ref)
+  requires acc(x.f)
+  ensures acc(y.f) && y == x
+
+method setSame(t: Set[Ref]) returns (u: Set[Ref])
+  requires forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  ensures u == t && (forall x: Ref :: { x in u } x in u ==> acc(x.f))
+
+// What comes back is what was taken only by an equality that comes with it.
+method underAnotherName(s: Set[Ref], t: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && t subset s
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var y: Ref
+  var u: Set[Ref]
+  y := same(a) y := same(b) y := same(a) y := same(b)
+  u := setSame(t) u := setSame(t) u := setSame(t)
+}
+
+method inHalves(x: Ref)
+  requires acc(x.f, 1/2) && acc(x.f, 1/2)
+  ensures acc(x.f)
+
+method takenInHalves(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  inHalves(a) inHalves(b) inHalves(a) inHalves(b)
+}
+
+// Each quantified permission gets back what it gave.
+method fromTwoHolders(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+{
+  set(a, 1) set(b, 2) set(a, 3) set(b, 4)
+  assert b.f == 4 && (a != b ==> a.f == 3)
+}
+
+// The rest stays where it was.
+method moreComesBack(s: Set[Ref], a: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+  ensures acc(a.f, 1/4) && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+{
+  exhale acc(a.f, 1/4)
+  inhale acc(a.f, 1/2)
+  assert perm(a.f) == 3/4
+}
+
+method all(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+
+// On a branch the whole is given away and comes back, after it there is still one.
+method allOnABranch(s: Set[Ref], a: Ref, b1: Bool, b2: Bool, b3: Bool, b4: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  a.f := 1
+  if (b1) { all(s) }
+  if (b2) { all(s) }
+  if (b3) { all(s) }
+  if (b4) { all(s) }
+  assert !b1 && !b2 && !b3 && !b4 ==> a.f == 1
+}
+
+method half(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+
+// A share stays everywhere, so no value changes, whichever part was taken.
+method aShareStays(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  a.f := 1
+  if (c) { half(s) }
+  exhale c ==> forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f, 1/4)
+  inhale c ==> forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f, 1/4)
+  exhale acc(a.f, 1/4)
+  assert a.f == 1
+}
+
+method allOnBothBranches(s: Set[Ref], a: Ref, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  if (b1) { all(s) } else { all(s) }
+  if (b2) { all(s) } else { all(s) }
+  if (b3) { all(s) } else { all(s) }
+  if (b4) { all(s) } else { all(s) }
+  if (b5) { all(s) } else { all(s) }
+  if (b6) { all(s) } else { all(s) }
+  a.f := 1
+}
+
+// Where the condition is false, all of it stays.
+method allUnderACondition(s: Set[Ref], a: Ref, b: Bool, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  a.f := 1
+  exhale b ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  assert !b ==> a.f == 1
+  inhale b ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  if (c) { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  if (c) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  all(s)
+}
+
+// On the branch `x` and `y` are one location.
+method anotherNameOnABranch(s: Set[Ref], x: Ref, y: Ref, z: Ref)
+  requires x in s && y in s && z in s
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  set(y, 1)
+  if (x == y) { exhale acc(x.f) inhale acc(y.f) }
+  if (y == z) { exhale acc(y.f) inhale acc(z.f) }
+  if (x == z) { exhale acc(z.f) inhale acc(x.f) }
+  all(s)
+}
+
+// On the branch `p` is the number that comes back.
+method anotherAmountOnABranch(s: Set[Ref], x: Ref, y: Ref, z: Ref, p: Perm)
+  requires x in s && y in s && z in s && none < p
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  set(y, 1)
+  if (p == 1/2) { exhale acc(x.f, p) inhale acc(x.f, 1/2) }
+  if (p == 1/4) { exhale acc(y.f, 1/4) inhale acc(y.f, p) }
+  if (p == 1/8) { exhale acc(z.f, p) inhale acc(z.f, 1/8) }
+  all(s)
+}
+
+method quarters(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f, 1/4) && acc(y.f, 1/4) && acc(z.f, 1/4)
+  ensures acc(x.f, 1/4) && acc(y.f, 1/4) && acc(z.f, 1/4)
+
+method thenWritten(s: Set[Ref], a: Ref, b: Ref, c: Ref)
+  requires a in s && b in s && c in s
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  quarters(a, b, c)
+  a.f := 1
+}
+
+method alloc() returns (b: Ref)
+  ensures acc(b.f)
+
+// `a` is held by the set again, and so it is not the new location.
+method thenANewLocation(s: Set[Ref], a: Ref, c: Ref)
+  requires a in s && c in s && a != c && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var b: Ref
+  set(a, 1) set(c, 1)
+  b := alloc()
+  assert b != a
+}
+
+method another(x: Ref) returns (y: Ref)
+  requires acc(x.f, 1/2)
+  ensures acc(x.f, 1/2) && acc(y.f, 1/2)
+
+method anotherOfAll(t: Set[Ref]) returns (y: Ref)
+  requires forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+  ensures forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+  ensures acc(y.f, 1/2)
+
+// All of `a` is held by the set again, so what came in with it is outside.
+method whatCameWithIt(s: Set[Ref], a: Ref, c: Ref)
+  requires a in s && c in s && a != c && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var b: Ref
+  b := another(a)
+  set(c, 1)
+  assert !(b in s)
+}
+
+method whatCameWithAPart(s: Set[Ref], t: Set[Ref], a: Ref, c: Ref)
+  requires t subset s && a in t && c in s && !(c in t)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var b: Ref
+  b := anotherOfAll(t)
+  set(c, 1)
+  assert b != a
+}
+
+// Where `b` holds, all of `y.f` is held again, and no half of it can come in.
+method thenMoreThanFits(s: Set[Ref], y: Ref, b: Bool)
+  requires y in s && acc(y.f, 1/2) && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+{
+  if (b) { set(y, 1) } else { exhale acc(y.f, 1/2) }
+  inhale acc(y.f, 1/2)
+  assert !b
+}
+
+method use(x: Ref)
+  requires acc(x.f, 1/8)
+  ensures acc(x.f, 1/8)
+
+// `l` is reached with `a.f` taken, and with `a.f` taken under `c`.
+method takenBeforeAGoto(s: Set[Ref], a: Ref, c: Bool, d: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  if (c) {
+    exhale acc(a.f)
+    if (d) { goto l }
+  }
+  label l
+  if (!c) { all(s) }
+}
+
+// All of `s` is held on one branch only, and what comes in later everywhere.
+method heldOnABranch(s: Set[Ref], t: Set[Ref], u: Set[Ref], a: Ref, o: Ref, c: Bool)
+  requires a in t && t subset s && acc(o.f)
+{
+  if (c) {
+    inhale forall x: Ref :: { x in s } x in s ==> acc(x.f)
+    exhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  }
+  inhale forall x: Ref :: { x in u } x in u ==> acc(x.f)
+  assume u == t
+  use(o)
+  a.f := 1
+}
+
+// The whole is left on one branch only, so a part that comes in later goes back into it
+// only there.
+method theRestIsGoneOnABranch(s: Set[Ref], t: Set[Ref], a: Ref, d: Bool)
+  requires t subset s && a in t
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  if (d) {
+    exhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  } else {
+    exhale forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  }
+  inhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  a.f := 1
+}
+
+// `atMost` borrows a half and says what the values are. The other half stayed, so they are
+// what they were, also after two such calls.
+method atMost(t: Set[Ref], n: Int)
+  requires forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+  ensures  forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2) && x.f <= n
+
+method learnedFromACall(s: Set[Ref], t: Set[Ref], u: Set[Ref], a: Ref)
+  requires t subset s && u subset s && a in t && a in u && acc(a.f, 1/4)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+{
+  var v: Int := a.f
+  atMost(t, 3)
+  atMost(u, 2)
+  assert a.f == v && v <= 2
+}
+
+// Every later instruction sees one value for what came back, also inside a quantifier.
+function at(s: Set[Ref], i: Int): Int
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+
+method needsAValue(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  requires at(s, 3) == 3
+
+method readThenTaken(s: Set[Ref], t: Set[Ref])
+  requires t subset s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  inhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  assume at(s, 3) == 3
+  needsAValue(s)
+}
+
+method readForAll(s: Set[Ref], a: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale acc(a.f)
+  inhale acc(a.f)
+  assume forall i: Int :: { at(s, i) } at(s, i) == i
+  assert at(s, 3) == 3
+  needsAValue(s)
+}
+
+// The parts come back with a condition between them, which reads the first.
+method aConditionBetween(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && a != b
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale acc(a.f) && acc(b.f)
+  inhale acc(a.f) && a.f == 1 && acc(b.f) && b.f == a.f + 1
+  assert a.f == 1 && b.f == 2
+  all(s)
+}
+
+method aConditionBetweenSets(s: Set[Ref], t: Set[Ref], u: Set[Ref], a: Ref)
+  requires t subset s && u subset s && a in t && !(a in u)
+  requires forall x: Ref :: { x in u } x in u ==> !(x in t)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale (forall x: Ref :: { x in t } x in t ==> acc(x.f)) &&
+    (forall x: Ref :: { x in u } x in u ==> acc(x.f))
+  inhale (forall x: Ref :: { x in t } x in t ==> acc(x.f)) && a.f == 4 &&
+    (forall x: Ref :: { x in u } x in u ==> acc(x.f) && x.f == 5)
+  assert a.f == 4
+  all(s)
+}
+
+// Each branch may lend all of `s`. After it `s` is one set again, also with a condition in
+// front of it that the postcondition of `all` does not have. Otherwise the work doubles
+// with each branch.
+method manyBranches(s: Set[Ref], a: Ref, d: Bool, b0: Bool, b1: Bool, b2: Bool, b3: Bool,
+    b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool)
+{
+  if (d) {
+    inhale a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+    if (b0) { all(s) }
+    if (b1) { all(s) }
+    if (b2) { all(s) }
+    if (b3) { all(s) }
+    if (b4) { all(s) }
+    if (b5) { all(s) }
+    if (b6) { all(s) }
+    if (b7) { all(s) }
+    if (b8) { all(s) }
+    if (b9) { all(s) }
+    if (b10) { all(s) }
+    if (b11) { all(s) }
+    a.f := 1
+  }
+}
+
+function part(s: Set[Ref]): Int
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/4)
+
+// One of two halves is gone on one side. The other one is itself on both sides, also when
+// both were written to on one.
+method oneHalfGoesOnABranch(s: Set[Ref], u: Set[Ref], a: Ref, c: Bool)
+  requires a in s && u subset s && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+{
+  var k: Int
+  inhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  if (c) {
+    a.f := 1
+    k := part(u)
+  } else {
+    exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  }
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  assert c ==> part(u) == k
+}

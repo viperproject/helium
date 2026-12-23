@@ -1,0 +1,36 @@
+// Calls in a row that each take elements of one array and give them back. Every
+// call has to find the array as the one before it did, so the cost per call
+// must not grow with the calls before it.
+field f: Int
+
+domain Array {
+  function loc(a: Array, i: Int): Ref
+  function array(r: Ref): Array
+  function index(r: Ref): Int
+  axiom { forall a: Array, i: Int :: { loc(a, i) } array(loc(a, i)) == a && index(loc(a, i)) == i }
+}
+
+method pair(a: Array, i: Int)
+  requires acc(loc(a, i).f) && acc(loc(a, i + 1).f)
+  ensures acc(loc(a, i).f) && acc(loc(a, i + 1).f)
+
+method span(a: Array, l: Int, h: Int)
+  requires forall i: Int :: { loc(a, i) } l <= i && i < h ==> acc(loc(a, i).f)
+  ensures forall i: Int :: { loc(a, i) } l <= i && i < h ==> acc(loc(a, i).f)
+
+method pairs(a: Array)
+  requires forall i: Int :: { loc(a, i) } 0 <= i && i < 24 ==> acc(loc(a, i).f)
+  ensures forall i: Int :: { loc(a, i) } 0 <= i && i < 24 ==> acc(loc(a, i).f)
+{
+  pair(a, 0) pair(a, 2) pair(a, 4) pair(a, 6) pair(a, 8) pair(a, 10)
+  pair(a, 12) pair(a, 14) pair(a, 16) pair(a, 18) pair(a, 20) pair(a, 22)
+}
+
+method spans(a: Array)
+  requires forall i: Int :: { loc(a, i) } 0 <= i && i < 48 ==> acc(loc(a, i).f)
+  ensures forall i: Int :: { loc(a, i) } 0 <= i && i < 48 ==> acc(loc(a, i).f)
+{
+  span(a, 0, 4) span(a, 4, 8) span(a, 8, 12) span(a, 12, 16)
+  span(a, 16, 20) span(a, 20, 24) span(a, 24, 28) span(a, 28, 32)
+  span(a, 32, 36) span(a, 36, 40) span(a, 40, 44) span(a, 44, 48)
+}

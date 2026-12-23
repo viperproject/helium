@@ -1,0 +1,135 @@
+// Two arms inhale the same quantified permission under one more condition, `d`. That its
+// locations are different ones is known under `d`, also when the two have become one.
+field f: Int
+
+domain D {
+  function loc(i: Int): Ref
+}
+
+function at(d: Bool, i: Int): Ref
+  requires d
+  ensures d && result == loc(i)
+
+function half(d: Bool): Perm
+  requires d
+  ensures d && result == 1/2
+
+method nested(c: Bool, d: Bool)
+  requires d ==> forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+  requires !d ==> loc(0) == loc(1)
+{
+  if (c) {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f) }
+  } else {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f) }
+  }
+  assert d //~ ERROR: assertion failed
+}
+
+method aShare(c: Bool, d: Bool)
+  requires d ==> forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+  requires !d ==> loc(0) == loc(1)
+{
+  if (c) {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, 1/2) }
+  } else {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, 1/2) }
+  }
+  assert d //~ ERROR: assertion failed
+}
+
+method consistent(c: Bool, d: Bool)
+  requires d ==> forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+  requires !d && loc(0) == loc(1)
+{
+  if (c) {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f) }
+  } else {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f) }
+  }
+  assert false //~ ERROR: assertion failed
+}
+
+// The second one comes in later, and the two become one before the next take.
+method oneAfterTheOther(c: Bool, d: Bool, o: Ref)
+  requires acc(o.f)
+  requires d ==> forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+  requires !d ==> loc(0) == loc(1)
+{
+  if (c) {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, 1/4) }
+  } else {
+  }
+  if (c) {
+  } else {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, 1/4) }
+  }
+  exhale acc(o.f, 1/2)
+  assert d //~ ERROR: assertion failed
+}
+
+// The precondition of `at` holds under `d` as well, and so does what it ensures.
+method inTheLocation(c: Bool, d: Bool)
+  requires forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+{
+  if (c) {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(at(d, i).f) }
+  } else {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(at(d, i).f) }
+  }
+  inhale acc(loc(0).f, 1/2)
+  exhale acc(loc(0).f, 1/4)
+  assert d //~ ERROR: assertion failed
+}
+
+method inTheAmount(c: Bool, d: Bool)
+  requires forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+{
+  if (c) {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, half(d)) }
+  } else {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, half(d)) }
+  }
+  inhale acc(loc(0).f, 1/2)
+  exhale acc(loc(0).f, 1/4)
+  assert d //~ ERROR: assertion failed
+}
+
+// Nothing comes in where neither `c` nor `d` holds.
+method onTwoOfThreePaths(s: Set[Ref], a: Ref, c: Bool, d: Bool)
+  requires a in s
+{
+  if (c) {
+    inhale forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  } else {
+    if (d) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  }
+  assert c || d ==> acc(a.f)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+// `s` is left where `a && c && d && z` and where `!a && c && e && z`. With `c == d` these are
+// `a && c && z` and `!a && c && e && z`, so not all of `c && z`.
+method twoConditionsBecameOne(s: Set[Ref], r: Set[Ref], y: Ref, q: Ref, a: Bool, c: Bool, d: Bool, e: Bool, z: Bool)
+  requires y in r && q in s && !(q in r) && q != y
+  requires forall x: Ref :: { x in r } x in r ==> acc(x.f, 1/2)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+{
+  if (a) {
+    if (c) {
+      if (d) {
+        if (z) { } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+      } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+    } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+  } else {
+    if (c) {
+      if (e) {
+        if (z) { } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+      } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+    } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+  }
+  assume c == d
+  exhale acc(y.f, 1/4)
+  exhale acc(y.f, 1/8)
+  if (!a && c && !e && z) { assert perm(q.f) == 1/2 } //~ ERROR: assertion failed
+}

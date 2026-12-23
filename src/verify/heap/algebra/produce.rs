@@ -1,6 +1,7 @@
 //! Producing: adding a chunk to a heap, merging it with one already at its address, value agreement and the location axioms.
 
 use crate::verify::egraph::Id;
+use crate::verify::heap::algebra::settle;
 use crate::verify::heap::cond::gate_bool_by_cube;
 use crate::verify::heap::quantified_permissions::{in_one_sum, qp_perm_and_takes_at};
 use crate::verify::{
@@ -303,15 +304,15 @@ pub(in crate::verify::heap) fn consolidate_kind(
     out
 }
 
-/// `a` and `b` with every group consolidated (see [`consolidate_kind`]). Together, since
-/// a fold in one group can put chunks of any other into one class, and the caller pairs
-/// the chunks of `a` with those of `b`.
+/// `a` and `b` with every group settled (see [`settle`]) and consolidated (see
+/// [`consolidate_kind`]). Together, since a fold in one group can put chunks of any other
+/// into one class, and the caller pairs the chunks of `a` with those of `b`.
 pub(in crate::verify::heap) fn consolidate_both(
     ctx: &mut VerifyContext<'_>,
     a: &Heap,
     b: &Heap,
 ) -> (Heap, Heap) {
-    let (mut a, mut b) = (a.clone(), b.clone());
+    let (mut a, mut b) = (settle_all(ctx, a), settle_all(ctx, b));
     let next = |ctx: &VerifyContext<'_>, h: &Heap| {
         let kind = h.kinds().find(|kind| h.aliased(ctx, kind).is_some());
         kind.cloned()
@@ -325,6 +326,15 @@ pub(in crate::verify::heap) fn consolidate_both(
             return (a, b);
         }
     }
+}
+
+/// `h` with every group settled (see [`settle`]). A group without a set has no take.
+pub(super) fn settle_all(ctx: &mut VerifyContext<'_>, h: &Heap) -> Heap {
+    let has_set = |kind: &&LocationKind| !h.qp_chunks_of(kind).is_empty();
+    let kinds: Vec<LocationKind> = h.kinds().filter(has_set).cloned().collect();
+    kinds
+        .iter()
+        .fold(h.clone(), |h, kind| settle(ctx, &h, kind))
 }
 
 /// Heap addition for a single location chunk of kind `kind`.

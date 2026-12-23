@@ -295,7 +295,8 @@ fn eval_heap_inst(
                     },
                 ));
             }
-            base_h.produce(ctx, access, value, &pc_lits)
+            let out = base_h.produce(ctx, access, value, &pc_lits)?;
+            Ok(out.settled(ctx, [&l.kind]))
         }
         HeapInst::AddForall { base, q, bind } => {
             let map_ty = Type::ValueMap(Box::new(q.loc_ty.clone()));
@@ -357,7 +358,9 @@ fn eval_heap_inst(
             };
             let pc_lits = pc_lits_raw(ctx, state, pc);
             let region = state.region(ctx);
-            get_heap(ctx, state, base, &region)?.produce(ctx, Access::Set(spec), value, &pc_lits)
+            let (kind, base_h) = (spec.kind(), get_heap(ctx, state, base, &region)?);
+            let out = base_h.produce(ctx, Access::Set(spec), value, &pc_lits)?;
+            Ok(out.settled(ctx, [&kind]))
         }
         // Exhale a chunk set: one held set must cover it.
         HeapInst::SubForall { base, q } => {
@@ -1634,7 +1637,13 @@ fn eval_resource_op(
         frame_only,
     )?;
     if hi.produces_heap() {
-        state.push_heap(out);
+        state.push_heap(if is_inhale {
+            let def = certs.get(&call.resource);
+            let def = def.ok_or(VerifyError::DependencyFailed)?;
+            out.settled(ctx, def.footprint.iter().map(|slot| &slot.kind))
+        } else {
+            out
+        });
     }
     if let Some(res_id) = hi.snap_yield() {
         let s = build_snapshot(ctx, res_id, members.clone());

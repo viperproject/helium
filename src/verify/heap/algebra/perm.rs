@@ -133,7 +133,7 @@ pub(in crate::verify::heap) fn perm_add(
 /// positive factors; an `ite` when **both** arms are. `SubR` is deliberately
 /// absent: a remainder `held − w` is positive only under the pc that assumed it,
 /// which is a fact about a path, not about the term.
-fn perm_known_positive(ctx: &VerifyContext<'_>, id: Id) -> bool {
+pub(super) fn perm_known_positive(ctx: &VerifyContext<'_>, id: Id) -> bool {
     perm_has_sign(ctx, id, true, &[])
 }
 

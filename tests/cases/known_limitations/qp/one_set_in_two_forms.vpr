@@ -1,0 +1,33 @@
+// suite: no-z3
+// KNOWN LIMITATION (e-graph only): should verify, is rejected without Z3.
+//
+// The set that comes and goes on one side of the branch is written differently
+// (`x in s && x in s`), so it stays a quantified permission of its own. After 1/8 is taken,
+// what is left is a sum over both, of which it has to be shown that it is at least 1/4. With
+// the condition written as in the contract it works.
+field f: Int
+
+method inAnotherForm(s: Set[Ref], a: Ref, c: Bool)
+  requires a in s && forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+{
+  if (c) {
+    inhale forall x: Ref :: { x in s } x in s && x in s ==> acc(x.f, 1/2)
+    exhale forall x: Ref :: { x in s } x in s && x in s ==> acc(x.f, 1/2)
+  }
+  exhale acc(a.f, 1/8)
+  exhale acc(a.f, 1/4) //~ ERROR: insufficient permission
+}
+
+method alsoAfterAPartCameBack(s: Set[Ref], u: Set[Ref], a: Ref, c: Bool, d: Bool)
+  requires u subset s && a in u
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+{
+  inhale forall x: Ref :: { x in u } x in u ==> acc(x.f, 1/2)
+  exhale forall x: Ref :: { x in u } x in u ==> acc(x.f, 1/2)
+  if (c) {
+    inhale forall x: Ref :: { x in s } x in s && x in s ==> acc(x.f, 1/2)
+    exhale forall x: Ref :: { x in s } x in s && x in s ==> acc(x.f, 1/2)
+  }
+  exhale acc(a.f, 1/8)
+  exhale d ==> acc(a.f, 1/4) //~ ERROR: insufficient permission
+}

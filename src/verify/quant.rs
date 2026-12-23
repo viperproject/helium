@@ -188,10 +188,11 @@ impl RecipeTable {
     /// - A quantifier the heap states for one of the program's
     ///   ([`Self::push_fresh`]) has the default too: it follows a quantifier
     ///   of the program, and multiplies as it does.
-    /// - The built-in axioms of collections and of value maps have none. Their
-    ///   instances take a term apart (`(s ++ t)[i]` into `s[i]` and `t[i - |s|]`),
-    ///   so a chain is as long as the term is deep, and cutting it would send
-    ///   every read through two writes to Z3.
+    /// - The built-in axioms of collections and of value maps have none, nor has
+    ///   the map of a set that got something back (`heap::amount::assume_restored`).
+    ///   Their instances take a term apart (`(s ++ t)[i]` into `s[i]` and
+    ///   `t[i - |s|]`), so a chain is as long as the term is deep, and cutting
+    ///   it would send every read through two writes to Z3.
     pub(crate) fn limits(&self, id: RecipeId) -> &[SetLimit] {
         &self.limits[id]
     }
@@ -235,7 +236,7 @@ impl RecipeTable {
 
     /// Add `recipe`, the only one of its quantifier, every trigger group of
     /// it with `limit`.
-    fn push(&mut self, recipe: QuantRecipe, limit: SetLimit) -> RecipeId {
+    pub(crate) fn push(&mut self, recipe: QuantRecipe, limit: SetLimit) -> RecipeId {
         let limits = vec![limit; recipe.groups.len()].into();
         self.push_limited(recipe, limits, None)
     }

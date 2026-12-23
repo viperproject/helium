@@ -1,0 +1,32 @@
+// suite: no-z3
+// KNOWN LIMITATION (e-graph only): should verify, is rejected without Z3.
+//
+// On one side of a branch the location is held by the set, on the other side by a permission
+// of its own. Each is enough, but what is held is a sum, `(d ? 1 : 0) + (d ? 0 : 1/2)`, and
+// an unknown share `p` is compared with that. A number instead of `p` works.
+field f: Int
+
+method unknownShare(s: Set[Ref], r: Ref, d: Bool, p: Perm)
+  requires r in s && none < p && p <= 1/2
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  if (!d) {
+    exhale forall x: Ref :: { x in s } x in s ==> acc(x.f)
+    inhale acc(r.f, 1/2)
+  }
+  exhale acc(r.f, p) //~ ERROR: insufficient permission
+}
+
+method takenAndGivenBackOnTheOther(s: Set[Ref], r: Ref, d: Bool, p: Perm)
+  requires r in s && none < p && p <= 1/2
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  if (!d) {
+    exhale forall x: Ref :: { x in s } x in s ==> acc(x.f)
+    inhale acc(r.f, 1/2)
+  } else {
+    exhale acc(r.f)
+    inhale acc(r.f)
+  }
+  exhale acc(r.f, p) //~ ERROR: insufficient permission
+}
