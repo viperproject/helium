@@ -29,13 +29,18 @@ use crate::vmir::{
 /// contract resources **and** its `vmir::Method` body slot. Merging them is
 /// sound because define order is free — a method body inhales/exhales any
 /// callee's contract by *id* (recorded in `ctx.contracts` at declare), never
-/// its filled slot.
+/// its filled slot. A contract with a pair `[A, B]` has no resources: `#contract`
+/// checks it, and callers lower its assertions from the typed method
+/// ([`MethodContracts::in_place`]).
 pub(crate) struct MethodTranslator<'a, P = Declared> {
     src: &'a typed::Method,
     silver_name: Spur,
     requires_slot: Option<DeclSlot<vmir::Resource>>,
     ensures_slot: Option<DeclSlot<vmir::Resource>>,
     body_slot: Option<DeclSlot<vmir::Method>>,
+    /// `#contract`, which checks a contract used in place
+    /// ([`MethodContracts::in_place`]), in the place of the two resources.
+    check_slot: Option<DeclSlot<vmir::Method>>,
     /// `#requires` resource id (the pre-state a two-state `#ensures` reads).
     requires: Option<vmir::MemberId>,
     _p: PhantomData<P>,
@@ -44,17 +49,24 @@ pub(crate) struct MethodTranslator<'a, P = Declared> {
 impl<'a> MethodTranslator<'a, Declared> {
     pub(crate) fn declare(
         m: &'a typed::Method,
-        ctx: &mut TranslationContext<'_>,
+        ctx: &mut TranslationContext<'a>,
         d: &mut impl Declarator,
     ) -> Self {
         let name = ctx.interner.resolve(&m.name.0).to_owned();
-        let (requires, requires_slot) = if m.requires.is_some() {
+        let in_place = m
+            .requires
+            .iter()
+            .chain(&m.ensures)
+            .any(spatial_contains_pair);
+        let check_slot =
+            in_place.then(|| d.alloc_slot::<vmir::Method>(&format!("{name}#contract")).1);
+        let (requires, requires_slot) = if m.requires.is_some() && !in_place {
             let (id, slot) = d.alloc_slot::<vmir::Resource>(&format!("{name}#requires"));
             (Some(id), Some(slot))
         } else {
             (None, None)
         };
-        let (ensures, ensures_slot) = if m.ensures.is_some() {
+        let (ensures, ensures_slot) = if m.ensures.is_some() && !in_place {
             let (id, slot) = d.alloc_slot::<vmir::Resource>(&format!("{name}#ensures"));
             (Some(id), Some(slot))
         } else {
@@ -68,16 +80,14 @@ impl<'a> MethodTranslator<'a, Declared> {
             None
         };
         let rets = m.rets.iter().map(|r| ctx.lower_type(&r.ty)).collect();
-        let has_pair = m.requires.as_ref().is_some_and(spatial_contains_pair)
-            || m.ensures.as_ref().is_some_and(spatial_contains_pair);
         ctx.contracts.insert(
             m.name.0,
             MethodContracts {
                 requires,
                 ensures,
-                heap_dep: false,
-                has_pair,
                 rets,
+                in_place: in_place.then_some(m),
+                ..MethodContracts::default()
             },
         );
         MethodTranslator {
@@ -86,6 +96,7 @@ impl<'a> MethodTranslator<'a, Declared> {
             requires_slot,
             ensures_slot,
             body_slot,
+            check_slot,
             requires,
             _p: PhantomData,
         }
@@ -100,6 +111,7 @@ impl<'a> MethodTranslator<'a, Declared> {
             requires_slot: self.requires_slot,
             ensures_slot: self.ensures_slot,
             body_slot: self.body_slot,
+            check_slot: self.check_slot,
             requires: self.requires,
             _p: PhantomData,
         }
@@ -118,31 +130,21 @@ impl MethodTranslator<'_, Metaed> {
             requires_slot,
             ensures_slot,
             body_slot,
+            check_slot,
             requires: meta_requires,
             _p,
         } = self;
 
-        // A contract with a pair `[A, B]` takes a trailing `is_caller` flag: the
-        // one resource serves both directions, and each use passes its own.
-        let has_pair = ctx
-            .contracts
-            .get(&silver_name)
-            .expect("published at declare")
-            .has_pair;
+        if let Some(slot) = check_slot {
+            let name =
+                definer.intern_name(&format!("{}#contract", ctx.interner.resolve(&silver_name)));
+            definer.define_method(slot, lower_contract_check(ctx, m, name)?);
+        }
 
         // #requires: a self-framed Resource.
-        if let Some(requires) = &m.requires {
-            let slot = requires_slot.expect("declared when m.requires is Some");
-            let mut params: Vec<vmir::Type> =
-                m.params.iter().map(|p| ctx.lower_type(&p.ty)).collect();
-            // The method's body inhales its `#requires`, a caller exhales it.
-            let pair_side = has_pair.then(|| {
-                params.push(vmir::Type::Bool);
-                PairSide::Contract {
-                    is_caller: vmir::Val::Temp(params.len() - 1),
-                    inhaled_if: Polarity::Negative,
-                }
-            });
+        if let Some(slot) = requires_slot {
+            let requires = m.requires.as_ref().expect("slot implies the clause");
+            let params: Vec<vmir::Type> = m.params.iter().map(|p| ctx.lower_type(&p.ty)).collect();
             let mut env: HashMap<Spur, vmir::Val> = HashMap::default();
             for (i, p) in m.params.iter().enumerate() {
                 env.insert(p.name.0, vmir::Val::Temp(i));
@@ -157,7 +159,7 @@ impl MethodTranslator<'_, Metaed> {
                 0,
                 // Method precondition: real permissions.
                 false,
-                pair_side,
+                None,
             )?;
             let name =
                 definer.intern_name(&format!("{}#requires", ctx.interner.resolve(&silver_name)));
@@ -174,8 +176,8 @@ impl MethodTranslator<'_, Metaed> {
         }
 
         // #ensures: a Resource, two-state (`Ctx`) when the method has a requires.
-        if let Some(ensures) = &m.ensures {
-            let slot = ensures_slot.expect("declared when m.ensures is Some");
+        if let Some(slot) = ensures_slot {
+            let ensures = m.ensures.as_ref().expect("slot implies the clause");
             let mut params: Vec<vmir::Type> =
                 m.params.iter().map(|p| ctx.lower_type(&p.ty)).collect();
             params.extend(m.rets.iter().map(|r| ctx.lower_type(&r.ty)));
@@ -186,26 +188,12 @@ impl MethodTranslator<'_, Metaed> {
             for (i, r) in m.rets.iter().enumerate() {
                 env.insert(r.name.0, vmir::Val::Temp(m.params.len() + i));
             }
-            // A caller inhales the `#ensures`, the method's body exhales it.
-            let is_caller = has_pair.then(|| {
-                params.push(vmir::Type::Bool);
-                vmir::Val::Temp(params.len() - 1)
-            });
-            let pair_side = is_caller.clone().map(|is_caller| PairSide::Contract {
-                is_caller,
-                inhaled_if: Polarity::Positive,
-            });
             // The ensures precondition is `m#requires` (when present). Its delta
             // accumulates from `Empty` so a resource in both contracts isn't
             // double-counted.
             let precond = meta_requires
                 .map(|req_id| {
-                    // The flag is passed on: the pre-state snapshot was taken
-                    // by the same side that now uses the `#ensures`.
-                    let req_args: Vec<vmir::Val> = (0..m.params.len())
-                        .map(vmir::Val::Temp)
-                        .chain(is_caller.clone())
-                        .collect();
+                    let req_args = (0..m.params.len()).map(vmir::Val::Temp).collect();
                     vmir::Precond::Ctx(req_id, req_args)
                 })
                 .unwrap_or(vmir::Precond::SelfFramed);
@@ -231,7 +219,6 @@ impl MethodTranslator<'_, Metaed> {
                 params.len(),
                 vmir::HeapVal::Empty,
                 snap_entry,
-                pair_side,
             )?;
             let name =
                 definer.intern_name(&format!("{}#ensures", ctx.interner.resolve(&silver_name)));
@@ -280,18 +267,8 @@ pub(crate) fn lower_method(
     // Initial environment: fresh values for params and rets. The method has no
     // signature on the VMIR side — params/rets are just initial Fresh insts.
     let mut init_env: HashMap<Spur, Val> = HashMap::default();
-    let mut param_vals: Vec<Val> = Vec::with_capacity(m.params.len());
-    for p in &m.params {
-        let v = sink.emit_pure(b.lower_type(&p.ty), PureInst::Fresh);
-        init_env.insert(p.name.0, v.clone());
-        param_vals.push(v);
-    }
-    let mut ret_names: Vec<Spur> = Vec::with_capacity(m.rets.len());
-    for r in &m.rets {
-        let v = sink.emit_pure(b.lower_type(&r.ty), PureInst::Fresh);
-        init_env.insert(r.name.0, v);
-        ret_names.push(r.name.0);
-    }
+    let param_vals = fresh_vars(b, &mut sink, &m.params, &mut init_env);
+    fresh_vars(b, &mut sink, &m.rets, &mut init_env);
 
     // Types of every method-scoped variable, needed to type phi nodes at joins.
     let mut var_types = VarTypes::default();
@@ -314,21 +291,22 @@ pub(crate) fn lower_method(
     // it is deterministic — two reconstructions from the same `s` agree — but
     // otherwise unconstrained, which per-slot `Fresh` could not express, since
     // there would be no handle to thread to the `#ensures` exhale.
+    let in_place = b.contract_in_place(m.name.0);
     let mut current_heap: HeapVal = HeapVal::Empty;
     let mut req_snap: Option<Val> = None;
     sink.set_origin(vmir::Origin::MethodPre);
     if let Some(req_id) = b.method_requires(m.name.0) {
         let s = sink.emit_pure(vmir::Type::Snap(req_id), PureInst::Fresh);
-        let mut req_args = param_vals.clone();
-        req_args.extend(b.caller_flag(m.name.0, false));
         current_heap = emit_resource_inhale(
             &mut sink,
             req_id,
             current_heap,
-            req_args,
+            param_vals.clone(),
             vmir::Bind::Bound(s.clone()),
         );
         req_snap = Some(s);
+    } else if let Some(requires) = in_place.and_then(|m| m.requires.as_ref()) {
+        current_heap = inhale(b, &init_env, &mut sink, current_heap, None, requires)?;
     }
     // Baseline for unlabeled `old`: the post-requires-inhale heap.
     let baseline = current_heap;
@@ -719,12 +697,17 @@ pub(crate) fn lower_method(
                 // At each exit, exhale the postcondition under this block's
                 // pc against the final values of the return variables.
                 Terminator::Return => {
-                    if let Some(ens_id) = b.method_ensures(m.name.0) {
+                    if let Some(ensures) = in_place.and_then(|m| m.ensures.as_ref()) {
+                        let old = pure_exp::OldHeaps {
+                            baseline,
+                            labeled: &labeled,
+                        };
+                        heap = exhale(b, &env, sink, heap, Some(&old), ensures)?;
+                    } else if let Some(ens_id) = b.method_ensures(m.name.0) {
                         let mut ens_args = param_vals.clone();
-                        for name in &ret_names {
-                            ens_args.push(env.get(name).cloned().expect("return var bound"));
+                        for r in &m.rets {
+                            ens_args.push(env.get(&r.name.0).cloned().expect("return var bound"));
                         }
-                        ens_args.extend(b.caller_flag(m.name.0, false));
                         let perm = vmir::PermVal::write();
                         let mut call = ResourceCall {
                             resource: ens_id,
@@ -865,33 +848,113 @@ fn lower_invariant(
     sink: &mut Sink,
     heap: HeapVal,
     invariant: Option<&typed::SpatialMethodExp>,
-    exhale: bool,
+    exhaled: bool,
     old: &pure_exp::OldHeaps<'_>,
 ) -> Result<HeapVal, TranslationError> {
     let Some(invariant) = invariant else {
         return Ok(heap);
     };
-    let mode = if exhale {
-        SpatialMode::Exhale { value_heap: heap }
-    } else {
-        SpatialMode::Inhale
-    };
-    let side = if exhale {
-        PairSide::Exhale
-    } else {
-        PairSide::Inhale
-    };
-    let (h_out, bv) = sink.with_pair_side(side, |sink| {
-        spatial::lower_spatial(b, env, sink, heap, mode, Some(old), invariant)
+    let lower = if exhaled { exhale } else { inhale };
+    lower(b, env, sink, heap, Some(old), invariant)
+}
+
+/// `inhale exp`: add its permissions to `heap` and assume the rest. Its parts are
+/// evaluated against the growing heap, so later conjuncts can observe the
+/// permissions just inhaled.
+fn inhale(
+    b: &TranslationContext<'_>,
+    env: &HashMap<Spur, Val>,
+    sink: &mut Sink,
+    heap: HeapVal,
+    old: Option<&pure_exp::OldHeaps<'_>>,
+    exp: &typed::SpatialMethodExp,
+) -> Result<HeapVal, TranslationError> {
+    let mode = SpatialMode::Inhale;
+    let (h_out, bv) = sink.with_pair_side(PairSide::Inhale, |sink| {
+        spatial::lower_spatial(b, env, sink, heap, mode, old, exp)
     })?;
     if let Some(v) = bv {
-        if exhale {
-            sink.with_heap(heap, |sink| sink.emit_assert(v));
-        } else {
-            sink.emit_assume(v);
-        }
+        sink.emit_assume(v);
     }
     Ok(h_out)
+}
+
+/// `exhale exp`: take its permissions from `heap`, left to right, so that a
+/// `perm` observes the running reduced heap, and assert the rest. Values are read
+/// from the heap *before* the exhale, whose permissions are still held at that
+/// point, and the assertion is checked there too.
+fn exhale(
+    b: &TranslationContext<'_>,
+    env: &HashMap<Spur, Val>,
+    sink: &mut Sink,
+    heap: HeapVal,
+    old: Option<&pure_exp::OldHeaps<'_>>,
+    exp: &typed::SpatialMethodExp,
+) -> Result<HeapVal, TranslationError> {
+    let mode = SpatialMode::Exhale { value_heap: heap };
+    let (h_out, bv) = sink.with_pair_side(PairSide::Exhale, |sink| {
+        spatial::lower_spatial(b, env, sink, heap, mode, old, exp)
+    })?;
+    if let Some(v) = bv {
+        sink.with_heap(heap, |sink| sink.emit_assert(v));
+    }
+    Ok(h_out)
+}
+
+/// Bind each of `vars` in `env` to a fresh value; the values, in order.
+fn fresh_vars(
+    b: &TranslationContext<'_>,
+    sink: &mut Sink,
+    vars: &[typed::TypedIdent],
+    env: &mut HashMap<Spur, Val>,
+) -> Vec<Val> {
+    let fresh = |v: &typed::TypedIdent| {
+        let val = sink.emit_pure(b.lower_type(&v.ty), PureInst::Fresh);
+        env.insert(v.name.0, val.clone());
+        val
+    };
+    vars.iter().map(fresh).collect()
+}
+
+/// The well-formedness of a contract that is used in place
+/// ([`MethodContracts::in_place`]), as Silicon checks it: inhale the
+/// precondition into an empty heap, then the postcondition into another one.
+/// What is exhaled instead is checked where it is.
+fn lower_contract_check(
+    b: &TranslationContext<'_>,
+    m: &typed::Method,
+    name: Spur,
+) -> Result<vmir::Method, TranslationError> {
+    let mut sink = Sink::new(0, 0);
+    sink.in_method_body = true;
+    let mut env = HashMap::default();
+    fresh_vars(b, &mut sink, &m.params, &mut env);
+    let mut heap = HeapVal::Empty;
+    if let Some(requires) = &m.requires {
+        sink.set_origin(vmir::Origin::MethodPre);
+        heap = inhale(b, &env, &mut sink, heap, None, requires)?;
+    }
+    if let Some(ensures) = &m.ensures {
+        sink.set_origin(vmir::Origin::MethodPost);
+        fresh_vars(b, &mut sink, &m.rets, &mut env);
+        let old = pure_exp::OldHeaps {
+            baseline: heap,
+            labeled: &HashMap::default(),
+        };
+        heap = inhale(b, &env, &mut sink, HeapVal::Empty, Some(&old), ensures)?;
+    }
+    let block = vmir::Block {
+        cube: PathConds::default(),
+        preds: vmir::Preds::Entry,
+        join: Vec::new(),
+        body: sink.insts,
+        h_out: heap,
+    };
+    Ok(vmir::Method {
+        name,
+        entry: vmir::BlockId(0),
+        blocks: vec![block].into(),
+    })
 }
 
 /// Every variable a loop body assigns to or declares — the havoc set.
@@ -1151,63 +1214,19 @@ fn lower_stmt(
             }
             Ok(current_heap)
         }
-        // Inhale: add the assertion's heap delta to the current heap and assume
-        // its boolean. Heap-dependent sub-expressions are evaluated against the
-        // growing heap (`ReadHeap::Track`), so later conjuncts can observe the
-        // permissions just inhaled.
         S::Inhale(e) => {
             let old = pure_exp::OldHeaps {
                 baseline,
                 labeled: &*labeled,
             };
-            let (h_out, bv) = sink.with_pair_side(PairSide::Inhale, |sink| {
-                spatial::lower_spatial(
-                    b,
-                    env,
-                    sink,
-                    current_heap,
-                    SpatialMode::Inhale,
-                    Some(&old),
-                    e,
-                )
-            })?;
-            if let Some(v) = bv {
-                sink.emit_assume(v);
-            }
-            Ok(h_out)
+            inhale(b, env, sink, current_heap, Some(&old), e)
         }
-        // Exhale: subtract the assertion's heap delta (accumulated from
-        // `Empty`) from the current heap and assert its boolean. All
-        // heap-dependent sub-expressions are evaluated against the heap from
-        // *before* the exhale (`ReadHeap::Fixed(current_heap)`), since the
-        // permissions are still held at that point.
         S::Exhale(e) => {
-            // Subtraction happens inside `lower_spatial` (left-to-right), so a
-            // `perm` in the assertion observes the running reduced heap, while
-            // value reads use the fixed pre-exhale `current_heap`.
             let old = pure_exp::OldHeaps {
                 baseline,
                 labeled: &*labeled,
             };
-            let (h_out, bv) = sink.with_pair_side(PairSide::Exhale, |sink| {
-                spatial::lower_spatial(
-                    b,
-                    env,
-                    sink,
-                    current_heap,
-                    SpatialMode::Exhale {
-                        value_heap: current_heap,
-                    },
-                    Some(&old),
-                    e,
-                )
-            })?;
-            if let Some(v) = bv {
-                // The exhale's boolean is over the pre-exhale state, so it is
-                // checked in `current_heap` (not the reduced `h_out`).
-                sink.with_heap(current_heap, |sink| sink.emit_assert(v));
-            }
-            Ok(h_out)
+            exhale(b, env, sink, current_heap, Some(&old), e)
         }
     }
 }
@@ -1315,17 +1334,36 @@ fn lower_method_call(
         )?);
     }
 
+    if let Some(callee) = b.contract_in_place(call.name.0) {
+        let params = callee.params.iter().map(|p| p.name.0);
+        let mut callee_env: HashMap<Spur, Val> = params.zip(args).collect();
+        let mut heap = current_heap;
+        if let Some(requires) = &callee.requires {
+            heap = exhale(b, &callee_env, sink, heap, None, requires)?;
+        }
+        sink.set_origin(vmir::Origin::CallPost);
+        let rets = fresh_vars(b, sink, &callee.rets, &mut callee_env);
+        env.extend(ret_names.iter().copied().zip(rets));
+        if let Some(ensures) = &callee.ensures {
+            let old = pure_exp::OldHeaps {
+                baseline: current_heap,
+                labeled: &HashMap::default(),
+            };
+            heap = inhale(b, &callee_env, sink, heap, Some(&old), ensures)?;
+        }
+        return Ok(heap);
+    }
+
     // The precondition snapshot supplies the postcondition's pre-state.
     let ensures = b.method_ensures(call.name.0);
     let (mut heap, req_snap) = if let Some(resource) = b.method_requires(call.name.0) {
         let perm = vmir::PermVal::write();
         // Only a call with both contracts needs two copies of the arguments.
-        let mut req_args = if ensures.is_some() {
+        let req_args = if ensures.is_some() {
             args.clone()
         } else {
             std::mem::take(&mut args)
         };
-        req_args.extend(b.caller_flag(call.name.0, true));
         let call = ResourceCall {
             resource,
             args: req_args,
@@ -1349,7 +1387,6 @@ fn lower_method_call(
         env.insert(*spur, v);
     }
     if let Some(ens_id) = ensures {
-        args.extend(b.caller_flag(call.name.0, true));
         args.extend(req_snap);
         heap = emit_resource_inhale(sink, ens_id, heap, args, vmir::Bind::Fresh);
     }

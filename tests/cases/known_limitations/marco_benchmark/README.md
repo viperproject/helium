@@ -59,7 +59,6 @@ bounds.
 | `acc(.., wildcard)` in `assert` | 3 | 2 | 347 | `Vi/viper` (VerCors output) | `wildcard_in_assert.vpr` |
 | Heap read in a nested quantifier | 2 | 0 | 349 | Nagini | `../qp/3_nested_quantifier_heap_read.vpr` |
 | `unfolding` inside a quantifier | 2 | 0 | 349 | Prusti (1), `Vi/viper` (1) | `unfolding_in_quantifier.vpr` |
-| `perm` in a contract | 2 | 1 | 350 | Nagini | `perm_in_contract.vpr` |
 
 The other 15 files also have a failed proof, so they stay wrong until that is
 fixed as well.

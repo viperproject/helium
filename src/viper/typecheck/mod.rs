@@ -8,11 +8,13 @@ use crate::viper::{
     interner::Interner,
     typed::{
         self, BinOp, Call, FuncEnsuresExt, Ident, Literal, MapIndexOp, MethodBodyExt,
-        MethodEnsuresExt, PredicateWithPerm, PureExpKind, ResourceExp, ResourceExpKind, SeqIndexOp,
-        SpatialExp, SpatialExpKind, TrigNode, TriggerTerm, Type, TypedIdent, TypedPureExp, UnOp,
+        PredicateWithPerm, PureExpKind, ResourceExp, ResourceExpKind, SeqIndexOp, SpatialExp,
+        SpatialExpKind, TrigNode, TriggerTerm, Type, TypedIdent, TypedPureExp, UnOp,
     },
     units::unit_name_interned,
-    unsupported::{mentions_acc, mentions_acc_in_pair, mentions_pair, mentions_perm_outside_pair},
+    unsupported::{
+        mentions_acc, mentions_acc_in_pair, mentions_old, mentions_pair, mentions_perm_outside_pair,
+    },
 };
 
 use annotations::InstDepth;
@@ -278,18 +280,19 @@ impl<'g> LocalEnv<'g> {
         LoweringCtx::new(self, &table).lower_spatial::<Ext>(exp, false)
     }
 
-    /// Typecheck the invariants of a loop or a label and conjoin them. They are checked
-    /// after the permissions they state are given up and assumed after they are gained,
-    /// so a `perm` can have a different value in each. As in Silver, `perm` is allowed
-    /// only inside a pair `[A, B]`, even below `old`, where the value would be the same.
-    fn typecheck_invariant(
+    /// Typecheck an assertion that is checked in one place and assumed in another: a
+    /// clause of a method's contract or an invariant. The permissions it states are
+    /// given up in the first and gained in the second, so a `perm` can have a different
+    /// value in each. As in Silver, `perm` is allowed only inside a pair `[A, B]`, even
+    /// below `old`, where the value would be the same.
+    fn typecheck_two_sided(
         &self,
-        clauses: &mut [viper::Invariant],
-    ) -> Result<Option<SpatialExp<MethodBodyExt>>, TypeError> {
-        if clauses.iter().any(|inv| mentions_perm_outside_pair(&inv.0)) {
-            return Err(TypeError::PermissionInInvariant);
+        exp: &mut viper::Exp,
+    ) -> Result<SpatialExp<MethodBodyExt>, TypeError> {
+        if mentions_perm_outside_pair(exp) {
+            return Err(TypeError::PermissionOutsidePair);
         }
-        combine_spatial(clauses.iter_mut().map(|inv| &mut inv.0), self)
+        self.typecheck_spatial(exp)
     }
 
     /// Typecheck a clause of a function postcondition. It is a pure fact, except
@@ -459,8 +462,8 @@ impl PureExt for typed::AxiomExt {
     }
 }
 
-/// Heap context with no state extension (predicate bodies, function pre/body,
-/// method pre): heap nodes allowed, `old`/`perm`/`result` rejected.
+/// Heap context with no state extension (predicate bodies, function pre/body):
+/// heap nodes allowed, `old`/`perm`/`result` rejected.
 impl PureExt for typed::HeapExt {
     fn lower_old(
         _label: Option<Spur>,
@@ -503,30 +506,6 @@ impl PureExt for FuncEnsuresExt {
     const HAS_HEAP: bool = true;
     fn lower_forall(quantifier: Box<typed::Forall<Self>>) -> Self {
         FuncEnsuresExt::Forall(quantifier)
-    }
-}
-
-impl PureExt for MethodEnsuresExt {
-    fn lower_old(
-        label: Option<Spur>,
-        inner: TypedPureExp<MethodEnsuresExt>,
-        _known_labels: &HashSet<Spur>,
-        _interner: &Interner,
-    ) -> Result<MethodEnsuresExt, TypeError> {
-        match label {
-            Some(_) => Err(TypeError::IllegalLabeledOldUsage),
-            None => Ok(MethodEnsuresExt::Old(inner)),
-        }
-    }
-    fn lower_perm(_resource: ResourceExp<MethodEnsuresExt>) -> Result<MethodEnsuresExt, TypeError> {
-        Err(TypeError::PermissionInPureContext)
-    }
-    fn lower_heap(node: typed::HeapNode<MethodEnsuresExt>) -> Result<MethodEnsuresExt, TypeError> {
-        Ok(MethodEnsuresExt::Heap(node))
-    }
-    const HAS_HEAP: bool = true;
-    fn lower_forall(quantifier: Box<typed::Forall<Self>>) -> Self {
-        MethodEnsuresExt::Forall(quantifier)
     }
 }
 
@@ -606,11 +585,11 @@ fn write_perm<Ext: PureExt>() -> TypedPureExp<Ext> {
 /// The conjunction of a contract's or a loop's clauses, `None` without any.
 fn combine_spatial<'a, Ext: PureExt>(
     clauses: impl IntoIterator<Item = &'a mut viper::Exp>,
-    ctx: &LocalEnv,
+    typecheck: impl FnMut(&'a mut viper::Exp) -> Result<SpatialExp<Ext>, TypeError>,
 ) -> Result<Option<SpatialExp<Ext>>, TypeError> {
     let clauses = clauses
         .into_iter()
-        .map(|e| ctx.typecheck_spatial(e))
+        .map(typecheck)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(combine_balanced(clauses, |l, r| {
         SpatialExp(Box::new(SpatialExpKind::Conj(l, r)))
@@ -2301,7 +2280,9 @@ fn lower_statement(
                 ));
             }
             ctx.taken.insert(name, ctx.scope);
-            let invariant = ctx.typecheck_invariant(invs)?;
+            let invariant = combine_spatial(invs.iter_mut().map(|inv| &mut inv.0), |e| {
+                ctx.typecheck_two_sided(e)
+            })?;
             Ok(typed::Statement::Label(name, invariant))
         }
 
@@ -2329,7 +2310,9 @@ fn lower_statement(
         // TODO(loops): termination.
         S::While(cond, invs, _decreases, body) => {
             let cond = ctx.typecheck_pure::<MethodBodyExt>(cond, &Type::Bool, None)?;
-            let invariant = ctx.typecheck_invariant(invs)?;
+            let invariant = combine_spatial(invs.iter_mut().map(|inv| &mut inv.0), |e| {
+                ctx.typecheck_two_sided(e)
+            })?;
             let body = typed::StmtBlock(lower_scoped_block(&mut body.0, ctx)?);
             Ok(typed::Statement::While(cond, invariant, body))
         }
@@ -2629,7 +2612,9 @@ fn typecheck_function(
         ));
     }
 
-    let requires = combine_spatial::<typed::HeapExt>(&mut func.contract.precondition, &ctx)?;
+    let requires = combine_spatial(&mut func.contract.precondition, |e| {
+        ctx.typecheck_spatial::<typed::HeapExt>(e)
+    })?;
 
     // Body cannot mention `result` (only postconditions can): pass None.
     let body = func
@@ -2685,11 +2670,21 @@ fn typecheck_method(
     let params = declare_args(&mut ctx, &method.signature.args)?;
     ctx.params = params.iter().map(|p| p.name.0).collect();
 
-    let requires = combine_spatial::<typed::HeapExt>(&mut method.contract.precondition, &ctx)?;
+    let requires = combine_spatial(&mut method.contract.precondition, |e| {
+        if mentions_old(e, false) {
+            return Err(TypeError::IllegalOldUsage);
+        }
+        ctx.typecheck_two_sided(e)
+    })?;
 
     let rets = declare_args(&mut ctx, &method.signature.ret)?;
 
-    let ensures = combine_spatial::<MethodEnsuresExt>(&mut method.contract.postcondition, &ctx)?;
+    let ensures = combine_spatial(&mut method.contract.postcondition, |e| {
+        if mentions_old(e, true) {
+            return Err(TypeError::IllegalLabeledOldUsage);
+        }
+        ctx.typecheck_two_sided(e)
+    })?;
 
     let body = method
         .body

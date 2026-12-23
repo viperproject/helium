@@ -267,8 +267,7 @@ pub struct PredicateWithPerm<PureExt> {
 }
 
 /// Heap access with **no** state extension: predicate bodies, function
-/// preconditions and bodies, method preconditions. (`old`/`perm`/`result` are
-/// not available here.)
+/// preconditions and bodies. (`old`/`perm`/`result` are not available here.)
 #[derive(Debug, Clone, PartialEq)]
 pub enum HeapExt {
     Heap(HeapNode<HeapExt>),
@@ -341,17 +340,8 @@ pub enum FuncEnsuresExt {
     Forall(Box<Forall<Self>>),
 }
 
-/// Extensions allowed in method postconditions: heap access + `old`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum MethodEnsuresExt {
-    Heap(HeapNode<MethodEnsuresExt>),
-    Old(TypedPureExp<MethodEnsuresExt>),
-    /// A pure `forall` quantifier (innards typed with this extension; see [`Forall`]).
-    Forall(Box<Forall<Self>>),
-}
-
-/// Extensions allowed in imperative method bodies: heap access + labelled `old`
-/// + `perm`.
+/// Extensions allowed in a method's body and contract: heap access + labelled
+/// `old` + `perm`. Typecheck rejects what a contract may not use.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MethodBodyExt {
     Heap(HeapNode<MethodBodyExt>),
@@ -498,8 +488,8 @@ pub struct Method {
     pub name: Ident,
     pub params: Vec<TypedIdent>,
     pub rets: Vec<TypedIdent>,
-    pub requires: Option<SpatialExp<HeapExt>>,
-    pub ensures: Option<SpatialExp<MethodEnsuresExt>>,
+    pub requires: Option<SpatialExp<MethodBodyExt>>,
+    pub ensures: Option<SpatialExp<MethodBodyExt>>,
     pub body: Option<StmtBlock>,
 }
 

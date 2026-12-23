@@ -97,6 +97,28 @@ pub(crate) fn mentions_perm_outside_pair(exp: &Exp) -> bool {
     find.0
 }
 
+/// Whether an expression contains an `old`, or only a labelled one (`old[L](e)`).
+pub(crate) fn mentions_old(exp: &Exp, labelled_only: bool) -> bool {
+    struct FindOld {
+        labelled_only: bool,
+        found: bool,
+    }
+    impl<'a> AstWalker<'a> for FindOld {
+        fn walk_exp_kind(&mut self, exp: &'a ExpKind) {
+            if let ExpKind::Old(label, _) = exp {
+                self.found |= label.is_some() || !self.labelled_only;
+            }
+            exp.walk_children(self);
+        }
+    }
+    let mut find = FindOld {
+        labelled_only,
+        found: false,
+    };
+    exp.walk(&mut find);
+    find.found
+}
+
 /// Whether an expression contains a pair `[A, B]` with a permission in either
 /// side.
 pub(crate) fn mentions_acc_in_pair(exp: &Exp) -> bool {

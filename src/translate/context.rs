@@ -38,23 +38,31 @@ pub(crate) struct DomainFnSig {
 }
 
 /// A member's contract ids (`#requires` / `#ensures`), absent when the member
-/// omits that clause. For a **method** both are Resource ids. For a **function**
-/// they are boolean Function ids, except a heap-dependent function's
-/// `requires` (`heap_dep == true`), which is a self-framed Resource id — the
-/// footprint whose snapshot the function takes as its trailing parameter.
+/// omits that clause or its contract is used in place (`in_place`). For a
+/// **method** both are Resource ids. For a **function** they are boolean Function
+/// ids, except a heap-dependent function's `requires` (`heap_dep == true`), which
+/// is a self-framed Resource id — the footprint whose snapshot the function takes
+/// as its trailing parameter.
 #[derive(Default)]
-pub(crate) struct MethodContracts {
+pub(crate) struct MethodContracts<'a> {
     pub requires: Option<vmir::MemberId>,
     pub ensures: Option<vmir::MemberId>,
     /// Set only for functions whose `requires` grants permission (`acc`):
     /// call sites pass a `Snap` of the `requires` resource as an extra argument.
     pub heap_dep: bool,
-    /// Set for a method or function with an inhale-exhale pair `[A, B]` in
-    /// either clause: `#requires` and `#ensures` then take a trailing
-    /// `is_caller: Bool` (before an `#ensures`' snapshot), `true` at a call and
-    /// `false` in the member's own body. See `sink::PairSide::Contract`. The
-    /// function itself takes no flag: `f(x)` is one term for everyone.
+    /// Set for a function with an inhale-exhale pair `[A, B]` in either clause:
+    /// `#requires` and `#ensures` then take a trailing `is_caller: Bool` (before
+    /// an `#ensures`' snapshot), `true` at a call and `false` in the function's
+    /// own body. See `sink::PairSide::Contract`. The function itself takes no
+    /// flag: `f(x)` is one term for everyone.
     pub has_pair: bool,
+    /// The method itself if its contract has a pair `[A, B]`. Such a contract is
+    /// not a resource (`requires` and `ensures` are absent): each use inhales or
+    /// exhales the assertion where it stands, as it does a loop invariant. The
+    /// two sides are different assertions, and a `perm`, which Viper allows only
+    /// in a pair, asks about everything the user holds, while a resource knows
+    /// only its own permissions.
+    pub in_place: Option<&'a typed::Method>,
     /// A method's result types, in declaration order: a call `x := m(..)`
     /// havocs its targets at these types. Empty for a function.
     pub rets: Vec<vmir::Type>,
@@ -82,7 +90,7 @@ pub(crate) struct TranslationContext<'a> {
     /// explicit abstractness test anywhere.
     pub pred_resources: HashMap<Spur, vmir::MemberId>,
     /// A method's `Spur` to its contract resource ids.
-    pub contracts: HashMap<Spur, MethodContracts>,
+    pub contracts: HashMap<Spur, MethodContracts<'a>>,
     /// ADT constructor/destructor metadata.
     pub adt: AdtInfo,
     /// Location **group** tags (`Type::Addr.group`) — field/predicate names.
@@ -125,8 +133,13 @@ impl<'a> TranslationContext<'a> {
         self.contracts.get(&m).and_then(|c| c.ensures)
     }
 
-    /// The `is_caller` argument of the contracts of method or function `m`, if
-    /// they take one (see [`MethodContracts::has_pair`]).
+    /// Method `m` if its contract is used in place ([`MethodContracts::in_place`]).
+    pub(crate) fn contract_in_place(&self, m: Spur) -> Option<&'a typed::Method> {
+        self.contracts.get(&m).and_then(|c| c.in_place)
+    }
+
+    /// The `is_caller` argument of the contracts of function `m`, if they take one
+    /// (see [`MethodContracts::has_pair`]).
     pub(crate) fn caller_flag(&self, m: Spur, is_caller: bool) -> Option<vmir::Val> {
         let has_pair = self.contracts.get(&m).is_some_and(|c| c.has_pair);
         has_pair.then_some(if is_caller { vmir::TRUE } else { vmir::FALSE })

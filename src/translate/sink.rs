@@ -40,10 +40,10 @@ pub(crate) enum PairSide {
     Inhale,
     /// `B`: an exhaled or asserted assertion.
     Exhale,
-    /// A method or function contract, used in both directions: its trailing
-    /// `is_caller` parameter decides. The caller exhales a `#requires` and
-    /// inhales an `#ensures`, the member's own body the other way round, so `A`
-    /// holds where `is_caller` has polarity `inhaled_if`.
+    /// A function contract, used in both directions: its trailing `is_caller`
+    /// parameter decides. The caller exhales a `#requires` and inhales an
+    /// `#ensures`, the function's own body the other way round, so `A` holds where
+    /// `is_caller` has polarity `inhaled_if`.
     Contract {
         is_caller: Val,
         inhaled_if: Polarity,

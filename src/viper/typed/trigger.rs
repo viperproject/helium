@@ -1,8 +1,7 @@
 //! The trigger shapes shared by type checking and VMIR translation.
 
 use super::{
-    AxiomExt, Call, FuncEnsuresExt, HeapExt, HeapNode, MethodBodyExt, MethodEnsuresExt,
-    PureExpKind, TypedPureExp,
+    AxiomExt, Call, FuncEnsuresExt, HeapExt, HeapNode, MethodBodyExt, PureExpKind, TypedPureExp,
 };
 use lasso::Spur;
 
@@ -57,16 +56,6 @@ impl TriggerExt for AxiomExt {
         match self {
             AxiomExt::FunctionCall(call) => TrigNode::Call(call),
             AxiomExt::Forall(_) => TrigNode::NotMatchable,
-        }
-    }
-}
-
-impl TriggerExt for MethodEnsuresExt {
-    fn trig_node(&self) -> TrigNode<'_, Self> {
-        match self {
-            MethodEnsuresExt::Heap(node) => heap_trig_node(node),
-            MethodEnsuresExt::Old(inner) => old_call(inner),
-            MethodEnsuresExt::Forall(_) => TrigNode::NotMatchable,
         }
     }
 }

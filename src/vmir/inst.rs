@@ -59,9 +59,10 @@ pub enum Origin {
     Body,
     /// The function's postcondition, checked at the exit of its body.
     FunctionPost,
-    /// The method's own precondition, inhaled at entry.
+    /// The method's own precondition, inhaled at entry or by `#contract`.
     MethodPre,
-    /// The method's postcondition, exhaled at each `return`.
+    /// The method's postcondition, exhaled at each `return` or inhaled by
+    /// `#contract`.
     MethodPost,
     /// A block's join phase: reach conditions, phis and the heap merge.
     Join,
