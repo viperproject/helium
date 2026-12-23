@@ -1,0 +1,19 @@
+// KNOWN LIMITATION: "unimplemented: purify: snap value outside footprint" for a
+// call in a postcondition whose precondition quantifies over a set.
+//
+// The permission `comp(Set(y))` needs is `acc(y.f)`, which the contract holds as
+// a plain field permission. The same call in the method body is accepted.
+//
+// Flow framework (`Flo/last-edge`, `Flo/acyclic`):
+// `_lemma_prove_intValid` ensures `intValid(intCompSet(Set(yy)))`.
+field f: Int
+
+function comp(X: Set[Ref]): Int
+  requires forall z: Ref :: { z.f } z in X ==> acc(z.f)
+
+method m(y: Ref) //~ NOTE: depends on `m#ensures`, which was not verified
+  requires acc(y.f)
+  ensures acc(y.f)
+  ensures comp(Set(y)) == comp(Set(y)) //~ ERROR: purify: snap value outside footprint
+{
+}

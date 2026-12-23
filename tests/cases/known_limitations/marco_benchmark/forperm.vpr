@@ -1,9 +1,8 @@
 // KNOWN LIMITATION: "unsupported construct: forperm".
 //
-// Nagini's obligation checks use `forperm` inside the inhale-exhale
-// expressions of `inhale_exhale_expression.vpr`, so the same Nagini files
-// need it as soon as `[A, B]` is supported. RSL2Viper (`RSL/RSL2Viper`) uses
-// it directly: it is the only error in 13 of those files.
+// Nagini's obligation checks use `forperm` in nearly every contract and loop
+// invariant, inside inhale-exhale expressions:
+// `[true, perm(..) == none && forperm ..]`. RSL2Viper uses it directly.
 field f: Int
 
 method m(x: Ref)

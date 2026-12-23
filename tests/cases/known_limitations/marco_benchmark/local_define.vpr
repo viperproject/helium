@@ -1,0 +1,12 @@
+// KNOWN LIMITATION: "unsupported construct: local define", a macro defined
+// inside a method body.
+//
+// Seen in three `Vi/viper` files (`tree_delete_min`, `list_insert_tmp`,
+// `linked-list-predicates-with-wands`), which use it to name the two sides of
+// a magic wand. They need `magic_wand.vpr` as well.
+method m(x: Int)
+  requires x > 0
+{
+  define A x > 0 //~ ERROR: unsupported construct: local define
+  assert A
+}

@@ -1,0 +1,21 @@
+// KNOWN LIMITATION: "unimplemented: purify: deref outside footprint" for a read
+// in `old` whose permission is held only through an alias.
+//
+// If `x == y`, the permission to `y.f` is the one to `x.f`; otherwise the second
+// precondition gives it. The read is covered in both cases.
+//
+// `swap` in
+// `Vi/viper/examples/quickselect/arrays_quickselect_rec_index-shifting`.
+field f: Int
+
+method m(x: Ref, y: Ref) //~ NOTE: depends on `m#ensures`, which was not verified
+  requires acc(x.f)
+  requires x != y ==> acc(y.f)
+  ensures acc(x.f)
+  ensures x != y ==> acc(y.f)
+  ensures x.f == old(y.f) //~ ERROR: purify: deref outside footprint
+{
+  var t: Int := x.f
+  x.f := y.f
+  y.f := t
+}

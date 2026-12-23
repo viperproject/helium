@@ -1,0 +1,13 @@
+// KNOWN LIMITATION: "name `x` already declared in this scope" for a `let` that
+// binds a name declared earlier in a nested block. The block has ended, so the
+// name is free again.
+//
+// `InsertCorrect` in the Gobra Dafny-book chapter 10 (`DaG/gobra`).
+method m() //~ ERROR: name `x` already declared in this scope
+{
+  {
+    var x: Int
+    inhale x == 1
+  }
+  assert (let x == (1) in x == 1)
+}

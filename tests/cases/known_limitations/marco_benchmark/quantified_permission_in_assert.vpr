@@ -1,0 +1,11 @@
+// KNOWN LIMITATION: "unsupported: quantified permission in assert/assume".
+//
+// Seen in 2vyper (`$transitivity_check`, `$reflexivity_check`) and in one Gobra
+// file (`GoC/gobra`).
+field f: Int
+
+method m(s: Set[Ref])
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  assert forall r: Ref :: { r in s } r in s ==> acc(r.f) //~ ERROR: unsupported: quantified permission in assert/assume
+}

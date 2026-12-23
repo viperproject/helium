@@ -1,0 +1,19 @@
+// KNOWN LIMITATION: "cannot find callable `loc`" for a macro whose body calls
+// something the program does not declare.
+//
+// Silver looks up the names in a macro only where the macro is used, so an
+// unused macro may mention anything. Helium resolves the body at the
+// definition and rejects the macro.
+//
+// The reachability and flow-framework preambles (`Rea/reachability/_preambles`,
+// `Flo/_preambles/array`) define macros over names that only the importing
+// file declares.
+field val: Int
+
+define SLOT(a, i) loc(a, i).val //~ ERROR: cannot find callable `loc`
+
+method m(x: Ref)
+  requires acc(x.val)
+{
+  x.val := 1
+}
