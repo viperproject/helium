@@ -8,9 +8,10 @@ pub enum TypeError {
     UndefinedVariable(String),
     PredicateInPureContext(String),
     PermissionInPureContext,
-    /// A `perm` in an invariant outside of a pair `[A, B]`. Silver rejects it for a
-    /// `while` and forgets to check it for a `label`. It is an error in the input for both.
-    PermissionInInvariant,
+    /// A `perm` in a method's contract or an invariant outside of a pair `[A, B]`. Silver
+    /// rejects it except in the invariant of a `label`, where it forgets to check it. It is
+    /// an error in the input for all of them.
+    PermissionOutsidePair,
     WrongArgCount {
         name: String,
         expected: usize,
@@ -108,11 +109,11 @@ impl TypeError {
     ///
     /// The test is what Viper itself would say. A program Silver accepts and we
     /// refuse is our limitation, whatever phase catches it: an inferred trigger,
-    /// `perm()` in a contract, a labelled `old` in a postcondition, an axiom over
-    /// a function with a precondition, a call in an axiom that leans on Silver's
-    /// `ground()` rule. A program Silver also rejects — `old` where there is no
-    /// pre-state, a field read in an axiom, `unfold` of a bodyless predicate — is
-    /// an error in the input and stays one.
+    /// a labelled `old` in a postcondition, an axiom over a function with a
+    /// precondition, a call in an axiom that leans on Silver's `ground()` rule. A
+    /// program Silver also rejects — `old` where there is no pre-state, a field
+    /// read in an axiom, `unfold` of a bodyless predicate — is an error in the
+    /// input and stays one.
     pub fn is_unsupported(&self) -> bool {
         matches!(
             self,
@@ -192,9 +193,9 @@ impl std::fmt::Display for TypeError {
                 write!(f, "Predicate `{name}` used in pure expression context")
             }
             TypeError::PermissionInPureContext => write!(f, "`perm` not allowed here"),
-            TypeError::PermissionInInvariant => write!(
+            TypeError::PermissionOutsidePair => write!(
                 f,
-                "`perm` in an invariant is only allowed inside an inhale-exhale assertion `[A, B]`"
+                "`perm` in a contract or an invariant is only allowed inside an inhale-exhale assertion `[A, B]`"
             ),
             TypeError::WrongArgCount {
                 name,

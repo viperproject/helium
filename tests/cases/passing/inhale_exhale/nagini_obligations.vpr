@@ -1,12 +1,10 @@
-// KNOWN LIMITATION: "`perm` not allowed here". Pairs `[A, B]` themselves are
-// supported (`passing/inhale_exhale/`), but a contract resource cannot see the
-// heap of its user, which is what `perm` asks about.
-//
 // The shape Nagini puts in nearly every contract: a termination obligation is
 // handed to the callee without being taken from the caller (`[acc(..), true]`),
 // and the caller proves that its own measure decreases and that it keeps no
-// obligation it may not leak (`[true, perm(..) == none]`). The `forperm` half
-// of the leak check is left out; see `../marco_benchmark/forperm.vpr`.
+// obligation it may not leak (`[true, perm(..) == none]`). The `forperm` half of
+// the leak check is left out; see `known_limitations/marco_benchmark/forperm.vpr`.
+//
+// Must VERIFY.
 predicate MustTerminate(t: Ref)
 
 predicate MustRelease(t: Ref)
@@ -20,7 +18,7 @@ method countdown(t: Ref, n: Int, caller_measure: Int)
   requires n >= 0
   requires [true, check(caller_measure, n)]
   requires [acc(MustTerminate(t)), true]
-  requires [true, perm(MustRelease(t)) == none] //~ ERROR: `perm` not allowed here
+  requires [true, perm(MustRelease(t)) == none]
 {
   assert perm(MustTerminate(t)) == write
   if (n > 0) {
@@ -29,7 +27,7 @@ method countdown(t: Ref, n: Int, caller_measure: Int)
   exhale acc(MustTerminate(t))
 }
 
-method client(t: Ref) { //~ NOTE: depends on `countdown`, which was not verified
+method client(t: Ref) {
   countdown(t, 3, 4)
   assert perm(MustTerminate(t)) == none
 }

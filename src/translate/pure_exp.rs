@@ -13,9 +13,10 @@ use crate::vmir::{
     PureInst, ResourceCall, SeqOp, SetOp, TRUE, Val,
 };
 
-/// Earlier heap states an `old(...)` expression can read from, in a method
-/// body. `baseline` is the post-requires-inhale heap (target of unlabeled
-/// `old`); `labeled` maps each `label L` to the heap captured at that point.
+/// Earlier heap states an `old(...)` expression can read from. `baseline` is the
+/// pre-state (target of unlabeled `old`): in a method's body the heap after its
+/// precondition was inhaled, at a call the caller's heap before it. `labeled` maps
+/// each `label L` to the heap captured at that point.
 pub(crate) struct OldHeaps<'a> {
     pub baseline: HeapVal,
     pub labeled: &'a HashMap<Spur, HeapVal>,
@@ -1518,46 +1519,6 @@ fn seq_elem(b: &TranslationContext<'_>, ty: &typed::Type) -> vmir::Type {
     }
 }
 
-impl PureExt for typed::MethodEnsuresExt {
-    fn lower_ext(
-        b: &TranslationContext<'_>,
-        env: &HashMap<Spur, Val>,
-        sink: &mut Sink,
-        hctx: HeapCtx<'_>,
-        ty: vmir::Type,
-        ext: &Self,
-    ) -> Result<Val, TranslationError> {
-        match ext {
-            typed::MethodEnsuresExt::Heap(node) => lower_heap_node(b, env, sink, hctx, ty, node),
-            // old(e): re-read `e` against the method pre-state. For a two-state
-            // ensures that heap is the one its entry bound `inhale` reconstructs
-            // from the trailing snapshot parameter, supplied as the `old`
-            // baseline by `lower_spatial_ensures`. Ensures-`old` is always
-            // unlabeled (`old[L]` is a type error). A self-framed ensures has no
-            // pre-state (`hctx.old == None`): `old` there needs a `requires` to
-            // frame it.
-            typed::MethodEnsuresExt::Old(inner) => {
-                let old = hctx.old.ok_or(TranslationError::Unsupported(
-                    "`old` in method ensures needs a precondition framing it",
-                ))?;
-                let heap = old.baseline;
-                lower(
-                    b,
-                    env,
-                    sink,
-                    HeapCtx {
-                        value: heap,
-                        perm: heap,
-                        ..hctx
-                    },
-                    inner,
-                )
-            }
-            typed::MethodEnsuresExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
-        }
-    }
-}
-
 impl PureExt for typed::MethodBodyExt {
     fn lower_ext(
         b: &TranslationContext<'_>,
@@ -1569,14 +1530,14 @@ impl PureExt for typed::MethodBodyExt {
     ) -> Result<Val, TranslationError> {
         match ext {
             typed::MethodBodyExt::Heap(node) => lower_heap_node(b, env, sink, hctx, ty, node),
-            // old(e) / old[L](e): re-read `e` against an earlier heap. Unlabeled
-            // → the post-requires-inhale baseline; labeled → the heap captured
-            // at `label L`. The `old` context is carried along so nested `old`s
-            // still resolve.
+            // old(e) / old[L](e): re-read `e` against an earlier heap (see
+            // `OldHeaps`). The `old` context is carried along so nested `old`s
+            // still resolve. It is absent only in the resource of a postcondition
+            // without a precondition, which has no pre-state to read.
             typed::MethodBodyExt::Old(label, inner) => {
-                let old = hctx
-                    .old
-                    .ok_or(TranslationError::Unsupported("`old` outside method body"))?;
+                let old = hctx.old.ok_or(TranslationError::Unsupported(
+                    "`old` in method ensures needs a precondition framing it",
+                ))?;
                 let heap = match label {
                     None => old.baseline,
                     Some(l) => *old.labeled.get(l).ok_or_else(|| {

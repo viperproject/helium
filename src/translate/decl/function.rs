@@ -87,7 +87,7 @@ impl<'a> FunctionTranslator<'a, Declared> {
                 ensures,
                 heap_dep,
                 has_pair,
-                rets: Vec::new(),
+                ..MethodContracts::default()
             },
         );
 

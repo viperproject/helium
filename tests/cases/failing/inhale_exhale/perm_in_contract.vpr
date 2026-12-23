@@ -1,0 +1,90 @@
+// `perm` in a method's contract speaks of all that its user holds. Each
+// `assert false` checks that using such a contract leaves no contradiction.
+//
+// Must FAIL.
+field f: Int
+
+predicate P(x: Ref)
+
+method keeps_nothing(x: Ref)
+  requires acc(x.f)
+  requires [true, perm(P(x)) == none && perm(x.f) == none]
+  ensures acc(x.f)
+
+method holds_a_predicate(x: Ref)
+  requires acc(x.f) && P(x)
+{
+  keeps_nothing(x) //~ ERROR: assertion failed
+}
+
+method holds_a_part(x: Ref)
+  requires acc(x.f) && acc(P(x), 1/2)
+{
+  keeps_nothing(x) //~ ERROR: assertion failed
+}
+
+method in_a_branch(x: Ref, b: Bool)
+  requires acc(x.f) && (b ==> P(x))
+{
+  if (b) {
+    keeps_nothing(x) //~ ERROR: assertion failed
+  }
+}
+
+method calls(x: Ref, b: Bool)
+  requires acc(x.f) && (b ==> P(x))
+{
+  if (!b) {
+    keeps_nothing(x)
+    assert false //~ ERROR: assertion failed
+  }
+}
+
+method leaks(x: Ref)
+  requires P(x)
+  ensures [true, perm(P(x)) == none] //~ ERROR: assertion failed
+{
+}
+
+method half(x: Ref)
+  requires acc(x.f, 1/2)
+  ensures acc(x.f, 1/2) && [perm(x.f) == old(perm(x.f)), true]
+
+method learns_amount(x: Ref)
+  requires acc(x.f)
+{
+  half(x)
+  assert false //~ ERROR: assertion failed
+}
+
+method takes_all(x: Ref)
+  requires [acc(x.f, 1/2), acc(x.f, perm(x.f))]
+
+method gives_all(x: Ref)
+  requires acc(x.f, 2/3)
+{
+  takes_all(x)
+  assert perm(x.f) > none //~ ERROR: assertion failed
+}
+
+// The inhaled side is checked in the contract itself, the exhaled side only where
+// it is exhaled.
+method precondition_reads(x: Ref)
+  requires [x.f > 0, true] //~ ERROR: insufficient permission
+
+method postcondition_reads(x: Ref)
+  ensures [x.f > 0, true] //~ ERROR: insufficient permission
+
+method exhaled_side_reads(x: Ref)
+  requires [true, x.f > 0]
+
+method caller(x: Ref) {
+  exhaled_side_reads(x) //~ ERROR: insufficient permission
+}
+
+// Viper allows `perm` only in a pair, because the two uses ask different heaps.
+method precondition(x: Ref)
+  requires perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside an inhale-exhale assertion
+
+method postcondition(x: Ref)
+  ensures perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside an inhale-exhale assertion

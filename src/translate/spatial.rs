@@ -56,12 +56,12 @@ impl SpatialMode {
 /// heap counter the body's emitted heap insts will use. `read_only` weakens
 /// every `acc` permission to a wildcard — set for a **function** precondition
 /// resource (a function only needs *some* positive share), not for a predicate
-/// body or a method contract. `pair_side` is set for a contract with a pair
-/// `[A, B]`.
-pub(crate) fn lower_spatial_never(
+/// body or a method contract. `pair_side` is set for a function contract with
+/// a pair `[A, B]`.
+pub(crate) fn lower_spatial_never<Ext: PureExt>(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
-    exp: &typed::SpatialExp<typed::HeapExt>,
+    exp: &typed::SpatialExp<Ext>,
     val_base: usize,
     initial_heap: HeapVal,
     heap_base: usize,
@@ -140,20 +140,17 @@ pub(crate) fn lower_pure_precond_body(
 pub(crate) fn lower_spatial_ensures(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
-    exp: &typed::SpatialExp<typed::MethodEnsuresExt>,
+    exp: &typed::SpatialExp<typed::MethodBodyExt>,
     val_base: usize,
     initial_heap: HeapVal,
     snap_entry: Option<pure_exp::SnapEntry>,
-    pair_side: Option<PairSide>,
 ) -> Result<vmir::ResourceBody, TranslationError> {
     let mut sink = Sink::new(val_base, 0);
-    sink.pair_side = pair_side;
     sink.in_resource_body = true;
     // A two-state ensures opens with a bound `inhale` of `req(args)`:
     // reconstruct the method pre-state from the trailing snapshot parameter.
     // That heap is the (unlabeled) `old` baseline `old(e)` reads. A self-framed
-    // ensures has no pre-state, so `old` is rejected at lowering (see
-    // `MethodEnsuresExt`).
+    // ensures has no pre-state, so `old` is rejected at lowering.
     let pre_state = snap_entry.map(
         |pure_exp::SnapEntry {
              resource,

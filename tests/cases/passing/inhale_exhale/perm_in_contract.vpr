@@ -1,0 +1,89 @@
+// `perm` in a method's contract speaks of the heap of whoever uses the contract:
+// all that a caller holds at the call, and in the method itself what it holds at its
+// start or its end.
+//
+// Must VERIFY.
+field f: Int
+
+predicate P(x: Ref)
+
+method keeps_nothing(x: Ref)
+  requires acc(x.f)
+  requires [true, perm(P(x)) == none && perm(x.f) == none]
+  ensures acc(x.f)
+  ensures [true, perm(P(x)) == none]
+{
+  x.f := 1
+}
+
+method calls(x: Ref, b: Bool)
+  requires acc(x.f) && (b ==> P(x))
+{
+  if (!b) {
+    keeps_nothing(x)
+    keeps_nothing(x)
+  }
+}
+
+method half(x: Ref)
+  requires acc(x.f, 1/2)
+  ensures acc(x.f, 1/2) && [perm(x.f) == old(perm(x.f)), true]
+
+// The caller learns it of all that it holds, not of the half that it gave.
+method learns_amount(x: Ref)
+  requires acc(x.f)
+{
+  half(x)
+  assert perm(x.f) == write
+}
+
+method values(x: Ref, i: Int) returns (j: Int)
+  requires acc(x.f) && x.f == i && [true, perm(x.f) == none]
+  ensures acc(x.f) && x.f == old(x.f) + 1 && j == x.f && [true, perm(x.f) == none]
+{
+  x.f := x.f + 1
+  j := x.f
+}
+
+method uses_values(x: Ref)
+  requires acc(x.f) && x.f == 5
+{
+  var k: Int
+  k := values(x, 5)
+  assert k == 6 && x.f == 6
+}
+
+// An amount may be a `perm`, too.
+method takes_all(x: Ref)
+  requires [acc(x.f, 1/2), acc(x.f, perm(x.f))]
+
+method gives_all(x: Ref)
+  requires acc(x.f, 2/3)
+{
+  takes_all(x)
+  assert perm(x.f) == none
+}
+
+// The exhaled side needs to be well-defined only for who exhales it.
+function inverse(i: Int): Int
+  requires i != 0
+
+method exhaled_side(i: Int)
+  requires [true, inverse(i) == 1]
+
+method knows_more(i: Int)
+  requires i != 0 && inverse(i) == 1
+{
+  exhaled_side(i)
+}
+
+// `old` is the caller's heap before the call, also without a precondition.
+method nothing_required(x: Ref)
+  ensures [old(perm(x.f)) == perm(x.f), true]
+
+method keeps_its_own(x: Ref)
+  requires acc(x.f)
+{
+  nothing_required(x)
+  assert perm(x.f) == write
+}
