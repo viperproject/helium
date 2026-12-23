@@ -74,7 +74,6 @@ fixed as well.
 | Permission amount given by a function, under a quantifier | insufficient permission | 4 | Prusti binary searches in `Ru1/prusti/verify_overflow/pass` | `permission_amount_from_function.vpr` |
 | Call whose precondition needs a permission only conditionally | snap value outside footprint | 1 | Nagini `secc-ct.py` (`abs_max_list`) | `conditional_precondition_permission.vpr` |
 | `old` read covered through an alias | deref outside footprint | 1 | `arrays_quickselect_rec_index-shifting` (`swap`) | `old_read_through_alias.vpr` |
-| `a != b` from permission amounts collected in two branches | assertion failed | 1 | `test_backward_dep_c` | `disequality_from_split_permission.vpr` |
 | `acc(t.f)` implies `t != null` | assertion failed | 1 | `0075_AVLTree.nokeys` (`rebalance*`) | `field_permission_implies_non_null.vpr` |
 | Function through a nested `fold` | assertion failed | 1 | `linkedlists` (`append`, `insert`) | `function_through_nested_fold.vpr` |
 | Recursive call in the function's own postcondition | assertion failed | 1 | VerCors `RedBlack/Util.java` | `recursive_call_in_own_postcondition.vpr` |

@@ -1,0 +1,221 @@
+// suite: no-z3
+// Two permissions that would be more than the whole of a location are at different
+// locations, and of those that cannot be held together one is not held.
+field f: Int
+field g: Int
+
+method oneUnderACondition(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f) && (b ==> acc(x.f))
+{
+  assert b ==> x != y
+}
+
+method bothUnderConditions(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires (b ==> acc(x.f)) && (c ==> acc(y.f))
+{
+  assert b && c ==> x != y
+}
+
+method anAmountUnderACondition(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f, 1/2)
+{
+  inhale b ==> acc(x.f, 3/4)
+  assert b ==> x != y
+}
+
+method theSameLocation(x: Ref, b: Bool)
+  requires acc(x.f) && (b ==> acc(x.f, 1/2))
+{
+  assert !b
+}
+
+method underAnotherName(x: Ref, y: Ref, z: Ref, b: Bool)
+  requires acc(y.f, 3/4) && (b ==> acc(x.f))
+{
+  assume x == z
+  assert b ==> z != y
+}
+
+method anyShare(x: Ref, y: Ref, z: Ref, p: Perm)
+  requires acc(x.f) && none < p && acc(y.f, p) && acc(z.f, wildcard)
+{
+  assert x != y && x != z
+}
+
+predicate C(x: Ref, b: Bool) { b ==> acc(x.f) }
+
+method outOfAPredicate(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f) && C(x, b)
+{
+  unfold C(x, b)
+  assert b ==> x != y
+}
+
+method half(x: Ref)
+  requires acc(x.f, 1/2)
+
+method aPartIsTaken(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f) && (b ==> acc(x.f))
+{
+  assume b
+  half(x)
+  assert x != y
+}
+
+method aPartIsTakenOnABranch(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires acc(y.f) && (b ==> acc(x.f))
+{
+  if (b && c) { half(x) }
+  assert b ==> x != y
+}
+
+// `x` and `y` turn out to be one location, and hold more than a whole under `b`.
+method becomeOneLocation(x: Ref, y: Ref, b: Bool)
+  requires (b ==> acc(x.f, 1/2)) && (b ==> acc(y.f, 3/4))
+{
+  assume x == y
+  inhale !b ==> acc(y.f)
+  assert !b
+}
+
+// `d` says itself that the two are one location.
+method theConditionIsFalse(x: Ref, y: Ref, d: Bool)
+  requires acc(x.f, 1/2)
+{
+  inhale d ==> x == y && acc(y.f)
+  assert !d
+}
+
+// `assert !b` would assume `b`, and then it is known on its own that the two are too much.
+method onOneBranch(x: Ref, y: Ref, b: Bool)
+{
+  if (b) { inhale acc(x.f) }
+  if (b) { inhale acc(y.f, 1/2) }
+  assume x == y
+  assert (b ? 1 : 2) == 2
+}
+
+method onOneBranchWithAnotherAmountOnTheOther(x: Ref, y: Ref, b: Bool)
+{
+  if (b) { inhale acc(x.f, 1/2) } else { inhale acc(x.f, 1/4) }
+  if (b) { inhale acc(y.f, 3/4) } else { inhale acc(y.f, 1/4) }
+  assume x == y
+  assert (b ? 1 : 2) == 2
+}
+
+method onBothArms(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f)
+{
+  if (b) { inhale acc(x.f) } else { inhale acc(x.f) }
+  assert x != y
+}
+
+// Each arm knows `!b`, and so does what comes after them. As above, `assert !b` would need
+// nothing of the join.
+method onBothArmsUnderACondition(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  if (c) { inhale b ==> acc(x.f) } else { inhale b ==> acc(x.f) }
+  assert (b ? 1 : 2) == 2
+}
+
+// After the join `b` is known, and then `b ? x : y` is `x`.
+method aLocationIsKnownAfterTheJoin(x: Ref, y: Ref, z: Ref, b: Bool, c: Bool)
+  requires acc((b ? x : y).f, 1/2) && acc(x.f, 1/2)
+  requires acc((b ? x : y).g, 1/2) && acc(x.g, 1/2)
+{
+  if (c) {
+    if (b) { inhale acc(z.f, 1/2) } else { inhale acc(z.f, 3/2) }
+  } else {
+    if (b) { inhale acc(z.f, 1/2) } else { inhale acc(z.f, 3/2) }
+  }
+  exhale acc(x.f) && acc(x.g)
+}
+
+method anotherAmountOnEachArm(x: Ref, y: Ref, z: Ref, b: Bool)
+  requires acc(y.f)
+{
+  if (b) { half(y) } else { exhale acc(y.f, 1/4) }
+  inhale acc(x.f)
+  assert x != y
+}
+
+method moreOnOneBranch(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  if (b) { exhale acc(x.f, 1/4) } else { exhale acc(x.f, 3/4) }
+  inhale acc(x.f, 1/2)
+  assert !b
+}
+
+// Whatever share of `P(x)` is opened, `x.f` has no more than the whole.
+predicate P(x: Ref) { acc(x.f) }
+
+method anUnknownAmount(x: Ref, p: Perm, b: Bool)
+  requires none < p && (b ==> acc(P(x), p))
+{
+  var v: Bool := b ==> (unfolding acc(P(x), p) in x.f > 0)
+  assert b ==> p <= write
+}
+
+method insideAnUnfolding(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f) && C(x, b)
+{
+  assert b ==> (unfolding C(x, b) in x != y)
+}
+
+function body(b: Bool): Bool
+  requires b
+  ensures b
+{ true }
+
+predicate Two(x: Ref, y: Ref) { acc(x.f, 2/3) && acc(y.f, 1/2) }
+
+// `Two(x, y)` alone gives `x != y`. What is held under `b` is added to its `x.f`, and must
+// not hide that.
+method besideMoreUnderACondition(x: Ref, y: Ref, b: Bool)
+  requires Two(x, y) && (b ==> acc(x.f, 1/4))
+{
+  assert unfolding Two(x, y) in x != y
+}
+
+method insideAnUnfoldingOfAContract(x: Ref, y: Ref, b: Bool)
+  requires (b ==> acc(x.f, 1/4)) && Two(x, y) && (unfolding Two(x, y) in body(x != y))
+{
+}
+
+// What is held beside `Two` depends on the condition under which it is opened: nothing in
+// the first, always more in the others.
+method eitherOneInAContract(x: Ref, y: Ref, b: Bool)
+  requires b ? acc(x.f) : (Two(x, y) && (unfolding Two(x, y) in body(x != y)))
+{
+  assert !b ==> x != y
+}
+
+method bothInAContract(x: Ref, y: Ref, b: Bool)
+  requires b ==> acc(x.f, 1/4) && Two(x, y) && (unfolding Two(x, y) in body(x != y))
+{
+  assert b ==> x != y
+}
+
+method underAnotherCondition(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires b ==> (c ==> acc(x.f, 1/4)) && Two(x, y)
+  requires b && c ==> (unfolding Two(x, y) in body(x != y))
+{
+}
+
+method inTheStateBefore(x: Ref, y: Ref, b: Bool)
+  requires b ? acc(x.f) : Two(x, y)
+  ensures b ? acc(x.f) : (Two(x, y) && (unfolding Two(x, y) in body(x != y)))
+  ensures old(b ? true : (unfolding Two(x, y) in body(x != y)))
+{
+}
+
+method opened(x: Ref, y: Ref, b: Bool)
+  requires (b ==> acc(x.f, 1/4)) && Two(x, y)
+{
+  if (b) {
+    unfold Two(x, y)
+    assert x != y
+  }
+}

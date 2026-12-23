@@ -3,7 +3,7 @@
 // The `if` leaves `x.f` held only under `[b+]`: a chunk with a bare `1/1` amount
 // and that literal as its `Chunk::guard`. The following `inhale` then merges an
 // unconditional `1/2` onto it. Summing the two amounts as if both were held
-// unconditionally gives `3/2`, which the bound axiom in `assume_location_axioms`
+// unconditionally gives `3/2`, which the bound axiom in `assume_room_for`
 // folds against the field's `1/1` bound into `union(false, true)` — the whole
 // method goes inconsistent and every goal, `false` included, discharges.
 //
@@ -54,15 +54,18 @@ method two_arms_then_inhale(x: Ref, y: Ref, b: Bool)
 }
 
 // The consolidating flavour: `inhale x == y` merges the two address classes, so
-// `find_chunk_consolidated` folds both guarded chunks before the inhale is added.
+// `find_chunk_consolidated` folds both guarded chunks before the inhale is added. Half
+// of `x.f` is held on either arm, so the inhale makes a whole. Folded without their guards
+// they are a whole on either arm, and the inhale is too much. `b` and not `false`: so a
+// guard that is lost on one arm only is noticed, too.
 method consolidated_aliases(x: Ref, y: Ref, b: Bool)
 {
     if (b) {
-        inhale acc(x.f, write)
+        inhale acc(x.f, 1/2)
     } else {
-        inhale acc(y.f, write)
+        inhale acc(y.f, 1/2)
     }
     inhale x == y
     inhale acc(x.f, 1/2)
-    assert false //~ ERROR: assertion failed
+    assert b //~ ERROR: assertion failed
 }

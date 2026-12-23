@@ -256,8 +256,7 @@ pub(crate) enum SlotShape<R, P> {
 /// A resource's verified body as a **pure term recipe**. Each call site rebuilds
 /// the footprint addresses, permissions, and body boolean from these recipes
 /// (params → args, slot values supplied by the caller), importing no e-classes;
-/// the caller re-derives any merge it needs via its own
-/// `heap_union`/`assume_location_axioms` (Finding C).
+/// the caller re-derives any merge it needs via its own `heap_union` (Finding C).
 #[derive(Clone)]
 pub(crate) struct ResourceDefinition {
     pub(crate) footprint: Vec<SlotRecipe>,

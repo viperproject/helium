@@ -118,7 +118,7 @@ fn check_well_formed_in_scratch(
     let i1 = if matches!(check, QpCheck::Body | QpCheck::InhaleAssumingInjectivity) {
         let i1 = eval_qp_instance_checked(ctx, caps, q, &x1, pc)?;
         // Non-negative, per arm: `path ==> not(p < 0)` for each leaf `p`.
-        for (p, path) in arms(&i1.perm) {
+        for (p, path) in i1.perm.arms() {
             let lits: Vec<_> = pc.iter().chain(&path).copied().collect();
             let zero = expr!(ctx, 0 / 1);
             let goal = expr!(ctx, not({ p } < r { zero }));
@@ -148,7 +148,7 @@ fn check_well_formed_in_scratch(
     // antecedent is split into one case per pair of arms. pc ++ antecedents:
     // the order `prove_under_pc` (and the block scratch's cube prefix test)
     // expects, as in a pure `forall`'s WD check.
-    let (arms1, arms2) = (arms(&i1.perm), arms(&i2.perm));
+    let (arms1, arms2) = (i1.perm.arms(), i2.perm.arms());
     for (p1, path1) in &arms1 {
         for (p2, path2) in &arms2 {
             let mut lits = pc.to_vec();
@@ -175,14 +175,6 @@ fn check_well_formed_in_scratch(
         }
     }
     Ok(())
-}
-
-/// The non-zero arms of `perm`: each leaf amount with the branch literals that
-/// reach it, outermost first. A binding holds permission only on these.
-fn arms(perm: &ChunkPerm) -> Vec<(Id, Vec<(Id, Polarity)>)> {
-    let mut out = Vec::new();
-    perm.for_each_leaf_under(&mut |id, path| out.push((id, path.to_vec())));
-    out
 }
 
 /// The permission held at an address, guards folded in. Supplied by the caller,

@@ -131,7 +131,7 @@ fn heap_subtract_inner(
     demand: Demand,
     pass: ConsumePass,
 ) -> Result<(Heap, Value), VerifyError> {
-    let (out, existing) = find_chunk_consolidated(ctx, h1, kind, addr, pc_lits, true);
+    let (out, existing) = find_chunk_consolidated(ctx, h1, kind, addr, true);
     // Every rung below pairs `addr` with the group's chunks by class, so it reads
     // the group as consolidated (one chunk per class), not as it came in.
     let held = &out.clone();

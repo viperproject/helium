@@ -1,0 +1,163 @@
+// A permission that is held under a condition says nothing where the condition is false,
+// whichever way it came in. The last claim of each method is false there. What is known
+// to follow is asserted in front of it.
+field f: Int
+
+predicate P(x: Ref) { acc(x.f) }
+predicate C(x: Ref, c: Bool) { c ==> acc(x.f) }
+predicate Q(x: Ref) { P(x) }
+
+method gives(x: Ref, b: Bool)
+  ensures b ==> acc(x.f)
+
+method anInhale(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f)
+{
+  inhale b ==> acc(x.f)
+  assert b ==> x != y
+  assert x != y //~ ERROR: assertion failed
+}
+
+method bothArms(x: Ref, y: Ref, z: Ref, b: Bool)
+  requires acc(y.f)
+{
+  inhale b ? acc(x.f) : acc(z.f)
+  assert (b ==> x != y) && (!b ==> z != y)
+  assert x != y //~ ERROR: assertion failed
+}
+
+method aCall(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f)
+{
+  gives(x, b)
+  assert b ==> x != y
+  assert x != y //~ ERROR: assertion failed
+}
+
+method aCallOnABranch(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires acc(y.f)
+{
+  if (c) { gives(x, b) }
+  assert b && c ==> x != y
+  assert b ==> x != y //~ ERROR: assertion failed
+}
+
+method aConditionalBody(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f) && C(x, b)
+{
+  unfold C(x, b)
+  assert b ==> x != y
+  assert x != y //~ ERROR: assertion failed
+}
+
+method unfoldedOnABranch(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires acc(y.f) && (c ==> C(x, b))
+{
+  if (c) { unfold C(x, b) }
+  assert b && c ==> x != y
+  assert b ==> x != y //~ ERROR: assertion failed
+}
+
+method unfoldingOfAConditionalBody(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires acc(y.f) && (c ==> C(x, b))
+{
+  var v: Bool := c ? (unfolding C(x, b) in true) : true
+  assert b && c ==> x != y
+  assert b ==> x != y //~ ERROR: assertion failed
+}
+
+method oneInAnother(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires acc(y.f) && (b && c ==> Q(x))
+{
+  var v: Bool := b && c ? (unfolding Q(x) in (unfolding P(x) in true)) : true
+  assert b && c ==> x != y
+  assert b ==> x != y //~ ERROR: assertion failed
+}
+
+method besideAnother(x: Ref, y: Ref, z: Ref, b: Bool)
+  requires acc(y.f) && (b ==> P(x) && P(z))
+{
+  var v: Bool := b ? (unfolding P(x) in (unfolding P(z) in x != z)) : true
+  assert b ==> x != y && x != z
+  assert x != z //~ ERROR: assertion failed
+}
+
+method anExhale(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f) && (b ==> P(x))
+{
+  exhale b ==> (unfolding P(x) in true)
+  assert b ==> x != y
+  assert x != y //~ ERROR: assertion failed
+}
+
+method anExhaleBeforeAnInhale(x: Ref, y: Ref, z: Ref, b: Bool)
+  requires acc(x.f, 1/2) && acc(z.f, 1/2)
+{
+  exhale b ==> acc(x.f, 1/2)
+  inhale b ==> acc(y.f)
+  assert b ==> y != z
+  assert y != x //~ ERROR: assertion failed
+}
+
+method atALabel(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f) && (b ==> P(x))
+{
+  label l
+  inhale acc(y.f, 0/1)   // `l` is another heap than this one
+  var v: Bool := b ? old[l](unfolding P(x) in x.f == x.f) : true
+  assert b ==> x != y
+  assert x != y //~ ERROR: assertion failed
+}
+
+function get(x: Ref): Int
+  requires P(x)
+{
+  unfolding P(x) in x.f
+}
+
+method aFunction(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f) && (b ==> P(x))
+{
+  var v: Int := b ? get(x) : 0
+  assert b ==> (unfolding P(x) in x != y)
+  assert x != y //~ ERROR: assertion failed
+}
+
+method aLoopOnABranch(x: Ref, y: Ref, b: Bool, n: Int)
+  requires acc(y.f) && (b ==> acc(x.f))
+{
+  var i: Int := n
+  if (b) {
+    while (i > 0) invariant acc(x.f) { i := i - 1 }
+  }
+  assert b ==> x != y
+  assert x != y //~ ERROR: assertion failed
+}
+
+method anInvariant(x: Ref, y: Ref, b: Bool, n: Int)
+  requires acc(y.f) && (b ==> acc(x.f))
+{
+  var i: Int := n
+  while (i > 0) invariant b ==> acc(x.f) { i := i - 1 }
+  assert b ==> x != y
+  assert x != y //~ ERROR: assertion failed
+}
+
+// `x` and `z` are one location inside of the `unfolding`.
+predicate S(x: Ref, z: Ref) { x == z && acc(x.f, 1/2) && acc(z.f, 1/4) }
+
+method becomeOneInside(x: Ref, y: Ref, z: Ref, b: Bool)
+  requires acc(y.f, 1/2) && (b ==> S(x, z))
+{
+  var v: Bool := b ? (unfolding S(x, z) in true) : true
+  assert x != y //~ ERROR: assertion failed
+}
+
+method consistent(x: Ref, y: Ref, b: Bool)
+  requires acc(y.f) && (b ==> P(x))
+{
+  var v: Bool := b ? (unfolding P(x) in true) : true
+  if (!b) {
+    assert false //~ ERROR: assertion failed
+  }
+}

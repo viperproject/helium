@@ -1,14 +1,7 @@
-// KNOWN LIMITATION: "assertion failed" on `b.f == 1` after writing `a.f`.
-//
 // Just before the write, `a.f` is held fully: half from the precondition, and
 // the other half from the precondition if `i == 0` or from the `inhale` if
 // `i > 0`. With the half of `b.f` this makes `a != b`, so the write leaves
-// `b.f` alone. Helium does not derive `a != b` here. With a `Bool` in place of
-// the comparisons on `i`, it does.
-//
-// `Ref__loop_body_72` in
-// `Vi/viper/quantifiedpermissions/third_party/test_backward_dep_c` verifies once
-// the receivers `a[i]`, `a[i + 1]`, `b[i]` and `c[i]` are assumed to differ.
+// `b.f` alone.
 field f: Int
 
 method m(a: Ref, b: Ref, i: Int)
@@ -16,7 +9,7 @@ method m(a: Ref, b: Ref, i: Int)
   requires acc(a.f, 1/2) && (i == 0 ==> acc(a.f, 1/2))
   requires acc(b.f, 1/2) && b.f == 1
   ensures acc(a.f) && acc(b.f, 1/2)
-  ensures b.f == 1 //~ ERROR: assertion failed
+  ensures b.f == 1
 {
   if (i > 0) {
     inhale acc(a.f, 1/2)

@@ -8,8 +8,8 @@
 // Regression for a real unsoundness. This verified from `b186cbb` (the
 // guard-hoisted merge, which left a conditionally-held chunk's perm a bare
 // `Leaf` where the older `?:0` encoding made it a `Select` that the axiom's
-// `as_leaf()` cost filter skipped) until `assume_location_axioms` learned to
-// meet the two chunks' presence cubes and drop disjoint pairs.
+// `as_leaf()` cost filter skipped) until the axiom took the guards into account:
+// each chunk counts only where its guard holds.
 //
 // Companion positive controls, which must keep verifying:
 // `tests/cases/passing/permissions/guarded_nonaliasing_still_fires.vpr`.

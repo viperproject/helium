@@ -8,8 +8,8 @@
 //
 // So the total is built with `perm_add`, which distributes over the gates' `Select`s
 // and leaves one concrete amount per branch. That is sound only because the bound
-// axiom in `assume_location_axioms` gates each leaf by the arm that reaches it
-// (`ChunkPerm::for_each_leaf_under`). Without that gating the *unsound* shape —
+// axiom in `assume_room_for` gates each leaf by the arm that reaches it
+// (`fits`). Without that gating the *unsound* shape —
 // `if (b) { inhale acc(x.f, write) }` then `inhale acc(x.f, 1/2)`, whose `b` arm
 // sums to `3/2` — would fold the `1/1` bound to `false` ungated and make the whole
 // method inconsistent. See `tests/cases/failing/guarded_merge_chunks.vpr`, and

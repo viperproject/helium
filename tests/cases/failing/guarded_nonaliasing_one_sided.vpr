@@ -5,11 +5,8 @@
 // the two are genuinely both held and `x != y` does follow — but only there, and
 // the assertion below sits after the join with no path condition.
 //
-// Two ways this was derived unconditionally before the fix: the merged chunk's
-// guard was ignored outright, and — the half the guard cube alone does not cover
-// — `heap_union` states the axioms once per `inhale`, from *inside* the arm,
-// where both chunks are unguarded and only the block's control cube separates
-// them. Both are covered by meeting `Chunk::guard` with `ctx.current_cube()`.
+// An amount counts only under the guard of its chunk. Inside of the arm neither chunk
+// has one: there the axiom is stated under the region of the heap, which is the arm.
 //
 // See `tests/cases/failing/guarded_nonaliasing_two_arms.vpr` for the complementary
 // shape and the history.

@@ -1,0 +1,12 @@
+// suite: no-z3
+// What a loop gives back at its end is held beside what it never got, so the two are
+// at different locations.
+field f: Int
+
+method locations(x: Ref, z: Ref, n: Int)
+  requires acc(x.f) && acc(z.f)
+{
+  var y: Ref := z
+  while (n > 0) invariant acc(y.f) { y := new(f) }
+  assert x != y
+}
