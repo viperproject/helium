@@ -1,0 +1,41 @@
+// suite: no-z3
+//
+// A call in the body of a quantified goal unfolds at the fresh value, under the
+// condition its precondition was checked under.
+
+domain D {
+  function t(i: Int): Bool
+}
+
+function plus_two(v: Int): Int
+{ v + 2 }
+
+function positive(v: Int): Int
+  requires 0 < v
+  ensures result == v
+{ v }
+
+method unfolds()
+{
+  assert forall i: Int :: { t(i) } t(i) ==> plus_two(i) == i + 2
+}
+
+method precondition_from_the_condition()
+{
+  assert forall i: Int :: { t(i) } 0 < i ==> positive(i) == i
+}
+
+// The goal is a call whose body is the quantifier.
+function all_positive_from(x: Int): Bool
+  requires 0 < x
+{ forall i: Int :: { t(i) } 0 < x + i ==> 0 < shifted(x + i) }
+
+function shifted(v: Int): Int
+  requires 0 < v
+{ v }
+
+method body_is_the_quantifier(a: Int)
+  requires 0 < a
+{
+  assert all_positive_from(a)
+}

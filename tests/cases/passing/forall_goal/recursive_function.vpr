@@ -1,0 +1,14 @@
+// The quantifier in the body of a recursive function is opened once, and the
+// goal, which needs arithmetic (`a == b`), still reaches the solver.
+
+domain D { function t(i: Int): Bool }
+
+function below(x: Int): Bool
+{ forall y: Int :: { t(y) } 0 <= y && y < x ==> below(y) }
+
+method same_value(a: Int, b: Int)
+  requires below(a)
+  requires a <= b && b <= a
+{
+  assert below(b)
+}

@@ -637,6 +637,17 @@ impl Host {
         }
     }
 
+    /// A fresh value with a number this graph has not used. The verifier hands
+    /// out the numbers of the live graph, so this is only for a graph that is
+    /// thrown away.
+    pub(crate) fn new_fresh(&mut self) -> Id {
+        assert!(
+            self.scratch,
+            "a live graph's fresh values are the context's"
+        );
+        self.fresh(u32::try_from(self.fresh.len()).expect("more than 2^32 fresh values"))
+    }
+
     pub(crate) fn lit(&mut self, rows: &impl Rows, lit: LitId) -> Id {
         match lit {
             LitId::TRUE => return self.find(TRUE),

@@ -131,8 +131,12 @@ pub struct ProverConfig {
     /// still prove injectivity before using an inverse.
     pub assume_injectivity_on_inhale: bool,
     /// Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`
-    /// (`VerifyContext::prove_by_ite_decomposition`).
+    /// (`VerifyContext::prove_by_decomposition`).
     pub ite_decompose: bool,
+    /// Whether a goal `forall x :: e` may be proved by proving `e` at a fresh
+    /// value (`VerifyContext::prove_by_decomposition`). Conditions in `e` are
+    /// assumed only with `ite_decompose`.
+    pub forall_intro: bool,
 }
 
 impl Default for ProverConfig {
@@ -140,6 +144,7 @@ impl Default for ProverConfig {
         ProverConfig {
             assume_injectivity_on_inhale: false,
             ite_decompose: true,
+            forall_intro: true,
         }
     }
 }
@@ -307,7 +312,7 @@ mod tests {
         let config = parse(
             "[smt]\nenabled = false\nsolver = \"z3\"\nrlimit = 7\n\
              [triggers]\nantecedent_triggers = false\n\
-             [prover]\nassume_injectivity_on_inhale = true\nite_decompose = false\n\
+             [prover]\nassume_injectivity_on_inhale = true\nite_decompose = false\nforall_intro = false\n\
              [rewrite]\ndrop_rules = [\"contra-congruence\"]\n",
         )
         .unwrap();
@@ -323,6 +328,7 @@ mod tests {
             prover: ProverConfig {
                 assume_injectivity_on_inhale: true,
                 ite_decompose: false,
+                forall_intro: false,
             },
             rewrite: RewriteConfig {
                 drop_rules: vec!["contra-congruence".into()],

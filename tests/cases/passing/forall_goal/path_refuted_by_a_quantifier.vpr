@@ -1,0 +1,22 @@
+// suite: no-z3
+//
+// Whether `r.f` is held is asked where `c` is false, a path that contradicts the
+// preconditions. The proof assumes `c` false as a whole, though `c` equals a
+// quantifier that could be replaced by its body. So this case guards the order of
+// the steps; it verifies without `prover.forall_intro` too.
+
+domain D {
+  function t(i: Int): Bool
+  function h(i: Int): Int
+}
+
+field f: Int
+
+method client(r: Ref, p: Bool, c: Bool)
+  requires c == (forall i: Int :: { t(i) } h(i) == 3)
+  requires c || p
+  requires c || !p
+{
+  inhale c ? acc(r.f) : true
+  exhale acc(r.f)
+}

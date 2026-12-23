@@ -6,7 +6,7 @@
 // does not fire unconditionally. Collapsing `ite(x == 0, 10, f(x)) ≡ 10` then
 // needs a case split on `x == 0`: the `x == 0` arm folds, the other arm goes
 // through the released guard. Neither arm is a *constant*, so the
-// `ite_decompose` tier (`Context::prove_by_ite_decomposition`) does not apply —
+// `ite_decompose` tier (`VerifyContext::prove_by_decomposition`) does not apply —
 // it only telescopes an `ite` with a `true`-constant arm, never forks.
 //
 // The forking goal-directed case split that used to close this ("tier 4") was

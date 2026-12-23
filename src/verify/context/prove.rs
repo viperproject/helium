@@ -10,14 +10,15 @@
 use crate::verify::context::graph_utils::{self, ProbeGraph};
 use crate::verify::smt_rung::{self, Foralls};
 use crate::{
+    config::ProverConfig,
     verify::{
         context::{
             VerifyContext,
             scratch::{BlockScratch, ScratchId},
         },
         egraph::{EGraph, FALSE, Id, TRUE},
-        lang::Symbolic,
-        stats,
+        lang::{RecipeId, Symbolic},
+        rewrite, stats,
     },
     vmir::{Literal, Polarity},
 };
@@ -25,7 +26,7 @@ use crate::{
 pub(crate) use crate::verify::origin::Obligation;
 
 /// How hard a decomposition's working graph has been run since its last
-/// assumption — the escalation ladder [`VerifyContext::prove_by_ite_decomposition`]
+/// assumption — the escalation ladder [`VerifyContext::prove_by_decomposition`]
 /// climbs when its chain stalls, cheapest rung first.
 ///
 /// A link itself only ever needs `Rebuilt`; the rungs above it are bought on the
@@ -97,8 +98,9 @@ impl<'a> VerifyContext<'a> {
     /// 6. `probe` — the only tier that clones: the block scratch, or (functions
     ///    and resources, which have no CFG) a ground clone with the path condition
     ///    assumed and saturated.
-    /// 7. `ite_decompose` — non-forking `ite`-goal decomposition on that probe,
-    ///    see [`Self::prove_by_ite_decomposition`]. The last resort: there is
+    /// 7. `ite_decompose`, `forall_intro` — taking the goal apart on that probe,
+    ///    `c ==> e` by assuming `c` and `forall x :: e` by making `x` a fresh
+    ///    value, see [`Self::prove_by_decomposition`]. The last resort: there is
     ///    **no case split**, so a goal needing genuine reasoning-by-cases over
     ///    an opaque condition is reported unproven.
     ///
@@ -217,7 +219,7 @@ impl<'a> VerifyContext<'a> {
             .all(|(id, pol)| self.egraph.truth(*id) == Some(*pol == Polarity::Positive))
         {
             let probe = ProbeGraph::clone_of(&self.egraph);
-            let proven = self.prove_by_ite_decomposition(probe, goal, Rung::Saturated, false)
+            let proven = self.prove_by_decomposition(probe, goal, Rung::Saturated, false)
                 || self.prove_by_smt(goal, pc_lits, effort, obligation);
             if proven {
                 self.record_proven(imp, true_);
@@ -246,7 +248,7 @@ impl<'a> VerifyContext<'a> {
             // Then the non-forking ite-goal decomposition, and finally Z3, which
             // adds arithmetic and real case splits.
             probe.find(goal) == probe.find(TRUE)
-                || self.prove_by_ite_decomposition(probe, goal, Rung::Saturated, false)
+                || self.prove_by_decomposition(probe, goal, Rung::Saturated, false)
                 || self.prove_by_smt(goal, pc_lits, effort, obligation)
         };
 
@@ -388,7 +390,7 @@ impl<'a> VerifyContext<'a> {
     /// the cube is discharged with no per-obligation clone (a "free hit").
     /// Obligations carrying extra pc literals (a perm-`Select` branch condition)
     /// clone the *warm* scratch and hand `pc ⇒ goal` — the extra literals only — to
-    /// [`Self::prove_by_ite_decomposition`], which assumes them by telescoping the
+    /// [`Self::prove_by_decomposition`], which assumes them by telescoping the
     /// chain. Assuming them here in a loop and saturating would be the same work
     /// with a full saturation where a reduce per literal does.
     pub(super) fn prove_via_scratch(&mut self, goal: Id, pc_lits: &[(Id, Polarity)]) -> bool {
@@ -471,7 +473,7 @@ impl<'a> VerifyContext<'a> {
         if all_sat {
             stats::bump(|s| s.block_scratch_freehits += 1);
             let probe = sc.detached_clone();
-            return self.prove_by_ite_decomposition(probe, tg.in_clone(), Rung::Saturated, false);
+            return self.prove_by_decomposition(probe, tg.in_clone(), Rung::Saturated, false);
         }
 
         // Off-path: a literal that already folds against its required polarity
@@ -505,7 +507,7 @@ impl<'a> VerifyContext<'a> {
         probe.rebuild();
         // The scratch arrives saturated and the chain assumes nothing until its
         // first pick, so no saturation is owed up front.
-        self.prove_by_ite_decomposition(probe, imp, Rung::Saturated, refuting)
+        self.prove_by_decomposition(probe, imp, Rung::Saturated, refuting)
     }
 
     /// Persist a proven obligation, so future identical ones hit the `memo` tier,
@@ -517,10 +519,13 @@ impl<'a> VerifyContext<'a> {
         self.egraph.rebuild();
     }
 
-    /// Tier 3.5 — **non-forking `ite`-goal decomposition**. When the goal's
-    /// class holds an `ite` with a *`true` constant arm*, that arm's world is
-    /// already discharged, so the goal reduces to proving the **other** arm
-    /// under the corresponding condition polarity — **one** probe, never a fork:
+    /// Tier 3.5 — **non-forking goal decomposition**: replace the goal by one it
+    /// follows from, in one graph, until it is true or nothing applies.
+    ///
+    /// When the goal's class holds an `ite` with a *`true` constant arm*, that
+    /// arm's world is already discharged, so the goal reduces to proving the
+    /// **other** arm under the corresponding condition polarity — **one** probe,
+    /// never a fork:
     ///
     /// - `ite(c, true, e)  ⟸  e` proven under `¬c`
     /// - `ite(c, e, true)  ⟸  e` proven under `c`   (this is `c ⟹ e`, i.e. a
@@ -546,9 +551,25 @@ impl<'a> VerifyContext<'a> {
     /// so with `refuting`, and a goal class without a candidate is then refuted as
     /// it stands: assumed false, with `false` left to prove.
     ///
-    /// Terminates without a depth cap: each iteration assumes one
-    /// *previously-unknown* condition and the e-graph has finitely many, which the
-    /// `assumed` set makes explicit. `prover.ite_decompose = false` disables it.
+    /// `prover.ite_decompose = false` disables the steps above.
+    ///
+    /// Where none of this applies to the saturated graph and the class holds a
+    /// quantifier `forall x :: e`, the goal becomes `e` at a fresh value for each
+    /// binder ([`rewrite::open_goal`]). Nothing is known about the fresh values,
+    /// so what is proved of them holds of all values. Conditions assumed
+    /// afterwards come from the goal itself, so they do not weaken that. The graph
+    /// is a throwaway already, so there is no further clone, but the fresh values
+    /// are new terms for the assumed quantifiers to match.
+    /// `prover.forall_intro = false` disables this step.
+    ///
+    /// Terminates without a depth cap. Between two quantifiers an iteration
+    /// assumes one *previously-unknown* condition, which the `assumed` set makes
+    /// explicit, and there are finitely many, since the rules build finitely many
+    /// terms ([`rewrite::MAX_GENERATION`]). Each quantifier of the program is
+    /// opened at most once per goal, whatever it captures (`opened`). Without that,
+    /// `r(x) { forall y :: y < x ==> r(y) }` would go on for ever: its body at a
+    /// fresh `y` holds `r(y)`, which unfolds to the same quantifier over that `y`.
+    /// A proof that needs a second one is left to the solver.
     ///
     /// **Cost model.** A link only needs the *terminating* reductions: assuming
     /// `cᵢ` const-folds the `ite` and the next link is the surviving arm's own
@@ -565,19 +586,32 @@ impl<'a> VerifyContext<'a> {
     /// taken by value because the assumptions stay in it: the one graph is
     /// threaded across the chain, so its ids stay stable and `assumed` (a set of
     /// condition classes) is a sound progress guard.
-    fn prove_by_ite_decomposition(
+    fn prove_by_decomposition(
         &mut self,
         mut work: ProbeGraph,
         goal: Id,
         entry: Rung,
         refuting: bool,
     ) -> bool {
-        if !self.config.prover.ite_decompose {
+        let ProverConfig {
+            ite_decompose,
+            forall_intro,
+            ..
+        } = self.config.prover;
+        if !ite_decompose && !forall_intro {
             return false;
         }
         let mut goal = goal;
         let mut rung = entry;
         let mut assumed: crate::dhash::HashSet<Id> = crate::dhash::HashSet::default();
+        let mut opened: Vec<RecipeId> = Vec::new();
+        let proven = |opened: &[RecipeId]| {
+            stats::bump(|s| match opened {
+                [] => s.prove_ite_decompose += 1,
+                _ => s.prove_forall_intro += 1,
+            });
+            true
+        };
         loop {
             // The assumptions accumulated along this chain are contradictory, so
             // the surviving arm is unreachable and the goal holds vacuously. This
@@ -585,13 +619,11 @@ impl<'a> VerifyContext<'a> {
             // *derivable*, it is enough that assuming `c` refutes itself, which is
             // strictly weaker than asking saturation to produce `¬c` outright.
             if work.is_inconsistent() {
-                stats::bump(|s| s.prove_ite_decompose += 1);
-                return true;
+                return proven(&opened);
             }
             let g = work.find(goal);
             if work.truth(g) == Some(true) {
-                stats::bump(|s| s.prove_ite_decompose += 1);
-                return true;
+                return proven(&opened);
             }
             // Pick a `true`-constant-arm ite: the surviving arm is the *other*
             // branch, to be proven under the condition that reaches it.
@@ -611,7 +643,8 @@ impl<'a> VerifyContext<'a> {
                     work.find(branch) != g && !assumed.contains(&work.find(cond))
                 };
             let mut plan: Option<(Id, bool, Id)> = None;
-            for [c, x, y] in work.ites(g) {
+            let ites = if ite_decompose { work.ites(g) } else { vec![] };
+            for [c, x, y] in ites {
                 // ite(c, e, true) ⟸ e under c
                 if work.truth(y) == Some(true) && usable(&work, &assumed, c, x) {
                     plan = Some((c, true, x));
@@ -624,6 +657,7 @@ impl<'a> VerifyContext<'a> {
                 }
             }
             if plan.is_none()
+                && ite_decompose
                 && refuting
                 && work.truth(g).is_none()
                 && usable(&work, &assumed, g, FALSE)
@@ -646,15 +680,33 @@ impl<'a> VerifyContext<'a> {
                         graph_utils::run_probe(&mut work, Some(goal));
                         rung = Rung::Saturated;
                     }
-                    Rung::Saturated => return false,
+                    // Every other step has failed, so opening a quantifier
+                    // takes no proof away from them. A goal known to be
+                    // false has nothing to open.
+                    Rung::Saturated => {
+                        if !forall_intro || work.truth(g).is_some() {
+                            return false;
+                        }
+                        let next = (work.foralls(g).into_iter())
+                            .filter(|(_, recipe)| !opened.contains(recipe))
+                            .find_map(|(q, recipe)| {
+                                Some((recipe, rewrite::open_goal(&mut work, q)?))
+                            });
+                        let Some((recipe, body)) = next else {
+                            return false;
+                        };
+                        work.rebuild();
+                        rung = Rung::Rebuilt;
+                        opened.push(recipe);
+                        goal = body;
+                    }
                 }
                 continue;
             };
             // If the condition already can't take `want`, the constant-`true`
             // arm is the only reachable one — the goal holds outright.
             if work.truth(cond) == Some(!want) {
-                stats::bump(|s| s.prove_ite_decompose += 1);
-                return true;
+                return proven(&opened);
             }
             // Progress guard: assuming a condition already assumed on this chain
             // would re-saturate an identical graph — give up instead of looping.

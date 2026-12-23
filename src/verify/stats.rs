@@ -143,6 +143,9 @@ pub struct VerifyStats {
     /// Goals discharged by the last tier — non-forking `ite`-goal decomposition
     /// (a constant branch reduces the goal to its other branch, no case split).
     pub prove_ite_decompose: u64,
+    /// Goals the same tier discharged after replacing a quantifier by its body at
+    /// fresh values. Not counted in [`Self::prove_ite_decompose`].
+    pub prove_forall_intro: u64,
     /// Permission-positivity leaves settled by their structure alone
     /// (`perm_known_positive`), before any prover call.
     pub prove_perm_positive_structural: u64,

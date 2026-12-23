@@ -1,0 +1,71 @@
+// suite: no-z3
+//
+// A quantified goal is proved in the e-graph: its binders become fresh values,
+// and what is left to prove is its body.
+
+domain D {
+  function f(x: Int): Int
+  function g(x: Int): Int
+  function p(x: Int): Bool
+  function r(x: Int, y: Int): Bool
+}
+
+// The body follows from two assumed quantifiers.
+method chained()
+  requires forall x: Int :: { f(x) } f(x) == g(x)
+  requires forall x: Int :: { g(x) } g(x) == 7
+{
+  assert forall x: Int :: { f(x) } f(x) == 7
+}
+
+// The condition is assumed of the fresh value.
+method guarded()
+  requires forall x: Int :: { f(x) } p(x) ==> f(x) == 7
+{
+  assert forall x: Int :: { f(x) } p(x) ==> f(x) == 7 && p(x)
+}
+
+// Behind a branch of the program and a condition of the goal.
+method under_a_condition(b: Bool, c: Bool)
+  requires b ==> c ==> (forall x: Int :: { f(x) } f(x) == 7)
+{
+  if (b) {
+    assert c ==> (forall x: Int :: { g(x) } { f(x) } g(x) == 3 ==> f(x) == 7)
+  }
+}
+
+// A quantifier in the body gets fresh values of its own.
+method nested()
+  requires forall x: Int, y: Int :: { r(x, y) } r(x, y)
+{
+  assert forall x: Int :: { p(x) } p(x) ==> (forall y: Int :: { r(x, y) } r(x, y))
+}
+
+// No value satisfies the condition.
+method vacuous()
+  requires forall x: Int :: { p(x) } !p(x)
+{
+  assert forall x: Int :: { p(x) } p(x) ==> f(x) == 1
+}
+
+// A quantified postcondition, proved on the way out and assumed by the caller.
+method ensures_forall()
+  requires forall x: Int :: { f(x) } f(x) == 7
+  ensures forall y: Int :: { f(y) } f(y) == 7
+
+method caller()
+  requires forall x: Int :: { f(x) } f(x) == g(x)
+  requires forall x: Int :: { g(x) } g(x) == 7
+  ensures forall y: Int :: { f(y) } f(y) == 7
+{
+  ensures_forall()
+}
+
+// The goal is true as a whole, by `p(1)`. At a fresh value it could not be proved:
+// its trigger `g(x)` does not occur in its body.
+method true_as_a_whole(c: Bool)
+  requires p(1) == (forall x: Int :: { g(x) } f(x) == 7)
+  requires c ==> (forall y: Int :: { p(y) } p(y))
+{
+  assert c ==> (forall x: Int :: { g(x) } f(x) == 7)
+}

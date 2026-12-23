@@ -453,6 +453,21 @@ impl EGraph {
             .collect()
     }
 
+    /// The quantifiers of `id`'s class, by the ids they were built as, with
+    /// their recipes.
+    pub(crate) fn foralls(&self, id: Id) -> Vec<(Id, RecipeId)> {
+        let symbols = self.symbols();
+        (self.host.members(id))
+            .filter_map(|m| match self.host.node(m) {
+                Node::App(head, ..) => match symbols.head_of(head) {
+                    Head::Forall(recipe) => Some((m, recipe)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether a quantifier may still decide `id`'s value: one occurs among the
     /// terms it is built from, not looking below a class whose value is known.
     pub(crate) fn reaches_forall(&self, id: Id) -> bool {

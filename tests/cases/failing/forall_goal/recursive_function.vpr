@@ -1,0 +1,28 @@
+// Proving the goal ends, though the body of the quantifier holds a call that
+// unfolds to the quantifier again, at another value.
+
+domain D { function t(i: Int): Bool }
+
+function below(x: Int): Bool
+{ forall y: Int :: { t(y) } 0 <= y && y < x ==> below(y) }
+
+method recursive(a: Int)
+{
+  assert below(a) //~ ERROR: assertion failed
+}
+
+domain Tree {
+  function is_node(x: Tree): Bool
+  function children(x: Tree): Seq[Tree]
+}
+
+function well_formed(x: Tree): Bool
+{
+  is_node(x) ==>
+    (forall i: Int :: { children(x)[i] } 0 <= i && i < |children(x)| ==> well_formed(children(x)[i]))
+}
+
+method tree(x: Tree)
+{
+  assert well_formed(x) //~ ERROR: assertion failed
+}
