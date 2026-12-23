@@ -685,7 +685,7 @@ fn sufficient_leaf(
 /// is underivable by saturation however long it runs; without this the leaf fell
 /// through to Z3, whose first query in a unit pays for translating the whole graph.
 /// Of the path condition only a stated `0 < s` and the condition of an `Ite` are used.
-fn known_positive(ctx: &VerifyContext<'_>, h: Id, pc: &[Lit]) -> bool {
+pub(in crate::verify::heap) fn known_positive(ctx: &VerifyContext<'_>, h: Id, pc: &[Lit]) -> bool {
     if let Some(h) = known_real(ctx, h) {
         return h > num::BigRational::from(num::BigInt::from(0));
     }

@@ -32,8 +32,9 @@ use crate::verify::egraph::Id;
 use crate::verify::error::VerifyError;
 use crate::verify::heap::agree::assume_agree;
 use crate::verify::heap::algebra::{
-    PermSum, WildcardAsks, chunk_share_at, chunk_under_pc, demands_nothing, gate_amount_by_pc,
-    perm_sub, perm_sub_aligned, prove_perm_positive, prove_sufficient, prove_sufficient_aligned,
+    Demand, PermSum, WildcardAsks, chunk_share_at, chunk_under_pc, demands_nothing,
+    gate_amount_by_pc, perm_sub, perm_sub_aligned, prove_perm_positive, prove_sufficient,
+    prove_sufficient_aligned,
 };
 use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::interface::{ReadRecipe, Value};
@@ -542,6 +543,23 @@ impl Shares {
         Ok((out, value))
     }
 
+    /// Take `needed` at `addr` from these holders by the rule for its `demand`:
+    /// a fixed amount must be covered ([`Shares::take`]), a `wildcard` asks only
+    /// for a positive share ([`Shares::take_wildcard`]).
+    pub(super) fn take_demand(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        out: Heap,
+        addr: Id,
+        needed: &ChunkPerm,
+        demand: Demand,
+    ) -> Result<(Heap, Value), VerifyError> {
+        match demand {
+            Demand::Concrete => self.take(ctx, out, addr, needed),
+            Demand::Wildcard => self.take_wildcard(ctx, out, addr, needed),
+        }
+    }
+
     /// Take a `wildcard` share at `addr` from these holders. The rule is the
     /// one `debit_wildcard` applies to a single chunk, per arm of the demand
     /// ([`wildcard_debit`]): where something is demanded the holders must hold
@@ -564,7 +582,13 @@ impl Shares {
         addr: Id,
         needed: &ChunkPerm,
     ) -> Result<(Heap, Value), VerifyError> {
-        let [s] = &self.shares[..] else {
+        let [
+            s @ Share {
+                source: ShareSource::Set(_),
+                ..
+            },
+        ] = &self.shares[..]
+        else {
             let total = self.total();
             let debit = wildcard_debit(ctx, &total, needed, &mut self.pc.clone())?;
             if matches!(debit, ChunkPerm::Zero) {
@@ -572,7 +596,6 @@ impl Shares {
             }
             return self.take(ctx, out, addr, &debit);
         };
-        debug_assert!(matches!(s.source, ShareSource::Set(_)));
         // A set's condition, its address gate and its debits are all inside
         // its amount (`qp_perm_at`), so its share has no `when` today. Checked
         // at run time anyway: a debit taken without its `when` would take

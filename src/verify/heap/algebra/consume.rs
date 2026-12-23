@@ -114,7 +114,7 @@ pub(in crate::verify::heap) fn heap_subtract(
         // pc-guarded fact ground e-class matching cannot see), or under an equality
         // the pc does not mention.
         return heap_subtract_summarized_fallbacks(
-            ctx, held, out, kind, None, addr, &needed, pc_lits,
+            ctx, held, out, kind, None, addr, &needed, pc_lits, demand,
         );
     };
 
@@ -170,6 +170,7 @@ pub(in crate::verify::heap) fn heap_subtract(
             addr,
             &needed,
             pc_lits,
+            demand,
         );
         if let Err(VerifyError::InsufficientPermission) = summarized {
             // Last: the chunk alone again, this time with Z3.
@@ -318,6 +319,7 @@ fn heap_subtract_summarized_fallbacks(
     addr: Id,
     needed: &ChunkPerm,
     pc_lits: &[(Id, Polarity)],
+    demand: Demand,
 ) -> Result<(Heap, Value), VerifyError> {
     // 1. pc-implied aliasing. The whole partner *set* is collected, not the first
     //    hit: several held chunks can coincide with the demand under the pc, and only
@@ -333,13 +335,14 @@ fn heap_subtract_summarized_fallbacks(
     if !partners.is_empty() {
         let members = pc_alias_members(h1, kind, existing, &partners);
         if !members.is_empty() {
-            return Shares::pc_aliased(ctx, kind, &members, pc_lits).take(ctx, out, addr, needed);
+            return Shares::pc_aliased(ctx, kind, &members, pc_lits)
+                .take_demand(ctx, out, addr, needed, demand);
         }
     }
     // 2. Whole-group Σ-ite summary.
     let summary = h1.view(pc_lits).point_shares(ctx, kind, addr);
     if summary.len() > usize::from(existing.is_some())
-        && let Ok(taken) = summary.take(ctx, out.clone(), addr, needed)
+        && let Ok(taken) = summary.take_demand(ctx, out.clone(), addr, needed, demand)
     {
         return Ok(taken);
     }

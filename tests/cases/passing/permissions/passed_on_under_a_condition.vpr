@@ -1,0 +1,71 @@
+// suite: no-z3
+// Under a condition, the address of the second permission is the value behind the
+// first. What is taken there is what is held there, although the condition is open.
+
+field f: Int
+field next: Ref
+
+predicate List(x: Ref) { x != null ==> acc(x.next) && List(x.next) }
+predicate Two(x: Ref, b: Bool) { b ==> acc(x.next, wildcard) && acc(x.next.f, wildcard) }
+predicate Cell(x: Ref) { acc(x.f) }
+
+method callee(x: Ref, b: Bool)
+  requires b ==> acc(x.next, wildcard) && acc(x.next.f, wildcard)
+
+method caller(x: Ref, b: Bool)
+  requires b ==> acc(x.next, wildcard) && acc(x.next.f, wildcard)
+{
+  callee(x, b)
+}
+
+method value_stays(x: Ref, b: Bool)
+  requires b ==> acc(x.next) && acc(x.next.f) && x.next.f == 3
+{
+  callee(x, b)
+  if (b) { assert x.next.f == 3 }
+}
+
+method given_away_before(x: Ref, b: Bool)
+  requires acc(x.next) && acc(x.next.f)
+{
+  exhale !b ==> acc(x.next)
+  callee(x, b)
+}
+
+method postcondition(x: Ref, b: Bool)
+  requires b ==> acc(x.next) && acc(x.next.f)
+  ensures b ==> acc(x.next, wildcard) && acc(x.next.f, wildcard)
+{}
+
+method half_behind(x: Ref, b: Bool)
+  requires b ==> acc(x.next, wildcard) && acc(x.next.f, 1/2)
+
+method half_behind_caller(x: Ref, b: Bool)
+  requires b ==> acc(x.next, wildcard) && acc(x.next.f, 1/2)
+{
+  half_behind(x, b)
+}
+
+method predicate_behind(x: Ref, b: Bool)
+  requires b ==> acc(x.next, wildcard) && Cell(x.next)
+
+method predicate_behind_caller(x: Ref, b: Bool)
+  requires b ==> acc(x.next, wildcard) && Cell(x.next)
+{
+  predicate_behind(x, b)
+}
+
+method list(x: Ref)
+  requires acc(List(x), wildcard)
+{
+  unfold acc(List(x), wildcard)
+  fold acc(List(x), wildcard)
+}
+
+method again(x: Ref, b: Bool)
+  requires b ==> acc(x.next) && acc(x.next.f)
+{
+  fold Two(x, b)
+  unfold Two(x, b)
+  fold Two(x, b)
+}
