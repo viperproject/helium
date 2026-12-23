@@ -1,6 +1,5 @@
 // Trigger shapes: an arbitrarily nested application, a conjunctive multi-term
-// group, and alternative groups. Triggers are always written out — never
-// inferred.
+// group, and alternative groups. All of them are stated.
 
 domain L {
     function tail(l: L): L

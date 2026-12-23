@@ -1,0 +1,28 @@
+// No trigger can be inferred: the binder is only in arithmetic, which the
+// e-graph cannot match, and not in a sum that is the whole argument of a call
+// (`f(x + 1)`). The first `forall` is not affected.
+domain D {
+  function f(x: Int): Int
+}
+
+method inferable()
+  requires forall x: Int :: f(x) > 0
+{
+  assert f(3) > 0
+}
+
+method arithmetic()
+  requires forall x: Int :: x + 1 > x //~ ERROR: a quantifier needs an explicit trigger
+{
+}
+
+method arithmetic_argument()
+  requires forall x: Int :: f(2 * x) > 0 //~ ERROR: a quantifier needs an explicit trigger
+{
+}
+
+// An empty trigger is stated, so nothing is inferred.
+method empty_trigger()
+  requires forall x: Int :: { } f(x) > 0 //~ ERROR: a trigger must contain at least one term
+{
+}

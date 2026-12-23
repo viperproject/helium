@@ -20,7 +20,7 @@ pub struct TypedIdent {
     pub ty: Type,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BuiltinCollection {
     Seq(Box<Type>),
     Set(Box<Type>),
@@ -28,7 +28,7 @@ pub enum BuiltinCollection {
     Map(Box<Type>, Box<Type>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     Bool,
     Int,
@@ -69,7 +69,7 @@ pub enum UnOp {
     Neg,
     Cardinality,
 }
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BinOp {
     Or,
     And,
@@ -100,7 +100,7 @@ pub enum BinOp {
     Range,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Literal {
     Bool(bool),
     Int(num::BigInt),
@@ -311,6 +311,9 @@ pub enum AxiomExt {
 pub struct Forall<Ext> {
     pub bound: Vec<TypedIdent>,
     pub triggers: Vec<Vec<TriggerTerm<Ext>>>,
+    /// Whether the program states no triggers, and `triggers` are the ones
+    /// inferred for it (`typecheck::trigger_inference`).
+    pub inferred: bool,
     /// What each of `triggers` states about its instances (`@helium.depth`).
     pub depths: Vec<crate::viper::annotations::InstDepth>,
     pub body: TypedPureExp<Ext>,
