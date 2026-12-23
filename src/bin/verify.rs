@@ -63,7 +63,12 @@ const VERSION: &str = concat!(
 /// also counts goals whose path condition was known already. `stats.block_scratch_freehits`
 /// counts only obligations that are true in the shared scratch, and `stats.probe_reduces`
 /// is gone.
-const JSON_SCHEMA: u64 = 3;
+/// 4: `stats.prove_folding` counts the goals settled without a copy of the graph of
+/// their own, `stats.prove_probe` those that got one, and `prove_saturate` and
+/// `block_scratch_freehits` are gone. `stats.prove_goal_true` also counts goals that are
+/// true after the rules have run on the live graph, and `stats.prove_refuted` also those
+/// outside a block.
+const JSON_SCHEMA: u64 = 4;
 
 /// What [`pipeline::run_file_timed`] returns.
 type Outcome = Result<

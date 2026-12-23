@@ -1,0 +1,20 @@
+// KNOWN LIMITATION: "insufficient permission" where no permission is asked for.
+//
+// `b` is false, so each `exhale` takes nothing, and nothing needs to be held.
+// When the location is not found, Helium asks whether the amount is zero only if
+// the e-graph had something left to saturate.
+field f: Int
+
+method alone(w: Ref, b: Bool, c: Bool)
+{
+  assume !b
+  exhale b ==> acc(w.f, 1/2) //~ ERROR: insufficient permission
+}
+
+// The same after a proof in another branch, which must not change the verdict.
+method after_an_assert(w: Ref, b: Bool, c: Bool)
+{
+  assume !b
+  if (c) { assert c }
+  exhale b ==> acc(w.f, 1/2) //~ ERROR: insufficient permission
+}

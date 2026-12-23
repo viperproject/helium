@@ -1,5 +1,5 @@
-//! The verifier's side of the e-graph: every term ever built, which class each
-//! is in, and the **smart constructor**, the only way a term comes into being.
+//! The verifier's side of the e-graph: every term, which class each is in, and the
+//! **smart constructor**, the only way a term comes into being.
 //!
 //! egglog holds the same terms as rows of its tables, where the rules join over
 //! them. What it does not offer cheaply is the reverse direction, from a class
@@ -17,6 +17,9 @@
 //! [`Host::fold`] folds it again when an operand changes. So a sum whose parts
 //! become numbers folds at once, however long it is, with one rebuild of egglog's
 //! tables after it.
+//!
+//! The host also answers questions by folding alone ([`Host::decide`]): it assumes
+//! something, folds what follows, and takes everything back.
 
 use std::sync::Arc;
 
@@ -106,6 +109,11 @@ fn children_at(words: &[Id]) -> usize {
         ITE | CAST => 1,
         _ => 3,
     }
+}
+
+/// Whether a term equals what the values of its operands say it does.
+fn folds(words: &[Id]) -> bool {
+    matches!(words[0].0, BIN | ITE | CAST)
 }
 
 /// Reads of the tables as of the last rebuild: from outside a run, or from a
@@ -221,6 +229,12 @@ impl Uses {
         self.links.push((user, before));
     }
 
+    /// Take back the last [`Self::add`], which was of `id`.
+    fn remove_last(&mut self, id: Id) {
+        let (_, before) = self.links.pop().expect("a use");
+        self.last[id.index()] = before;
+    }
+
     fn of(&self, id: Id) -> impl Iterator<Item = Id> + '_ {
         let mut at = self.last[id.index()];
         std::iter::from_fn(move || {
@@ -229,6 +243,36 @@ impl Uses {
             Some(user)
         })
     }
+}
+
+/// What folding knows of a goal on a path ([`Host::decide`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Answer {
+    /// The path contradicts itself, so every goal holds there.
+    Unreachable,
+    Holds,
+    /// The goal is false, and the graph knows the path already.
+    Fails,
+}
+
+/// A question while it is asked ([`Host::decide`]).
+#[derive(Clone, Default)]
+struct Question {
+    /// All that changed since it began, oldest first.
+    changes: Vec<Change>,
+    /// Whether what is assumed contradicts what is known. Only noted: to merge
+    /// `true` with `false` would take a walk over all that is known to hold.
+    contradiction: bool,
+}
+
+/// What [`Host::take_back`] has to undo, besides the terms built since.
+#[derive(Clone, Copy)]
+enum Change {
+    /// The second root's class went into the first's.
+    Merge(Id, Id),
+    /// What a root had before.
+    Value(Id, ValueId),
+    Generation(Id, GenerationId),
 }
 
 /// What a binary operation is spelled as ([`Host::normalize_bin`]).
@@ -287,6 +331,8 @@ pub(crate) struct Host {
     pub(crate) waiting: Waiting,
     /// Whether this graph dies with the question it was made for.
     pub(crate) scratch: bool,
+    /// The question being asked, if any. All that changes is taken back after it.
+    question: Option<Question>,
 }
 
 impl Host {
@@ -324,6 +370,7 @@ impl Host {
             done_at: Vec::new(),
             waiting: Waiting::default(),
             scratch: false,
+            question: None,
         }
     }
 
@@ -353,7 +400,7 @@ impl Host {
         &self.symbols
     }
 
-    /// How many terms were ever built.
+    /// How many terms there are.
     pub(crate) fn len(&self) -> usize {
         self.class.len()
     }
@@ -368,7 +415,7 @@ impl Host {
 
     /// Whether `true` and `false` are one class: the facts contradict each other.
     pub(crate) fn is_inconsistent(&self) -> bool {
-        self.class[FALSE.index()] == TRUE
+        self.class[FALSE.index()] == TRUE || self.question.as_ref().is_some_and(|q| q.contradiction)
     }
 
     pub(crate) fn value(&self, id: Id) -> ValueId {
@@ -502,10 +549,31 @@ impl Host {
             return false;
         }
         let (keep, gone) = (a.min(b), a.max(b));
+        let value = self
+            .symbols
+            .merge(self.value[keep.index()], self.value[gone.index()]);
+        if self.note_contradiction(value) {
+            return true;
+        }
+        // The terms over a side fold differently if it learns a value. A side that is
+        // merged with `true` or `0` always learns one, because only the class of a
+        // literal has its value. If no side learns one, only terms over both can fold,
+        // such as `x == y`, and they are found from the smaller side. (`x == false`
+        // folds to the negation of the class of `x`, whose id may change here. Congruence
+        // finds that the negations by both ids are one.)
+        let [keep_learns, gone_learns] = [keep, gone].map(|root| self.value(root) != value);
+        if keep_learns {
+            self.queue_class(keep);
+        }
+        if gone_learns {
+            self.queue_class(gone);
+        }
+        if !keep_learns && !gone_learns {
+            self.queue_class(self.smaller_class(keep, gone));
+        }
         let mut at = gone;
         loop {
             self.class[at.index()] = keep;
-            self.pending.changed.insert(at);
             at = self.next[at.index()];
             if at == gone {
                 break;
@@ -515,22 +583,33 @@ impl Host {
         let shallower = self
             .symbols
             .generation_min(self.generation[gone.index()], self.generation[keep.index()]);
-        self.generation[keep.index()] = shallower;
+        self.set_generation(keep, shallower);
         self.absorbed.push(gone);
-        let value = self
-            .symbols
-            .merge(self.value[keep.index()], self.value[gone.index()]);
-        self.set_value(keep, value);
+        self.note(Change::Merge(keep, gone));
+        if keep_learns {
+            self.set_value(keep, value);
+        }
         true
     }
 
-    /// One contradictory class makes the whole graph contradictory, which is
-    /// recorded in the graph itself, as `true == false`.
-    fn set_value(&mut self, root: Id, value: ValueId) {
-        if value == self.value[root.index()] {
-            return;
+    /// The class of root `a` or of root `b`, whichever is less work to queue: its
+    /// members and the terms over them. Walks both in step, so only twice as far as
+    /// that.
+    fn smaller_class(&self, a: Id, b: Id) -> Id {
+        let work = |root| {
+            self.members(root)
+                .flat_map(|id| std::iter::once(id).chain(self.uses.of(id)))
+        };
+        let mut other = work(b);
+        if work(a).all(|_| other.next().is_some()) {
+            a
+        } else {
+            b
         }
-        self.value[root.index()] = value;
+    }
+
+    /// The terms over the members of this class are to be folded again.
+    fn queue_class(&mut self, root: Id) {
         let mut at = root;
         loop {
             self.pending.changed.insert(at);
@@ -539,6 +618,13 @@ impl Host {
                 break;
             }
         }
+    }
+
+    /// One contradictory class makes the whole graph contradictory, which is
+    /// recorded in the graph itself, as `true == false`.
+    fn set_value(&mut self, root: Id, value: ValueId) {
+        self.note(Change::Value(root, self.value[root.index()]));
+        self.value[root.index()] = value;
         if value == ValueId::INCONSISTENT {
             self.union(TRUE, FALSE);
         }
@@ -550,7 +636,10 @@ impl Host {
         let merged = self.symbols.merge(self.value[root.index()], value);
         if merged != self.value[root.index()] {
             self.pending.values.push((root, merged));
-            self.set_value(root, merged);
+            if !self.note_contradiction(merged) {
+                self.queue_class(root);
+                self.set_value(root, merged);
+            }
         }
     }
 
@@ -558,8 +647,17 @@ impl Host {
     /// folded, until none is left: they equal what they would be built as now.
     /// A literal is as deep as the class that folds to it, so that the next
     /// instance is not handed a shallower binding than the term it comes from.
+    ///
+    /// What was queued last goes first: in a question, a contradiction is found where
+    /// the last changes lead. There, all that is assumed is taken apart before that.
     pub(super) fn fold(&mut self, rows: &impl Rows) {
+        if self.question.is_some() {
+            self.take_apart();
+        }
         while let Some(changed) = self.pending.changed.pop() {
+            if self.question.is_some() {
+                self.decide_parts(changed);
+            }
             let users: Vec<_> = self.uses.of(changed).collect();
             for user in users {
                 if self.is_inconsistent() {
@@ -569,6 +667,16 @@ impl Host {
                 self.fold_again(rows, user);
             }
         }
+    }
+
+    /// Fold every term once more. Up to congruence nothing may change by it:
+    /// [`Self::merge`] and [`Self::refine`] queue all that can.
+    #[cfg(test)]
+    pub(super) fn fold_all(&mut self, rows: &impl Rows) {
+        self.pending
+            .changed
+            .extend((0..self.len()).map(|i| Id(i as u32)));
+        self.fold(rows);
     }
 
     fn fold_again(&mut self, rows: &impl Rows, id: Id) {
@@ -588,6 +696,158 @@ impl Host {
         if let Some(folded) = folded {
             self.union(id, folded);
         }
+        if self.question.is_some() {
+            self.decide_parts(id);
+        }
+    }
+
+    /// What the changed terms say of their parts ([`Self::decide_parts`]), and what
+    /// those say of theirs.
+    fn take_apart(&mut self) {
+        let mut at = 0;
+        while let Some(&id) = self.pending.changed.get_index(at) {
+            self.decide_parts(id);
+            at += 1;
+        }
+    }
+
+    /// What is assumed of term `id` says something about its parts: the sides of an
+    /// equality that holds are one class, and an arm whose value excludes the value
+    /// of the `ite` is not the one taken, so the condition is decided. So a false
+    /// `c ==> e` makes `c` true and `e` false, however many of them are nested.
+    ///
+    /// Only in a question. What a graph keeps follows by rules (`eq-true-union`,
+    /// `ite-arm-excluded`), one step per round, because others match on the terms in
+    /// between: from `a == b + 1` and `a == 3` they find `b`, which nobody computes
+    /// once the sum is one class with `3`.
+    fn decide_parts(&mut self, id: Id) {
+        match self.node(id) {
+            Node::Bin(BinOp::Eq, [l, r]) if self.find(id) == TRUE => {
+                self.union(l, r);
+            }
+            Node::Ite([c, t, e]) => {
+                for (arm, taken) in [(t, FALSE), (e, TRUE)] {
+                    if self.symbols.differ(self.value(arm), self.value(id)) {
+                        self.union(c, taken);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- Questions ------------------------------------------------------------
+
+    /// What folding says about `goal` where every literal of `path` holds: the
+    /// literals are assumed, then that `goal` is false, and everything is taken back.
+    /// So a question costs what follows from the assumptions and not what a copy of
+    /// the graph does. First they are only taken apart: that is cheap, and two of them
+    /// that exclude each other need nothing of what is built over them.
+    pub(super) fn decide(
+        &mut self,
+        rows: &impl Rows,
+        path: &[(Id, bool)],
+        goal: Id,
+    ) -> Option<Answer> {
+        assert!(
+            self.pending.is_empty(),
+            "a question is asked between rebuilds"
+        );
+        self.ask(path, goal, Self::take_apart)
+            .or_else(|| self.ask(path, goal, |host| host.fold(rows)))
+    }
+
+    /// [`Self::decide`], with `follow` to find what follows from what was assumed.
+    fn ask(&mut self, path: &[(Id, bool)], goal: Id, follow: impl Fn(&mut Self)) -> Option<Answer> {
+        let terms = self.len();
+        self.question = Some(Question::default());
+        for &(id, holds) in path {
+            self.union(id, if holds { TRUE } else { FALSE });
+        }
+        let known = self.pending.is_empty() && self.find(goal) == FALSE;
+        follow(self);
+        let answer = if self.is_inconsistent() {
+            Some(Answer::Unreachable)
+        } else {
+            self.union(goal, FALSE);
+            follow(self);
+            if self.is_inconsistent() {
+                Some(Answer::Holds)
+            } else {
+                known.then_some(Answer::Fails)
+            }
+        };
+        self.take_back(terms);
+        answer
+    }
+
+    fn note(&mut self, change: Change) {
+        if let Some(question) = &mut self.question {
+            question.changes.push(change);
+        }
+    }
+
+    /// Whether a question is being asked and a class of this value contradicts what it
+    /// assumes. That is noted, and the caller need not change anything.
+    fn note_contradiction(&mut self, value: ValueId) -> bool {
+        match &mut self.question {
+            Some(question) if value == ValueId::INCONSISTENT => {
+                question.contradiction = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn set_generation(&mut self, root: Id, generation: GenerationId) {
+        self.note(Change::Generation(root, self.generation[root.index()]));
+        self.generation[root.index()] = generation;
+    }
+
+    /// Back to when [`Self::decide`] began, with this many terms.
+    fn take_back(&mut self, terms: usize) {
+        let question = self.question.take().expect("a question");
+        for change in question.changes.into_iter().rev() {
+            match change {
+                Change::Value(root, value) => self.value[root.index()] = value,
+                Change::Generation(root, generation) => self.generation[root.index()] = generation,
+                Change::Merge(keep, gone) => {
+                    // Swapping them back takes the ring apart again.
+                    self.next.swap(keep.index(), gone.index());
+                    let mut at = gone;
+                    loop {
+                        self.class[at.index()] = gone;
+                        at = self.next[at.index()];
+                        if at == gone {
+                            break;
+                        }
+                    }
+                    self.absorbed.pop();
+                }
+            }
+        }
+        while self.len() > terms {
+            self.unmint();
+        }
+        self.pending = Pending::default();
+    }
+
+    /// Take back the last term, which is in a class of its own again.
+    fn unmint(&mut self) {
+        self.starts.pop();
+        let words = self
+            .words
+            .split_off(*self.starts.last().expect("a start") as usize);
+        if folds(&words) {
+            for &child in words[children_at(&words)..].iter().rev() {
+                self.uses.remove_last(child);
+            }
+        }
+        self.class.pop();
+        self.next.pop();
+        self.value.pop();
+        self.generation.pop();
+        self.uses.last.pop();
     }
 
     // ---- Building terms -------------------------------------------------------
@@ -624,9 +884,8 @@ impl Host {
     /// the term is (`known_limitations/quantifiers`).
     fn built_again(&mut self, rows: &impl Rows, words: &[Id], class: Id) {
         let now = self.generation_now(words);
-        let at = &mut self.generation[class.index()];
-        if self.symbols.generation_shallower(now, *at) {
-            *at = now;
+        if (self.symbols).generation_shallower(now, self.generation[class.index()]) {
+            self.set_generation(class, now);
         }
         let Some((Table::App(n), skip)) = table_of(words) else {
             return;
@@ -667,7 +926,7 @@ impl Host {
         self.next.push(id);
         self.value.push(value);
         self.uses.last.push(None);
-        if matches!(words[0].0, BIN | ITE | CAST) {
+        if folds(words) {
             for &child in &words[children_at(words)..] {
                 self.uses.add(child, id);
             }

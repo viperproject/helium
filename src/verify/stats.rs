@@ -77,14 +77,12 @@ pub struct VerifyStats {
     pub probe_iterations: u64,
     /// Rule runs that ended before the fixpoint because the graph went contradictory.
     pub probe_early_stops: u64,
-    /// Per-block scratch e-graph: ground clones taken to build a block scratch (one per block that reaches
-    /// the `probe` tier), full-rule-set saturations of that shared scratch, and the
-    /// iterations they cost. `block_scratch_freehits` counts obligations that are
-    /// true in the shared scratch, so that no clone of it is made. All non-gated.
+    /// Per-block scratch e-graph: ground clones taken to build a block scratch (one per block with a
+    /// goal that folding leaves open), full-rule-set saturations of that shared scratch, and the
+    /// iterations they cost. All non-gated.
     pub block_scratch_clones: u64,
     pub block_scratch_saturations: u64,
     pub block_scratch_iterations: u64,
-    pub block_scratch_freehits: u64,
     /// Block scratches handed from a block to its single successor instead of
     /// being dropped (`VerifyContext::begin_block`). A scratch passes down a
     /// chain through blocks that never probe too, so this can exceed the clones
@@ -121,18 +119,16 @@ pub struct VerifyStats {
     /// `prove_under_pc` calls, and how many reached the expensive `probe`
     /// clone+saturate path (the clearest deterioration signal).
     pub prove_calls: u64,
-    /// Obligations closed by each tier of `prove_under_pc`, named as that method
-    /// documents them and listed here in execution order. `prove_inconsistent` and
-    /// `prove_dead_block` are the vacuous verdicts (contradictory graph /
-    /// unreachable block); `prove_goal_true` and `prove_memo` are the two O(1)
-    /// e-graph hits; `prove_saturate` is the post-`saturate()` re-check. Together
-    /// they say how thin the `prove_probe` population really is — the premise of
-    /// the lazy-scratch design (see `design/block-vmir/82-*.md`). Non-gated.
+    /// Goals settled by each step of `prove_under_pc`, named as that method
+    /// documents them. `prove_inconsistent` and `prove_dead_block` are the vacuous
+    /// verdicts (contradictory graph / unreachable block).
     pub prove_inconsistent: u64,
     pub prove_dead_block: u64,
     pub prove_goal_true: u64,
     pub prove_memo: u64,
-    pub prove_saturate: u64,
+    /// Goals settled by folding, without a copy of their own.
+    pub prove_folding: u64,
+    /// Goals that got a copy of the graph of their own.
     pub prove_probe: u64,
     /// Goals discharged by the last e-graph tier: that they are false contradicts the
     /// path condition and the facts.
@@ -144,8 +140,8 @@ pub struct VerifyStats {
     /// rung an `Effort::Obligation` would have run: an `Effort::Probe` goal,
     /// or an `Effort::QuantifierFree` goal that reaches a quantifier.
     pub prove_z3_skipped: u64,
-    /// Goals other than an `Effort::Obligation` that the block scratch refutes
-    /// under a pc the block's cube implies: not proven, with no rule run for them.
+    /// Goals other than an `Effort::Obligation` that are false, on a path that the
+    /// graph knows already.
     pub prove_refuted: u64,
     /// Non-deterministic timing (excluded from the gated snapshot).
     pub timing: Timing,
@@ -169,7 +165,7 @@ pub struct GraphTiming {
     /// `saturate()` + `reduce()` on the persistent ground graph, and seeding it
     /// with the axioms (`unit_context`) at the start of every unit.
     pub ground: f64,
-    /// `saturate_scratch()` + `reduce_scratch()` on the per-block scratch.
+    /// `saturate_scratch()` on the per-block scratch.
     pub scratch: f64,
     /// `run_probe()` — throwaway clones (`probe`-tier goal probes, WD checks),
     /// including cloning each probe graph and dropping it again (`ProbeGraph`).

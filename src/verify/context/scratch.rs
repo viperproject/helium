@@ -3,8 +3,10 @@
 //! the only writes are [`BlockScratch::build`] (clone ground, assume the cube),
 //! the mirrors of a ground `add`/`state`, [`BlockScratch::import`] of a ground
 //! term, rule runs, and [`BlockScratch::refine`] (hand the scratch to a block
-//! whose cube is stronger, assuming the extra cube literals). There is deliberately no way to assume a fact in the
-//! scratch alone: it would hold on every path of the block
+//! whose cube is stronger, assuming the extra cube literals), and a question
+//! ([`BlockScratch::decide`]), whose assumptions are taken back. There is
+//! deliberately no way to assume a fact in the scratch alone for longer than that:
+//! it would hold on every path of the block
 //! (`tests/cases/failing/scratch_drops_guards/`). Reads are queries by
 //! [`ScratchId`]; the graph itself is never handed out.
 //!
@@ -14,9 +16,9 @@
 
 use crate::dhash::HashMap;
 use crate::verify::context::graph_utils::{self, ProbeGraph};
-use crate::verify::egraph::{EGraph as Graph, FALSE, Id, Level, TRUE};
+use crate::verify::egraph::{Answer, EGraph as Graph, FALSE, Id, Level, TRUE};
 use crate::verify::{lang::Symbolic, stats};
-use crate::vmir::{Literal, Polarity};
+use crate::vmir::Polarity;
 
 /// An e-class id in a [`BlockScratch`]'s id space, never ground's.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -122,18 +124,24 @@ impl BlockScratch {
         self.egraph.is_inconsistent()
     }
 
-    /// Whether `id` is in the `true` class.
-    pub(super) fn is_true(&self, id: ScratchId) -> bool {
-        self.same_class(id, ScratchId(TRUE))
-    }
-
     pub(super) fn same_class(&self, a: ScratchId, b: ScratchId) -> bool {
         self.egraph.find(a.0) == self.egraph.find(b.0)
     }
 
-    /// The literal `id`'s class folds to, if any.
-    pub(super) fn known(&self, id: ScratchId) -> Option<Literal> {
-        self.egraph.known(id.0)
+    /// [`Graph::decide`] for a goal and literals of ground: where the cube and
+    /// `path` hold.
+    pub(super) fn decide(
+        &mut self,
+        ground: &Graph,
+        path: &[(Id, Polarity)],
+        goal: Id,
+    ) -> Option<Answer> {
+        let path: Vec<_> = path
+            .iter()
+            .map(|&(id, p)| (self.import(ground, id).0, p))
+            .collect();
+        let goal = self.import(ground, goal);
+        self.egraph.decide(&path, goal.0)
     }
 
     /// A throwaway copy to assume more in (a probe); read ids into it with
@@ -153,10 +161,6 @@ impl BlockScratch {
 
     pub(super) fn needs_saturate(&self) -> bool {
         !self.egraph.is_settled(Level::Full)
-    }
-
-    pub(super) fn needs_reduce(&self) -> bool {
-        !self.egraph.is_settled(Level::Reduced)
     }
 
     /// Translate a **ground** id into the scratch's id space, importing the ground
@@ -235,18 +239,6 @@ impl BlockScratch {
         }
         stats::bump(|s| s.block_scratch_saturations += 1);
         stats::bump(|s| s.block_scratch_iterations += s.sat_iterations - before);
-        stats::bump(|s| s.graph_timing.scratch += t.elapsed().as_secs_f64());
-    }
-
-    /// Run the terminating reductions over the scratch, recorded in the stats.
-    pub(super) fn reduce(&mut self) {
-        let t = std::time::Instant::now();
-        let (n0, c0) = (self.egraph.len(), self.egraph.number_of_classes());
-        graph_utils::run(&mut self.egraph, Level::Reduced);
-        if std::env::var_os("HELIUM_TRACE_SCRATCH").is_some() {
-            let (n1, c1, _) = self.sizes();
-            eprintln!("[scratch-red] {n0}n/{c0}c -> {n1}n/{c1}c");
-        }
         stats::bump(|s| s.graph_timing.scratch += t.elapsed().as_secs_f64());
     }
 }

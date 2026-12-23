@@ -101,15 +101,15 @@ pub(crate) struct VerifyContext<'a> {
     /// Whether we are inside a method block walk — gates the scratch on
     /// (functions/resources keep the per-obligation clone path).
     in_block: bool,
-    /// The live per-block scratch, built lazily on the block's first `probe`-tier
-    /// obligation and discarded at block exit. `None` when no obligation has
-    /// needed it yet (or outside a method block).
+    /// The live per-block scratch, built for the block's first goal that folding leaves
+    /// open and discarded at block exit. `None` when no goal has needed it yet (or
+    /// outside a method block).
     scratch: Option<BlockScratch>,
     /// Whether the current block's control cube is unsatisfiable — the block is
-    /// unreachable, so every obligation in it holds vacuously. Set when the
-    /// scratch is built (assuming the cube contradicts), cleared per block.
-    /// Unlike [`Self::is_inconsistent`] this is a fact about the *scratch*, so it
-    /// must never be consulted outside the block that established it.
+    /// unreachable, so every obligation in it holds vacuously. Set where a goal
+    /// finds it out ([`Self::prove_under_pc`]), cleared per block. Unlike
+    /// [`Self::is_inconsistent`] this holds under the cube only, so it must never be
+    /// consulted outside the block that established it.
     block_dead: bool,
 
     /// The SMT rung's solver and translation caches (`verify::smt_rung`).
@@ -504,22 +504,6 @@ impl<'a> VerifyContext<'a> {
         stats::bump(|s| s.reduces += 1);
     }
 
-    /// One `[probe]` line per `probe`-tier obligation: ground size when the tier was
-    /// reached versus the scratch size the obligation reasons over, and how far the
-    /// scratch had to be run (`reduce` = the cheap reductions sufficed).
-    fn trace_probe(&self, g0: (usize, usize, usize), fresh: bool, ran: &str) {
-        let (n, c, tn) = self.scratch.as_ref().expect("scratch live").sizes();
-        eprintln!(
-            "[probe] ground {}n/{}c true={} | scratch {n}n/{c}c true={tn} | ratio {:.2} | {} | {}",
-            g0.0,
-            g0.1,
-            g0.2,
-            n as f64 / g0.0.max(1) as f64,
-            ran,
-            if fresh { "built" } else { "warm" },
-        );
-    }
-
     pub(crate) fn add(&mut self, node: Symbolic) -> Id {
         // Keep `node` for the scratch mirror only when a scratch is live (the
         // clone is not free: most adds happen with no scratch and pay nothing).
@@ -640,11 +624,10 @@ impl<'a> VerifyContext<'a> {
     ///
     /// The block scratch gets the same guarded implication, through the mirror in
     /// [`Self::union`]. There the cube prefix of the guard chain folds away
-    /// (the scratch has assumed the cube), and any residual
-    /// intra-block guard collapses in the probe clone, which assumes the
-    /// obligation's extra pc literals (see [`Self::prove_via_scratch`]). The token
-    /// therefore ends up true in the scratch on exactly the paths an obligation is
-    /// taken under.
+    /// (the scratch has assumed the cube), and any residual intra-block guard where
+    /// an obligation's extra literals are assumed ([`Self::prove_under_pc`]). The
+    /// token therefore ends up true on exactly the paths an obligation is taken
+    /// under.
     ///
     /// `guards` are in innermost-first fold order, matching [`Self::implication`].
     pub(crate) fn assume_token_guarded(

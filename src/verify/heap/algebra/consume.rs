@@ -53,9 +53,9 @@ fn nothing_taken(ctx: &mut VerifyContext<'_>, kind: &LocationKind) -> Value {
 /// A miss first asks whether the demand is provably zero, then saturates and tries
 /// the whole lookup once more. The second pass is what makes a recipe-rebuilt
 /// address meet its chunk — but the *saturation* it depends on is the one
-/// [`VerifyContext::prove_under_pc`] runs at its own `saturate` tier while failing
-/// that zero-demand probe, not the explicit call on the retry line, which is
-/// normally a no-op against an already-clean graph.
+/// [`VerifyContext::prove_under_pc`] runs while failing that zero-demand probe, not
+/// the explicit call on the retry line, which is normally a no-op against an
+/// already-clean graph.
 ///
 /// So the retry must still happen, while the zero-demand probe must not be re-asked
 /// for nothing: an unchanged graph cannot give a different verdict, and a failed

@@ -206,10 +206,262 @@ fn an_ite_learns_the_variants_of_its_arms() {
     assert_eq!(g.truth(test), Some(true));
 }
 
+/// The numbers of a fixed random sequence, each below the bound it is asked with.
+fn random_numbers() -> impl FnMut(usize) -> usize {
+    let mut state = 1u64;
+    move |bound| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize % bound
+    }
+}
+
+/// A merge queues only the terms that can fold differently after it. Whatever is
+/// merged, folding all terms once more says nothing new: random terms over numbers,
+/// conditions and options, with random unions between them.
+#[test]
+fn a_merge_queues_all_that_folds() {
+    let mut pick = random_numbers();
+    for seed in 0..2000 {
+        let mut g = graph_of(option_roles(), RecipeTable::default());
+        let mut terms: [Vec<Id>; 4] = std::array::from_fn(|_| fresh::<3>(&mut g).to_vec());
+        terms[0].extend([TRUE, FALSE]);
+        terms[3].push(g.add(app(1, &[])));
+        for n in 0..3 {
+            terms[1].push(g.add(int(n)));
+            terms[2].push(g.add(Symbolic::RealCast(terms[1][3 + n as usize])));
+        }
+        for step in 0..40 {
+            let sort = pick(4);
+            let [a, b] = [0; 2].map(|_| terms[sort][pick(terms[sort].len())]);
+            let c = terms[0][pick(terms[0].len())];
+            let i = terms[1][pick(terms[1].len())];
+            let (sort, term) = match (pick(6), sort) {
+                (0, _) => {
+                    g.union(a, b);
+                    g.rebuild();
+                    if g.is_inconsistent() {
+                        break;
+                    }
+                    let terms = g.len();
+                    let state = |g: &EGraph| {
+                        let of = |id| (g.find(id), g.host.value(id));
+                        (0..terms).map(Id::from).map(of).collect::<Vec<_>>()
+                    };
+                    let before = state(&g);
+                    let Builder { host, rows } = g.builder();
+                    host.fold_all(&rows);
+                    g.rebuild();
+                    assert!(state(&g) == before, "graph {seed}, step {step}");
+                    continue;
+                }
+                (1, _) => (0, bin(BinOp::Eq, a, b)),
+                (2, 1) => (
+                    1,
+                    bin([BinOp::AddI, BinOp::SubI, BinOp::MulI][pick(3)], a, b),
+                ),
+                (2, 2) => (
+                    2,
+                    bin([BinOp::AddR, BinOp::SubR, BinOp::MulR][pick(3)], a, b),
+                ),
+                (3, 1) => (0, bin(BinOp::LtI, a, b)),
+                (3, 2) => (0, bin(BinOp::LtR, a, b)),
+                (2, 3) => (3, app(0, &[i])),
+                (3, 3) => (0, app(2, &[a])),
+                (4, _) => (2, Symbolic::RealCast(i)),
+                _ => (sort, Symbolic::Ite([c, a, b])),
+            };
+            let new = g.add(term);
+            terms[sort].push(new);
+        }
+    }
+}
+
+/// An `ite` over an `ite` learns from it which variants it can be, and no class is
+/// merged on the way.
+#[test]
+fn a_learned_value_is_passed_on() {
+    let mut g = graph_of(option_roles(), RecipeTable::default());
+    let [c, d, t, x, y] = fresh(&mut g);
+    let some = g.add(app(0, &[x]));
+    let inner = g.add(Symbolic::Ite([c, t, some]));
+    let outer = g.add(Symbolic::Ite([d, inner, some]));
+    let other = g.add(app(0, &[y]));
+    g.rebuild();
+    g.union(t, other);
+    fold(&mut g);
+    let test = g.add(app(2, &[outer]));
+    assert_eq!(g.truth(test), Some(true));
+}
+
+// ---- Questions ------------------------------------------------------------------------
+
+/// What is assumed of a term says something about its parts, at every level at once.
+#[test]
+fn an_assumed_term_decides_its_parts() {
+    use crate::vmir::Polarity::{Negative, Positive};
+    let mut g = graph();
+    let [x, y, p, q] = fresh(&mut g);
+    let five = g.add(int(5));
+    let [x_five, y_five] = [x, y].map(|v| g.add(bin(BinOp::Eq, v, five)));
+    let same = g.add(bin(BinOp::Eq, x, y));
+    let either = g.add(Symbolic::Ite([p, TRUE, same]));
+    let all = g.add(Symbolic::Ite([q, FALSE, either]));
+    let not_q = g.add(Symbolic::Ite([q, FALSE, TRUE]));
+    let path = [(all, Positive), (p, Negative), (x_five, Positive)];
+    assert_eq!(g.decide(&path, not_q), Some(Answer::Holds));
+    assert_eq!(g.decide(&path, y_five), Some(Answer::Holds));
+    assert_eq!(g.decide(&path[1..], y_five), None);
+}
+
+/// A question is answered from the path and the goal being false, and leaves
+/// nothing behind: whatever was asked before, a graph gives the answers of a
+/// fresh copy.
+#[test]
+fn a_question_leaves_nothing_behind() {
+    use crate::vmir::Polarity::{Negative, Positive};
+    use Answer::{Fails, Holds, Unreachable};
+    let mut g = graph();
+    let [c, d, n, x, y] = fresh(&mut g);
+    let numbers @ [zero, one, five] = [0, 1, 5].map(|n| g.add(int(n)));
+    let amount = g.add(Symbolic::Ite([c, one, zero]));
+    let sum = g.add(bin(BinOp::AddI, amount, n));
+    let positive = g.add(bin(BinOp::LtI, zero, sum));
+    let same = g.add(bin(BinOp::Eq, x, y));
+    let both = g.add(Symbolic::Ite([c, same, FALSE]));
+    let implied = g.add(Symbolic::Ite([d, positive, TRUE]));
+    let is_five = g.add(bin(BinOp::Eq, n, five));
+    g.rebuild();
+    let fresh = g.scratch_clone();
+    let questions: [(&[_], _, _); 9] = [
+        (&[(is_five, Positive)], positive, None),
+        (&[(is_five, Positive), (c, Positive)], positive, Some(Holds)),
+        (&[(is_five, Positive), (c, Positive)], implied, Some(Holds)),
+        (&[(both, Positive)], same, Some(Holds)),
+        (
+            &[(both, Positive), (c, Negative)],
+            positive,
+            Some(Unreachable),
+        ),
+        (&[(c, Negative)], both, None),
+        (&[(c, Negative)], FALSE, None),
+        (&[], FALSE, Some(Fails)),
+        (&[], positive, None),
+    ];
+    let sizes = |g: &EGraph| {
+        (
+            g.len(),
+            g.absorbed().to_vec(),
+            numbers.map(|n| g.class_len(n)),
+        )
+    };
+    for round in 0..2 {
+        for (i, (path, goal, verdict)) in questions.iter().enumerate() {
+            let alone = fresh.clone().decide(path, *goal);
+            assert_eq!(
+                (g.decide(path, *goal), alone),
+                (*verdict, *verdict),
+                "{round} {i}"
+            );
+            assert_eq!(sizes(&g), sizes(&fresh));
+        }
+    }
+    // And the graph goes on as if nothing had been asked.
+    g.union(c, TRUE);
+    fold(&mut g);
+    assert_eq!(g.known(amount), Some(Literal::Int(1.into())));
+}
+
+/// Whatever folding says about a goal holds for every choice of the unknowns:
+/// random formulas over three conditions and two numbers from 0 to 2, each with its
+/// value for all 2 * 2 * 2 * 3 * 3 = 72 choices.
+#[test]
+fn an_answer_holds_for_every_choice() {
+    use crate::vmir::Polarity::{Negative, Positive};
+    let mut pick = random_numbers();
+    let choices: Vec<[i64; 5]> = (0..72)
+        .map(|i| [i % 2, i / 2 % 2, i / 4 % 2, i / 8 % 3, i / 24])
+        .collect();
+    let mut answers = [0; 3];
+    for _ in 0..2000 {
+        let mut g = graph();
+        let unknown: [Id; 5] = fresh(&mut g);
+        let of = |f: &dyn Fn(&[i64; 5]) -> i64| choices.iter().map(f).collect::<Vec<_>>();
+        let mut bools = vec![(TRUE, of(&|_| 1)), (FALSE, of(&|_| 0))];
+        bools.extend((0..3).map(|i| (unknown[i], of(&|c| c[i]))));
+        let mut ints: Vec<_> = (3..5).map(|i| (unknown[i], of(&|c| c[i]))).collect();
+        ints.extend((0..3).map(|n| (g.add(int(n)), of(&|_| n))));
+        for _ in 0..12 {
+            let zip = |f: &dyn Fn(i64, i64) -> i64, a: &[i64], b: &[i64]| -> Vec<i64> {
+                a.iter().zip(b).map(|(&a, &b)| f(a, b)).collect()
+            };
+            let kind = pick(6);
+            let terms = if kind < 4 { &ints } else { &bools };
+            let ((a, va), (b, vb)) = (&terms[pick(terms.len())], &terms[pick(terms.len())]);
+            let (c, vc) = &bools[pick(bools.len())];
+            let taken = || {
+                (0..72)
+                    .map(|i| if vc[i] == 1 { va[i] } else { vb[i] })
+                    .collect()
+            };
+            match kind {
+                0 => {
+                    let new = (g.add(bin(BinOp::AddI, *a, *b)), zip(&|a, b| a + b, va, vb));
+                    ints.push(new);
+                }
+                1 => {
+                    let new = (g.add(Symbolic::Ite([*c, *a, *b])), taken());
+                    ints.push(new);
+                }
+                2 => {
+                    let new = (
+                        g.add(bin(BinOp::LtI, *a, *b)),
+                        zip(&|a, b| i64::from(a < b), va, vb),
+                    );
+                    bools.push(new);
+                }
+                3 => {
+                    let new = (
+                        g.add(bin(BinOp::Eq, *a, *b)),
+                        zip(&|a, b| i64::from(a == b), va, vb),
+                    );
+                    bools.push(new);
+                }
+                _ => {
+                    let new = (g.add(Symbolic::Ite([*c, *a, *b])), taken());
+                    bools.push(new);
+                }
+            }
+        }
+        for _ in 0..8 {
+            let path: Vec<_> = (0..pick(4)).map(|_| (pick(bools.len()), pick(2))).collect();
+            let goal = &bools[pick(bools.len())];
+            let lits: Vec<_> = path
+                .iter()
+                .map(|&(i, holds)| (bools[i].0, [Negative, Positive][holds]))
+                .collect();
+            let on_path = |i: &usize| {
+                path.iter()
+                    .all(|&(b, holds)| bools[b].1[*i] == holds as i64)
+            };
+            let Some(says) = g.decide(&lits, goal.0) else {
+                continue;
+            };
+            answers[says as usize] += 1;
+            assert!((0..72).filter(on_path).all(|i| match says {
+                Answer::Unreachable => false,
+                Answer::Holds => goal.1[i] == 1,
+                Answer::Fails => goal.1[i] == 0,
+            }));
+        }
+    }
+    assert!(answers.iter().all(|&n| n > 100), "{answers:?}");
+}
+
 // ---- Saturation bookkeeping ---------------------------------------------------------
 
-/// A saturated graph is not saturated again until something is added to it, and
-/// a run cut short by its goal does not count as one.
+/// A saturated graph is not saturated again until something is added to it.
 #[test]
 fn saturation_is_remembered_until_the_graph_changes() {
     let mut g = graph();
