@@ -1,0 +1,38 @@
+// KNOWN LIMITATION: "assertion failed".
+//
+// A single permission and a quantified one, or two quantified ones, are never more than one
+// whole permission of a location together. Helium does not conclude from this that a reference
+// is not in the other set, so it does not know how much is held behind the loop, where both
+// are held. Without the loop, the first method fails in the same way.
+field f: Int
+
+method beside_a_set(x: Ref, xs: Set[Ref])
+  requires (forall r: Ref :: r in xs ==> acc(r.f)) && acc(x.f)
+{
+  assert perm(x.f) == write //~ ERROR: assertion failed
+}
+
+method loop_beside_a_set(x: Ref, xs: Set[Ref], n: Int)
+  requires (forall r: Ref :: r in xs ==> acc(r.f)) && acc(x.f)
+{
+  var i: Int := 0
+  while (i < n && perm(x.f) == write)
+    invariant acc(x.f)
+  {
+    i := i + 1
+  }
+  assert i >= n //~ ERROR: assertion failed
+}
+
+method loop_with_one_of_two_sets(x: Ref, xs: Set[Ref], ys: Set[Ref], n: Int)
+  requires (forall r: Ref :: r in xs ==> acc(r.f)) && (forall r: Ref :: r in ys ==> acc(r.f))
+  requires x in xs
+{
+  var i: Int := 0
+  while (i < n && perm(x.f) == write)
+    invariant forall r: Ref :: r in xs ==> acc(r.f)
+  {
+    i := i + 1
+  }
+  assert i >= n //~ ERROR: assertion failed
+}

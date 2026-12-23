@@ -1,0 +1,127 @@
+// Behind a loop, everything that the loop set aside is back. So a `perm` in the condition
+// can have another value there than in the loop.
+field f: Int
+
+method nothing_held_in_the_loop(x: Ref)
+  requires acc(x.f)
+{
+  while (perm(x.f) == none)
+    invariant true
+  {}
+  assert perm(x.f) == write
+  assert false //~ ERROR: assertion failed
+}
+
+method half_held_in_the_loop(x: Ref)
+  requires acc(x.f)
+{
+  while (perm(x.f) < write)
+    invariant acc(x.f, 1/2)
+  {}
+  assert false //~ ERROR: assertion failed
+}
+
+method loop_at_a_label(x: Ref)
+  requires acc(x.f)
+{
+  label head
+    invariant true
+  if (perm(x.f) == none) {
+    goto head
+  }
+  assert false //~ ERROR: assertion failed
+}
+
+// The second branch leaves both loops.
+method out_of_two_loops(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && acc(y.f)
+{
+  label outer
+    invariant acc(y.f)
+  label inner
+    invariant true
+  if (b) {
+    inhale acc(y.f)
+    goto outer
+  }
+  if (perm(x.f) == none || perm(y.f) == none) {
+    goto inner
+  }
+  assert false //~ ERROR: assertion failed
+}
+
+method inner_loop(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  while (b)
+    invariant acc(x.f)
+  {
+    while (perm(x.f) == none)
+      invariant true
+    {}
+    assert false //~ ERROR: assertion failed
+  }
+}
+
+// In the loop, `x.f` is not held, so the body is never entered and the second assertion is
+// reached. Silicon accepts this: it assumes for the rest that the loop was left because of what
+// is held behind it, and there `x.f` is held.
+method body_of_a_loop_that_needs_what_is_set_aside(x: Ref)
+  requires acc(x.f)
+{
+  while (perm(x.f) == write)
+    invariant true
+  {
+    assert false
+  }
+  assert false //~ ERROR: assertion failed
+}
+
+// What is known because the loop's permissions and those set aside are held together is not
+// known in the loop. The two together would be more than one whole permission here.
+method acquire(x: Ref)
+  ensures acc(x.f)
+
+method invariant_after_a_branch_that_leaves(x: Ref, d: Bool)
+  requires acc(x.f)
+{
+  var n: Int := 0
+  label head
+    invariant n == 0
+  acquire(x)
+  if (d && perm(x.f) == write) {
+    goto out
+  }
+  n := 1
+  goto head //~ ERROR: assertion failed
+  label out
+}
+
+method value_that_was_set_aside(x: Ref, c: Bool)
+  requires acc(x.f) && x.f == 3
+{
+  while (c && perm(x.f) == 1/2)
+    invariant acc(x.f, 1/2)
+  {
+    assert x.f == 3 //~ ERROR: assertion failed
+  }
+}
+
+// The condition is evaluated behind the loop, too, and there all of `x.f` is held, so `y.f` is
+// read.
+method reads_behind_the_loop(x: Ref, y: Ref)
+  requires acc(x.f)
+{
+  while (perm(x.f) == write && y.f > 0) //~ ERROR: insufficient permission
+    invariant acc(x.f, 1/2)
+  {}
+}
+
+// The condition is evaluated in the loop, so it may only read what is held there.
+method reads_in_the_loop(x: Ref)
+  requires acc(x.f)
+{
+  while (x.f > 0 || perm(x.f) == none) //~ ERROR: insufficient permission
+    invariant true
+  {}
+}

@@ -1,0 +1,92 @@
+// Programs with a `perm` in the condition of a loop, or of a branch in its body, that verify.
+// suite: no-z3
+field f: Int
+
+// A `perm` that has the same value in the loop and behind it decides the condition as any
+// other expression.
+
+method all_held_in_the_loop(x: Ref, n: Int)
+  requires acc(x.f)
+{
+  var i: Int := 0
+  while (i < n && perm(x.f) == write)
+    invariant acc(x.f)
+  {
+    assert i < n
+    i := i + 1
+  }
+  assert i >= n
+}
+
+method nothing_held_at_all(x: Ref, n: Int)
+{
+  var i: Int := 0
+  while (i < n && perm(x.f) == none)
+    invariant true
+  {
+    i := i + 1
+  }
+  assert i >= n
+}
+
+// No edge of this branch leaves the loop.
+method branch_in_the_loop(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  while (b)
+    invariant acc(x.f, 1/2)
+  {
+    if (perm(x.f) == 1/2) {
+    } else {
+      assert false
+    }
+  }
+}
+
+// The arm that leaves the loop still belongs to its body, where `x.f` is not held.
+method arm_that_leaves(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  while (b)
+    invariant true
+  {
+    if (perm(x.f) != none) {
+      assert false
+      goto out
+    }
+  }
+  label out
+}
+
+// In the body, the condition is known as it is in the loop, also where it is not the same
+// behind the loop.
+method body_that_writes(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  while (perm(x.f) == write)
+    invariant b ==> acc(x.f)
+  {
+    x.f := 1
+  }
+}
+
+method body_that_is_not_entered(x: Ref)
+  requires acc(x.f)
+{
+  while (perm(x.f) > 1/2)
+    invariant acc(x.f, 1/2)
+  {
+    assert false
+  }
+}
+
+method body_of_a_loop_at_a_label(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  label head
+    invariant b ==> acc(x.f)
+  if (perm(x.f) == write) {
+    x.f := 1
+    goto head
+  }
+}

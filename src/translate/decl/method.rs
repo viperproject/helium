@@ -331,6 +331,9 @@ pub(crate) fn lower_method(
     // Any edge leaving that loop unions it back — see the head/exit handling in
     // the block walk below.
     let mut frame_of: HashMap<BlockId, HeapVal> = HashMap::default();
+    // Per branch with an edge that leaves a loop and a `perm` in its condition: what the
+    // condition says in the loop.
+    let mut in_loop: HashMap<BlockId, Val> = HashMap::default();
 
     let cfg_preds = cfg.predecessors();
 
@@ -596,12 +599,47 @@ pub(crate) fn lower_method(
                 exits.is_empty() || cfg_preds[bid].len() == 1,
                 "an edge that leaves a loop is not the only one into its block"
             );
-            for head in exits {
-                let frame = frame_of[&head];
+            for head in &exits {
+                let frame = frame_of[head];
                 let mark = sink.insts.len();
                 h = sink.with_conds(&pc, |sink| {
                     sink.emit_heap_guarded(HeapInst::Union { a: h, b: frame })
                 });
+                real_join.extend(sink.take_since(mark));
+            }
+            // The frame is back, so a `perm` in the condition can have another value here than in
+            // the loop. Silicon and Carbon assume only the value here. If the loop is left because
+            // of the value inside, but the value here says to stay, that assumption is false and
+            // nothing behind the loop is checked. So we assume only that one of the two values
+            // says to leave.
+            if !exits.is_empty()
+                && let [(from, side)] = cfg_preds[bid][..]
+                && let Some(inside) = in_loop.get(&from)
+                && let Terminator::Branch { cond, .. } = &cfg.blocks[from].term
+            {
+                let mark = sink.insts.len();
+                sink.set_origin(vmir::Origin::BranchCond);
+                sink.with_conds(&pc, |sink| {
+                    let old = pure_exp::OldHeaps {
+                        baseline,
+                        labeled: &labeled,
+                    };
+                    let hctx = pure_exp::HeapCtx::same_with_old(h, &old);
+                    let behind = pure_exp::lower(b, &env, sink, hctx, cond)?;
+                    let leaves = match side {
+                        EdgeSide::Then => PureInst::Ternary(inside.clone(), vmir::TRUE, behind),
+                        EdgeSide::Else => {
+                            let stays = PureInst::Ternary(inside.clone(), behind, vmir::FALSE);
+                            let stays = sink.emit_pure(vmir::Type::Bool, stays);
+                            PureInst::Ternary(stays, vmir::FALSE, vmir::TRUE)
+                        }
+                        EdgeSide::Goto => unreachable!("the edge of a branch has a side"),
+                    };
+                    let leaves = sink.emit_pure(vmir::Type::Bool, leaves);
+                    sink.emit_assume(leaves);
+                    Ok::<_, TranslationError>(())
+                })?;
+                sink.set_origin(vmir::Origin::Join);
                 real_join.extend(sink.take_since(mark));
             }
             h
@@ -686,19 +724,38 @@ pub(crate) fn lower_method(
                 Terminator::Goto(_) => vmir::Origin::Join,
             });
             let cond = match &blk.term {
-                Terminator::Branch { cond, .. } => {
+                Terminator::Branch { cond, then_, else_ } => {
                     let old = pure_exp::OldHeaps {
                         baseline,
                         labeled: &labeled,
                     };
-                    let cv = pure_exp::lower(
-                        b,
-                        &env,
-                        sink,
-                        pure_exp::HeapCtx::same_with_old(heap, &old),
-                        cond,
-                    )?;
-                    Some(cv)
+                    let perm_reads = sink.perm_reads;
+                    let hctx = pure_exp::HeapCtx::same_with_old(heap, &old);
+                    let cv = pure_exp::lower(b, &env, sink, hctx, cond)?;
+                    let leaves = |to| cfg.loops.classify(bid, to).is_exit();
+                    let (then_leaves, else_leaves) = (leaves(*then_), leaves(*else_));
+                    assert!(
+                        !(then_leaves && else_leaves),
+                        "both edges of a branch leave a loop"
+                    );
+                    Some(
+                        if sink.perm_reads > perm_reads && (then_leaves || else_leaves) {
+                            in_loop.insert(bid, cv.clone());
+                            // The edge that stays is taken only if the condition says so in
+                            // the loop. The edge that leaves must stay possible whatever the
+                            // condition says here, hence the unknown `any`: its target assumes
+                            // when it is taken, because the frame is back only there.
+                            let any = sink.emit_pure(vmir::Type::Bool, PureInst::Fresh);
+                            let taken = if then_leaves {
+                                PureInst::Ternary(cv, vmir::TRUE, any)
+                            } else {
+                                PureInst::Ternary(cv, any, vmir::FALSE)
+                            };
+                            sink.emit_pure(vmir::Type::Bool, taken)
+                        } else {
+                            cv
+                        },
+                    )
                 }
                 // At each exit, exhale the postcondition under this block's
                 // pc against the final values of the return variables.

@@ -1105,6 +1105,7 @@ fn lower_forall<Ext: PureExt>(
         ..hctx
     };
     let res = lower(b, &inner_env, &mut inner, hctx, &q.body)?;
+    sink.perm_reads += inner.perm_reads;
     let body = vmir::FunctionBody {
         insts: inner.insts,
         res,
@@ -1563,6 +1564,7 @@ impl PureExt for typed::MethodBodyExt {
                 }
                 let addr =
                     crate::translate::resource::lower_resource_addr(b, env, sink, hctx, res)?;
+                sink.perm_reads += 1;
                 Ok(sink.emit_pure_under_pc(ty, PureInst::Perm(hctx.perm, addr)))
             }
             typed::MethodBodyExt::Forall(q) => lower_forall(b, env, sink, hctx, q),

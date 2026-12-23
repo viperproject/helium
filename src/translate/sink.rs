@@ -82,6 +82,10 @@ pub(crate) struct Sink {
     /// onto a heapless obligation's `Inst` by the emitters. `None` outside any
     /// heap-bearing region (e.g. before the first heap is threaded).
     pub heap: Option<HeapVal>,
+    /// How many `perm(..)` were lowered so far, also those that needed no new
+    /// instruction. Comparing it before and after lowering an expression tells
+    /// whether the expression contains one.
+    pub perm_reads: usize,
     /// Value-numbering memo for **total** pure insts: an identical
     /// `(ty, inst, pc)` triple reuses the earlier temp instead of re-emitting.
     /// Keeps the VMIR for nested control flow linear: a block's reach-cube
@@ -140,6 +144,7 @@ impl Sink {
             pc: Vec::new(),
             ambient: 0,
             heap: None,
+            perm_reads: 0,
             memo: HashMap::default(),
             read_only: false,
             in_resource_body: false,
