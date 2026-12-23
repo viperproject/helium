@@ -2,7 +2,6 @@
 
 use crate::verify::egraph::Id;
 use crate::verify::heap::cond::gate_bool_by_cube;
-use crate::verify::heap::holder::Cell;
 use crate::verify::{
     context::VerifyContext,
     heap::{Chunk, ChunkPerm, Cube, Heap, LocationKind, cond::meet},
@@ -13,7 +12,7 @@ use crate::vmir::{Bound, Literal, Polarity};
 /// Merge two fractional chunks at the same address. Decouples the operational
 /// value pick from the declarative agreement axiom: `perm = p0 + p1`,
 /// `value = (p0 > 0) ? v0 : v1` (intentionally asymmetric), and an assumed
-/// `(p0 > 0 && p1 > 0) ==> (v0 == v1)`.
+/// `(p0 > 0 && p1 > 0) ==> (v0 == v1)`, where the chunks' shared guard holds.
 ///
 /// The assume is emitted by unioning the (desugared) implication with `true`, not
 /// as an eager `union(v0, v1)`: with both fractions positive, saturation collapses
@@ -44,7 +43,8 @@ use crate::vmir::{Bound, Literal, Polarity};
 /// The gated amounts flow into [`joint_value`] too, which is what the fix is
 /// worth beyond the bound: its `p0 > 0 && p1 > 0 ==> v0 == v1` reads "both
 /// genuinely held" only when the fractions are gated. Ungated, it equated the
-/// values of two chunks that are never held at the same time.
+/// values of two chunks that are never held at the same time. With equal guards
+/// the amounts are bare, and [`Chunk::sum`] states it under the guard instead.
 ///
 /// The total of two amounts stays one leaf, never a [`ChunkPerm::Select`]: a
 /// `Select`'s arms are *alternatives* (the bound axiom is assumed per leaf,
@@ -66,13 +66,11 @@ fn merge_chunks(
             "a conditional chunk in a certificate walk: only a heap join makes one"
         );
     }
-    // `Chunk::zip` compares the presences by canonical e-class (`Cube::same`): a
+    // `Chunk::sum` compares the presences by canonical e-class (`Cube::same`): a
     // false negative is merely conservative — it takes the gated path, still
     // sound — but costs an `ite` per merge.
     // Neither amount is asked about: an inhale merges at once.
-    let mut merged = Chunk::zip(ctx, a, b, |ctx, ca, cb| {
-        Cell::sum(ctx, ca, cb, (false, false), pc_lits)
-    });
+    let mut merged = Chunk::sum(ctx, a, b, pc_lits, false);
     merged.addr = addr;
     merged
 }

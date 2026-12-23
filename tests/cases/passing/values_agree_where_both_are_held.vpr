@@ -1,0 +1,101 @@
+// suite: no-z3
+// `x.f` and `y.f` are both held where `b` holds. With `x == y` they are one location there, and
+// have one value.
+field f: Int
+
+predicate C(y: Ref, b: Bool) { b ==> acc(y.f, 1/2) }
+
+method needs(y: Ref, b: Bool)
+  requires b ==> acc(y.f, 1/2)
+
+function get(y: Ref, b: Bool): Int
+  requires b ==> acc(y.f, 1/2)
+
+method aCall(x: Ref, y: Ref, b: Bool)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  needs(y, b)
+  assert !b
+}
+
+method aFunction(x: Ref, y: Ref, b: Bool) returns (v: Int)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  v := get(y, b)
+  assert !b
+}
+
+method aFold(x: Ref, y: Ref, b: Bool)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  fold C(y, b)
+  assert !b
+}
+
+method aRead(x: Ref, y: Ref, b: Bool) returns (v: Int)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  if (b) { v := y.f }
+  assert !b
+}
+
+method aWrite(x: Ref, y: Ref, b: Bool)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  if (b) { y.f := 3 }
+  assert !b
+}
+
+method anExhaleOnABranch(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  if (c) { exhale b ==> acc(y.f, 1/2) }
+  assert !b
+}
+
+method aPostcondition(x: Ref, y: Ref, b: Bool)
+  ensures b ==> acc(y.f, 1/2)
+  ensures !b
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+}
+
+// Only `x.f` has a known value. Where both are held, `y.f` has it, too.
+method theValueIsShared(x: Ref, y: Ref, b: Bool)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2)
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  needs(x, b)
+  assert b ==> y.f == 1
+}
