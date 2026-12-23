@@ -116,10 +116,12 @@ struct LocalEnv<'g> {
     params: HashSet<Spur>,
     /// Every local in declaration order, so a block can drop its own on exit.
     declared_order: Vec<Spur>,
-    // The last block to declare each retired name. Another `var` may reuse it
-    // only if that block ended before the current one began. A higher preorder
-    // number means the retired block was nested in the current one.
-    retired: HashMap<Spur, usize>,
+    // For each name of a label, or of a local that went out of scope, the last block
+    // that declared it. Blocks are numbered in preorder. If that block has a lower
+    // number than the current one, it has ended or, for a label, is around the current
+    // one, and a `var` may reuse the name. Otherwise it is the current block or nested
+    // in it.
+    taken: HashMap<Spur, usize>,
     scope: usize,
     next_scope: usize,
 }
@@ -133,36 +135,30 @@ impl<'g> LocalEnv<'g> {
             names: MethodNames::default(),
             params: HashSet::default(),
             declared_order: Vec::new(),
-            retired: HashMap::default(),
+            taken: HashMap::default(),
             scope: 0,
             next_scope: 0,
         }
     }
 
-    /// Whether `name` is already taken where a new local or binder would be
-    /// declared: a global, a local, or a label. (ADT field names are not
-    /// globals here — Viper lets a local share one.)
+    /// Whether `name` is in scope here as a global or a local, so that no label, local
+    /// or binder can be declared with it. A `var` must also pass the check of `taken`.
+    /// (ADT field names are not globals here — Viper lets a local share one.)
     fn declared(&self, name: Spur) -> bool {
-        self.globals.resolve(name).is_some()
-            || self.locals.contains_key(&name)
-            || self.names.labels.contains(&name)
+        self.globals.resolve(name).is_some() || self.locals.contains_key(&name)
     }
 
     fn add_local(&mut self, name: Spur, ty: Type) -> Result<&TypedIdent, TypeError> {
-        let retired = self.retired.get(&name).is_some_and(|&id| id >= self.scope);
-        if self.declared(name) || retired {
+        let taken = self.taken.get(&name).is_some_and(|&id| id >= self.scope);
+        if self.declared(name) || taken {
             return Err(TypeError::ShadowedName(
                 self.interner.resolve(&name).to_string(),
             ));
         }
-        let id = if self.retired.contains_key(&name) {
-            self.names
-                .reused
-                .get_mut(&name)
-                .and_then(|ids| ids.pop_front())
-                .expect("each repeated local has a fresh name")
-        } else {
-            name
+        let id = match self.names.locals.get_mut(&name) {
+            Some(ids) => ids.pop_front().expect("each `var` was given a name"),
+            // A parameter or result.
+            None => name,
         };
         self.declared_order.push(name);
         Ok(self.locals.entry(name).or_insert(TypedIdent {
@@ -2208,15 +2204,16 @@ fn lower_bin_op(op: &viper::BinOp) -> BinOp {
 #[derive(Default)]
 struct MethodNames {
     labels: HashSet<Spur>,
-    // The first declaration keeps its spelling. The queue holds later names in declaration order.
-    reused: HashMap<Spur, std::collections::VecDeque<Spur>>,
+    // For each name declared by a `var`, the CFG names of its declarations that are
+    // not lowered yet, in order. The first declaration keeps its spelling, later ones
+    // become `x#2`, `x#3`.
+    locals: HashMap<Spur, std::collections::VecDeque<Spur>>,
 }
 
 impl MethodNames {
     fn collect(
         &mut self,
         stmts: &[viper::Statement],
-        globals: &Globals,
         interner: &mut Interner,
     ) -> Result<(), TypeError> {
         use viper::StatementKind as S;
@@ -2224,30 +2221,28 @@ impl MethodNames {
             match &stmt.kind {
                 S::Label(decl, _) => {
                     let id = decl.0.id();
-                    if !self.labels.insert(id) || globals.resolve(id).is_some() {
+                    if !self.labels.insert(id) {
                         return Err(TypeError::ShadowedName(interner.resolve(&id).to_string()));
                     }
                 }
                 S::Var(decls, _) => {
                     for decl in decls {
                         let name = decl.idn.0.id();
-                        self.reused
-                            .entry(name)
-                            .and_modify(|ids| {
-                                let alias =
-                                    format!("{}#{}", interner.resolve(&name), ids.len() + 2);
-                                ids.push_back(interner.get_or_intern(alias));
-                            })
-                            .or_default();
+                        let ids = self.locals.entry(name).or_default();
+                        ids.push_back(match ids.len() {
+                            0 => name,
+                            n => {
+                                let alias = format!("{}#{}", interner.resolve(&name), n + 1);
+                                interner.get_or_intern(alias)
+                            }
+                        });
                     }
                 }
-                S::Block(block) | S::While(_, _, _, block) => {
-                    self.collect(&block.0, globals, interner)?
-                }
+                S::Block(block) | S::While(_, _, _, block) => self.collect(&block.0, interner)?,
                 S::If(_, then_blk, else_blk) => {
-                    self.collect(&then_blk.0, globals, interner)?;
+                    self.collect(&then_blk.0, interner)?;
                     if let Some(b) = else_blk {
-                        self.collect(&b.0, globals, interner)?;
+                        self.collect(&b.0, interner)?;
                     }
                 }
                 _ => {}
@@ -2317,14 +2312,23 @@ fn lower_statement(
             Ok(typed::Statement::Block(typed::StmtBlock(stmts)))
         }
 
-        // A `label L` marks the current heap state; its name was already
-        // collected by `MethodNames` for `old[L]` validation. Invariants
+        // A `label L` marks the current heap state. `MethodNames` collected its
+        // name already, to check `old[L]` anywhere in the method and to reject a
+        // second label of that name. For variables, the name is declared only
+        // here, in this block. Invariants
         // attached to the label (`label L invariant A`) are loop invariants;
         // they are assertions in the scope at the label, so they typecheck
         // exactly like a method's `requires`/`ensures` clauses do.
         S::Label(decl, invs) => {
+            let name = decl.0.id();
+            if ctx.declared(name) {
+                return Err(TypeError::ShadowedName(
+                    ctx.interner.resolve(&name).to_string(),
+                ));
+            }
+            ctx.taken.insert(name, ctx.scope);
             let invariant = ctx.typecheck_invariant(invs)?;
-            Ok(typed::Statement::Label(decl.0.id(), invariant))
+            Ok(typed::Statement::Label(name, invariant))
         }
 
         S::If(cond, then_blk, else_blk) => {
@@ -2490,7 +2494,7 @@ fn lower_scoped_block(
     let lowered = lower_stmt_block(stmts, ctx)?;
     for name in ctx.declared_order.drain(mark..) {
         ctx.locals.remove(&name);
-        ctx.retired.insert(name, ctx.scope);
+        ctx.taken.insert(name, ctx.scope);
     }
     ctx.scope = outer;
     Ok(lowered)
@@ -2774,7 +2778,7 @@ fn typecheck_method(
 
     let mut names = MethodNames::default();
     if let Some(body) = &method.body {
-        names.collect(&body.0, globals, interner)?;
+        names.collect(&body.0, interner)?;
     }
     let mut ctx = LocalEnv::new(globals, interner);
     ctx.names = names;

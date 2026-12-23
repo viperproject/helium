@@ -1,0 +1,50 @@
+field f: Int
+
+// `old[x]` is the heap at the label, before the write, although a variable `x` is
+// declared later.
+method in_two_blocks(r: Ref)
+  requires acc(r.f)
+{
+  { label x }
+  {
+    var x: Int := 1
+    r.f := x
+  }
+  assert old[x](r.f) == r.f //~ ERROR: assertion failed
+}
+
+// If `b` holds, the `goto` skips the second block and `sum` is 1.
+method two_variables(b: Bool) returns (sum: Int) {
+  { var x: Int := 1  sum := x }
+  if (b) { goto x }
+  { var x: Int := 2  sum := sum + x }
+  label x
+  assert sum == 3 //~ ERROR: assertion failed
+}
+
+// A label may not have a name that is in scope, and its own name is taken for a
+// variable of its block and of those around it.
+method variable_after_label() { //~ ERROR: name `x` already declared in this scope
+  label x
+  var x: Int := 1
+}
+
+method label_after_variable() { //~ ERROR: name `x` already declared in this scope
+  var x: Int := 1
+  { label x }
+}
+
+method label_in_an_ended_block() { //~ ERROR: name `x` already declared in this scope
+  { label x }
+  var x: Int := 1
+}
+
+method label_of_a_parameter(x: Int) { //~ ERROR: name `x` already declared in this scope
+  { label x }
+}
+
+// A method has only one label of a name, or a `goto` would not know which.
+method two_labels() { //~ ERROR: name `x` already declared in this scope
+  { label x }
+  { label x }
+}
