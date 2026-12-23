@@ -21,6 +21,7 @@ pub(crate) use restrict::{
 };
 pub(crate) use spread::SpreadFns;
 
+use crate::dhash::HashMap;
 use crate::verify::egraph::Id;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -789,6 +790,15 @@ impl Heap {
     /// The chunk held at `addr` within `kind`'s group (exact e-class match).
     fn chunk(&self, kind: &LocationKind, addr: Id) -> Option<&Chunk> {
         self.chunks_of(kind).iter().find(|c| c.addr == addr)
+    }
+
+    /// The first two chunks of `kind` whose addresses are one e-class now.
+    fn aliased(&self, ctx: &VerifyContext<'_>, kind: &LocationKind) -> Option<(Chunk, Chunk)> {
+        let mut at = HashMap::default();
+        self.chunks_of(kind).iter().find_map(|c| {
+            let first = at.insert(ctx.egraph.find(c.addr), c)?;
+            Some((first.clone(), c.clone()))
+        })
     }
 
     /// Insert `chunk` into `kind`'s group, replacing any chunk already at the

@@ -131,6 +131,36 @@ mod tests {
         assert_eq!(merged.entries().count(), 1);
     }
 
+    // `x` and `y` are one address, so `p` is what is held at `x`, which is true. That
+    // makes the address `p ? u : v` of the other heap `u`, where it holds a half already.
+    #[test]
+    fn a_fold_in_one_heap_can_alias_chunks_of_the_other() {
+        let interner = lasso::Rodeo::new();
+        let mut ctx = fresh_ctx(&interner);
+        let [x, y, u, v, p, at_u] = [0, 1, 2, 3, 4, 5].map(|n| ctx.add(Symbolic::Fresh(n)));
+        let true_ = ctx.add(Symbolic::Lit(Literal::Bool(true)));
+        let u_or_v = ctx.add(Symbolic::Ite([p, u, v]));
+        let (half, whole) = (real(&mut ctx, 1, 2), real(&mut ctx, 1, 1));
+        let k = test_kind();
+        let a = Heap::empty()
+            .with_chunk(&k, Chunk::new(u, half, at_u))
+            .with_chunk(&k, Chunk::new(u_or_v, half, at_u));
+        let b = Heap::empty()
+            .with_chunk(&k, Chunk::new(x, half, true_))
+            .with_chunk(&k, Chunk::new(y, half, p));
+        ctx.union(x, y);
+        ctx.egraph.rebuild();
+
+        let sum = union_heaps(&mut ctx, &a, &b, &[]);
+
+        assert_eq!(sum.entries().count(), 2);
+        for addr in [u, x] {
+            let chunk = sum.chunk_canon(&ctx, &k, addr).expect("held in one heap");
+            let held = chunk.perm_repr_id().expect("chunk holds no permission");
+            assert_eq!(ctx.egraph.find(held), ctx.egraph.find(whole));
+        }
+    }
+
     // Two chunks inserted at *distinct* addresses whose classes collapse
     // later (an aliasing union learned after insertion): the consolidating
     // lookup must re-merge them so a subtract sees the full held amount —
