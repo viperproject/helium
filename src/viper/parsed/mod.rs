@@ -1,5 +1,5 @@
 //! Stage 1: the initial parsed Viper AST, mutated in place by the
-//! interner/disambiguator/macro passes before typechecking.
+//! interner/macro/disambiguator passes before typechecking.
 
 pub mod ast;
 pub mod passes;

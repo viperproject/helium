@@ -94,7 +94,8 @@ pub struct Import {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Define {
     pub name: IdnDecl,
-    pub args: Vec<IdnDecl>,
+    /// `None` if the macro is declared without parentheses. That is not the same as `()`.
+    pub args: Option<Vec<IdnDecl>>,
     pub body: ExpOrBlock,
     pub annotations: Annotations,
 }

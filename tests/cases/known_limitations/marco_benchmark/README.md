@@ -6,7 +6,8 @@ minimal program for each cause that could be reduced.
 
 The numbers come from the benchmark run of `c531250c` (2026-12-22), compared with
 Silicon's latest verdict on the same file, 600 s timeout. The suite has 4034
-different files.
+different files. A cause that has been fixed since has no row any more; all numbers
+are still those of that run.
 
 | Helium | Silicon | Files | |
 |---|---|---|---|
@@ -50,9 +51,8 @@ bounds.
 | `old` in a trigger, other than an unlabelled `old` around a function call | 77 | 75 | 208 | Prusti (73) | `trigger_old.vpr` |
 | Quantifier without a trigger | 65 | 53 | 261 | Mendel (45), `Vi/viper` (8), 2vyper (7) | `axiom_without_trigger.vpr` |
 | Magic wands: `--*`, `package`, `apply` | 36 | 35 | 296 | Prusti pledges (34) | `magic_wand.vpr` |
-| Macro body with a name that is only known where the macro is used | 17 | 14 | 310 | Reachability (12), flow framework (5) | `macro_body_with_unresolved_name.vpr`, `macro_field_parameter.vpr` |
 | `perm` inside a quantifier | 14 | 10 | 323 | 2vyper | `../qp/4_perm_in_quantifier.vpr` |
-| Names that clash or get lost when a macro is expanded | 11 | 6 | 331 | Flow framework (5), RSL2Viper (3), `Vi/viper/dp` (3) | `macro_bound_variable_clash.vpr`, `macro_name_argument.vpr` |
+| Names that clash when a macro is expanded | 11 | 6 | 331 | Flow framework (5), RSL2Viper (3), `Vi/viper/dp` (3) | `macro_bound_variable_clash.vpr` |
 | Circular dependency through a predicate or a precondition | 7 | 4 | 337 | `Vi/viper` | `../../unsupported/circular_dependency/` |
 | Quantified permission in `assert` / `assume` | 4 | 1 | 341 | 2vyper (3), Gobra (1) | `quantified_permission_in_assert.vpr` |
 | `define` inside a method body | 3 | 2 | 344 | `Vi/viper` | `local_define.vpr` |

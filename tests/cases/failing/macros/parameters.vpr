@@ -1,0 +1,173 @@
+// The name of a macro's parameter never means something else that has it: a variable
+// or label of the caller, a field, a function, another macro.
+field f: Int
+field g: Int
+
+define set(x, v) { x := v }
+
+method variable_of_the_caller() {
+  var x: Int := 1
+  var y: Int := 2
+  set(y, 5)
+  assert x == 5 //~ ERROR: assertion failed
+}
+
+define since(l, r) (old[l](r.f))
+
+method label_of_the_caller(r: Ref)
+  requires acc(r.f)
+{
+  r.f := 1
+  label l
+  r.f := 2
+  label here
+  r.f := 3
+  assert since(here, r) == 1 //~ ERROR: assertion failed
+}
+
+define allocate(r, f) { r := new(f) }
+
+method field_of_a_new_object() {
+  var r: Ref
+  allocate(r, g)
+  r.f := 1 //~ ERROR: insufficient permission
+}
+
+define all(x, s) (forall x: Ref :: x in s ==> acc(x.f))
+
+method bound_variable(y: Ref, z: Ref, s: Set[Ref])
+  requires z in s
+{
+  inhale acc(z.f) && acc(y.f)
+  assume !(y in s)
+  exhale all(y, s) //~ ERROR: insufficient permission
+}
+
+define let_three(x) (let x == (3) in x)
+
+method variable_of_a_let(y: Int) {
+  assert let_three(y) == 3 //~ ERROR: assertion failed
+}
+
+define ten 10
+define plus_one(ten) (ten + 1)
+
+method name_of_a_macro() {
+  assert plus_one(3) == 11 //~ ERROR: assertion failed
+}
+
+define read(r, g) (r.g)
+
+method name_of_a_field(r: Ref)
+  requires acc(r.f) && acc(r.g) && r.g == 1
+{
+  assert read(r, f) == 1 //~ ERROR: assertion failed
+}
+
+function one(x: Int): Int { 1 }
+function two(x: Int): Int { 2 }
+define apply_to(one, x) (one(x))
+
+method name_of_a_function() {
+  assert apply_to(two, 0) == 1 //~ ERROR: assertion failed
+}
+
+adt List {
+  Nil()
+  Cons(head: Int)
+}
+define is_cons(Cons, l) (l.isCons)
+
+method part_of_a_name() {
+  assert is_cons(Nil, Nil()) //~ ERROR: assertion failed
+}
+
+// An argument that cannot stand where the parameter does is an error of the
+// member that uses the macro.
+method target_that_is_no_variable(y: Int) {
+  set(y + 1, 5) //~ ERROR: the argument for `x` does not fit where macro `set` uses it
+}
+
+method field_that_is_no_name(r: Ref)
+  requires acc(r.f)
+{
+  assert read(r, 1) == 1 //~ ERROR: the argument for `g` does not fit where macro `read` uses it
+}
+
+method label_that_is_no_name(r: Ref)
+  requires acc(r.f)
+{
+  assert since(1, r) == 1 //~ ERROR: the argument for `l` does not fit where macro `since` uses it
+}
+
+method unknown_field(r: Ref) {
+  assert read(r, nothing) == 1 //~ ERROR: unknown field `nothing`
+}
+
+method number_of_arguments() {
+  set(1) //~ ERROR: macro `set` expected 2 argument(s), found 1
+}
+
+define endless(x) (endless(x) + 1)
+
+method cycle() {
+  assert endless(1) == 1 //~ ERROR: cyclic macro expansion detected for `endless`
+}
+
+define call_itself(h) (h(h))
+
+method cycle_through_an_argument() {
+  assert call_itself(call_itself) //~ ERROR: cyclic macro expansion detected for `call_itself`
+}
+
+method macro_without_arguments() {
+  assert plus_one == 1 //~ ERROR: macro `plus_one` is used without its arguments
+}
+
+define one_more() (1)
+
+method macro_without_its_parentheses() {
+  assert one_more == 1 //~ ERROR: macro `one_more` is used without its arguments
+}
+
+define run(s) { s }
+
+method statements_in_an_expression(y: Int) {
+  assert set(y, 1) //~ ERROR: `set` stands for statements, not for an expression
+}
+
+define is_true(s) (s == true)
+
+method statements_as_an_argument(y: Int) {
+  assert is_true(set(y, 1)) //~ ERROR: `s` stands for statements, not for an expression
+}
+
+method nested() {
+  var y: Int
+  run(run(set(y, 5)))
+  assert y == 6 //~ ERROR: assertion failed
+}
+
+method annotation_on_an_argument() {
+  var y: Int
+  run(@helium.depth("1") set(y, 5)) //~ ERROR: `@helium.depth` is for a quantifier
+}
+
+define no_statement {}
+
+method annotation_on_nothing() {
+  run(@helium.depth("1") no_statement) //~ ERROR: `@helium.depth` is for a quantifier
+}
+
+method new_in_an_expression(y: Ref) {
+  assert new(f) == y //~ ERROR: unsupported pure expression: `new` that is not assigned
+}
+
+// `plus_two` has nothing to do with the function that its parameter is named after,
+// so its user verifies although the function is rejected.
+function rejected(): Int { no_such_name } //~ ERROR: Undefined variable: no_such_name
+define plus_two(rejected) (rejected + 2)
+
+method not_the_rejected_function() {
+  assert plus_two(1) == 3
+}

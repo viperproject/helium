@@ -916,6 +916,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 self.tc.impose(elem.equate_with(v))?;
             }
             ExpKind::Acc(_)
+            | ExpKind::New(_)
             | ExpKind::ForPerm(_, _, _)
             | ExpKind::MagicWand(_, _)
             | ExpKind::Unsupported(_) => {
@@ -1361,11 +1362,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             .collect()
     }
 
-    fn constrain_call(
-        &mut self,
-        call: &mut viper::Call<viper::ExpCallKind>,
-        key: TcKey,
-    ) -> Result<(), TypeError> {
+    fn constrain_call(&mut self, call: &mut viper::Call, key: TcKey) -> Result<(), TypeError> {
         use viper::ExpCallKind;
         let call_name = call.name.id();
         let sym = self.env.globals.resolve(call_name).ok_or_else(|| {
@@ -1409,9 +1406,6 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 self.impose_type(key, &ret_ty, &subst)?;
                 Ok(())
             }
-            ExpCallKind::Macro => Err(TypeError::Other(
-                "macro in expression (should have been inlined)".to_string(),
-            )),
         }
     }
 
@@ -1470,10 +1464,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         }
     }
 
-    fn constrain_predicate_resource(
-        &mut self,
-        call: &mut viper::Call<viper::ExpCallKind>,
-    ) -> Result<(), TypeError> {
+    fn constrain_predicate_resource(&mut self, call: &mut viper::Call) -> Result<(), TypeError> {
         let call_name = call.name.id();
         let sym = self.env.globals.resolve(call_name).ok_or_else(|| {
             TypeError::UndefinedVariable(self.env.interner.resolve(&call_name).to_string())
@@ -1831,10 +1822,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         }
     }
 
-    fn lower_call<Ext: PureExt>(
-        &self,
-        call: &viper::Call<viper::ExpCallKind>,
-    ) -> Result<PureExpKind<Ext>, TypeError> {
+    fn lower_call<Ext: PureExt>(&self, call: &viper::Call) -> Result<PureExpKind<Ext>, TypeError> {
         use viper::ExpCallKind;
         let call_name = call.name.id();
         match call.kind.as_ref().expect("call kind must be resolved") {
@@ -1864,9 +1852,6 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                     )?)),
                 }
             }
-            ExpCallKind::Macro => Err(TypeError::Other(
-                "macro in expression (should have been inlined)".to_string(),
-            )),
         }
     }
 
@@ -1943,7 +1928,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
 
     fn lower_predicate_resource<Ext: PureExt>(
         &self,
-        call: &viper::Call<viper::ExpCallKind>,
+        call: &viper::Call,
     ) -> Result<ResourceExp<Ext>, TypeError> {
         let mut args = Vec::with_capacity(call.args.len());
         for arg in call.args.iter() {
@@ -2145,6 +2130,7 @@ fn describe_exp(exp: &viper::ExpKind) -> &'static str {
         viper::ExpKind::ForPerm(..) => "forperm",
         viper::ExpKind::Index(..) => "collection indexing",
         viper::ExpKind::Acc(..) => "a permission in a pure expression",
+        viper::ExpKind::New(..) => "`new` that is not assigned",
         _ => "this expression",
     }
 }
@@ -2409,17 +2395,10 @@ fn lower_rhs_against_lhs(
                     found: lhs_types.len(),
                 });
             }
-            let exp = ctx.typecheck_pure::<MethodBodyExt>(e, &lhs_types[0], None)?;
-            Ok(typed::AssignRhs::Exp(exp))
-        }
-
-        viper::AssignRhs::New(fields) => {
-            if lhs_types.len() != 1 {
-                return Err(TypeError::WrongReturnCount {
-                    expected: 1,
-                    found: lhs_types.len(),
-                });
-            }
+            let viper::ExpKind::New(fields) = &*e.kind else {
+                let exp = ctx.typecheck_pure::<MethodBodyExt>(e, &lhs_types[0], None)?;
+                return Ok(typed::AssignRhs::Exp(exp));
+            };
             if lhs_types[0] != Type::Ref {
                 return Err(TypeError::Other(format!(
                     "new(..) requires a Ref target, found {:?}",
@@ -2436,8 +2415,8 @@ fn lower_rhs_against_lhs(
             Ok(typed::AssignRhs::New(fields))
         }
 
-        viper::AssignRhs::Call(call) => {
-            let call_name = call.name.id();
+        viper::AssignRhs::Call(name, args) => {
+            let call_name = name.id();
             // Clone sig to release borrow on ctx.globals before calling typecheck_pure.
             let sig = ctx
                 .globals
@@ -2451,11 +2430,11 @@ fn lower_rhs_against_lhs(
                     ))
                 })?;
 
-            if sig.params.len() != call.args.len() {
+            if sig.params.len() != args.len() {
                 return Err(TypeError::WrongArgCount {
                     name: ctx.interner.resolve(&call_name).to_string(),
                     expected: sig.params.len(),
-                    found: call.args.len(),
+                    found: args.len(),
                 });
             }
             if sig.rets.len() != lhs_types.len() {
@@ -2478,8 +2457,8 @@ fn lower_rhs_against_lhs(
                 }
             }
             // Each arg is constrained by the corresponding parameter type from the signature.
-            let mut lowered_args = Vec::with_capacity(call.args.len());
-            for (arg, param_ty) in call.args.iter_mut().zip(sig.params.iter()) {
+            let mut lowered_args = Vec::with_capacity(args.len());
+            for (arg, param_ty) in args.iter_mut().zip(sig.params.iter()) {
                 lowered_args.push(ctx.typecheck_pure::<MethodBodyExt>(arg, param_ty, None)?);
             }
             Ok(typed::AssignRhs::MethodCall(Call {
@@ -3277,8 +3256,8 @@ mod tests {
         let mut globals_collector = GlobalsCollector::new(&interner);
         program.walk(&mut globals_collector);
         let globals = globals_collector.finalize().expect("globals error");
-        disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
         inline_macros(&mut program, &interner).expect("macro inline failed");
+        disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
         typecheck_program(&mut program, interner, &globals)
     }
 

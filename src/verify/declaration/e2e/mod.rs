@@ -33,8 +33,8 @@ fn lower(input: &str) -> vmir::Program {
     let mut gc = GlobalsCollector::new(&interner);
     program.walk(&mut gc);
     let globals = gc.finalize().expect("globals");
-    disambiguate(&mut program, &interner, &globals).expect("disambiguation");
     inline_macros(&mut program, &interner).expect("macros");
+    disambiguate(&mut program, &interner, &globals).expect("disambiguation");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck");
     // `Option` is a verifier builtin (the mono allocator registers it), not a
     // program declaration — nothing to inject here.
@@ -1516,8 +1516,8 @@ method m(x: Ref)
     let mut gc = GlobalsCollector::new(&interner);
     program.walk(&mut gc);
     let globals = gc.finalize().expect("globals");
-    disambiguate(&mut program, &interner, &globals).expect("disambiguation");
     inline_macros(&mut program, &interner).expect("macros");
+    disambiguate(&mut program, &interner, &globals).expect("disambiguation");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck");
     assert!(
         translate::translate(&typed, &crate::Config::default()).is_err(),
