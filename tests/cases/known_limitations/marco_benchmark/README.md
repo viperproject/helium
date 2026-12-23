@@ -60,7 +60,6 @@ bounds.
 | Heap read in a nested quantifier | 2 | 0 | 349 | Nagini | `../qp/3_nested_quantifier_heap_read.vpr` |
 | `unfolding` inside a quantifier | 2 | 0 | 349 | Prusti (1), `Vi/viper` (1) | `unfolding_in_quantifier.vpr` |
 | `perm` in a contract | 2 | 1 | 350 | Nagini | `perm_in_contract.vpr` |
-| `let` that reuses a name from a block that has ended | 1 | 0 | 350 | Gobra | `let_reuses_inner_scope_name.vpr` |
 
 The other 15 files also have a failed proof, so they stay wrong until that is
 fixed as well.

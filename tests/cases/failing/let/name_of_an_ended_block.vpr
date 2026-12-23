@@ -1,0 +1,21 @@
+// What a `let` binds is not the local variable that had the name in a block before.
+method not_the_old_value() {
+  {
+    var x: Int := 1
+    assert x == 1
+  }
+  assert (let x == (2) in x == 1) //~ ERROR: assertion failed
+}
+
+// In its block the name is taken, and an outer block may not declare it again.
+method still_in_the_block() { //~ ERROR: name `x` already declared in this scope
+  {
+    var x: Int := 1
+    assert (let x == (2) in x == 2)
+  }
+}
+
+method declared_again() { //~ ERROR: name `x` already declared in this scope
+  { var x: Int := 1 }
+  var x: Int := 2
+}

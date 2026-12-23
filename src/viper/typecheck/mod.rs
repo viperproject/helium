@@ -117,8 +117,8 @@ struct LocalEnv<'g> {
     params: HashSet<Spur>,
     /// Every local in declaration order, so a block can drop its own on exit.
     declared_order: Vec<Spur>,
-    // The last block to declare each retired name. Reuse is allowed only
-    // if that block ended before the current one began. A higher preorder
+    // The last block to declare each retired name. Another `var` may reuse it
+    // only if that block ended before the current one began. A higher preorder
     // number means the retired block was nested in the current one.
     retired: HashMap<Spur, usize>,
     scope: usize,
@@ -146,12 +146,12 @@ impl<'g> LocalEnv<'g> {
     fn declared(&self, name: Spur) -> bool {
         self.globals.resolve(name).is_some()
             || self.locals.contains_key(&name)
-            || self.retired.get(&name).is_some_and(|&id| id >= self.scope)
             || self.names.labels.contains(&name)
     }
 
     fn add_local(&mut self, name: Spur, ty: Type) -> Result<&TypedIdent, TypeError> {
-        if self.declared(name) {
+        let retired = self.retired.get(&name).is_some_and(|&id| id >= self.scope);
+        if self.declared(name) || retired {
             return Err(TypeError::ShadowedName(
                 self.interner.resolve(&name).to_string(),
             ));
