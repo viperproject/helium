@@ -38,7 +38,7 @@ Helium was initially developed by Jakub Adam Trzykowski.
     - `known_limitations/` – tracked incompletenesses
     - `unsupported/` – unsupported constructs that must be reported cleanly
 - `benchmarks/` – benchmark programs and their expected verdicts and cost counters (see `benchmarks/README.md`)
-- `vendor/egglog/` – the [egglog](https://github.com/egraphs-good/egglog) e-graph library, as a submodule of the fork [The-Ray-Man/egglog](https://github.com/The-Ray-Man/egglog); `src/verify/egraph/` is built on its `egglog-bridge`, the layer below its language
+- `vendor/egglog/` – the [egglog](https://github.com/egraphs-good/egglog) e-graph library, as a submodule of the fork [viperproject/helium-egglog](https://github.com/viperproject/helium-egglog); `src/verify/egraph/` is built on its `egglog-bridge`, the layer below its language
 - `Cargo.toml` – Rust project configuration
 - `rust-toolchain.toml` – pins the nightly toolchain
 
