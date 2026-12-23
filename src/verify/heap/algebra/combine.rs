@@ -4,6 +4,7 @@ use super::*;
 use crate::dhash::HashSet;
 use crate::verify::egraph::Id;
 use crate::verify::heap::QuantChunk;
+use crate::verify::heap::cond::Cube;
 use crate::verify::heap::holder::Debit;
 use crate::verify::heap::interface::Value;
 use crate::verify::heap::quantified_permissions::same_footprint;
@@ -154,12 +155,12 @@ fn merge_sets(
     out
 }
 
-/// One set from its copies `t` (then-arm) and `e` (else-arm). `taken` is
-/// append-only, so the copies share the exhales recorded before the branch
-/// (equal ids); what each arm took after it is kept under that arm's literal. Differing value
-/// maps (a write on an arm) join as `join(cond, t's, e's)`, read through the
-/// read-over-join axiom (`builtin_axioms::value_map`); the joined map has no
-/// recipe.
+/// One set from its copies `t` (then-arm) and `e` (else-arm). The copies share the exhales
+/// recorded before the branch, which have equal ids. But one that was given back on some paths
+/// of an arm ([`give_back`]) counts only on the other paths there. So an entry is shared only if
+/// its id and its condition are the same in both, and the rest is kept under its arm's literal.
+/// Differing value maps (a write on an arm) join as `join(cond, t's, e's)`, read through the
+/// read-over-join axiom (`builtin_axioms::value_map`); the joined map has no recipe.
 fn merge_set(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
@@ -167,8 +168,6 @@ fn merge_set(
     t: &QuantChunk,
     e: &QuantChunk,
 ) -> QuantChunk {
-    // Sets are never dropped from a heap and only a join changes a guard, so
-    // copies of one inhale reach a join under the guard they were inhaled with.
     assert!(
         t.presence().same(ctx, e.presence()),
         "two copies of one chunk set reach a join under different guards"
@@ -177,7 +176,7 @@ fn merge_set(
         .taken
         .iter()
         .zip(e.taken.iter())
-        .take_while(|(a, b)| a.id == b.id)
+        .take_while(|(a, b)| a.id == b.id && a.presence().same(ctx, b.presence()))
         .count();
     let taken: Rc<[Debit]> = if shared == t.taken.len() && shared == e.taken.len() {
         t.taken.clone()
@@ -311,8 +310,10 @@ pub(in crate::verify::heap) fn union_heaps(
 /// `x` with `y` given back, or `None` when `y` is not something `x` gave away.
 ///
 /// It is when `x` recorded taking a set with `y`'s footprint (same body and
-/// captures, both guards entailed by `pc`) and nothing was taken from `y`
-/// since. Then `x` without that take holds what both held. Its values are
+/// captures) and nothing was taken from `y` since. Then `x` without that take
+/// holds what both held, where all three are there. So `pc` has to entail the presence
+/// of `y` and of the take. That of `x` only has to follow where `y` was inhaled: elsewhere
+/// `y` holds nothing, and nothing is given back. The values of the result are
 /// `y`'s inside the taken region (they may have changed while `x` did not hold
 /// it) and `x`'s elsewhere: `y`'s map when the region is all of `x`, `x`'s when
 /// the two maps are already one, and otherwise a fresh map defined once,
@@ -326,14 +327,18 @@ fn give_back(
 ) -> Option<QuantChunk> {
     // Probes: asked of every pair of sets in both directions, and a `false`
     // only keeps `y` beside `x` instead of cancelling the take.
-    if !y.taken.is_empty() || !y.presence().holds_under(ctx, pc, Effort::Probe) {
+    let there = |ctx: &mut _, presence: &Cube| presence.holds_under(ctx, pc, Effort::Probe);
+    if x.taken.is_empty() || !y.taken.is_empty() {
         return None;
     }
-    let k = x.taken.iter().position(|t| match t.as_set() {
-        Some(s) => {
-            s.presence().holds_under(ctx, pc, Effort::Probe)
-                && same_footprint(ctx, &s, y, Effort::Probe)
-        }
+    let inhaled = [pc, &y.pc].concat();
+    if !there(ctx, y.presence()) || !x.presence().holds_under(ctx, &inhaled, Effort::Probe) {
+        return None;
+    }
+    // The newest: usually the one that a loop took at its head. Then `x` is as it was before
+    // the loop, and a join finds the same exhales in both arms.
+    let k = x.taken.iter().rposition(|t| match t.as_set() {
+        Some(s) => there(ctx, s.presence()) && same_footprint(ctx, &s, y, Effort::Probe),
         None => false,
     })?;
     let region = x.taken[k].as_set().expect("matched a taken set above");

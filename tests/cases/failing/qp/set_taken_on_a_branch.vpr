@@ -1,0 +1,267 @@
+field f: Int
+field h: Int
+
+predicate P(s: Set[Ref], b: Bool) {
+  b ==> (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+}
+
+method take(s: Set[Ref], b: Bool)
+  requires b ==> (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+
+// All of the set is still held where `b` is false. Of the ways to take it, `exhales`, `loops` and
+// `skipped` once dropped it everywhere.
+method exhales(s: Set[Ref], a: Ref, b: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale b ==> (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+  assert perm(a.f) == none //~ ERROR: assertion failed
+}
+
+method calls(s: Set[Ref], a: Ref, b: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  take(s, b)
+  assert perm(a.f) == none //~ ERROR: assertion failed
+}
+
+method folds(s: Set[Ref], a: Ref, b: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  fold P(s, b)
+  assert perm(a.f) == none //~ ERROR: assertion failed
+}
+
+method loops(s: Set[Ref], a: Ref, b: Bool, n: Int)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && !b
+{
+  var i: Int := 0
+  while (i < n)
+    invariant b ==> (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+  { i := i + 1 }
+  assert perm(a.f) == none //~ ERROR: assertion failed
+}
+
+method skipped(s: Set[Ref], a: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+{
+  exhale (false ==> (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))) && perm(a.f) == none //~ ERROR: assertion failed
+}
+
+// `t` was taken from a set that is there only where `c` holds, and comes back everywhere.
+method comes_back(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool, n: Int)
+  requires a in t && t subset s
+{
+  if (c) {
+    inhale forall x: Ref :: { x in s } x in s ==> acc(x.f)
+    exhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  }
+  inhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  var i: Int := 0
+  while (i < n)
+    invariant forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  { i := i + 1 }
+  assert !c ==> perm(a.f) == none //~ ERROR: assertion failed
+}
+
+// The loop takes the other half and gives it back. The half that was taken first is still gone,
+// on every path. (The assignments to `z` keep the joins apart.)
+method comes_back_on_one_path(t: Set[Ref], a: Ref, c: Bool, d: Bool, e: Bool, n: Int)
+  requires a in t && (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+{
+  var z: Int := 0
+  exhale forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+  if (c) {
+    if (d) {
+      z := 1
+    } else {
+      var i: Int := 0
+      while (i < n)
+        invariant forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+      { i := i + 1 }
+    }
+    z := 2
+  } else {
+    if (e) {
+      z := 3
+    }
+  }
+  if (!c && !d) {
+    a.f := 4 //~ ERROR: insufficient permission
+  }
+}
+
+method taken_only_once(t: Set[Ref], a: Ref, c: Bool, d: Bool, n: Int)
+  requires a in t && (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+{
+  var z: Int := 0
+  exhale forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+  if (c) {
+    if (d) {
+      var i: Int := 0
+      while (i < n)
+        invariant forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+      { i := i + 1 }
+    }
+    z := 2
+  }
+  assert c && d ==> perm(a.f) == none //~ ERROR: assertion failed
+}
+
+// `t` is in a set of its own, and the loop takes that. So what comes back cancels the take of
+// `t` from `s`, which is older than the branch, on one path only.
+method older_take_comes_back(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool, d: Bool, n: Int)
+  requires a in t && t subset s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var z: Int := 0
+  exhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  inhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  if (c) {
+    if (d) {
+      var i: Int := 0
+      while (i < n)
+        invariant forall x: Ref :: { x in t } x in t ==> acc(x.f)
+      { i := i + 1 }
+    }
+    z := 2
+  }
+  assert c && d ==> perm(a.f) == none //~ ERROR: assertion failed
+}
+
+method older_take_stays(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool, d: Bool, e: Bool, n: Int)
+  requires a in t && t subset s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var z: Int := 0
+  exhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  inhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  if (c) {
+    if (d) {
+      z := 1
+    } else {
+      var i: Int := 0
+      while (i < n)
+        invariant forall x: Ref :: { x in t } x in t ==> acc(x.f)
+      { i := i + 1 }
+    }
+    z := 2
+  } else {
+    if (e) {
+      z := 3
+    }
+  }
+  exhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  assert !c && !d ==> perm(a.f) == write //~ ERROR: assertion failed
+}
+
+// `y.f` is taken before the inner branch, so both ways to the label have that take, but one of them
+// joins the way that did not take it first. It counts only where `d` holds.
+method jumps_out(s: Set[Ref], y: Ref, c: Bool, d: Bool)
+  requires y in s && (forall x: Ref :: { x.f } x in s ==> acc(x.f))
+{
+  if (d) {
+    exhale acc(y.f)
+    if (c) { goto end }
+  }
+  label end
+  assert !d ==> perm(y.f) == none //~ ERROR: assertion failed
+}
+
+method jumps_out_of_the_else_branch(s: Set[Ref], y: Ref, c: Bool, d: Bool)
+  requires y in s && (forall x: Ref :: { x.f } x in s ==> acc(x.f))
+{
+  if (!d) {
+    exhale acc(y.f)
+    if (c) { goto end }
+  }
+  label end
+  assert d ==> perm(y.f) == none //~ ERROR: assertion failed
+}
+
+method jumps_out_of_a_loop(s: Set[Ref], y: Ref, c: Bool, d: Bool, n: Int)
+  requires y in s && (forall x: Ref :: { x.f } x in s ==> acc(x.f))
+{
+  if (d) {
+    exhale acc(y.f)
+    var i: Int := 0
+    while (i < n)
+    {
+      if (c) { goto end }
+      i := i + 1
+    }
+  }
+  label end
+  assert !d ==> perm(y.f) == none //~ ERROR: assertion failed
+}
+
+define LOOP(t) {
+  var i: Int := 0
+  while (i < n)
+    invariant forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+  { i := i + 1 }
+}
+
+function g(i: Int): Bool
+
+// `a` and `b` are the same, which is found out where `e` holds. The conditions `a && b` and
+// `a && c` are still different ones.
+method conditions_that_coincide(t: Set[Ref], r: Ref, a: Bool, b: Bool, c: Bool, e: Bool, n: Int)
+  requires r in t && (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  requires forall i: Int :: { g(i) } a == b
+{
+  var z: Int := 0
+  exhale forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+  if (e) {
+    if (a) {
+      if (b) { z := 1 } else { LOOP(t) }
+      z := 2
+    } else {
+      LOOP(t)
+    }
+    var v: Bool := g(0)
+    assert a == b
+  } else {
+    if (a) {
+      if (c) { z := 1 } else { LOOP(t) }
+      z := 2
+    } else {
+      LOOP(t)
+    }
+    z := 4
+  }
+  assert !e && a && !c ==> perm(r.f) == none //~ ERROR: assertion failed
+}
+
+define LOOP_AND_TAKE(t, o) {
+  LOOP(t)
+  exhale acc(o.h)
+}
+
+// The same for a single location.
+method conditions_that_coincide_single(t: Set[Ref], r: Ref, o: Ref, a: Bool, b: Bool, c: Bool, e: Bool, n: Int)
+  requires r in t && (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  requires forall i: Int :: { g(i) } a == b
+  requires acc(o.h)
+{
+  var z: Int := 0
+  exhale forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+  if (e) {
+    if (a) {
+      if (b) { z := 1 } else { LOOP_AND_TAKE(t, o) }
+      z := 2
+    } else {
+      LOOP_AND_TAKE(t, o)
+    }
+    var v: Bool := g(0)
+    assert a == b
+  } else {
+    if (a) {
+      if (c) { z := 1 } else { LOOP_AND_TAKE(t, o) }
+      z := 2
+    } else {
+      LOOP_AND_TAKE(t, o)
+    }
+    z := 4
+  }
+  if (!e && a && !c) {
+    o.h := 1 //~ ERROR: insufficient permission
+  }
+}

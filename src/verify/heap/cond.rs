@@ -66,9 +66,11 @@ impl Cube {
         Cube::from(v)
     }
 
-    /// Set-equality under canonical e-classes (order-insensitive).
+    /// Whether the two mention the same literals. Two literals of one cube can be one class by
+    /// now (`a` and `b`, after `assert a == b`), so neither the order nor the length counts,
+    /// and each has to be within the other.
     pub(crate) fn same(&self, ctx: &VerifyContext<'_>, other: &[Lit]) -> bool {
-        self.len() == other.len() && self.iter().all(|&l| contains(ctx, other, l))
+        entails(ctx, self, other) && entails(ctx, other, self)
     }
 
     /// Whether `pc` syntactically entails this cube: every literal of it occurs
