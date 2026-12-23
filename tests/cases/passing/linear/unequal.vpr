@@ -1,0 +1,52 @@
+// suite: no-z3
+// A known `!=` makes a chain of comparisons strict.
+
+method count(n: Int)
+  requires 0 <= n
+{
+  var i: Int := 0
+  while (i != n)
+    invariant 0 <= i && i <= n
+  {
+    i := i + 1
+  }
+  assert i == n
+}
+
+method count_down(n: Int)
+  requires 0 <= n
+{
+  var i: Int := n
+  while (i != 0)
+    invariant 0 <= i
+  {
+    i := i - 1
+  }
+}
+
+method over_a_chain(x: Int, y: Int, z: Int) {
+  inhale x <= y && y <= z && x != z
+  assert x + 1 <= z
+}
+
+method within_a_chain(x: Perm, y: Perm, z: Perm) {
+  inhale x <= y && y <= z && x != y
+  assert x < z
+}
+
+method one_after_the_other(x: Int) {
+  inhale 0 <= x && x != 1 && x != 0
+  assert 2 <= x
+}
+
+method shifted(x: Int, y: Int) {
+  inhale x <= y + 1 && x != y + 1
+  assert x <= y
+}
+
+method squeezed(x: Perm, y: Perm) {
+  inhale x <= y && y <= x
+  if (x != y) {
+    assert false
+  }
+}

@@ -1,0 +1,7 @@
+// suite: no-z3
+// The `linear` tier proves `a != b` only by proving that one side is below the other. It
+// does not compare the goal with a known `!=`. Z3 proves this.
+method shifted(x: Int, y: Int) {
+  inhale x != y
+  assert x + 1 != y + 1 //~ ERROR: assertion failed
+}
