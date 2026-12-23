@@ -8,6 +8,7 @@
 //! outer type keeps that coordination.
 
 use crate::verify::context::graph_utils::{self, ProbeGraph};
+use crate::verify::linear::{self, Proof};
 use crate::verify::smt_rung::{self, Foralls};
 use crate::{
     verify::{
@@ -72,13 +73,16 @@ impl<'a> VerifyContext<'a> {
     ///    after the rules have run on it.
     /// 4. `memo`: the live graph knows, before that run, that the path condition
     ///    implies the goal: it was proven before, or is trivial.
-    /// 5. `folding`: the path condition and the goal being false contradict each
+    /// 5. `linear`: the goal follows from the bounds of one unknown, by the
+    ///    comparisons the live graph has decided and those of the path condition
+    ///    ([`crate::verify::linear`]). Only reads the graph, so before the rules run.
+    /// 6. `folding`: the path condition and the goal being false contradict each
     ///    other by folding alone ([`EGraph::decide`]). In a block this is asked of the
     ///    block's copy. If there is none yet, or the rules have not run on it since it
     ///    changed, the live graph is asked too, and only then do they run on the copy.
-    /// 6. `probe`: they contradict each other after the rules have run on a copy made
+    /// 7. `probe`: they contradict each other after the rules have run on a copy made
     ///    for this goal, in which both are assumed.
-    /// 7. Z3, as far as `effort` allows.
+    /// 8. Z3, as far as `effort` allows.
     ///
     /// So one kind of argument decides a goal in the graph, whatever its shape: a
     /// goal `c ==> e` that is false makes `c` true and `e` false, and `!(x == 0)`
@@ -86,7 +90,7 @@ impl<'a> VerifyContext<'a> {
     /// assumptions is used, so a goal needing genuine reasoning by cases over an
     /// opaque condition is left to Z3.
     ///
-    /// The block's copy has the cube assumed, so step 6 copies that one in a block. The
+    /// The block's copy has the cube assumed, so step 7 copies that one in a block. The
     /// live graph is run all the same: later blocks need not find again what the rules
     /// find there, and the heap reads the classes of addresses from it.
     /// A proven goal is recorded in the live graph, for the questions after it.
@@ -114,6 +118,17 @@ impl<'a> VerifyContext<'a> {
             stats::bump(|s| s.prove_memo += 1);
             return true;
         }
+        match self.prove_linear(goal, pc_lits) {
+            Some(Proof::Always) => {
+                self.record_proven(goal, Vec::new());
+                return true;
+            }
+            Some(Proof::UnderPc) => {
+                self.record_proven(goal, self.path(pc_lits));
+                return true;
+            }
+            None => {}
+        }
         self.saturate();
         if self.is_inconsistent() || self.egraph.find(goal) == TRUE {
             stats::bump(|s| s.prove_goal_true += 1);
@@ -131,12 +146,33 @@ impl<'a> VerifyContext<'a> {
             // Under the **full** path condition: `pc_lits` is only the
             // instruction's delta, and what holds in a dead arm (`assert false`)
             // must not hold in the blocks after it.
-            let path = self.path(pc_lits);
-            let imp = self.implication(goal, path.into_iter().rev());
-            self.union(imp, TRUE);
-            self.egraph.rebuild();
+            self.record_proven(goal, self.path(pc_lits));
         }
         proven
+    }
+
+    /// Record in the live graph that `path` implies `goal`.
+    fn record_proven(&mut self, goal: Id, path: Vec<(Id, Polarity)>) {
+        let imp = self.implication(goal, path.into_iter().rev());
+        self.union(imp, TRUE);
+        self.egraph.rebuild();
+    }
+
+    /// The `linear` tier ([`linear::prove`]), under the block's cube and `pc_lits`. A
+    /// pure read: recording the verdict is the caller's.
+    fn prove_linear(&self, goal: Id, pc_lits: &[(Id, Polarity)]) -> Option<Proof> {
+        if !self.config.prover.linear {
+            return None;
+        }
+        let t = std::time::Instant::now();
+        let pc = self.current_cube.iter().chain(pc_lits).copied();
+        let proof = linear::prove(&self.egraph, goal, pc);
+        stats::bump(|s| {
+            s.linear_tried += 1;
+            s.prove_linear += u64::from(proof.is_some());
+            s.graph_timing.linear += t.elapsed().as_secs_f64();
+        });
+        proof
     }
 
     /// The block's cube and `pc_lits`.

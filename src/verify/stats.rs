@@ -126,6 +126,9 @@ pub struct VerifyStats {
     pub prove_dead_block: u64,
     pub prove_goal_true: u64,
     pub prove_memo: u64,
+    /// Goals tried, and settled, by the `linear` tier.
+    pub linear_tried: u64,
+    pub prove_linear: u64,
     /// Goals settled by folding, without a copy of their own.
     pub prove_folding: u64,
     /// Goals that got a copy of the graph of their own.
@@ -172,6 +175,8 @@ pub struct GraphTiming {
     pub probe: f64,
     /// Building a block scratch: the ground clone plus the cube unions/rebuild.
     pub scratch_clone: f64,
+    /// `verify::linear`, which only reads the live graph.
+    pub linear: f64,
 }
 
 /// Wall-clock seconds spent in the SMT rung (`smt_rung::prove`), split into building

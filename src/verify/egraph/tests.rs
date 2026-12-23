@@ -20,7 +20,7 @@ fn graph_of(roles: HashMap<FuncId, Role>, recipes: RecipeTable) -> EGraph {
     EGraph::new(Arc::new(symbols), &[])
 }
 
-fn graph() -> EGraph {
+pub(crate) fn graph() -> EGraph {
     graph_of(HashMap::default(), RecipeTable::default())
 }
 
@@ -42,7 +42,7 @@ fn bin(op: BinOp, l: Id, r: Id) -> Symbolic {
     Symbolic::Binary(op, [l, r])
 }
 
-fn fresh<const N: usize>(g: &mut EGraph) -> [Id; N] {
+pub(crate) fn fresh<const N: usize>(g: &mut EGraph) -> [Id; N] {
     let first = g.len() as u32;
     std::array::from_fn(|i| g.add(Symbolic::Fresh(first + i as u32)))
 }

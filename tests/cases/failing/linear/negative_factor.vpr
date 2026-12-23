@@ -1,0 +1,4 @@
+method m(x: Int) {
+  inhale x < 5
+  assert -2 * x < -10 //~ ERROR: assertion failed
+}

@@ -18,7 +18,7 @@ mod host;
 pub(crate) mod symbols;
 mod tables;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::any::Any;
 use std::sync::{Arc, Mutex};

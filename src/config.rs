@@ -123,13 +123,26 @@ impl Default for TriggerConfig {
 }
 
 /// `[prover]`: the e-graph tiers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ProverConfig {
     /// Treat injectivity of quantified permission receivers as a premise on
     /// inhale, as in Silicon's assumeInjectivityOnInhale mode. Exhales must
     /// still prove injectivity before using an inverse.
     pub assume_injectivity_on_inhale: bool,
+    /// Whether to first try to decide a comparison from the known bounds of one
+    /// unknown (`p / 6 < p` from `0 < p`), before the e-graph is saturated for it
+    /// (`verify::linear`).
+    pub linear: bool,
+}
+
+impl Default for ProverConfig {
+    fn default() -> Self {
+        ProverConfig {
+            assume_injectivity_on_inhale: false,
+            linear: true,
+        }
+    }
 }
 
 /// `[rewrite]`: the e-graph's rewrite rules.
@@ -295,7 +308,7 @@ mod tests {
         let config = parse(
             "[smt]\nenabled = false\nsolver = \"z3\"\nrlimit = 7\n\
              [triggers]\nantecedent_triggers = false\n\
-             [prover]\nassume_injectivity_on_inhale = true\n\
+             [prover]\nassume_injectivity_on_inhale = true\nlinear = false\n\
              [rewrite]\ndrop_rules = [\"contra-congruence\"]\n",
         )
         .unwrap();
@@ -310,6 +323,7 @@ mod tests {
             },
             prover: ProverConfig {
                 assume_injectivity_on_inhale: true,
+                linear: false,
             },
             rewrite: RewriteConfig {
                 drop_rules: vec!["contra-congruence".into()],
