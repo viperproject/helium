@@ -190,6 +190,26 @@ fn an_equality_with_false_folds_to_a_negation() {
     assert_eq!(g.find(same), g.find(negation));
 }
 
+/// `a == b` merges `a` and `b` once it is true, and only then, also where another
+/// equality has to become true first.
+#[test]
+fn a_true_equality_merges_its_operands() {
+    let mut g = graph();
+    let [a, b, c, d] = fresh(&mut g);
+    let ab = g.add(bin(BinOp::Eq, a, b));
+    let cd = g.add(bin(BinOp::Eq, c, d));
+    // `a == b ? c == d : false`, which is `c == d` once `a == b`.
+    let both = g.add(Symbolic::Ite([ab, cd, FALSE]));
+    g.rebuild();
+    fold(&mut g);
+    assert_ne!(g.find(a), g.find(b));
+    g.union(both, TRUE);
+    g.union(ab, TRUE);
+    fold(&mut g);
+    assert_eq!(g.find(a), g.find(b));
+    assert_eq!(g.find(c), g.find(d));
+}
+
 /// An `ite` is `some(_)` once both arms are, whatever its condition is.
 #[test]
 fn an_ite_learns_the_variants_of_its_arms() {

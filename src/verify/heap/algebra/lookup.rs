@@ -70,7 +70,7 @@ pub(in crate::verify::heap) fn chunk_share_at(
 /// address. Zero extra cost, no clone.
 ///
 /// Slow path (a miss, and only then): clone, assume the path condition, and
-/// saturate. An assumed `x == y` fires `eq-true-union`, congruence then merges
+/// saturate. An assumed `x == y` merges `x` and `y`, congruence then merges
 /// `f(x)` and `f(y)`, so the chunk `acc(x.f)` answers a read of `y.f` — which is
 /// what lets a predicate body like `acc(x.f) && x == y && y.f == 10` frame its
 /// `y.f` deref.

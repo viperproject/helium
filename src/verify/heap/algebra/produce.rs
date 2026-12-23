@@ -17,7 +17,7 @@ use num::BigRational;
 ///
 /// The assume is emitted by unioning the (desugared) implication with `true`, not
 /// as an eager `union(v0, v1)`: with both fractions positive, saturation collapses
-/// the implication to `v0 == v1` and `eq-true-union` fuses the values, erasing the
+/// the implication to `v0 == v1` which fuses the values, erasing the
 /// ternary's asymmetry; with a fraction zero the antecedent is `false` and the
 /// asymmetric pick selects the genuinely-held value. `BinOp` has no `>`/`&&`/
 /// `==>`, so these desugar to `Lt(0, p)` and `Ite` forms.

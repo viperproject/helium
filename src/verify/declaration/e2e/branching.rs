@@ -142,7 +142,7 @@ method client(v: Int, b: Bool)
 fn unconditional_call_still_unfolds() {
     // The definitional axiom is no longer an e-class merge when a token is
     // present: it is `ite(tok, f(args) == body, true) == true`, which needs
-    // folding and then `eq-true-union` to land the merge. This is the
+    // folding twice to land the merge (`Host::fold`). This is the
     // dominant shape in the corpus, so it is worth pinning on its own.
     let input = r#"
 function inc(x: Int): Int

@@ -24,7 +24,7 @@ use crate::verify::egraph::{
 use crate::vmir::BinOp;
 
 /// Every rule `rewrite.drop_rules` can name.
-const RULES: [&str; 22] = [
+const RULES: [&str; 21] = [
     "ite-arm-excluded-then",
     "ite-arm-excluded-else",
     "is",
@@ -35,7 +35,6 @@ const RULES: [&str; 22] = [
     "proj-ite-demand-arms",
     "proj-ite",
     "proj",
-    "eq-true-union",
     "eq-mirror",
     "add-sub-cancel-r",
     "add-sub-cancel-l",
@@ -293,12 +292,6 @@ pub(crate) fn install_structural(g: &mut EGraph) {
 
     // ---- Equality ----------------------------------------------------------------
 
-    g.rule(Phase::Simplify, "eq-true-union", |r| {
-        let [a, b] = r.classes();
-        let t = r.the(TRUE);
-        eq_row(r, false, &a, &b, &t);
-        r.union(&a, &b);
-    });
     // `a == b` and `b == a` are one class. New equalities are built in one
     // order; unions of operands can leave both.
     g.rule(Phase::Simplify, "eq-mirror", |r| {
