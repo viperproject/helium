@@ -319,6 +319,71 @@ fn lt_asymmetry_refutes_only_the_mirror() {
     assert_eq!(g.truth(real), None);
 }
 
+/// `a < b <= c <= d` decides the comparisons of `a` with `d`, building no term
+/// for the pairs in between. It says nothing about the ends of the weak part,
+/// except that they are not the other way around.
+#[test]
+fn a_chain_of_comparisons_decides_its_ends() {
+    let mut g = graph();
+    let [a, b, c, d] = fresh(&mut g);
+    let [ab, cb, dc, ad, da, bd, db] = [[a, b], [c, b], [d, c], [a, d], [d, a], [b, d], [d, b]]
+        .map(|[l, r]| g.add(bin(BinOp::LtI, l, r)));
+    let real = g.add(bin(BinOp::LtR, a, d));
+    g.union(ab, TRUE);
+    g.union(cb, FALSE);
+    g.union(dc, FALSE);
+    let terms = g.len();
+    saturate(&mut g);
+    assert_eq!(g.truth(ad), Some(true));
+    assert_eq!(g.truth(da), Some(false));
+    assert_eq!(g.truth(bd), None, "`b <= d` may be an equality");
+    assert_eq!(g.truth(db), Some(false));
+    assert_eq!(g.truth(real), None, "another sort");
+    assert_eq!(g.len(), terms);
+    assert!(!g.is_inconsistent());
+}
+
+/// A chain found weak first becomes strict when one of its steps does.
+#[test]
+fn a_chain_becomes_strict_later() {
+    let mut g = graph();
+    let [a, b, c] = fresh(&mut g);
+    let [ba, cb, ab, ac] =
+        [[b, a], [c, b], [a, b], [a, c]].map(|[l, r]| g.add(bin(BinOp::LtI, l, r)));
+    g.union(ba, FALSE);
+    g.union(cb, FALSE);
+    saturate(&mut g);
+    assert_eq!(g.truth(ac), None);
+    g.union(ab, TRUE);
+    saturate(&mut g);
+    assert_eq!(g.truth(ac), Some(true));
+    assert!(!g.is_inconsistent());
+}
+
+/// A cycle of `<=` makes its members equal; with a `<` in it, it is a
+/// contradiction.
+#[test]
+fn a_cycle_of_comparisons_is_equality_or_contradiction() {
+    let mut g = graph();
+    let [a, b, c] = fresh(&mut g);
+    let [ba, cb, ac] = [[b, a], [c, b], [a, c]].map(|[l, r]| g.add(bin(BinOp::LtI, l, r)));
+    g.union(ba, FALSE);
+    g.union(cb, FALSE);
+    saturate(&mut g);
+    assert_ne!(g.find(a), g.find(c));
+    let mut strict = g.clone();
+    g.union(ac, FALSE);
+    saturate(&mut g);
+    assert_eq!(g.find(a), g.find(b));
+    assert_eq!(g.find(a), g.find(c));
+    assert!(!g.is_inconsistent());
+
+    let ca = strict.add(bin(BinOp::LtI, c, a));
+    strict.union(ca, TRUE);
+    saturate(&mut strict);
+    assert!(strict.is_inconsistent());
+}
+
 /// From `f(a..) != f(b..)` the one open pair of arguments differs, wherever it is
 /// and also if a second pair is only closed later. Two open pairs say nothing.
 #[test]

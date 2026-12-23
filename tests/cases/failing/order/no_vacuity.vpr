@@ -1,0 +1,25 @@
+// Consistent facts that make every order rule fire must not become
+// contradictory.
+
+method strict_chain(a: Int, b: Int, c: Int, d: Int)
+    requires a < b && b <= c && c < d
+{
+    assert a < d
+    assert !(d <= a)
+    assert false //~ ERROR: assertion failed
+}
+
+// A cycle of weak steps only: all are equal, which is possible.
+method weak_cycle(a: Int, b: Int, c: Int)
+    requires a <= b && b <= c && c <= a
+{
+    assert a == c
+    assert false //~ ERROR: assertion failed
+}
+
+method permissions(p: Perm, q: Perm)
+    requires none < p && p <= q && q <= write
+{
+    assert none < q
+    assert false //~ ERROR: assertion failed
+}

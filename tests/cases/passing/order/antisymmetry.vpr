@@ -1,0 +1,23 @@
+// suite: no-z3
+// `<=` both ways is equality.
+
+function f(x: Int): Int
+
+method direct(a: Int, b: Int)
+    requires a <= b && b <= a
+{
+    assert a == b
+    assert f(a) == f(b)
+}
+
+method after_a_loop(i: Int, n: Int)
+    requires i <= n && !(i < n)
+{
+    assert i == n
+}
+
+method permissions(p: Perm, q: Perm)
+    requires p <= q && q <= p
+{
+    assert p == q
+}

@@ -24,7 +24,7 @@ use crate::verify::egraph::{
 use crate::vmir::BinOp;
 
 /// Every rule `rewrite.drop_rules` can name.
-const RULES: [&str; 29] = [
+const RULES: [&str; 34] = [
     "fold-binary",
     "fold-cast",
     "binary-identity",
@@ -49,6 +49,11 @@ const RULES: [&str; 29] = [
     "sub-add-cancel-r",
     "sub-add-cancel-l",
     "lt-asymmetry",
+    "lt-lt-transitivity",
+    "lt-le-transitivity",
+    "le-lt-transitivity",
+    "le-le-transitivity",
+    "le-antisymmetry",
     "eq-false-then",
     "eq-false-else",
     "contra-congruence",
@@ -443,6 +448,46 @@ pub(crate) fn install_structural(g: &mut EGraph) {
         let f = r.the(FALSE);
         r.union(&y, &f);
     });
+
+    // `<` is a strict partial order, and `<=`, which is spelled `!(b < a)`, the
+    // partial order that goes with it. Every decided comparison is a step up:
+    // `a < b` from `a` to `b`, and a refuted `b < a` too, as `a <= b`. Two steps
+    // in a row are one, strict if either is.
+    //
+    // The result is a row of an existing class, `true` or `false`, and not a
+    // term: the host learns of it when it builds that comparison.
+    //
+    // One rule per operator: with the operator a variable, the join would go
+    // through every refuted equality.
+    fn step(op: &Term, a: &Term, b: &Term, strict: bool, [t, f]: &[Term; 2]) -> [Term; 4] {
+        let (l, r, holds) = if strict { (a, b, t) } else { (b, a, f) };
+        [op.clone(), l.clone(), r.clone(), holds.clone()]
+    }
+    for op in [BinOp::LtI, BinOp::LtR] {
+        for (name, first, second) in [
+            ("lt-lt-transitivity", true, true),
+            ("lt-le-transitivity", true, false),
+            ("le-lt-transitivity", false, true),
+            ("le-le-transitivity", false, false),
+        ] {
+            g.rule(Phase::Simplify, name, |r| {
+                let [a, b, c] = r.classes();
+                let op = r.sym(op_code(op));
+                let bools = [r.the(TRUE), r.the(FALSE)];
+                r.row(Table::Bin, &step(&op, &a, &b, first, &bools));
+                r.row(Table::Bin, &step(&op, &b, &c, second, &bools));
+                r.insert(Table::Bin, &step(&op, &a, &c, first || second, &bools));
+            });
+        }
+        g.rule(Phase::Simplify, "le-antisymmetry", |r| {
+            let [a, b] = r.classes();
+            let op = r.sym(op_code(op));
+            let bools = [r.the(TRUE), r.the(FALSE)];
+            r.row(Table::Bin, &step(&op, &a, &b, false, &bools));
+            r.row(Table::Bin, &step(&op, &b, &a, false, &bools));
+            r.union(&a, &b);
+        });
+    }
 
     // ---- Disequality -------------------------------------------------------------
 

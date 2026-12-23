@@ -1,0 +1,18 @@
+// suite: no-z3
+// A cycle of comparisons with a strict one in it cannot be.
+
+method strict_cycle(a: Int, b: Int, c: Int)
+    requires a < b && b < c
+{
+    if (c < a) {
+        assert false
+    }
+}
+
+method one_strict_step(a: Int, b: Int, c: Int, d: Int)
+    requires a <= b && b < c && c <= d
+{
+    if (d <= a) {
+        assert false
+    }
+}

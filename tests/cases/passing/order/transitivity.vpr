@@ -1,0 +1,65 @@
+// suite: no-z3
+// `<` is transitive, also through `<=`, which is a refuted `<` the other way
+// around. One strict step makes the whole chain strict.
+
+method strict(a: Int, b: Int, c: Int)
+    requires a < b && b < c
+{
+    assert a < c
+    assert !(c < a)
+    assert a != c
+}
+
+method weak_then_strict(a: Int, b: Int, c: Int)
+    requires a <= b && b < c
+{
+    assert a < c
+}
+
+method strict_then_weak(a: Int, b: Int, c: Int)
+    requires a < b && b <= c
+{
+    assert a < c
+}
+
+method weak(a: Int, b: Int, c: Int)
+    requires a <= b && b <= c
+{
+    assert a <= c
+}
+
+method index_in_bounds(i: Int, n: Int)
+    requires 0 <= i && i < n
+{
+    assert 0 < n
+}
+
+method permissions(p: Perm, q: Perm, r: Perm)
+    requires none < p && p <= q && q < r
+{
+    assert none < q
+    assert none < r
+    assert p < r
+}
+
+// No term of the program compares `a` with `c`, or `b` with `d`.
+method long_chain(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int)
+    requires a <= b && b <= c && c < d && d <= e && e <= f
+{
+    assert a < f
+}
+
+method through_an_equality(a: Int, b: Int, c: Int, d: Int)
+    requires a < b && c < d
+{
+    if (b == c) {
+        assert a < d
+    }
+}
+
+method under_a_condition(a: Int, b: Int, c: Int, g: Bool)
+    requires g ==> a < b
+    requires b < c
+    ensures  g ==> a < c
+{
+}
