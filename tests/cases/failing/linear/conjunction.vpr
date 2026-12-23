@@ -1,0 +1,22 @@
+// One part of each conjunction does not hold.
+method second_part(i: Int, n: Int) {
+  inhale 0 <= i && i <= n
+  assert 0 <= i + 1 && i + 1 <= n //~ ERROR: assertion failed
+}
+
+method first_part(i: Int, n: Int) {
+  inhale i < n
+  assert 0 <= i && i <= n //~ ERROR: assertion failed
+}
+
+method negated_conjunction(x: Int, y: Int, z: Int) {
+  inhale x < y
+  assert !(y <= x || z <= x) //~ ERROR: assertion failed
+}
+
+method other_part(x: Int, b: Bool, c: Bool) {
+  inhale x < 5
+  if (b) {
+    assert c && x < 6 //~ ERROR: assertion failed
+  }
+}

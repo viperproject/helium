@@ -1,0 +1,11 @@
+// suite: no-z3
+// The `linear` tier chains comparisons of two unknowns only. Z3 proves these.
+method chain_and_sum(i: Int, j: Int, k: Int) {
+  inhale i < j && 0 <= k
+  assert i < j + k //~ ERROR: assertion failed
+}
+
+method difference_as_a_term(i: Int, n: Int) {
+  inhale 0 < n - i
+  assert i < n //~ ERROR: assertion failed
+}

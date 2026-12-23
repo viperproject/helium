@@ -1,0 +1,19 @@
+// suite: no-z3
+// The `linear` tier proves goals only. Here `i < n` follows from the known comparisons,
+// but is a condition inside the goal, so the tier is never asked for it. With
+// `assert i < n` before the last assertion each of these verifies. Z3 proves them.
+function f(k: Int): Int
+
+method quantifier(i: Int, j: Int, n: Int)
+  requires forall k: Int :: { f(k) } k < n ==> f(k) > 0
+  requires i < j && j < n
+{
+  assert f(i) > 0 //~ ERROR: assertion failed
+}
+
+method conditional(i: Int, j: Int, n: Int)
+  requires i < j && j < n
+{
+  var x: Int := (i < n ? 1 : 2)
+  assert x == 1 //~ ERROR: assertion failed
+}

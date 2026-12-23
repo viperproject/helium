@@ -1,7 +1,0 @@
-// suite: no-z3
-// The `linear` tier uses the bounds of one unknown and does not chain comparisons, and
-// no rewrite rule states that `<` is transitive. Z3 proves this.
-method index(s: Seq[Int], i: Int, j: Int) {
-  inhale 0 <= i && i < j && j < |s|
-  assert i < |s| //~ ERROR: assertion failed
-}

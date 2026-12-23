@@ -1,0 +1,10 @@
+// suite: no-z3
+// In the branch, `x < y <= z <= x` is a contradiction. The `linear` tier searches from
+// the goal, and no known comparison leads from `a` or `b` to `x`, `y` or `z`. The goal
+// `false` is searched for everywhere, so `assert false` verifies. Z3 proves this.
+method unrelated_goal(x: Int, y: Int, z: Int, a: Int, b: Int) {
+  inhale x < y && y <= z
+  if (z <= x) {
+    assert a <= b //~ ERROR: assertion failed
+  }
+}

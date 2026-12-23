@@ -1,0 +1,36 @@
+// suite: no-z3
+// Equalities, as goals and as facts.
+
+method loop_exit(i: Int, n: Int) {
+  inhale i <= n
+  if (!(i < n)) {
+    assert i == n
+  }
+}
+
+method around(x: Perm, y: Perm, z: Perm) {
+  inhale x <= y && y <= z && z <= x
+  assert x == z
+}
+
+method shifted(x: Int, y: Int) {
+  inhale x < y && y < x + 2
+  assert y == x + 1
+}
+
+method unequal(x: Int, y: Int, z: Int) {
+  inhale x < y && y <= z
+  assert x != z
+}
+
+method just_assumed(x: Int, y: Int) {
+  inhale x == y + 1 && 0 <= y
+  assert 0 < x
+}
+
+method on_a_path(x: Int, y: Int, z: Int) {
+  inhale y < z
+  if (x == y) {
+    assert x < z
+  }
+}

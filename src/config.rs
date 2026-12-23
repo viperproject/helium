@@ -130,9 +130,9 @@ pub struct ProverConfig {
     /// inhale, as in Silicon's assumeInjectivityOnInhale mode. Exhales must
     /// still prove injectivity before using an inverse.
     pub assume_injectivity_on_inhale: bool,
-    /// Whether to first try to decide a comparison from the known bounds of one
-    /// unknown (`p / 6 < p` from `0 < p`), before the e-graph is saturated for it
-    /// (`verify::linear`).
+    /// Whether to first try to decide comparisons, equalities and conjunctions of them
+    /// by chaining known comparisons (`i < n` from `i < j` and `j < n`, `p / 6 < p` from
+    /// `0 < p`), before the e-graph is saturated for them (`verify::linear`).
     pub linear: bool,
 }
 

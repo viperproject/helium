@@ -1,0 +1,51 @@
+// suite: no-z3
+// Goals that follow by chaining comparisons.
+
+method index(s: Seq[Int], i: Int, j: Int) {
+  inhale 0 <= i && i < j && j < |s|
+  assert i < |s|
+  assert 0 < |s|
+  assert 2 <= |s|
+}
+
+method offsets(x: Int, y: Int, z: Int) {
+  inhale x + 3 <= y && y < z - 2
+  assert x + 6 <= z
+}
+
+method through_a_number(x: Int, y: Int) {
+  inhale x <= 5 && 7 <= y
+  assert x + 2 <= y
+}
+
+method common_factor(p: Perm, q: Perm, r: Perm) {
+  inhale p / 2 < q / 2 && q <= r
+  assert p / 3 < r / 3
+}
+
+method under_a_path_condition(x: Int, y: Int, z: Int) {
+  inhale x < y
+  if (y <= z) {
+    assert x < z
+  }
+}
+
+method circle(x: Perm, y: Perm, z: Perm) {
+  inhale x < y && y <= z
+  if (z <= x) {
+    assert false
+  }
+}
+
+method assumed_in_a_branch(x: Int, y: Int, z: Int, b: Bool, c: Bool) {
+  if (b) {
+    inhale x < y
+    if (c) {
+      inhale y < z
+      assert x < z
+    }
+  }
+  if (b) {
+    assert x <= y
+  }
+}

@@ -1,0 +1,34 @@
+// Goals that do not follow: a known `!=` gives no order by itself, and makes only a
+// comparison of the same two sides strict, on its own path.
+method no_order(x: Int, y: Int) {
+  inhale x != y
+  assert x < y //~ ERROR: assertion failed
+}
+
+method other_direction(x: Int, y: Int) {
+  inhale x <= y && x != y
+  assert y < x //~ ERROR: assertion failed
+}
+
+method other_part_of_the_chain(x: Int, y: Int, z: Int) {
+  inhale x <= y && y <= z && x != z
+  assert x < y //~ ERROR: assertion failed
+}
+
+method other_number(x: Int) {
+  inhale 0 <= x && x != 1
+  assert 0 < x //~ ERROR: assertion failed
+}
+
+method real_gap(x: Perm) {
+  inhale none <= x && x != none
+  assert write <= x //~ ERROR: assertion failed
+}
+
+method on_another_path(x: Int, y: Int) {
+  inhale x <= y
+  if (x != y) {
+  } else {
+    assert x < y //~ ERROR: assertion failed
+  }
+}
