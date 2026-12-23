@@ -1,0 +1,186 @@
+// As in `passing/goal_in_parts.vpr`, but these goals do not hold.
+function r(h: Int): Int { h == 0 ? 0 : h == 1 ? 4 : 2 }
+
+function last(h: Int): Int
+  ensures h == 0 ==> result == 0
+  ensures h == 1 ==> result == 4
+  ensures h == 2 ==> result == 4 //~ ERROR: assertion failed
+{
+  h == 0 ? 0 : h == 1 ? 4 : 16
+}
+
+method first(h: Int) {
+  assert (h == 0 ==> r(h) == 1) && (h == 1 ==> r(h) == 4) //~ ERROR: assertion failed
+}
+
+method middle(h: Int) {
+  assert (h == 0 ==> r(h) == 0) && ((h == 1 ==> r(h) == 0) && (h == 2 ==> r(h) == 2)) //~ ERROR: assertion failed
+}
+
+// What is assumed for one part does not hold at the next.
+method apart(a: Bool, x: Int, y: Int)
+  requires a ==> x == 1
+  requires a ==> y == 1
+{
+  assert (a ==> x + 1 == 2) && y == 1 //~ ERROR: assertion failed
+}
+
+// Each part follows from the other, and neither holds.
+method circular(a: Bool, x: Int, y: Int)
+  requires (a ==> x + 1 == 2) ==> y == 7
+  requires y == 7 ==> (a ==> x == 1)
+{
+  assert (a ==> x + 1 == 2) && (a ==> y == 7) //~ ERROR: assertion failed
+}
+
+function valid(h: Int, x: Int): Bool {
+  (h == 0 ==> x == 0) && (h == 1 ==> x == 4)
+}
+
+method called_under_a_condition(a: Bool, h: Int, x: Int)
+  requires a ==> h == 1
+{
+  assert a ==> valid(h, x) //~ ERROR: assertion failed
+}
+
+// `X` holds under `a`, not under `b`.
+method shared(a: Bool, b: Bool, h: Int, x: Int)
+  requires a ==> h == 0 && x == 0
+{
+  var X: Bool := (h == 0 ==> x == 0) && (h == 1 ==> x == 4)
+  assert (a ==> X) && (b ==> X) //~ ERROR: assertion failed
+}
+
+method equal_conjunctions(a: Bool, p: Bool, q: Bool, x: Int)
+  requires a ==> x == 1
+  requires (p && q) == ((a ==> x + 1 == 2) && x == 1)
+{
+  assert (a ==> x + 1 == 2) && x == 1 //~ ERROR: assertion failed
+}
+
+// Only that each is a part of the other is known of `p` and `q`.
+method parts_of_each_other(a: Bool, b: Bool, p: Bool, q: Bool)
+  requires p == (q && a) && q == (p && b)
+{
+  assert p //~ ERROR: assertion failed
+}
+
+method part_of_itself(a: Bool, b: Bool, p: Bool)
+  requires p == ((a ==> p) && (b ==> p))
+{
+  assert p //~ ERROR: assertion failed
+}
+
+method neither_of_two(a: Bool, b: Bool, x: Int, y: Int)
+  requires a ==> x == 1
+  requires b ==> y == 1
+{
+  assert !((a && x == 2) || (b && y == 1)) //~ ERROR: assertion failed
+}
+
+method one_of_two(a: Bool, b: Bool, c: Bool, x: Int, y: Int)
+  requires a ==> x == 1
+  requires b ==> y == 1
+{
+  assert ((a ==> x == 1) && (b ==> y == 2)) || c //~ ERROR: assertion failed
+}
+
+// The first part of `X` holds under `k == 2` and `k == 3`, the second only under `k == 2`.
+method shared_for_two_reasons(k: Int, h: Int, x: Int, y: Int)
+  requires k == 2 ==> x == r(h) && y == r(h)
+  requires k == 3 ==> x == r(h)
+{
+  var X: Bool := (h == 0 ==> x == 0) && (h == 1 ==> y == 4)
+  assert (k == 2 ==> X) && (k == 3 ==> X) //~ ERROR: assertion failed
+}
+
+method part_of_itself_under_a_condition(a: Bool, b: Bool, c: Bool, p: Bool, x: Int)
+  requires a ==> x == 1
+  requires p == (c ? x + 1 == 2 : p)
+{
+  assert (a ==> c ==> p) && (b ==> p) //~ ERROR: assertion failed
+}
+
+// `S` is part of both ways to prove the goal, and known under `b` only.
+method two_forms(a: Bool, b: Bool, x: Int, y: Int)
+  requires a || b
+  requires b ==> x == 1 && y == 1
+{
+  var S: Bool := x == 1 && y == 1
+  assert (a && S) || (b && S) //~ ERROR: assertion failed
+}
+
+// `P` and `Q` have `X` in common. Only `P` holds under `a`: `a && d` says nothing of `X`.
+method shared_by_two_parts(a: Bool, b: Bool, c: Bool, d: Bool, h: Int, x: Int)
+  requires a ==> c ==> x == r(h)
+  requires b ==> x == r(h)
+{
+  var X: Bool := (h == 0 ==> x == 0) && (h == 1 ==> x == 4)
+  var P: Bool := c ==> X
+  var Q: Bool := d ==> X
+  assert (a ==> P && Q) && (b ==> P) && (b ==> Q) //~ ERROR: assertion failed
+}
+
+// Of the two calls of `valid`, only the first is known to hold.
+method called_for_one_reason(v: Int, h: Int, x: Int)
+  requires v == 4 ==> x == r(h)
+  requires v == 6 ==> h == 1
+{
+  assert (v == 4 ==> valid(h, x)) && (v == 6 ==> valid(h, x)) //~ ERROR: assertion failed
+}
+
+domain Defined {
+  function by_axiom(h: Int, x: Int): Bool
+  axiom {
+    forall h: Int, x: Int :: { by_axiom(h, x) }
+      by_axiom(h, x) == ((h == 0 ==> x == 0) && (h == 1 ==> x == 5))
+  }
+}
+
+function by_postcondition(h: Int, x: Int): Bool
+  ensures result == ((h == 0 ==> x == 0) && (h == 1 ==> x == 5))
+
+method defined_by_an_axiom(c: Bool, h: Int, x: Int)
+  requires c ==> x == r(h)
+{
+  assert c ==> by_axiom(h, x) //~ ERROR: assertion failed
+}
+
+method defined_by_a_postcondition(c: Bool, h: Int, x: Int)
+  requires c ==> x == r(h)
+{
+  assert c ==> by_postcondition(h, x) //~ ERROR: assertion failed
+}
+
+// As `clauses_that_share`, but that `i < n` is not known in the second clause.
+method clauses_that_share(a: Bool, b: Bool, i: Int, j: Int, k: Int, n: Int)
+  requires 0 <= j && j < n
+  requires 0 <= k
+  requires a ==> i == j
+  requires b ==> i == k
+  ensures a ==> 0 <= i && i < n
+  ensures b ==> 0 <= i && i < n //~ ERROR: assertion failed
+{
+}
+
+method clauses_of_a_negation(a: Bool, b: Bool, i: Int, j: Int, k: Int, n: Int)
+  requires 0 <= j && j < n
+  requires 0 <= k
+  requires a ==> i == j
+  requires b ==> i == k
+{
+  assert !((a && !(0 <= i && i < n)) || (b && !(0 <= i && i < n))) //~ ERROR: assertion failed
+}
+
+function sized(c: Bool, h: Int, x: Int): Int
+  requires c ? (h == 0 ==> x == 0) && (h == 1 ==> x == 4) : x == 7
+{
+  x
+}
+
+// `x == r(h)` is only known where `c` holds.
+method contract_in_an_expression(b: Bool, c: Bool, h: Int, x: Int)
+  requires c ==> x == r(h)
+{
+  var y: Int := b ? sized(true, h, x) : 0 //~ ERROR: assertion failed
+}

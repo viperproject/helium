@@ -8,6 +8,7 @@
 //! outer type keeps that coordination.
 
 use crate::verify::context::graph_utils::{self, ProbeGraph};
+use crate::verify::context::parts::Parts;
 use crate::verify::linear::{self, Proof};
 use crate::verify::smt_rung::{self, Foralls};
 use crate::{
@@ -82,14 +83,16 @@ impl<'a> VerifyContext<'a> {
     ///    block's copy. If there is none yet, or the rules have not run on it since it
     ///    changed, the live graph is asked too, and only then do they run on the copy.
     /// 7. `probe`: they contradict each other after the rules have run on a copy made
-    ///    for this goal, in which both are assumed.
+    ///    for this goal, in which both are assumed, or do so at each place where the
+    ///    goal can fail ([`prove_by_refutation`]).
     /// 8. Z3, as far as `effort` allows.
     ///
     /// So one kind of argument decides a goal in the graph, whatever its shape: a
     /// goal `c ==> e` that is false makes `c` true and `e` false, and `!(x == 0)`
-    /// merges `x` with `0`. There is **no case split**: only what follows from the
-    /// assumptions is used, so a goal needing genuine reasoning by cases over an
-    /// opaque condition is left to Z3.
+    /// merges `x` with `0`. What is assumed is **never split**, so a goal that needs
+    /// reasoning by cases over a known disjunction is left to Z3. The goal itself is
+    /// taken apart into the places where it can fail, of which there are no more than
+    /// its text has.
     ///
     /// The block's copy has the cube assumed, so step 7 copies that one in a block. The
     /// live graph is run all the same: later blocks need not find again what the rules
@@ -244,16 +247,16 @@ impl<'a> VerifyContext<'a> {
         stats::bump(|s| s.prove_probe += 1);
         let proven = match &mut self.scratch {
             Some(sc) if self.in_block => {
-                let assumed: Vec<_> = (pc_lits.iter().copied())
-                    .chain([(goal, Polarity::Negative)])
-                    .map(|(id, polarity)| (sc.import(&self.egraph, id).in_clone(), polarity))
+                let mut in_copy = |id| sc.import(&self.egraph, id).in_clone();
+                let pc: Vec<_> = (pc_lits.iter())
+                    .map(|&(id, polarity)| (in_copy(id), polarity))
                     .collect();
-                contradicts(&mut sc.detached_clone(), assumed)
+                let goal = in_copy(goal);
+                prove_by_refutation(sc.detached_clone(), pc, goal)
             }
             _ => {
-                let assumed = self.path(pc_lits).into_iter();
-                let assumed = assumed.chain([(goal, Polarity::Negative)]);
-                contradicts(&mut ProbeGraph::clone_of(&self.egraph), assumed)
+                let graph = ProbeGraph::clone_of(&self.egraph);
+                prove_by_refutation(graph, self.path(pc_lits), goal)
             }
         };
         proven.then_some(true)
@@ -476,28 +479,65 @@ impl<'a> VerifyContext<'a> {
     }
 }
 
+/// Whether `goal` holds where `pc` does, by the rules alone: whether it is a contradiction
+/// that it is false. `graph` is a copy that ends here.
+///
+/// Where a conjunction is false, that does not say which conjunct is. If that is what is
+/// missing, the goal is refuted at each place where it can fail ([`Parts`]), each in a copy
+/// of the graph in which it is false.
+fn prove_by_refutation(
+    mut graph: ProbeGraph,
+    pc: impl IntoIterator<Item = (Id, Polarity)>,
+    goal: Id,
+) -> bool {
+    let proven = !assume(&mut graph, pc) || {
+        // The path decides conditions of the goal. Once the goal is false, its value is known
+        // and it has no parts.
+        graph.rebuild();
+        // A contract gets its text by the rules, where the path says that its function is
+        // called.
+        if graph.is_contract(goal) && graph.ites(goal).is_empty() {
+            graph_utils::run_probe(&mut graph);
+        }
+        let parts = Parts::of(&graph, goal);
+        contradicts(&mut graph, [(goal, Polarity::Negative)])
+            || parts.hold(|facts| {
+                let facts: Vec<_> = (facts.iter())
+                    .map(|&(id, holds)| (id, holds.into()))
+                    .collect();
+                // Folding costs what follows from the facts, a copy costs the graph.
+                graph.decide(&facts, FALSE) == Some(Answer::Unreachable)
+                    || contradicts(&mut ProbeGraph::clone_of(&graph), facts)
+            })
+    };
+    stats::bump(|s| s.prove_contradiction += u64::from(proven));
+    proven
+}
+
 /// Whether `assumed` cannot all hold, by the rules alone. `graph` is a copy: they stay
-/// assumed in it. A goal is proved by assuming that it is false where it is asked.
+/// assumed in it.
 ///
 /// The rules read off what a false goal says: `c ==> e` is false where `c` is true and
 /// `e` is not, `a || b` where neither holds, and an `ite` that has the value of one arm
-/// only takes that arm. There is no case split: a false `a && b` says nothing about `a`
+/// only takes that arm. Nothing is split here: a false `a && b` says nothing about `a`
 /// until `b` is known.
 fn contradicts(graph: &mut ProbeGraph, assumed: impl IntoIterator<Item = (Id, Polarity)>) -> bool {
-    let clash = assumed.into_iter().any(|(id, polarity)| {
+    !assume(graph, assumed) || {
+        graph_utils::run_probe(graph);
+        graph.is_inconsistent()
+    }
+}
+
+/// Assumes the literals, up to one that contradicts what is known. Whether there is none.
+fn assume(graph: &mut EGraph, literals: impl IntoIterator<Item = (Id, Polarity)>) -> bool {
+    literals.into_iter().all(|(id, polarity)| {
         let value = match polarity {
             Polarity::Positive => TRUE,
             Polarity::Negative => FALSE,
         };
         graph.union(id, value);
-        graph.is_inconsistent()
-    });
-    let proven = clash || {
-        graph_utils::run_probe(graph);
-        graph.is_inconsistent()
-    };
-    stats::bump(|s| s.prove_contradiction += u64::from(proven));
-    proven
+        !graph.is_inconsistent()
+    })
 }
 
 #[cfg(test)]

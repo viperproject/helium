@@ -1077,7 +1077,7 @@ impl Host {
     }
 
     /// The class `c ? t : e` folds to, or else its encoding.
-    fn fold_ite(&self, c: Id, t: Id, e: Id) -> Result<Id, [Id; 4]> {
+    pub(super) fn fold_ite(&self, c: Id, t: Id, e: Id) -> Result<Id, [Id; 4]> {
         let (c, t, e) = (self.find(c), self.find(t), self.find(e));
         if let Some(id) = ite_identity(c, t, e) {
             return Ok(self.find(id));

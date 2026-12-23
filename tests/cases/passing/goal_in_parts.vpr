@@ -1,0 +1,214 @@
+// suite: no-z3
+// Each part of these goals has a reason of its own, so that the goal is false is not
+// enough to refute it.
+function size(h: Int): Int
+  ensures h == 0 ==> result == 0
+  ensures h == 1 ==> result == 4
+  ensures h == 2 ==> result == 16
+  ensures h == 3 ==> result == 2
+{
+  h == 0 ? 0 : h == 1 ? 4 : h == 2 ? 16 : 2
+}
+
+// Here the facts are the postconditions of a call.
+function bits(b: Int): Int
+  ensures b == 0 ==> result == 0
+  ensures b == 3 ==> result == 3
+
+function length(t: Int): Int
+  ensures t == 0 ==> result == 4
+  ensures t == 3 ==> result == 16
+{
+  4 * (1 + bits(t))
+}
+
+function r(h: Int): Int { h == 0 ? 0 : h == 1 ? 4 : 2 }
+
+method nested(a: Bool, h: Int) {
+  assert ((h == 0 ==> r(h) == 0) && (h == 1 ==> r(h) == 4)) && (h == 2 ==> r(h) == 2)
+  assert a ==> (h == 0 ==> r(h) == 0) && ((h == 2 ==> r(h) == 2) && (h == 1 ==> r(h) == 4))
+}
+
+method negated(a: Bool, x: Int)
+  requires a ==> x == 1
+{
+  assert !(a && x == 2) && !(x == 3 && a)
+}
+
+method ternaries(a: Bool, h: Int, x: Int)
+  requires a ==> x == 1
+{
+  assert a && x == 2 ? false : (h == 0 ==> r(h) == 0) && (h == 1 ==> r(h) == 4)
+  assert a ==> x == 1 ? (h == 0 ==> r(h) == 0) && (h == 2 ==> r(h) == 2) : false
+}
+
+// The second part holds only where the first one does.
+method in_order(a: Bool, x: Int, y: Int)
+  requires a ==> x == y
+  requires (a ==> x + 1 == y + 1) ==> y == 7
+{
+  assert (a ==> x + 1 == y + 1) && (a ==> x == 7)
+}
+
+function same(x: Int, y: Int): Bool { x == y }
+
+method called_by_cell(i: Int, j: Int, x: Int, y: Int)
+  requires i == 0 ==> j == 0 ==> x == y
+  requires i == 0 ==> j == 1 ==> x == y
+  requires i == 1 ==> j == 0 ==> x == y
+{
+  assert (i == 0 ==> j == 0 ==> same(x, y)) && (i == 0 ==> j == 1 ==> same(x, y)) &&
+         (i == 1 ==> j == 0 ==> same(x, y))
+}
+
+// `X` is used three times, and `c` holds at each of them.
+method shared(a: Bool, b: Bool, c: Bool, d: Bool, h: Int, x: Int, y: Int)
+  requires y == r(h)
+  requires c ==> x == y
+{
+  var X: Bool := (h == 0 ==> x == 0) && (h == 1 ==> x == 4)
+  assert (a ==> c ==> X) && (b ==> c ==> X) && (d ==> c ==> X)
+}
+
+// `Y` is the same as `X`, and so is the choice between them.
+method shared_by_a_choice(a: Bool, c: Bool, h: Int, x: Int, y: Int)
+  requires y == r(h) && x == y
+{
+  var X: Bool := (h == 0 ==> y == 0) && (h == 1 ==> y == 4)
+  var Y: Bool := X && x == y
+  assert a ==> (c ? Y : X)
+}
+
+// It holds for another reason at each use, but `r(h)` is known without `a` or `b`.
+method shared_by_condition(a: Bool, b: Bool, h: Int, x: Int, y: Int, z: Int)
+  requires y == r(h) && z == r(h)
+  requires a ==> x == y
+  requires b ==> x == z
+{
+  var X: Bool := (h == 0 ==> x == 0) && (h == 1 ==> x == 4)
+  assert (a ==> X) && (b ==> X)
+}
+
+function width(k: Int): Int { k == 0 ? 1 : k == 1 ? 2 : 4 }
+
+// `o ==> width(k) == 4` is used twice, and only where it is used is `k` known.
+method shared_with_one_place(k: Int, o: Bool)
+{
+  assert (k == 2 ==> o ==> width(k) == 4) && (k == 3 ==> o ==> width(k) == 4)
+}
+
+function aligned(o: Bool, w: Int): Bool { o ==> w == 4 }
+
+method called_with_one_place(k: Int, o: Bool)
+{
+  assert (k == 2 ==> aligned(o, width(k))) && (k == 3 ==> aligned(o, width(k)))
+}
+
+// A million ways lead to `x0`.
+method shared_on_every_level(h: Int, a1: Bool, b1: Bool, a2: Bool, b2: Bool, a3: Bool, b3: Bool, a4: Bool, b4: Bool, a5: Bool, b5: Bool, a6: Bool, b6: Bool, a7: Bool, b7: Bool, a8: Bool, b8: Bool, a9: Bool, b9: Bool, a10: Bool, b10: Bool, a11: Bool, b11: Bool, a12: Bool, b12: Bool, a13: Bool, b13: Bool, a14: Bool, b14: Bool, a15: Bool, b15: Bool, a16: Bool, b16: Bool, a17: Bool, b17: Bool, a18: Bool, b18: Bool, a19: Bool, b19: Bool, a20: Bool, b20: Bool)
+{
+  var x0: Bool := (h == 0 ==> r(h) == 0) && (h == 1 ==> r(h) == 4)
+  var x1: Bool := (a1 ==> x0) && (b1 ==> x0)
+  var x2: Bool := (a2 ==> x1) && (b2 ==> x1)
+  var x3: Bool := (a3 ==> x2) && (b3 ==> x2)
+  var x4: Bool := (a4 ==> x3) && (b4 ==> x3)
+  var x5: Bool := (a5 ==> x4) && (b5 ==> x4)
+  var x6: Bool := (a6 ==> x5) && (b6 ==> x5)
+  var x7: Bool := (a7 ==> x6) && (b7 ==> x6)
+  var x8: Bool := (a8 ==> x7) && (b8 ==> x7)
+  var x9: Bool := (a9 ==> x8) && (b9 ==> x8)
+  var x10: Bool := (a10 ==> x9) && (b10 ==> x9)
+  var x11: Bool := (a11 ==> x10) && (b11 ==> x10)
+  var x12: Bool := (a12 ==> x11) && (b12 ==> x11)
+  var x13: Bool := (a13 ==> x12) && (b13 ==> x12)
+  var x14: Bool := (a14 ==> x13) && (b14 ==> x13)
+  var x15: Bool := (a15 ==> x14) && (b15 ==> x14)
+  var x16: Bool := (a16 ==> x15) && (b16 ==> x15)
+  var x17: Bool := (a17 ==> x16) && (b17 ==> x16)
+  var x18: Bool := (a18 ==> x17) && (b18 ==> x17)
+  var x19: Bool := (a19 ==> x18) && (b19 ==> x18)
+  var x20: Bool := (a20 ==> x19) && (b20 ==> x19)
+  assert x20
+}
+
+// The same goal, written in other ways.
+method written_differently(a: Bool, b: Bool, c: Bool, x: Int, y: Int)
+  requires a ==> x == 1
+  requires b ==> y == 1
+{
+  assert c || ((a ==> x + 1 == 2) && (b ==> y + 1 == 2))
+  assert ((a ==> x + 2 == 3) && (b ==> y + 2 == 3)) || c
+  assert !!((a ==> x + 3 == 4) && (b ==> y + 3 == 4))
+  assert !((a && x == 2) || (b && y == 2))
+  assert c ==> !((a && x == 3) || (b && y == 3))
+  assert (a && x == 4) || (b && y == 4) ==> false
+}
+
+// `p` is a parameter, so it stays one place, whatever it is known to equal.
+method part_of_itself(a: Bool, c: Bool, e: Bool, p: Bool, h: Int)
+  requires a ==> e
+  requires e ==> p
+  requires p == (c || p)
+{
+  assert (a ==> p) && (h == 0 ==> r(h) == 0) && (h == 1 ==> r(h) == 4)
+}
+
+method part_of_itself_first(a: Bool, c: Bool, d: Bool, p: Bool, h: Int, x: Int)
+  requires a ==> x == 1
+  requires p == (c ? true : p)
+  requires p == (d ==> x + 1 == 2)
+{
+  assert (a ==> p) && (h == 0 ==> r(h) == 0) && (h == 1 ==> r(h) == 4)
+}
+
+// Where the call is, `c` holds, so its precondition is the conjunction.
+function sized(c: Bool, h: Int, x: Int): Int
+  requires c ? (h == 0 ==> x == 0) && (h == 1 ==> x == 4) : x == 7
+{
+  x
+}
+
+method contract_as_a_goal(c: Bool, h: Int) {
+  var y: Int
+  if (c) {
+    y := sized(c, h, r(h))
+  }
+}
+
+method contract_in_an_expression(c: Bool, h: Int, x: Int)
+  requires c ==> x == r(h)
+{
+  var y: Int := c ? sized(c, h, x) : 0
+}
+
+// `p` stays one place, whatever it is known to equal.
+method defined_like_a_call(a: Bool, c: Bool, e: Bool, p: Bool, q: Bool, h: Int, k: Int)
+  requires a ==> e
+  requires e ==> p
+  requires p == (c ? q : p)
+{
+  var K: Bool := (k == 0 ==> r(k) == 0) && (k == 1 ==> r(k) == 4)
+  assert (a ==> p && K) && (h == 0 ==> r(h) == 0) && (h == 1 ==> r(h) == 4)
+}
+
+// `0 <= i && i < n` is one formula, known for another reason in each clause.
+method clauses_that_share(a: Bool, b: Bool, i: Int, j: Int, k: Int, n: Int)
+  requires 0 <= j && j < n
+  requires 0 <= k && k < n
+  requires a ==> i == j
+  requires b ==> i == k
+  ensures a ==> 0 <= i && i < n
+  ensures b ==> 0 <= i && i < n
+{
+  assert (a ==> 0 <= i && i < n) && (b ==> 0 <= i && i < n)
+  assert !((a && !(0 <= i && i < n)) || (b && !(0 <= i && i < n)))
+}
+
+function clauses_of_a_function(a: Bool, b: Bool, i: Int, j: Int, n: Int): Int
+  requires 0 <= j && j < n
+  requires a || b ==> i == j
+  ensures a ==> 0 <= result && result < n
+  ensures b ==> 0 <= result && result < n
+{
+  i
+}
