@@ -742,6 +742,32 @@ fn projection_goes_through_conditionals() {
     assert_eq!(g.find(field), g.find(expected));
 }
 
+/// The field of a construction is not asked for: it is stated with the construction.
+/// That of an unknown is.
+#[test]
+fn a_known_field_is_not_asked_for() {
+    let mut g = option_graph();
+    let [o, x] = fresh(&mut g);
+    let some = g.add(app(0, &[x]));
+    g.saturate(Level::Reduced);
+    let [of_some, of_unknown] = [some, o].map(|of| g.add(app(4, &[of])));
+    g.saturate(Level::Reduced);
+    assert_eq!(g.find(of_some), g.find(x));
+    let Node::App(head, tys, _) = g.host.node(of_unknown) else {
+        unreachable!("a projection is an application")
+    };
+    let key = [Id(head.0), Id(tys.0)];
+    let wanted = |g: &mut EGraph, of: Id| {
+        let of = g.find(of);
+        g.builder()
+            .rows
+            .get(Table::Wanted, &[key[0], key[1], of])
+            .is_some()
+    };
+    assert!(!wanted(&mut g, some));
+    assert!(wanted(&mut g, o));
+}
+
 // ---- Generations ----------------------------------------------------------------------
 
 /// A term is created at least as deep as its children and as the instance

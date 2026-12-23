@@ -1,10 +1,8 @@
 saturations=1
-reduces=1
-sat_iterations=5
-egraph_nodes_peak=11
-egraph_classes_peak=9
-rule_applications=2
+reduces=0
+sat_iterations=3
+egraph_nodes_peak=6
+egraph_classes_peak=6
+rule_applications=0
 prove_calls=6
 prove_probe=0
-rule.ite-arm-excluded-else=0
-rule.ite-arm-excluded-then=2

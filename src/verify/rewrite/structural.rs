@@ -77,6 +77,8 @@ pub(crate) struct Prims {
     accessors: ExternalFunctionId,
     /// `(projection, types, x, c, a, b)`: the field of `x` is `c ? a : b`.
     field_of_ite: ExternalFunctionId,
+    /// `(projection, types, x, 0)`: ask for the field of `x`, unless it is known.
+    demand: ExternalFunctionId,
     /// `(a, b)`: they differ.
     disequal: ExternalFunctionId,
     /// `(a.., b..)`: some `f(a..)` and `f(b..)` differ.
@@ -168,6 +170,12 @@ impl Prims {
                 }
                 let field = build.host.ite(&build.rows, c, a, b);
                 act.insert(Table::Field, &[projection, tys, x, field]);
+            }),
+            demand: action(db, |act, args| {
+                let field = &args[..3];
+                if act.builder().rows.get(Table::Field, field).is_none() {
+                    act.insert(Table::Wanted, args);
+                }
             }),
             disequal: action(db, |act, args| {
                 let &[l, r] = args else { unreachable!() };
@@ -410,13 +418,16 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
                 r.run(p.refine, &[a, v]);
             });
         }
+        // Not for a field that is known: `proj-ite` would not state it again, and the
+        // new row would cost another run of the rules for each construction, whose
+        // fields `accessor` both builds and states.
         g.rule(Phase::Reduce, "proj-ite-demand", |r| {
             let [a, x] = r.classes();
             let [head, tys] = r.symbols();
             app(r, &head, &tys, std::slice::from_ref(&a), &x);
             r.check(p.is_projection, std::slice::from_ref(&head));
             let no = r.sym(0);
-            r.insert(Table::Wanted, &[head, tys, a, no]);
+            r.run(p.demand, &[head, tys, a, no]);
         });
         g.rule(Phase::Reduce, "proj", |r| {
             let [a, x, field] = r.classes();
