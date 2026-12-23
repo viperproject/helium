@@ -1,6 +1,7 @@
 // suite: no-z3
-// The heap inside of an `unfolding` is there only where the `unfolding` is reached, and
-// so is a `perm` in it.
+// `perm` counts what is held right now. The predicate is opened to read from it, and that
+// does not change what is held. Carbon agrees, except in `in_a_check`. Silicon counts what is
+// inside of the predicate, too, until the same `exhale` has given something away.
 field f: Int
 
 predicate P(x: Ref) { acc(x.f) }
@@ -8,14 +9,14 @@ predicate P(x: Ref) { acc(x.f) }
 method underACondition(x: Ref, b: Bool)
   requires b ==> P(x)
 {
-  assert b ==> (unfolding P(x) in perm(x.f) == write)
+  assert b ==> (unfolding P(x) in perm(x.f) == none && perm(P(x)) == write)
 }
 
 method onEitherBranch(x: Ref, y: Ref, b: Bool)
-  requires P(x) && P(y) && x != y
+  requires P(x) && P(y) && acc(y.f, 1/2) && x != y
 {
-  var p: Perm := b ? (unfolding P(x) in perm(P(x))) : (unfolding P(x) in perm(P(y)))
-  assert p == (b ? none : write)
+  var p: Perm := b ? (unfolding P(x) in perm(P(x))) : (unfolding P(x) in perm(y.f))
+  assert p == (b ? write : 1/2)
 }
 
 method afterAFact(x: Ref, y: Ref)
@@ -29,7 +30,7 @@ method inAnOldState(x: Ref, b: Bool)
 {
   label l
   exhale b ==> P(x)
-  assert b ==> old[l](unfolding P(x) in perm(x.f) == write)
+  assert b ==> old[l](unfolding P(x) in perm(P(x)) == write)
 }
 
 // The label is reached where the `unfolding` and the `perm` are.
@@ -46,7 +47,7 @@ method inAnInvariant(x: Ref, b: Bool, n: Int)
 {
   var i: Int := 0
   while (i < n)
-    invariant [true, b ==> (unfolding P(x) in perm(x.f) == write)]
+    invariant [true, b ==> (unfolding P(x) in perm(P(x)) == write)]
     invariant b ==> P(x)
   {
     i := i + 1
@@ -57,5 +58,36 @@ method nested(x: Ref, y: Ref, b: Bool, c: Bool)
   requires (b ==> P(x)) && (c ==> P(y)) && x != y
 {
   assert b ==> (unfolding P(x) in
-    (c ==> (unfolding P(y) in perm(x.f) == write && perm(y.f) == write && perm(P(y)) == none)))
+    (c ==> (unfolding P(y) in perm(x.f) == none && perm(y.f) == none && perm(P(y)) == write)))
+}
+
+function none_only(p: Perm): Int
+  requires p == none
+{ 1 }
+
+// The amount is the same where a precondition is checked. Carbon counts what is inside of
+// the predicate there, as Silicon does.
+method in_a_check(x: Ref)
+  requires P(x)
+{
+  assert unfolding P(x) in none_only(perm(x.f)) == 1
+}
+
+method in_a_check_of_a_division(x: Ref)
+  requires P(x)
+{
+  assert unfolding P(x) in (perm(x.f) == write ==> 1 \ 0 == 1)
+}
+
+// In an `exhale`, `perm` counts what is left of it, and values are read from before it.
+method given_away(x: Ref, y: Ref)
+  requires acc(x.f) && P(y)
+{
+  exhale acc(x.f, 1/4) && (unfolding P(y) in perm(x.f) == 3/4)
+}
+
+method opened_predicate_given_away(x: Ref)
+  requires P(x) && (unfolding P(x) in x.f == 5)
+{
+  exhale P(x) && (unfolding P(x) in x.f == 5 && perm(x.f) == none && perm(P(x)) == none)
 }

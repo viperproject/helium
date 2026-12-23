@@ -23,9 +23,11 @@ pub(crate) struct OldHeaps<'a> {
 }
 
 /// Heaps a pure expression reads from. `value` is used by field derefs and
-/// heap-dependent functions; `perm` is used by `perm(loc)`. They differ only on
-/// `exhale`, where value reads use the pre-exhale heap but `perm` tracks the
-/// running (subtracted) heap; elsewhere both are the same heap. `old`, when
+/// heap-dependent functions; `perm` is used by `perm(loc)`. `perm` always counts
+/// what is held right now; looking into a predicate does not change that. So the
+/// two differ on `exhale`, where value reads use the pre-exhale heap but `perm`
+/// tracks the running (subtracted) heap, and inside an `unfolding`, which opens its
+/// predicate for value reads only; elsewhere both are the same heap. `old`, when
 /// present, lets `old(...)` reach back to earlier heap states (method bodies
 /// only); `None` outside a method body.
 #[derive(Clone, Copy)]
@@ -902,11 +904,9 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
             // (the surrounding expression keeps reading the original `hctx`).
             let (call, perm) = lower_pred_call(b, env, sink, hctx, pwp)?;
             let h = emit_unfold_pair(b, sink, hctx.value, pwp.pred_call.name.0, call, perm);
-            let inner = HeapCtx {
-                value: h,
-                perm: h,
-                ..hctx
-            };
+            // Opened for value reads only: "what is left, with the predicate opened" would mean
+            // nothing once an `exhale` has given the predicate itself away.
+            let inner = HeapCtx { value: h, ..hctx };
             lower(b, env, sink, inner, body)
         }
     }

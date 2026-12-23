@@ -149,6 +149,7 @@ These cover:
 
 - This is not a standard end-user product crate; it is a verifier implementation and research tool.
 - The codebase intentionally uses nightly-only Rust features and is built around a custom verification pipeline rather than a stable public API.
+- `perm` always counts what is held right now; looking into a predicate does not change that. So `unfolding P(x) in perm(x.f)` is `none` if only `P(x)` is held. Carbon gives the same value, but some of its checks, such as preconditions, count the opened predicate. Silicon counts it until the same `exhale` has given something away.
 - For support and design context, the source comments and the regression corpus are the most useful reference points.
 
 ## Example verification results
