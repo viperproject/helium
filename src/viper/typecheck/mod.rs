@@ -13,7 +13,7 @@ use crate::viper::{
         SpatialExp, SpatialExpKind, TrigNode, TriggerTerm, Type, TypedIdent, TypedPureExp, UnOp,
     },
     units::unit_name_interned,
-    unsupported::{mentions_acc, mentions_acc_in_pair, mentions_pair},
+    unsupported::{mentions_acc, mentions_acc_in_pair, mentions_pair, mentions_perm_outside_pair},
 };
 
 use annotations::InstDepth;
@@ -270,6 +270,20 @@ impl<'g> LocalEnv<'g> {
         c.resolve_arith()?;
         let table = c.tc.type_check().map_err(TypeError::from)?;
         LoweringCtx::new(self, &table).lower_spatial::<Ext>(exp, false)
+    }
+
+    /// Typecheck an invariant of a loop or a label. It is checked after the permissions
+    /// it states are given up and assumed after they are gained, so a `perm` can have a
+    /// different value in each. As in Silver, `perm` is allowed only inside a pair
+    /// `[A, B]`, even below `old`, where the value would be the same.
+    fn typecheck_invariant(
+        &self,
+        inv: &mut viper::Exp,
+    ) -> Result<SpatialExp<MethodBodyExt>, TypeError> {
+        if mentions_perm_outside_pair(inv) {
+            return Err(TypeError::PermissionInInvariant);
+        }
+        self.typecheck_spatial(inv)
     }
 
     /// Typecheck a clause of a function postcondition. It is a pure fact, except
@@ -2322,7 +2336,7 @@ fn lower_statement(
         S::Label(decl, invs) => {
             let invs = invs
                 .iter_mut()
-                .map(|inv| ctx.typecheck_spatial::<MethodBodyExt>(&mut inv.0))
+                .map(|inv| ctx.typecheck_invariant(&mut inv.0))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(typed::Statement::Label(decl.0.id(), invs))
         }
@@ -2353,7 +2367,7 @@ fn lower_statement(
             let cond = ctx.typecheck_pure::<MethodBodyExt>(cond, &Type::Bool, None)?;
             let invs = invs
                 .iter_mut()
-                .map(|inv| ctx.typecheck_spatial::<MethodBodyExt>(&mut inv.0))
+                .map(|inv| ctx.typecheck_invariant(&mut inv.0))
                 .collect::<Result<Vec<_>, _>>()?;
             let body = lower_scoped_block(&mut body.0, ctx)?;
             Ok(typed::Statement::While(cond, invs, typed::StmtBlock(body)))

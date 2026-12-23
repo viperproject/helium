@@ -11,7 +11,7 @@ method m(x: Ref, n: Int, c: Bool)
   }
   label head
     invariant acc(x.f) && 0 <= i && i <= n
-    invariant old[l](perm(x.f)) == perm(x.f) //~ ERROR: side condition may not hold: label may not have been reached
+    invariant [true, old[l](perm(x.f)) == write] //~ ERROR: side condition may not hold: label may not have been reached
   if (i >= n) {
     goto out
   }

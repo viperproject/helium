@@ -8,6 +8,9 @@ pub enum TypeError {
     UndefinedVariable(String),
     PredicateInPureContext(String),
     PermissionInPureContext,
+    /// A `perm` in an invariant outside of a pair `[A, B]`. Silver rejects it for a
+    /// `while` and forgets to check it for a `label`. It is an error in the input for both.
+    PermissionInInvariant,
     WrongArgCount {
         name: String,
         expected: usize,
@@ -189,6 +192,10 @@ impl std::fmt::Display for TypeError {
                 write!(f, "Predicate `{name}` used in pure expression context")
             }
             TypeError::PermissionInPureContext => write!(f, "`perm` not allowed here"),
+            TypeError::PermissionInInvariant => write!(
+                f,
+                "`perm` in an invariant is only allowed inside an inhale-exhale assertion `[A, B]`"
+            ),
             TypeError::WrongArgCount {
                 name,
                 expected,
