@@ -3046,8 +3046,9 @@ fn side_condition_kind(kind: &InstKind) -> crate::verify::origin::Obligation {
 
 /// Proof obligations implied by an instruction's kind, as `(goal, error)` pairs
 /// that must each be proven `true` under the instruction's path condition. A
-/// `Deref` requires a positive permission for the location it reads; `acc`
-/// requires a non-negative permission; division requires a non-zero divisor.
+/// `Deref` requires a positive permission for the location it reads; `fold`,
+/// `unfold` and `unfolding` require a positive amount; `acc` requires a
+/// non-negative permission; division requires a non-zero divisor.
 ///
 /// This is the **single** source of per-instruction obligations: every body
 /// driver (`verify_method`, `verify_resource`, `verify_function`) discharges
@@ -3086,27 +3087,26 @@ fn inst_obligations(
             state.framed_read.set(Some((*hv, loc.clone(), framing)));
             vec![]
         }
-        // `not(perm < 0)` desugared to an `Ite`. Applies to a location combine, a
-        // resource inhale/exhale, and fold/unfold (a consuming op with a negative
-        // scale would flip `heap_subtract` into permission fabrication).
-        //
-        // A wildcard is positive by construction (assumed `0 < w` at creation) and
-        // the e-graph has no real-order reasoning to *prove* `¬(w < 0)`; Silicon
-        // likewise skips the assertion for a constrainable ARP, so a
-        // wildcard-bearing permission carries no `perm ≥ 0` obligation.
-        InstKind::Heap(
-            HeapInst::Add { perm, .. }
-            | HeapInst::Sub { perm, .. }
-            | HeapInst::Inhale { perm, .. }
-            | HeapInst::Exhale { perm, .. },
-        ) if state.perm_is_wild(perm) => vec![],
         // A resource op carries the resource's **boolean**, so at zero permission
         // it would assume or assert facts about a footprint it transferred no
-        // share of — a vacuous operation. Viper rejects `fold`/`unfold` at a
-        // possibly-zero amount too, so this mirrors it rather than diverging.
-        // Free today: every resource op carries a literal `1/1`, and `0 < 1/1`
-        // const-folds.
-        InstKind::Heap(HeapInst::Inhale { perm, .. } | HeapInst::Exhale { perm, .. }) => {
+        // share of. Viper also rejects `fold`, `unfold` and `unfolding` at a
+        // possibly-zero amount. A `Sub` that yields its value is the first half
+        // of an `unfold` or `unfolding`; checking it here reports the amount
+        // before a missing predicate. A plain `wildcard` is positive (assumed
+        // `0 < w` at creation), but in a function an amount `p` is
+        // `0 < p ? wildcard : none`, which may be zero.
+        InstKind::Heap(
+            HeapInst::Inhale { perm, .. }
+            | HeapInst::Exhale { perm, .. }
+            | HeapInst::Sub {
+                perm,
+                yields_value: true,
+                ..
+            },
+        ) => {
+            if perm.is_wildcard() {
+                return vec![];
+            }
             let perm = eval_perm(ctx, state, perm);
             let goal = expr!(ctx, (0 / 1) < r { perm });
             vec![(
@@ -3117,8 +3117,12 @@ fn inst_obligations(
         // Slot ops carry no boolean, so moving zero permission says nothing and
         // is legal — and they carry every gated amount (`b ? 1/1 : 0` is exactly
         // `0` on the `!b` path), so a strict rule here would reject every
-        // conditional `acc`.
+        // conditional `acc`. A negative amount would turn a consume into a gain. A
+        // wildcard-derived one is positive or `none`, so there is nothing to prove.
         InstKind::Heap(HeapInst::Add { perm, .. } | HeapInst::Sub { perm, .. }) => {
+            if state.perm_is_wild(perm) {
+                return vec![];
+            }
             let perm = eval_perm(ctx, state, perm);
             let zero = expr!(ctx, 0 / 1);
             // Permission must not be negative: not (perm < 0).
