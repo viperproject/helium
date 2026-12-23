@@ -1,0 +1,77 @@
+// suite: no-z3
+// What a contract or predicate states has to reach the scratch graph of a block even if an
+// earlier goal already made that graph. On its own, each method verifies without its first
+// `assert`.
+
+domain D {
+  function u(i: Int): Int
+  function z(i: Int): Int
+  function trigger(i: Int): Bool
+  function known(i: Int): Bool
+
+  axiom { forall i: Int :: { u(i) } u(i + 1) == (u(i) == 0 ? 0 : z(i)) }
+}
+
+function positive(i: Int): Bool
+  requires i > 0
+  ensures result
+
+function sum(s: Set[Int]): Int
+
+predicate IfPositive(i: Int, b: Bool) { i > 0 && (b ==> positive(i)) }
+
+predicate Mentions(i: Int, b: Bool) { b ==> trigger(i) == trigger(i) }
+
+predicate Second(b: Bool) { b ==> u(1) == 0 }
+
+method needs(i: Int, b: Bool)
+  requires i > 0 && (b ==> positive(i))
+
+method equal(s: Set[Int], t: Set[Int], b: Bool)
+  ensures b ==> s == t
+
+// The postcondition of a call in a predicate.
+method fold_a_call(i: Int, b: Bool, c: Bool)
+  requires i > 0
+{
+  assert b ==> (c ==> b)
+  fold IfPositive(i, b)
+}
+
+// The same in a precondition.
+method call(i: Int, b: Bool, c: Bool)
+  requires i > 0
+{
+  assert b ==> (c ==> b)
+  needs(i, b)
+}
+
+// Building an equality of sets also states that it is the same as `==`. An equality of
+// integers needs no such fact.
+method equal_sets(s: Set[Int], t: Set[Int], b: Bool, c: Bool)
+{
+  assert b ==> (c ==> b)
+  equal(s, t, b)
+  assert b ==> sum(s) == sum(t)
+}
+
+// `trigger(i) == trigger(i)` is simplified to `true`, but building it has to leave
+// `trigger(i)` behind as a trigger.
+method term(i: Int, b: Bool, c: Bool)
+  requires b ==> (forall x: Int :: { trigger(x) } known(x))
+{
+  assert b ==> (c ==> b)
+  fold Mentions(i, b)
+  assert b ==> known(i)
+}
+
+// `u(1)` exists already, made by an instance of the axiom. Only a term that the program
+// states may start further instances, so the scratch has to see that the predicate states
+// it.
+method stated_term(b: Bool, c: Bool)
+  requires b ==> u(0) == 0
+{
+  assert b ==> (c ==> b)
+  fold Second(b)
+  assert b ==> u(2) == 0
+}

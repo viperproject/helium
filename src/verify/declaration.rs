@@ -78,7 +78,7 @@ fn build_perm(
         wildcard_as: WildcardAs,
     ) -> ChunkPerm {
         match pv {
-            vmir::PermVal::Amount(r) => ChunkPerm::leaf(r.build(&mut ctx.egraph, resolve, pc)),
+            vmir::PermVal::Amount(r) => ChunkPerm::leaf(r.build(ctx, resolve, pc)),
             // `WildcardAs::One` builds a **presence** indicator, not a share: it is
             // the literal `1`, with no wildcard left in it, so the leaf is concrete.
             vmir::PermVal::Wildcard => match wildcard_as {
@@ -94,7 +94,7 @@ fn build_perm(
     let mut built: Vec<ChunkPerm> = Vec::with_capacity(perm.steps.len());
     for step in &perm.steps {
         let vmir::PermInst::Ite(c, t, e) = step;
-        let c = c.build(&mut ctx.egraph, resolve, pc);
+        let c = c.build(ctx, resolve, pc);
         let t = leaf(ctx, t, &built, resolve, pc, wildcard_as);
         let e = leaf(ctx, e, &built, resolve, pc, wildcard_as);
         built.push(ChunkPerm::select(ctx, c, t, e));
@@ -730,9 +730,7 @@ fn walk_footprint(
     // `bool_guard`, not `pc_lits`: it is the path condition at every call site
     // (an `inhale` extends it with `0 < scale`, the others pass `pc_lits`
     // itself), so it is the tighter of the two and always a superset.
-    let bool_id = def
-        .bool
-        .build(&mut ctx.egraph, |r| r.resolve(args, &values), pc_lits);
+    let bool_id = def.bool.build(ctx, |r| r.resolve(args, &values), pc_lits);
     match direction {
         // The precondition/predicate body must hold over the consumed values.
         Direction::Consume => {
@@ -838,7 +836,7 @@ fn walk_single_slot(
     let resolve = |r: &SeedRef| r.resolve(w.args, values);
     let wc_slot = w.frame_only && perm_r.has_wildcard();
     let before = ctx.egraph.len();
-    let addr = addr_r.build(&mut ctx.egraph, resolve, w.pc_lits);
+    let addr = addr_r.build(ctx, resolve, w.pc_lits);
     let wildcard_as = if wc_slot {
         WildcardAs::One
     } else {
@@ -953,7 +951,7 @@ fn walk_qp_slot(
     let before = ctx.egraph.len();
     let caps = caps_r
         .iter()
-        .map(|(k, recipe)| (*k, recipe.build(&mut ctx.egraph, resolve, w.pc_lits)))
+        .map(|(k, recipe)| (*k, recipe.build(ctx, resolve, w.pc_lits)))
         .collect::<Rc<_>>();
 
     if ctx.egraph.len() != before {
