@@ -1,0 +1,70 @@
+// The wrong claims for passing/permissions/permission_is_at_the_only_held_location.vpr.
+
+field f: Int
+field g: Int
+predicate P(x: Ref, i: Int)
+
+method consistent(x: Ref, y: Ref)
+{
+  inhale acc(x.f)
+  assume perm(y.f) == write
+  assert x == y
+  assert false //~ ERROR: assertion failed
+}
+
+method consistent_predicate(x: Ref, y: Ref, i: Int, j: Int)
+{
+  inhale acc(P(x, i))
+  assume perm(P(y, j)) == write
+  assert x == y && i == j
+  assert false //~ ERROR: assertion failed
+}
+
+// The half may be the one at `z`.
+method one_of_two_halves(x: Ref, y: Ref, z: Ref)
+{
+  inhale acc(x.f, 1/2) && acc(z.f, 1/2)
+  assume perm(y.f) == 1/2
+  assert x == y //~ ERROR: assertion failed
+}
+
+method another_field(x: Ref, y: Ref)
+{
+  inhale acc(x.f) && acc(y.g)
+  assume perm(y.g) == write
+  assert x == y //~ ERROR: assertion failed
+}
+
+// `y` is in `s`, but it need not be `x`.
+method one_of_a_set(s: Set[Ref], x: Ref, y: Ref)
+{
+  inhale x in s
+  inhale forall z: Ref :: { z in s } z in s ==> acc(z.f)
+  assume perm(y.f) == write
+  assert x == y //~ ERROR: assertion failed
+}
+
+method not_held(x: Ref, y: Ref)
+{
+  inhale acc(x.f)
+  assume perm(y.f) == none
+  assert x == y //~ ERROR: assertion failed
+}
+
+method after_a_branch(x: Ref, y: Ref, p: Bool)
+{
+  inhale acc(x.f)
+  if (p) {
+    assume perm(y.f) == write
+    assert x == y
+  }
+  assert x == y //~ ERROR: assertion failed
+}
+
+method under_a_condition(x: Ref, y: Ref, p: Bool)
+{
+  inhale acc(x.f)
+  assume p ==> perm(y.f) == write
+  assert p ==> x == y
+  assert x == y //~ ERROR: assertion failed
+}

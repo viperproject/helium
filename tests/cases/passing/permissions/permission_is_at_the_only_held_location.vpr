@@ -1,0 +1,46 @@
+// suite: no-z3
+// If `x.f` is the only `f` location that is held and `y.f` has permission, then `y` is
+// `x`. The same for the arguments of predicates.
+// See failing/permissions/permission_is_at_the_only_held_location.vpr for the claims
+// that must fail.
+
+field f: Int
+field g: Int
+predicate P(x: Ref, i: Int)
+
+method a_field(x: Ref, y: Ref)
+{
+  inhale acc(x.f)
+  assume perm(y.f) == write
+  assert x == y
+}
+
+method half_of_a_field(x: Ref, y: Ref)
+{
+  inhale acc(x.f, 1/2)
+  assume perm(y.f) == 1/2
+  assert x == y
+}
+
+method a_predicate(x: Ref, y: Ref, i: Int, j: Int)
+{
+  inhale acc(P(x, i))
+  assume perm(P(y, j)) == write
+  assert x == y && i == j
+}
+
+method two_others(x: Ref, y: Ref, z: Ref)
+{
+  inhale acc(x.f)
+  assume perm(y.f) == write && perm(z.f) == write
+  assert y == z && x == z
+}
+
+// `y` is `x`, so the permission to `y.g` is permission to `x.g`.
+method another_field(x: Ref, y: Ref, z: Ref, p: Bool)
+{
+  inhale acc(x.f)
+  inhale acc((p ? y : z).g)
+  assume perm(y.f) == write && p
+  assert perm(x.g) == write
+}
