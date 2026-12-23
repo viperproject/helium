@@ -1,0 +1,41 @@
+// What a quantified permission reads is held in two shares, and its predicate is
+// opened at any amount. A share gives no more than that.
+field f: Int
+field s: Set[Ref]
+
+predicate Two(x: Ref) {
+  acc(x.s, 1/2) && acc(x.s, 1/2) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+}
+
+method writes(x: Ref, r: Ref)
+  requires acc(Two(x), wildcard)
+{
+  unfold acc(Two(x), wildcard)
+  if (r in x.s) { r.f := 1 } //~ ERROR: insufficient permission
+}
+
+method notAMember(x: Ref, r: Ref)
+  requires acc(Two(x), wildcard)
+{
+  unfold acc(Two(x), wildcard)
+  var v: Int := r.f //~ ERROR: insufficient permission
+}
+
+predicate Conditional(x: Ref, b: Bool) {
+  acc(x.f, 1/2) && (b ==> acc(x.f, 1/2))
+}
+
+// Without a quantified permission: the second share is held only under `b`.
+method underACondition(x: Ref, b: Bool)
+  requires acc(Conditional(x, b), 2/3)
+{
+  unfold acc(Conditional(x, b), 2/3)
+  assert perm(x.f) == 2/3 //~ ERROR: assertion failed
+}
+
+method consistent(x: Ref, p: Perm)
+  requires p > none && acc(Two(x), p)
+{
+  unfold acc(Two(x), p)
+  assert false //~ ERROR: assertion failed
+}

@@ -1,0 +1,39 @@
+// suite: no-z3
+// Each predicate reads a location that is held through one of two permissions of the
+// predicate below, and holds a field of what it finds there. So the address on each level
+// contains the one below twice. Its cost must not double with the levels.
+field n0: Ref
+field n1: Ref
+field n2: Ref
+field n3: Ref
+field n4: Ref
+field n5: Ref
+field n6: Ref
+field n7: Ref
+field n8: Ref
+field n9: Ref
+field n10: Ref
+field n11: Ref
+field n12: Ref
+field n13: Ref
+field n14: Ref
+field n15: Ref
+field n16: Ref
+predicate P0(x: Ref, y: Ref) { acc(x.n0) && (x != y ==> acc(y.n0)) }
+predicate P1(x: Ref, y: Ref) { P0(x, y) && acc((unfolding P0(x, y) in y.n0).n1) && ((unfolding P0(x, y) in y.n0) != y ==> acc(y.n1)) }
+predicate P2(x: Ref, y: Ref) { P1(x, y) && acc((unfolding P1(x, y) in y.n1).n2) && ((unfolding P1(x, y) in y.n1) != y ==> acc(y.n2)) }
+predicate P3(x: Ref, y: Ref) { P2(x, y) && acc((unfolding P2(x, y) in y.n2).n3) && ((unfolding P2(x, y) in y.n2) != y ==> acc(y.n3)) }
+predicate P4(x: Ref, y: Ref) { P3(x, y) && acc((unfolding P3(x, y) in y.n3).n4) && ((unfolding P3(x, y) in y.n3) != y ==> acc(y.n4)) }
+predicate P5(x: Ref, y: Ref) { P4(x, y) && acc((unfolding P4(x, y) in y.n4).n5) && ((unfolding P4(x, y) in y.n4) != y ==> acc(y.n5)) }
+predicate P6(x: Ref, y: Ref) { P5(x, y) && acc((unfolding P5(x, y) in y.n5).n6) && ((unfolding P5(x, y) in y.n5) != y ==> acc(y.n6)) }
+predicate P7(x: Ref, y: Ref) { P6(x, y) && acc((unfolding P6(x, y) in y.n6).n7) && ((unfolding P6(x, y) in y.n6) != y ==> acc(y.n7)) }
+predicate P8(x: Ref, y: Ref) { P7(x, y) && acc((unfolding P7(x, y) in y.n7).n8) && ((unfolding P7(x, y) in y.n7) != y ==> acc(y.n8)) }
+predicate P9(x: Ref, y: Ref) { P8(x, y) && acc((unfolding P8(x, y) in y.n8).n9) && ((unfolding P8(x, y) in y.n8) != y ==> acc(y.n9)) }
+predicate P10(x: Ref, y: Ref) { P9(x, y) && acc((unfolding P9(x, y) in y.n9).n10) && ((unfolding P9(x, y) in y.n9) != y ==> acc(y.n10)) }
+predicate P11(x: Ref, y: Ref) { P10(x, y) && acc((unfolding P10(x, y) in y.n10).n11) && ((unfolding P10(x, y) in y.n10) != y ==> acc(y.n11)) }
+predicate P12(x: Ref, y: Ref) { P11(x, y) && acc((unfolding P11(x, y) in y.n11).n12) && ((unfolding P11(x, y) in y.n11) != y ==> acc(y.n12)) }
+predicate P13(x: Ref, y: Ref) { P12(x, y) && acc((unfolding P12(x, y) in y.n12).n13) && ((unfolding P12(x, y) in y.n12) != y ==> acc(y.n13)) }
+predicate P14(x: Ref, y: Ref) { P13(x, y) && acc((unfolding P13(x, y) in y.n13).n14) && ((unfolding P13(x, y) in y.n13) != y ==> acc(y.n14)) }
+predicate P15(x: Ref, y: Ref) { P14(x, y) && acc((unfolding P14(x, y) in y.n14).n15) && ((unfolding P14(x, y) in y.n14) != y ==> acc(y.n15)) }
+predicate P16(x: Ref, y: Ref) { P15(x, y) && acc((unfolding P15(x, y) in y.n15).n16) && ((unfolding P15(x, y) in y.n15) != y ==> acc(y.n16)) }
+method last(x: Ref, y: Ref) requires P16(x, y) { unfold P16(x, y) }

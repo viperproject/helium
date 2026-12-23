@@ -6,24 +6,27 @@
 //! Its values are a definition over the holders it reads,
 //!
 //! ```text
-//! lookup(F(cs), at) == ite(0 < a_1(at), v_1(at),
-//!                      ite(0 < a_2(at), v_2(at), … v_n(at)))
+//! lookup(F(cs), at) == ite(h_1(at), v_1(at),
+//!                      ite(h_2(at), v_2(at), … v_n(at)))
 //! ```
 //!
-//! where `cs` lists every holder's arguments, `a_j(at)` is what holder `j`
-//! holds at `at` and `v_j(at)` its value there:
-//! - a chunk set's exact amount ([`amount`](super::amount), presence and
-//!   debits included) and `lookup(map_j, at)`;
-//! - a single chunk at `a`, `ite(at == a, p, 0)` and its value.
+//! where `cs` lists every holder's arguments, `h_j(at)` says that holder `j`
+//! holds something at `at`, and `v_j(at)` is its value there:
+//! - a chunk set: `0 <` its exact amount ([`amount`](super::amount), presence and
+//!   debits included), and `lookup(map_j, at)`;
+//! - a single chunk at `a`: `at == a` and [`ChunkPerm::is_held`], and its value.
 //!
 //! The first holder that holds a positive amount names the value: every one
 //! that does holds the location's value. The definition is consistent for any
-//! arguments, so a certificate states it too, over its own recipes
-//! ([`crate::verify::cert::RecipeBuilder::record_definition`]), and names the
-//! map `F(cs)` there. Presences, debits and chunks carry no recipe, so with
-//! one of them the map has none. None of them occurs in a certificate walk,
-//! which only produces and frames, and where every presence is empty.
+//! arguments, so it belongs to the function
+//! ([`FuncRegistry::spread_definitions`]): a certificate only names the map
+//! `F(cs)`, and gets the definition where it is used. Presences and debits carry
+//! no recipe, so with one of them the map has none. None of them occurs in a
+//! certificate walk, which only produces and frames, and where every presence is
+//! empty.
 //!
+//! [`FuncRegistry::spread_definitions`]: crate::verify::func_registry::FuncRegistry::spread_definitions
+//! [`ChunkPerm::is_held`]: super::ChunkPerm::is_held
 //! [`covered_by_sum`]: super::quantified_permissions::covered_by_sum
 
 use crate::verify::egraph::Id;
@@ -32,7 +35,9 @@ use std::rc::Rc;
 use crate::dhash::HashMap;
 use crate::verify::context::VerifyContext;
 use crate::verify::error::VerifyError;
-use crate::verify::heap::amount::{Builder, E, application, push_recipe, types_of};
+use crate::verify::heap::amount::{
+    Builder, E, application, assume_definition, push_recipe, types_of,
+};
 use crate::verify::heap::cond::Lit;
 use crate::verify::heap::interface::Value;
 use crate::verify::heap::{Heap, LocationKind};
@@ -47,7 +52,7 @@ use crate::vmir::{BinOp, Type, Val};
 #[derive(Default)]
 pub(crate) struct SpreadFns {
     pub(super) amounts: HashMap<(Rc<[FuncId]>, Option<FuncId>), (FuncId, RecipeId)>,
-    maps: HashMap<(LocationKind, Vec<AxiomInst>, Val, Vec<Type>), (FuncId, RecipeId)>,
+    maps: HashMap<(LocationKind, Vec<AxiomInst>, Val, Vec<Type>), FuncId>,
     pub(super) facts: HashMap<(Vec<AxiomInst>, Val, Vec<usize>), RecipeId>,
 }
 
@@ -73,17 +78,29 @@ pub(super) fn spread_value(
         entries.push((held, value));
     }
     for c in heap.chunks_of(kind) {
-        let perm = c.gated_perm(ctx).to_id(ctx);
-        let perm = b.arg(ctx, perm, None);
-        let addr = b.arg(ctx, c.addr, None);
-        let value = b.arg(ctx, c.value().id, None);
+        // The recipe is that of the bare amount.
+        assert!(
+            ctx.recipe.is_none() || c.presence().is_empty(),
+            "a chunk of a certificate walk is held under a condition"
+        );
+        let (addr_r, positive_r) = c
+            .held_recipe()
+            .map(|r| (r.addr.clone(), r.positive.clone()))
+            .unzip();
+        let positive = c.gated_perm(ctx).is_held(ctx);
+        let positive = b.arg(ctx, positive, positive_r);
+        let addr = b.arg(ctx, c.addr, addr_r);
+        let value = b.arg(ctx, c.value().id, c.recipe().cloned());
         let is_at = Builder::bin(BinOp::Eq, addr, b.at());
-        let held = Builder::and(is_at, Builder::positive(perm));
+        let held = Builder::and(is_at, positive);
         entries.push((held, value));
     }
     let Some((_, last)) = entries.last() else {
         let map_ty = Type::ValueMap(Box::new(kind.addr_type()));
-        return Ok(Value::plain(ctx.fresh_symbolic_value(map_ty)));
+        let rb = ctx.recipe.as_mut();
+        let recipe = rb.map(|rb| rb.emit_unspecified(ctx.alloc, map_ty.clone()));
+        let id = ctx.fresh_symbolic_value(map_ty);
+        return Ok(Value { id, recipe });
     };
     // Where no holder holds `at` the value is never read: the last one's.
     let mut chosen = last.clone();
@@ -93,32 +110,19 @@ pub(super) fn spread_value(
 
     let args = b.args();
     let params = types_of(ctx, &args).expect("a spread map's arguments have inferable types");
-    let (map_fn, map_def) = map_function(ctx, kind, &b, &chosen, params);
-    for (def, idx) in b.defs() {
-        let caps: Vec<Id> = idx.iter().map(|&i| args[i]).collect();
-        crate::verify::heap::amount::assume_definition(ctx, *def, &caps);
+    let map_fn = map_function(ctx, kind, &b, &chosen, params);
+    for (def, of) in ctx.alloc.spread_definitions(map_fn).to_vec() {
+        let caps: Vec<Id> = of.iter().map(|&i| args[i]).collect();
+        assume_definition(ctx, def, &caps);
     }
-    crate::verify::heap::amount::assume_definition(ctx, map_def, &args);
     let id = ctx.add(Symbolic::FuncApp(map_fn, Box::new([]), args.into()));
-
-    let recipe = match (ctx.recipe.is_some(), b.arg_recipes()) {
-        (true, Some(arg_r)) => {
-            let rb = ctx.recipe.as_mut().expect("in a certificate walk");
-            for (def, idx) in b.defs() {
-                let caps = idx.iter().map(|&i| arg_r[i].clone()).collect();
-                let fact = rb.emit_forall(*def, Vec::new(), caps);
-                rb.record_definition(fact);
-            }
-            let fact = rb.emit_forall(map_def, Vec::new(), arg_r.clone());
-            rb.record_definition(fact);
-            Some(rb.emit(AxiomPure::App {
-                func: map_fn,
-                type_args: Vec::new(),
-                args: arg_r,
-            }))
-        }
-        _ => None,
-    };
+    let recipe = ctx.recipe.as_mut().zip(b.arg_recipes()).map(|(rb, args)| {
+        rb.emit(AxiomPure::App {
+            func: map_fn,
+            type_args: Vec::new(),
+            args,
+        })
+    });
     Ok(Value { id, recipe })
 }
 
@@ -131,7 +135,7 @@ fn map_function(
     b: &Builder,
     chosen: &E,
     params: Vec<Type>,
-) -> (FuncId, RecipeId) {
+) -> FuncId {
     let (mut steps, vals) = b.emit(std::slice::from_ref(chosen));
     let chosen = vals[0].clone();
     let key = (
@@ -170,6 +174,9 @@ fn map_function(
         ],
     };
     let def = push_recipe(ctx, n_caps, &loc_ty, vec![vec![trigger]], steps.insts, res);
-    ctx.spread_fns.maps.insert(key, (map_fn, def));
-    (map_fn, def)
+    let mut definitions = b.defs().to_vec();
+    definitions.push((def, (0..n_caps).collect()));
+    ctx.alloc.define_spread_map(map_fn, definitions);
+    ctx.spread_fns.maps.insert(key, map_fn);
+    map_fn
 }

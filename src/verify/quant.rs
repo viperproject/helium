@@ -28,11 +28,12 @@ use crate::verify::cert::{BodyRecipe, PermRecipe, ResourceDefinition, SeedRef, S
 use crate::verify::declaration::{prepare_body, prepare_trig_term};
 use crate::verify::error::VerifyError;
 use crate::verify::func_registry::FuncRegistry;
+use crate::verify::heap::Value;
 use crate::verify::lang::RecipeId;
 use crate::verify::rewrite::{
     AxiomInst, AxiomPure, Call, Calls, Gate, PreparedTerm, PreparedTrigger,
 };
-use crate::vmir::{self, InstKind, PureInst, Type, Val};
+use crate::vmir::{self, InstKind, Polarity, PureInst, Type, Val};
 
 /// A compiled `forall` body: the pure steps, the boolean result, the binder arity,
 /// and the trigger groups (alternatives — a match of any one instantiates).
@@ -636,6 +637,41 @@ impl Resolved {
     }
 }
 
+/// How the reads and calls of a body were resolved, for a certificate: the
+/// stand-ins themselves belong to the e-graph they were resolved in, so
+/// [`Self::with_stands`] replaces them.
+#[derive(Debug, Clone)]
+pub(crate) struct Resolution(Resolved);
+
+impl From<Resolved> for Resolution {
+    fn from(resolved: Resolved) -> Self {
+        Resolution(resolved)
+    }
+}
+
+impl Resolution {
+    /// The reads and calls resolved to `stands`, in [`Canonical`]'s slot order.
+    pub(crate) fn with_stands(&self, stands: Vec<Value>) -> Resolved {
+        let mut resolved = self.0.clone();
+        let mut stands = stands.into_iter();
+        let mut set = |stand: &mut Stand, recipe: &mut Option<Val>| {
+            let v = stands.next().expect("a stand-in for every read and slot");
+            let (Stand::Map(id) | Stand::Value(id)) = stand;
+            (*id, *recipe) = (v.id, v.recipe);
+        };
+        for r in std::rc::Rc::make_mut(&mut resolved.reads) {
+            set(&mut r.stand, &mut r.recipe);
+        }
+        for c in std::rc::Rc::make_mut(&mut resolved.calls) {
+            for s in std::rc::Rc::make_mut(&mut c.slots) {
+                set(&mut s.stand, &mut s.recipe);
+            }
+        }
+        assert!(stands.next().is_none(), "a read or slot for every stand-in");
+        resolved
+    }
+}
+
 /// Whether a prepared trigger group mentions every one of the `n_bound`
 /// binders, so that a match of it determines an instance.
 fn covers(group: &[PreparedTrigger], n_bound: usize) -> bool {
@@ -1107,10 +1143,10 @@ fn snapshot_steps(
     let mut values: Vec<Val> = Vec::new();
     let mut members = Vec::new();
     for (i, slot) in def.footprint.iter().enumerate() {
-        let SlotShape::Single { addr, perm } = &slot.shape else {
-            // A quantified slot: its value is the captured map itself, always
-            // present, and its member that map's restriction to the slot's
-            // footprint (`declaration::walk_qp_slot`, `heap::restrict`).
+        let SlotShape::Single { addr, .. } = &slot.shape else {
+            // A quantified slot: its value is the captured map itself, and its
+            // member that map's restriction to the slot's footprint
+            // (`declaration::walk_qp_slot`, `heap::restrict`).
             let SlotShape::Quant { caps: caps_r, .. } = &slot.shape else {
                 unreachable!("a footprint slot is single or quantified")
             };
@@ -1146,8 +1182,10 @@ fn snapshot_steps(
                     args: vec![member_map],
                 },
             );
+            let present = slot_presence(&mut out, first, &slot.shape, args, &values)?;
+            let member = optional(alloc, &mut out, first, &slot.elem, some, present);
             values.push(map);
-            members.push(some);
+            members.push(member);
             continue;
         };
         let addr = splice(&mut out, first, addr, args, &values)?;
@@ -1173,21 +1211,8 @@ fn snapshot_steps(
                 args: vec![value.clone()],
             },
         );
-        let member = match presence(&mut out, first, perm, &perm.res, args, &values)? {
-            None => some,
-            Some(present) => {
-                let none = push(
-                    &mut out,
-                    first,
-                    AxiomPure::App {
-                        func: alloc.option_none(),
-                        type_args: vec![elem],
-                        args: vec![],
-                    },
-                );
-                push(&mut out, first, AxiomPure::Ternary(present, some, none))
-            }
-        };
+        let present = slot_presence(&mut out, first, &slot.shape, args, &values)?;
+        let member = optional(alloc, &mut out, first, &slot.elem, some, present);
         values.push(value);
         members.push(member);
     }
@@ -1201,6 +1226,27 @@ fn snapshot_steps(
         },
     );
     Ok(out)
+}
+
+/// `some` where `present`, `None` elsewhere: a snapshot member of type `elem`.
+fn optional(
+    alloc: &mut FuncRegistry,
+    out: &mut Vec<AxiomInst>,
+    first: usize,
+    elem: &Type,
+    some: Val,
+    present: Option<Val>,
+) -> Val {
+    let Some(present) = present else {
+        return some;
+    };
+    let none = AxiomPure::App {
+        func: alloc.option_none(),
+        type_args: vec![elem.clone()],
+        args: vec![],
+    };
+    let none = push(out, first, none);
+    push(out, first, AxiomPure::Ternary(present, some, none))
 }
 
 /// Append a step to `out`, whose temps count from `first`; its temp.
@@ -1240,6 +1286,36 @@ pub(crate) fn splice(
         map.push(Val::Temp(first + out.len() - 1));
     }
     Ok(rename(&map, &r.res))
+}
+
+/// Where a footprint slot is present, as a step of `out`: where a single location's amount
+/// is positive, or where every condition in front of a set holds. `None` when it always is.
+/// (Conjuncts in front of a set hold wherever its resource does, so what is left of them
+/// are the branches.)
+pub(crate) fn slot_presence(
+    out: &mut Vec<AxiomInst>,
+    first: usize,
+    shape: &SlotShape<BodyRecipe, PermRecipe>,
+    args: &[Val],
+    values: &[Val],
+) -> Result<Option<Val>, VerifyError> {
+    let guards = match shape {
+        SlotShape::Single { perm, .. } => {
+            return presence(out, first, perm, &perm.res, args, values);
+        }
+        SlotShape::Quant { guards, .. } => guards,
+    };
+    let mut present = None;
+    for (guard, p) in guards.iter().rev() {
+        let guard = splice(out, first, guard, args, values)?;
+        let rest = present.unwrap_or(vmir::TRUE);
+        let step = match p {
+            Polarity::Positive => AxiomPure::Ternary(guard, rest, vmir::FALSE),
+            Polarity::Negative => AxiomPure::Ternary(guard, vmir::FALSE, rest),
+        };
+        present = Some(push(out, first, step));
+    }
+    Ok(present)
 }
 
 /// Whether a footprint slot of permission `perm` (at `v`) is present, as a

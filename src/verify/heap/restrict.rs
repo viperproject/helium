@@ -257,11 +257,13 @@ pub(crate) enum SnapSlot {
     /// A single location: its member is compared as a term.
     Single,
     /// A chunk set of `q` at the captures `caps`, framed by `map` and named
-    /// per `restriction`; `cap_recipes` names the captures in a certificate.
+    /// per `restriction`. `present` says where the snapshot has a member for it,
+    /// `cap_recipes` names the captures in a certificate.
     Set {
         q: Rc<vmir::QuantChunks>,
         caps: Captures,
         map: Id,
+        present: Id,
         restriction: Restriction,
         cap_recipes: Option<Rc<[Val]>>,
     },
@@ -328,8 +330,8 @@ pub(crate) fn relate_call_snapshot(
 }
 
 /// Whether every member in which `old` and `new` differ is a quantified slot
-/// whose two maps provably agree under `pc`: on its footprint, restricted; at
-/// every location, bare.
+/// that is present in both alike and whose two maps provably agree under `pc`: on its
+/// footprint, restricted; at every location where the slot is present, bare.
 ///
 /// The snapshots differ whenever the heap did, so these fail routinely, and a
 /// `false` only leaves the call unrelated. Agreement at every location is
@@ -350,6 +352,7 @@ fn agree_on_footprints(
             SnapSlot::Set {
                 caps: caps_a,
                 map: m1,
+                present: p1,
                 restriction: r1,
                 ..
             },
@@ -357,6 +360,7 @@ fn agree_on_footprints(
                 q,
                 caps,
                 map: m2,
+                present: p2,
                 restriction: r2,
                 ..
             },
@@ -365,6 +369,15 @@ fn agree_on_footprints(
             return false;
         };
         assert_eq!(r1, r2, "a slot's restriction is decided once");
+        let present_alike = expr!(ctx, { *p1 } == { *p2 });
+        if !ctx.prove_under_pc(
+            present_alike,
+            pc,
+            Effort::Probe,
+            crate::verify::origin::Obligation::ValueAgree,
+        ) {
+            return false;
+        }
         let agree = match r2 {
             Restriction::Map { .. } => {
                 let same_caps = caps_a.cap_ids().len() == caps.cap_ids().len()
@@ -375,7 +388,11 @@ fn agree_on_footprints(
                         .all(|(&x, y)| ctx.egraph.find(x) == ctx.egraph.find(y));
                 same_caps && agree_on_footprint(ctx, q, caps, *m1, *m2, pc)
             }
-            Restriction::Bare => agree_everywhere(ctx, q, *m1, *m2, pc),
+            Restriction::Bare => {
+                let mut pc = pc.to_vec();
+                pc.push((*p2, Polarity::Positive));
+                agree_everywhere(ctx, q, *m1, *m2, &pc)
+            }
         };
         if !agree {
             return false;

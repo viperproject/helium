@@ -1,0 +1,25 @@
+// `old(y.f)` is covered by `acc(x.f)` if `x == y`, and by the second precondition
+// otherwise.
+//
+// `swap` in
+// `Vi/viper/examples/quickselect/arrays_quickselect_rec_index-shifting`.
+field f: Int
+
+method m(x: Ref, y: Ref)
+  requires acc(x.f)
+  requires x != y ==> acc(y.f)
+  ensures acc(x.f)
+  ensures x != y ==> acc(y.f)
+  ensures x.f == old(y.f)
+{
+  var t: Int := x.f
+  x.f := y.f
+  y.f := t
+}
+
+method caller(x: Ref, y: Ref)
+  requires acc(x.f) && acc(y.f) && y.f == 3
+{
+  m(x, y)
+  assert x.f == 3
+}

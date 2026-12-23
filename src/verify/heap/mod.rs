@@ -11,9 +11,11 @@ mod spread;
 mod value;
 mod view;
 
+pub(crate) use amount::assume_definition;
 pub(crate) use cond::lit_holds_under;
 pub(crate) use interface::{
-    Access, Captures, ConsumeMode, Framing, Loc, QpCheck, QuantSpec, ReadRecipe, SetCover, Value,
+    Access, Captures, ConsumeMode, Framing, HeldRecipe, Loc, QpCheck, QuantSpec, ReadRecipe,
+    SetCover, Value,
 };
 pub(crate) use quantified_permissions::{InverseAxioms, ReadResolver, resolve_reads};
 pub(crate) use restrict::{
@@ -488,6 +490,21 @@ impl ChunkPerm {
         };
         MergeTrace::bump_select(out.depth());
         out
+    }
+
+    /// `0 < self`, built branch by branch: `b ? 1/2 : none` is held where `b` holds,
+    /// and that is the term `b`. A certificate and the snapshot of a call in a
+    /// quantifier say it in the same way ([`crate::verify::quant::presence`]), so
+    /// that a call is the same term everywhere.
+    pub(crate) fn is_held(&self, ctx: &mut VerifyContext<'_>) -> Id {
+        match self.shape() {
+            Shape::Zero => expr!(ctx, false),
+            Shape::Leaf { id, .. } => expr!(ctx, (0 / 1) < r { id }),
+            Shape::Branch { cond, then, els } => {
+                let (then, els) = (then.is_held(ctx), els.is_held(ctx));
+                expr!(ctx, if {cond} then {then} else {els})
+            }
+        }
     }
 
     /// Lower to an e-graph id — ONLY where the prover needs an e-class

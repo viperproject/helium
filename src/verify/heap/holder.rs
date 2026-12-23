@@ -33,7 +33,7 @@ use std::rc::Rc;
 use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::heap::algebra::{PermSum, perm_add, prove_perm_positive};
 use crate::verify::heap::cond::{Cube, Lit};
-use crate::verify::heap::interface::Value;
+use crate::verify::heap::interface::{HeldRecipe, Value};
 use crate::verify::heap::value::{Scalar, Sum, held_sum};
 use crate::verify::heap::{ChunkPerm, QPTaken, SetId, TakeId, Taken};
 use crate::vmir;
@@ -128,11 +128,10 @@ impl<F: Clone> Holder<F> {
 pub(crate) struct Cell {
     /// The amount, without the holder's presence.
     perm: ChunkPerm,
-    /// In a certificate walk, the recipe of `0 < perm` (of the bare amount):
-    /// what the sum of two cells needs to mirror the value it picks
-    /// (`Value::sum`). `None` outside a certificate walk, and once the amount
-    /// changes in a way it does not follow (a debit, a presence folded in).
-    held: Option<vmir::Val>,
+    /// In a certificate walk, the recipes of the address and of the bare amount being
+    /// positive. `None` once the amount changes in a way they do not follow (a debit, a
+    /// presence folded in).
+    held: Option<Box<HeldRecipe>>,
     /// The value it was given, with its recipe (see [`Value`]): in a
     /// certificate walk (function/resource verification) the recipe-space term
     /// that names it, so a later `Deref` purifies to the pure term this chunk
@@ -177,24 +176,33 @@ impl Cell {
         // nothing can decide. Safe only because the bound is stated branch by
         // branch (`algebra::produce::fits`): otherwise an over-bound arm would
         // fold the bound ungated and make the unit inconsistent.
-        let (p0, p1) = (pa.to_id(ctx), pb.to_id(ctx));
+        let (a_held, b_held) = (pa.is_held(ctx), pb.is_held(ctx));
         let perm = perm_add(ctx, pa, pb);
+        fn positive(c: &Cell) -> Option<&vmir::Val> {
+            c.held.as_ref().map(|held| &held.positive)
+        }
         let value = Value::sum(
             ctx,
             Sum {
-                perm: p0,
-                held: a.held.as_ref(),
+                is_held: a_held,
+                held: positive(a),
                 value: &a.value,
             },
             Sum {
-                perm: p1,
-                held: b.held.as_ref(),
+                is_held: b_held,
+                held: positive(b),
                 value: &b.value,
             },
             known,
             pc,
         );
-        let held = held_sum(ctx, a.held.as_ref(), b.held.as_ref());
+        // One address: either's recipe names it.
+        let held = held_sum(ctx, positive(a), positive(b));
+        let held = a.held.as_ref().zip(held);
+        let held = held.map(|(a, positive)| {
+            let addr = a.addr.clone();
+            Box::new(HeldRecipe { addr, positive })
+        });
         Cell { perm, held, value }
     }
 
@@ -243,11 +251,10 @@ impl Chunk {
     }
 
     /// An unconditional chunk holding `perm`: an inhaled `acc`, or a demand.
-    /// `held` is the recipe of `0 < perm` (see [`Cell`]).
     pub(super) fn new_perm(
         addr: Id,
         perm: ChunkPerm,
-        held: Option<vmir::Val>,
+        held: Option<Box<HeldRecipe>>,
         value: Value,
     ) -> Self {
         Holder::unconditional(Point {
@@ -270,6 +277,12 @@ impl Chunk {
     /// names, or what a combinator builds the next value from.
     pub(super) fn value(&self) -> &Value {
         &self.body.cell.value
+    }
+
+    /// The recipes of the address and of the amount being positive
+    /// (certificate walks only).
+    pub(super) fn held_recipe(&self) -> Option<&HeldRecipe> {
+        self.body.cell.held.as_deref()
     }
 
     /// The recipe of the stored value (certificate walks only).
@@ -441,10 +454,10 @@ pub(crate) struct SetBody {
     pub(super) inv: Rc<[crate::verify::lang::FuncId]>,
     /// The path condition of the inhale. With the presence, what the body is
     /// evaluated and reasoned about under ([`QuantChunk::eval_pc`]); it does
-    /// not gate the set's permission: every use of the heap inside the region
-    /// it was built in establishes it, and a use outside that region is
-    /// rehomed by [`crate::verify::heap::Heap::at`], which extends the presence
-    /// instead.
+    /// not gate the set's permission. Where a branch in it fails, the body's
+    /// own amount is `0`; every use of the heap inside the region it was built
+    /// in establishes the rest, and a use outside that region is rehomed by
+    /// [`crate::verify::heap::Heap::at`], which extends the presence instead.
     pub(super) pc: Cube,
     /// What was exhaled from this set, each under its own presence guard:
     /// whole chunk sets and single locations. A lookup subtracts their

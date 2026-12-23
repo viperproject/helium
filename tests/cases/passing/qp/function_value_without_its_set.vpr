@@ -1,0 +1,65 @@
+// suite: no-z3
+// A function reads a set only on a branch. Where the branch does not hold, its
+// value does not depend on what the members hold, as for a single permission.
+field s: Set[Ref]
+field f: Int
+
+function read(x: Ref, b: Bool): Int
+  requires b ==> acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+
+function readElse(x: Ref, b: Bool): Int
+  requires b ? true : acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+
+function readBoth(x: Ref, b: Bool, c: Bool): Int
+  requires b ==> acc(x.s) && (c ==> (forall r: Ref :: { r.f } r in x.s ==> acc(r.f)))
+
+function wraps(x: Ref, b: Bool): Int
+  requires b ==> acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+{ read(x, b) }
+
+method offBranch(x: Ref, b: Bool, r: Ref)
+  requires !b && acc(r.f)
+{
+  var i: Int := read(x, b)
+  r.f := 1
+  assert read(x, b) == i
+  assert wraps(x, b) == i
+}
+
+method offElse(x: Ref, b: Bool, r: Ref)
+  requires b && acc(r.f)
+{
+  var i: Int := readElse(x, b)
+  r.f := 1
+  assert readElse(x, b) == i
+}
+
+method offInner(x: Ref, b: Bool, c: Bool, r: Ref)
+  requires b && !c && acc(x.s) && acc(r.f)
+{
+  var i: Int := readBoth(x, b, c)
+  r.f := 1
+  assert readBoth(x, b, c) == i
+}
+
+method unknownBranch(x: Ref, b: Bool, r: Ref)
+  requires acc(r.f) && (b ==> acc(x.s) && (forall q: Ref :: { q.f } q in x.s ==> acc(q.f)))
+{
+  var i: Int := read(x, b)
+  if (!b) { r.f := 1 }
+  assert read(x, b) == i
+}
+
+// The value named by a predicate is the same one.
+predicate Three(x: Ref, b: Bool) {
+  (b ==> acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))) && read(x, b) == 3
+}
+
+method inPredicate(x: Ref, b: Bool, r: Ref)
+  requires Three(x, b) && !b && acc(r.f)
+{
+  unfold Three(x, b)
+  r.f := 1
+  assert read(x, b) == 3
+  fold Three(x, b)
+}

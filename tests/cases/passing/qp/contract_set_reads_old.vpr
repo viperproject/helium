@@ -1,0 +1,99 @@
+// suite: no-z3
+// `old(..)` inside a quantified permission of a postcondition or an invariant
+// reads the state before the call, whatever the field holds afterwards.
+field s: Set[Ref]
+field f: Int
+
+method keeps(x: Ref)
+  requires acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+  ensures acc(x.s) && (forall r: Ref :: { r.f } r in old(x.s) ==> acc(r.f))
+{ x.s := Set() }
+
+method keepsIf(x: Ref, b: Bool)
+  requires b ==> acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+  ensures b ==> acc(x.s) && (forall r: Ref :: { r.f } r in old(x.s) ==> acc(r.f))
+{ if (b) { x.s := Set() } }
+
+method member(x: Ref, q: Ref)
+  requires acc(x.s) && q in x.s && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+{
+  keeps(x)
+  q.f := 1
+}
+
+method memberIf(x: Ref, q: Ref, b: Bool)
+  requires b ==> acc(x.s) && q in x.s && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+{
+  keepsIf(x, b)
+  if (b) { q.f := 1 }
+}
+
+// The field may be given away: only the state before has to frame the read.
+method gives(x: Ref)
+  requires acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+  ensures forall r: Ref :: { r.f } r in old(x.s) ==> acc(r.f)
+{ exhale acc(x.s) }
+
+// Both states in one permission.
+method removed(x: Ref)
+  requires acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+  ensures acc(x.s) && (forall r: Ref :: { r in x.s } r in old(x.s) && !(r in x.s) ==> acc(r.f))
+
+method removedMember(x: Ref, q: Ref)
+  requires acc(x.s) && q in x.s && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+{
+  removed(x)
+  if (!(q in x.s)) { q.f := 1 }
+}
+
+method loop(x: Ref, n: Int)
+  requires acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+  ensures acc(x.s) && (forall r: Ref :: { r.f } r in old(x.s) ==> acc(r.f))
+{
+  x.s := Set()
+  var i: Int := 0
+  while (i < n)
+    invariant acc(x.s) && (forall r: Ref :: { r.f } r in old(x.s) ==> acc(r.f))
+  { i := i + 1 }
+}
+
+// The same for a function that is called.
+predicate Hidden(x: Ref) { acc(x.s) }
+
+function elems(x: Ref): Set[Ref]
+  requires acc(Hidden(x), wildcard)
+{ unfolding acc(Hidden(x), wildcard) in x.s }
+
+method keepsHidden(x: Ref)
+  requires acc(Hidden(x)) && (forall r: Ref :: { r.f } r in elems(x) ==> acc(r.f))
+  ensures acc(Hidden(x)) && (forall r: Ref :: { r.f } r in old(elems(x)) ==> acc(r.f))
+{
+  unfold Hidden(x)
+  x.s := Set()
+  fold Hidden(x)
+}
+
+method memberHidden(x: Ref, q: Ref)
+  requires acc(Hidden(x)) && q in elems(x)
+  requires forall r: Ref :: { r.f } r in elems(x) ==> acc(r.f)
+{
+  keepsHidden(x)
+  q.f := 1
+}
+
+// A read before the call decides whether there is a permission.
+field k: Int
+
+method givesIf(e: Set[Ref], y: Ref)
+  requires acc(y.k) && (forall r: Ref :: { r in e } r in e && y.k == 1 ==> acc(r.f))
+  ensures acc(y.k) && (forall r: Ref :: { r in e } r in e && old(y.k) == 1 ==> acc(r.f))
+{ y.k := 0 }
+
+method given(e: Set[Ref], y: Ref, q: Ref)
+  requires acc(y.k) && y.k == 1 && q in e
+  requires forall r: Ref :: { r in e } r in e ==> acc(r.f)
+{
+  givesIf(e, y)
+  assume y.k == 0
+  q.f := 1
+}

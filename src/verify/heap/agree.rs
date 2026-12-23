@@ -26,30 +26,21 @@ use crate::verify::egraph::Id;
 use crate::verify::heap::cond::Lit;
 use crate::vmir::Polarity;
 
-/// Assume `a == b` wherever every amount in `unknown` is positive and `guard`
-/// holds: `(guard ∧ ⋀ 0 < p) ⇒ a == b`. `unknown` is innermost first (the order
-/// the implication chain folds), `guard` outermost first (a pc). Nothing when
-/// the two are one e-class already.
-pub(super) fn assume_agree(
-    ctx: &mut VerifyContext<'_>,
-    a: Id,
-    b: Id,
-    unknown: &[Id],
-    guard: &[Lit],
-) {
+/// Assume `a == b` wherever everything in `held` and `guard` holds:
+/// `(guard ∧ ⋀ held) ⇒ a == b`. `held` lists the conditions under which each value is
+/// held, innermost first (the order the implication chain folds), `guard` is a pc,
+/// outermost first. Nothing when the two are one e-class already.
+pub(super) fn assume_agree(ctx: &mut VerifyContext<'_>, a: Id, b: Id, held: &[Id], guard: &[Lit]) {
     if ctx.egraph.find(a) == ctx.egraph.find(b) {
         return;
     }
     let eq = expr!(ctx, { a } == { b });
-    let positive: Vec<Lit> = unknown
-        .iter()
-        .map(|&p| (expr!(ctx, (0 / 1) < r { p }), Polarity::Positive))
-        .collect();
-    ctx.assume_guarded(eq, positive.into_iter().chain(guard.iter().rev().copied()));
+    let held = held.iter().map(|&h| (h, Polarity::Positive));
+    ctx.assume_guarded(eq, held.chain(guard.iter().rev().copied()));
 }
 
-/// The value of a location two chunks hold at once — amount `pa` with value
-/// `va`, amount `pb` with value `vb` — under the path condition `pc`, with the
+/// The value of a location two chunks hold at once — `va` where `ha` says that the
+/// first holds something, `vb` where `hb` does — under the path condition `pc`, with the
 /// agreement between them assumed. `known` says which amounts are already
 /// known positive there:
 ///
@@ -57,12 +48,12 @@ pub(super) fn assume_agree(
 ///   outright when `pc` is empty, the cheap common case (a loop frame restore
 ///   carrying a value across a cut), and agree under `pc` otherwise.
 /// - **one** — its value, agreeing with the other's wherever that one is held.
-/// - **neither** — `0 < pa ? va : vb` (intentionally asymmetric: where `pa` is
+/// - **neither** — `ha ? va : vb` (intentionally asymmetric: where the first is
 ///   empty the value is `vb`'s), agreeing wherever both are held.
 pub(super) fn joint_value(
     ctx: &mut VerifyContext<'_>,
-    (pa, va): (Id, Id),
-    (pb, vb): (Id, Id),
+    (ha, va): (Id, Id),
+    (hb, vb): (Id, Id),
     known: (bool, bool),
     pc: &[Lit],
 ) -> Id {
@@ -79,17 +70,16 @@ pub(super) fn joint_value(
             va
         }
         (true, false) => {
-            assume_agree(ctx, va, vb, &[pb], pc);
+            assume_agree(ctx, va, vb, &[hb], pc);
             va
         }
         (false, true) => {
-            assume_agree(ctx, vb, va, &[pa], pc);
+            assume_agree(ctx, vb, va, &[ha], pc);
             vb
         }
         (false, false) => {
-            assume_agree(ctx, va, vb, &[pb, pa], pc);
-            let a_held = expr!(ctx, (0 / 1) < r { pa });
-            expr!(ctx, if {a_held} then {va} else {vb})
+            assume_agree(ctx, va, vb, &[hb, ha], pc);
+            expr!(ctx, if {ha} then {va} else {vb})
         }
     }
 }

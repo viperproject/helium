@@ -749,7 +749,7 @@ pub(super) fn lookup_trigger(
 
 /// Assume the definition `def` over `caps`, unguarded: it holds for any
 /// arguments.
-pub(super) fn assume_definition(ctx: &mut VerifyContext<'_>, def: RecipeId, caps: &[Id]) {
+pub(crate) fn assume_definition(ctx: &mut VerifyContext<'_>, def: RecipeId, caps: &[Id]) {
     crate::verify::qp_trace::recipe(ctx, "amount definition", def, caps);
     let node = ctx.add(Symbolic::Forall(def, Box::new([]), caps.into()));
     ctx.assume_guarded(node, std::iter::empty());

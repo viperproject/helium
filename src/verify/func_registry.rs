@@ -168,6 +168,8 @@ pub struct FuncRegistry {
     /// (see `heap::restrict`). Here, not per unit: a certificate built in one
     /// unit and a call in another must name the slot with the same function.
     restrictions: HashMap<(MemberId, usize), Restriction>,
+    /// See [`Self::spread_definitions`].
+    spread_maps: HashMap<FuncId, Vec<(crate::verify::lang::RecipeId, Vec<usize>)>>,
     /// What every unit's e-graph starts from (`declaration::unit_context`):
     /// the program's axioms, assumed and saturated by the first unit, and the
     /// facts later units added (`declaration::grow_base`). Here because the
@@ -338,6 +340,7 @@ impl FuncRegistry {
             skolems: Vec::new(),
             coll_skolems: [None, None, None, None],
             restrictions: HashMap::default(),
+            spread_maps: HashMap::default(),
             program_base: None,
         }
     }
@@ -453,6 +456,27 @@ impl FuncRegistry {
     pub(crate) fn spread_map(&mut self, params: Vec<Type>, ret: Type) -> FuncId {
         let name = format!("qp_spread#{}", self.skolems.len());
         self.skolem(&name, SkolemSig { params, ret })
+    }
+
+    /// Record the definitions of the spread map `func`, once.
+    pub(crate) fn define_spread_map(
+        &mut self,
+        func: FuncId,
+        definitions: Vec<(crate::verify::lang::RecipeId, Vec<usize>)>,
+    ) {
+        let old = self.spread_maps.insert(func, definitions);
+        assert!(old.is_none(), "a spread map is defined once");
+    }
+
+    /// What defines the spread map `func` (`heap::spread`), each a quantifier with the
+    /// positions of its captures among the arguments. Empty for any other function. It
+    /// holds for any arguments, so it is stated wherever a recipe that applies `func` is
+    /// built, and no recipe has to carry it.
+    pub(crate) fn spread_definitions(
+        &self,
+        func: FuncId,
+    ) -> &[(crate::verify::lang::RecipeId, Vec<usize>)] {
+        self.spread_maps.get(&func).map_or(&[], |of| of)
     }
 
     /// Mint the restriction function of a quantified footprint slot, over its

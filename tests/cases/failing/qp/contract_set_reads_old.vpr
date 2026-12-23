@@ -1,0 +1,112 @@
+// `old(..)` inside a quantified permission of a postcondition reads the state
+// before the call. The members of the set after it are something else.
+field s: Set[Ref]
+field f: Int
+
+method lost(x: Ref)
+  requires acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+  ensures acc(x.s) && (forall r: Ref :: { r.f } r in old(x.s) ==> acc(r.f)) //~ ERROR: insufficient permission
+{
+  exhale forall r: Ref :: { r.f } r in x.s ==> acc(r.f)
+  x.s := Set()
+}
+
+method lostIf(x: Ref, b: Bool)
+  requires b ==> acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+  ensures b ==> acc(x.s) && (forall r: Ref :: { r.f } r in old(x.s) ==> acc(r.f)) //~ ERROR: insufficient permission
+{
+  if (b) {
+    exhale forall r: Ref :: { r.f } r in x.s ==> acc(r.f)
+    x.s := Set()
+  }
+}
+
+method keeps(x: Ref)
+  requires acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+  ensures acc(x.s) && (forall r: Ref :: { r.f } r in old(x.s) ==> acc(r.f))
+
+method memberAfter(x: Ref, q: Ref)
+  requires acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+{
+  keeps(x)
+  if (q in x.s) { q.f := 1 } //~ ERROR: insufficient permission
+}
+
+method reachable(x: Ref)
+  requires acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+{
+  keeps(x)
+  assert false //~ ERROR: assertion failed
+}
+
+// The same for a function that is called.
+predicate Hidden(x: Ref) { acc(x.s) }
+
+function elems(x: Ref): Set[Ref]
+  requires acc(Hidden(x), wildcard)
+{ unfolding acc(Hidden(x), wildcard) in x.s }
+
+method lostHidden(x: Ref)
+  requires acc(Hidden(x)) && (forall r: Ref :: { r.f } r in elems(x) ==> acc(r.f))
+  ensures acc(Hidden(x)) && (forall r: Ref :: { r.f } r in old(elems(x)) ==> acc(r.f)) //~ ERROR: insufficient permission
+{
+  exhale forall r: Ref :: { r.f } r in elems(x) ==> acc(r.f)
+  unfold Hidden(x)
+  x.s := Set()
+  fold Hidden(x)
+}
+
+// A loop needs the members of the state before the method.
+method lostLoop(x: Ref, n: Int)
+  requires acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+{
+  exhale forall r: Ref :: { r.f } r in x.s ==> acc(r.f)
+  x.s := Set()
+  var i: Int := 0
+  while (i < n)
+    invariant acc(x.s) && (forall r: Ref :: { r.f } r in old(x.s) ==> acc(r.f)) //~ ERROR: insufficient permission
+  { i := i + 1 }
+}
+
+// A read before the call decides whether there is a permission, or how much.
+field k: Int
+
+method givesIf(e: Set[Ref], y: Ref)
+  requires acc(y.k)
+  ensures acc(y.k) && (forall r: Ref :: { r in e } r in e && old(y.k) == 1 ==> acc(r.f))
+
+method notGiven(e: Set[Ref], y: Ref, q: Ref)
+  requires acc(y.k) && y.k == 0 && q in e
+{
+  givesIf(e, y)
+  assume y.k == 1
+  q.f := 1 //~ ERROR: insufficient permission
+}
+
+method givesAmount(e: Set[Ref], y: Ref)
+  requires acc(y.k)
+  ensures acc(y.k) && (forall r: Ref :: { r in e } r in e ==> acc(r.f, old(y.k) == 1 ? write : none))
+
+method noAmount(e: Set[Ref], y: Ref, q: Ref)
+  requires acc(y.k) && y.k == 0 && q in e
+{
+  givesAmount(e, y)
+  assume y.k == 1
+  q.f := 1 //~ ERROR: insufficient permission
+}
+
+method givenAway(e: Set[Ref], y: Ref)
+  requires acc(y.k) && y.k == 0 && (forall r: Ref :: { r in e } r in e ==> acc(r.f))
+  ensures acc(y.k) && (forall r: Ref :: { r in e } r in e && old(y.k) == 0 ==> acc(r.f)) //~ ERROR: insufficient permission
+{
+  y.k := 1
+  exhale forall r: Ref :: { r in e } r in e ==> acc(r.f)
+}
+
+method amountGivenAway(e: Set[Ref], y: Ref)
+  requires acc(y.k) && y.k == 1 && (forall r: Ref :: { r in e } r in e ==> acc(r.f))
+  ensures acc(y.k) && (forall r: Ref :: { r in e } r in e ==> acc(r.f, old(y.k) == 1 ? write : none)) //~ ERROR: insufficient permission
+{
+  y.k := 0
+  exhale forall r: Ref :: { r in e } r in e ==> acc(r.f)
+}

@@ -6,7 +6,7 @@ use crate::verify::eval::{
     get_heap_unrehomed, pc_lits_raw, perm_recipe, pure_obligations,
 };
 use crate::verify::heap::{
-    Access, ConsumeMode, Loc, QpCheck, QuantSpec, ReadRecipe, SnapSlot, Value,
+    Access, ConsumeMode, HeldRecipe, Loc, QpCheck, QuantSpec, ReadRecipe, SnapSlot, Value,
 };
 use std::rc::Rc;
 
@@ -280,7 +280,10 @@ fn eval_heap_inst(
                 // The chunk keeps the recipe of its amount's positivity, so a
                 // second `acc` at its location can name the summed value.
                 if let Access::Single { held, .. } = &mut access {
-                    *held = Some(rb.emit_positive(&perm_r));
+                    *held = Some(Box::new(HeldRecipe {
+                        addr: addr_r.clone(),
+                        positive: rb.emit_positive(&perm_r),
+                    }));
                 }
                 value.recipe = Some(rb.push_slot(
                     l.kind.clone(),
@@ -316,6 +319,14 @@ fn eval_heap_inst(
                         .map(|k| Ok((k, state.require_recipe(&Val::Temp(k), OPERAND_RECIPE)?)))
                         .collect::<Result<Vec<_>, VerifyError>>()?;
                     let guards = state.recipe_pc(pc)?;
+                    let stands = spec.caps.reads.cap_recipes().into_iter();
+                    let stands =
+                        stands
+                            .collect::<Option<_>>()
+                            .ok_or(VerifyError::Unimplemented(
+                                "purify: quantified permission reads a value without a recipe",
+                            ))?;
+                    let reads = (spec.caps.reads.clone().into(), stands);
                     let rb = ctx
                         .recipe
                         .as_mut()
@@ -326,6 +337,7 @@ fn eval_heap_inst(
                         SlotShape::Quant {
                             q: spec.q.clone(),
                             caps,
+                            reads,
                             guards,
                         },
                     );
@@ -649,7 +661,6 @@ fn walk_footprint(
 ) -> Result<FootprintResult, VerifyError> {
     let def = certs.get(&resource).ok_or(VerifyError::DependencyFailed)?;
 
-    let before = base.clone();
     let mut heap = base;
     let mut values: Vec<Id> = Vec::with_capacity(def.footprint.len());
     let mut built: Vec<Id> = Vec::new();
@@ -666,7 +677,6 @@ fn walk_footprint(
         scale,
         pc_lits,
         frame_only,
-        before: &before,
     };
     for (i, slot) in def.footprint.iter().enumerate() {
         if !slot.tokens.token_steps.is_empty() {
@@ -684,7 +694,7 @@ fn walk_footprint(
             SlotShape::Single { addr, perm } => walk_single_slot(
                 ctx, &walk, i, &slot.kind, &slot.elem, addr, perm, &values, &recipes, &mut heap,
             )?,
-            SlotShape::Quant { q, caps, guards } => {
+            SlotShape::Quant { .. } => {
                 // The amount the set holds (produce: `unfold acc(P(..), s)`,
                 // an `unfolding` at `wildcard`) or demands (consume:
                 // `fold acc(P(..), s)`) per binding is scaled by `qp_scale`:
@@ -714,10 +724,7 @@ fn walk_footprint(
                         }
                     }
                 });
-                walk_qp_slot(
-                    ctx, &walk, i, &slot.elem, q, caps, guards, qp_scale, &values, &recipes,
-                    &mut heap,
-                )?
+                walk_qp_slot(ctx, &walk, i, slot, qp_scale, &values, &recipes, &mut heap)?
             }
         };
         members.push(member);
@@ -781,8 +788,6 @@ struct SlotWalk<'a> {
     scale: Option<Scale>,
     pc_lits: &'a [(Id, Polarity)],
     frame_only: bool,
-    /// The heap the walk started from.
-    before: &'a Heap,
 }
 
 /// What one walked footprint slot contributes: its value (seen by later slots
@@ -859,10 +864,8 @@ fn walk_single_slot(
         addr,
     };
     let slot_loc = loc.clone();
-    // Where the slot is there: `0 < perm`. At a frame check of a wildcard that is
-    // `0 < ite(guard, 1, 0)`, which folds to the gating guard.
-    let perm_id = perm.to_id(ctx);
-    let present = expr!(ctx, (0 / 1) < r { perm_id });
+    // Where the slot is there. At a frame check of a wildcard that is the gating guard.
+    let present = perm.is_held(ctx);
     // The slot's value matters only where it is present: the member is
     // `present ? Some(v) : None`, and a later slot whose address goes through the
     // value is not present elsewhere. So it is read under the pc extended by
@@ -907,6 +910,8 @@ fn walk_single_slot(
             recipe: recipe.clone(),
         };
         let held = slot_held_recipe(ctx, w, perm_r, recipes);
+        let held = read_r.addr.zip(held);
+        let held = held.map(|(addr, positive)| Box::new(HeldRecipe { addr, positive }));
         apply_slot_perm(ctx, w, loc, perm, present, held, value, heap)?;
     }
     let member = ctx.option_member(elem.clone(), present, value);
@@ -927,16 +932,23 @@ fn walk_qp_slot(
     ctx: &mut VerifyContext<'_>,
     w: &SlotWalk<'_>,
     i: usize,
-    elem: &Type,
-    q: &Rc<vmir::QuantChunks>,
-    caps_r: &[(usize, BodyRecipe)],
-    guards: &[(BodyRecipe, Polarity)],
+    slot: &crate::verify::cert::SlotRecipe,
     // The set's `Captures::scale`.
     scale: Option<Scale>,
     values: &[Id],
     recipes: &[Option<Val>],
     heap: &mut Heap,
 ) -> Result<SlotOut, VerifyError> {
+    let elem = &slot.elem;
+    let SlotShape::Quant {
+        q,
+        caps: caps_r,
+        reads,
+        guards,
+    } = &slot.shape
+    else {
+        unreachable!("a single slot is walked by `walk_single_slot`")
+    };
     debug_assert!(
         matches!(elem, Type::ValueMap(..)),
         "element type of a qp must be a value map"
@@ -951,7 +963,18 @@ fn walk_qp_slot(
         .iter()
         .map(|(guard, p)| (guard.build(ctx, resolve, w.pc_lits), *p))
         .collect::<Vec<_>>();
-
+    // A function's snapshot has a member only where the set may hold anything, as for a
+    // single slot: where all of `guards` hold (`quant::slot_presence`). A predicate's
+    // always has one.
+    let mut present = expr!(ctx, true);
+    if w.frame_only {
+        for &(guard, p) in guards.iter().rev() {
+            present = match p {
+                Polarity::Positive => expr!(ctx, if {guard} then {present} else false),
+                Polarity::Negative => expr!(ctx, if {guard} then false else {present}),
+            };
+        }
+    }
     if ctx.egraph.len() != before {
         ctx.reduce()
     }
@@ -973,8 +996,8 @@ fn walk_qp_slot(
         .collect();
     // A rebuild takes the slot's value from what stands for it: the map of the
     // holders that framed the set at the check, for every binding. Nothing is
-    // checked, so the body's heap reads are not needed; its captures name the
-    // member's footprint, as at the check.
+    // checked, so neither the body's heap reads nor its guards are needed; its
+    // captures name the member's footprint, as at the check.
     if let Direction::Build = w.direction {
         let ValueSource::Stands(slots) = w.source else {
             unreachable!("a rebuild reads stand-ins only")
@@ -986,7 +1009,6 @@ fn walk_qp_slot(
         let restriction =
             crate::verify::heap::restriction(ctx, w.resource, i, q, caps_r, &cap_ids)?;
         let member_map = crate::verify::heap::member_map(ctx, restriction, &cap_ids, map);
-        let present = expr!(ctx, true);
         return Ok(SlotOut {
             value: map,
             recipe: None,
@@ -1000,25 +1022,22 @@ fn walk_qp_slot(
         .map(|(_, r)| slot_term_recipe(ctx, w, r, recipes))
         .collect::<Option<Rc<[Val]>>>();
     let member_cap_recipes = cap_recipes.clone();
-    // The body's heap reads, resolved against the caller's heap, which is the
-    // one heap every footprint heap of the resource body stands for here: as
-    // produced so far on a produce, as before the walk on a consume (an exhale
-    // reads values in the state before it).
-    let reads_from = match w.direction {
-        Direction::Produce => heap.clone(),
-        Direction::Consume | Direction::Build => w.before.clone(),
+    // What stands for the body's heap reads: values of earlier slots, or, for a read in
+    // `old(..)`, a value in the snapshot of the heap before, which a postcondition takes
+    // as an argument. So each is read in the heap the body names.
+    let stands = reads.1.iter().map(|r| Value {
+        id: r.build(ctx, resolve, w.pc_lits),
+        recipe: slot_term_recipe(ctx, w, r, recipes),
+    });
+    let stands = stands.collect();
+    let caps = crate::verify::heap::Captures {
+        temps: caps,
+        temp_recipes: cap_recipes,
+        reads: reads.0.with_stands(stands),
+        guards: guards.into(),
+        wildcard: None,
+        scale,
     };
-    let mut heap_of = |_: &mut VerifyContext<'_>, _: &_| Ok(reads_from.clone());
-    let mut caps = crate::verify::heap::resolve_reads(
-        ctx,
-        q,
-        caps,
-        cap_recipes,
-        guards.into(),
-        &mut heap_of,
-        w.pc_lits,
-    )?;
-    caps.scale = scale;
     let member_caps = caps.clone();
 
     let mut frame = None;
@@ -1078,6 +1097,7 @@ fn walk_qp_slot(
             q: q.clone(),
             caps: member_caps,
             map,
+            present,
             restriction,
             cap_recipes: member_cap_recipes,
         };
@@ -1085,7 +1105,6 @@ fn walk_qp_slot(
     } else {
         (map, SnapSlot::Untracked)
     };
-    let present = expr!(ctx, true);
     Ok(SlotOut {
         value: map,
         recipe,
@@ -1177,9 +1196,8 @@ fn slot_held_recipe(
     let present =
         crate::verify::quant::presence(&mut steps, first, perm_r, &perm_r.res, args, &values)
             .ok()?;
-    rb.emit_steps(steps);
     // No condition: present wherever the slot is (a `wildcard`, or `1/1`).
-    Some(present.unwrap_or(vmir::TRUE))
+    Some(present.map_or(vmir::TRUE, |present| rb.emit_steps(&steps, &present)))
 }
 
 /// The recipe of a term of a footprint slot (its address, a captured value of
@@ -1200,27 +1218,34 @@ fn slot_term_recipe(
     // An operand the splice cannot carry leaves the address without one: a
     // read from a chunk set then names no value, as before.
     let term = crate::verify::quant::splice(&mut steps, first, term_r, args, &values).ok()?;
-    rb.emit_steps(steps);
-    Some(term)
+    Some(rb.emit_steps(&steps, &term))
 }
 
 /// Apply a single slot `loc ↦ value` to `heap` per `w.direction`: take it
 /// (`Consume`) or add it (`Produce`), with `perm` scaled by `w.scale` when set.
-/// `present` is the slot's presence `0 < perm` (unscaled).
+/// `present` is where the slot is there: [`ChunkPerm::is_held`] of the unscaled `perm`.
 fn apply_slot_perm(
     ctx: &mut VerifyContext<'_>,
     w: &SlotWalk<'_>,
     loc: Loc,
     perm: ChunkPerm,
     present: Id,
-    held: Option<Val>,
+    held: Option<Box<HeldRecipe>>,
     value: Value,
     heap: &mut Heap,
 ) -> Result<(), VerifyError> {
     let scaled = match w.scale {
-        Some(s) => perm.clone().scaled(ctx, s),
-        None => perm.clone(),
+        Some(s) => perm.scaled(ctx, s),
+        None => perm,
     };
+    // A share of the slot is held where the slot is, since the share is positive
+    // (`inst_obligations`). The heap uses `0 < s * p`, the certificate `0 < p`
+    // (`slot_held_recipe`): state that they are equal.
+    if w.scale.is_some() && matches!(w.direction, Direction::Produce) {
+        let share = scaled.is_held(ctx);
+        let same = expr!(ctx, { share } == { present });
+        ctx.assume_guarded(same, w.pc_lits.iter().rev().copied());
+    }
     let access = Access::Single {
         loc,
         perm: scaled,
@@ -1300,8 +1325,7 @@ fn eval_sub_yield(
     // Presence is `0 < perm`, built from the permission the instruction names.
     // For a literal amount it const-folds to `true` and `option_member` collapses
     // to a bare `Some`, so the paired `inhale`'s unwrap peels with no proof goal.
-    let perm_id = cperm.to_id(ctx);
-    let present = expr!(ctx, (0 / 1) < r { perm_id });
+    let present = cperm.is_held(ctx);
     let elem = kind.value.clone();
     let opt = ctx.option_member(elem.clone(), present, held);
     // The recipe must purify the value that is *pushed*, which is the option --
@@ -1514,7 +1538,7 @@ fn snapshot_recipe(
                 crate::verify::origin::Obligation::DeadPath,
             )
     };
-    let (none_id, value_id) = (ctx.alloc.option_none(), ctx.alloc.option_value());
+    let none_id = ctx.alloc.option_none();
     let rb = ctx.recipe.as_mut().unwrap();
     let mut values: Vec<Val> = Vec::with_capacity(slot_recipes.len());
     let mut members_r = Vec::with_capacity(slot_recipes.len());
@@ -1522,18 +1546,7 @@ fn snapshot_recipe(
         let elem = slot.elem.clone();
         let v = match r.clone() {
             Some(v) => v,
-            None if dead_path => {
-                let none = rb.emit(AxiomPure::App {
-                    func: none_id,
-                    type_args: vec![elem.clone()],
-                    args: Vec::new(),
-                });
-                rb.emit(AxiomPure::App {
-                    func: value_id,
-                    type_args: vec![elem.clone()],
-                    args: vec![none],
-                })
-            }
+            None if dead_path => rb.emit_unspecified(ctx.alloc, elem.clone()),
             None => {
                 return Err(VerifyError::Unimplemented(
                     "purify: snap value outside footprint",
@@ -1556,9 +1569,9 @@ fn snapshot_recipe(
             type_args: vec![elem.clone()],
             args: vec![member_v],
         });
-        // A quantified slot is always present (see `walk_qp_slot`).
-        let present = match &slot.shape {
-            SlotShape::Single { perm, .. } if !matches!(perm.res, vmir::PermVal::Wildcard) => {
+        let present = match slot.shape.is_always_present() {
+            true => None,
+            false => {
                 let args = arg_recipes
                     .iter()
                     .cloned()
@@ -1568,13 +1581,15 @@ fn snapshot_recipe(
                     ))?;
                 let mut steps: Vec<AxiomInst> = Vec::new();
                 let first = rb.next_index();
-                let p = crate::verify::quant::presence(
-                    &mut steps, first, perm, &perm.res, &args, &values,
+                let p = crate::verify::quant::slot_presence(
+                    &mut steps,
+                    first,
+                    &slot.shape,
+                    &args,
+                    &values,
                 )?;
-                rb.emit_steps(steps);
-                p
+                p.map(|p| rb.emit_steps(&steps, &p))
             }
-            _ => None,
         };
         let member = match present {
             None => some,
@@ -2364,7 +2379,6 @@ fn quant_spec_of(
         q,
         temps.collect(),
         temp_recipes,
-        Rc::default(),
         &mut heap_of,
         &pc_lits,
     )?;
@@ -2806,7 +2820,7 @@ pub(crate) fn verify_function(
     // entry `assume f#requires` was dropped (Finding B — `Assume` emits no
     // recipe step, so the precondition cannot leak into callers).
     let rb = ctx.recipe.take().expect("function walk builds a recipe");
-    let (steps, token_steps) = rb.into_function_parts()?;
+    let (steps, token_steps) = rb.into_function_parts(ctx.alloc)?;
     // `ensures` is the single export mechanism: the post is built from the
     // declaration link, identically to an abstract function's, and kept as its
     // own recipe over the params. The body's own exit `assert f#ensures(..)`

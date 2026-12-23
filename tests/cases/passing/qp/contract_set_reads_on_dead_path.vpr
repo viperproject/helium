@@ -1,0 +1,44 @@
+// What a quantified permission reads on a path that no state takes: nothing holds the
+// location, and nothing has to.
+field f: Int
+field s: Set[Ref]
+field v: Int
+
+domain Loc {
+  function loc(i: Int): Ref
+  function idx(r: Ref): Int
+  axiom { forall i: Int :: { loc(i) } idx(loc(i)) == i }
+}
+
+predicate inFront(x: Ref, b: Bool) {
+  b && !b ==> (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+}
+
+predicate emptyRange() {
+  forall i: Int :: { loc(i) } 0 <= i && i < 0 && loc(i).v > 0 ==> acc(loc(i).f)
+}
+
+predicate branches(x: Ref, i: Int) {
+  i > 3 && (i < 2 ==> (forall r: Ref :: { r.f } r in x.s ==> acc(r.f)))
+}
+
+predicate emptySet(S: Set[Ref]) {
+  S == Set[Ref]() && (forall r: Ref :: { r in S } r in S && r.v > 0 ==> acc(r.f))
+}
+
+method used(x: Ref, b: Bool)
+{
+  fold inFront(x, b)
+  fold emptyRange()
+  fold branches(x, 4)
+  fold emptySet(Set[Ref]())
+  unfold branches(x, 4)
+  unfold emptySet(Set[Ref]())
+}
+
+method required(x: Ref, i: Int)
+  requires acc(x.v) && i > 3 && (i < 2 ==> (forall r: Ref :: { r.f } r in x.s ==> acc(r.f)))
+  ensures acc(x.v) && (i < 2 ==> (forall r: Ref :: { r.f } r in x.s ==> acc(r.f)))
+{
+  x.v := 1
+}

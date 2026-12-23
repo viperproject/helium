@@ -1,0 +1,151 @@
+// suite: no-z3
+// A quantified permission in a contract or predicate reads locations that only
+// the conditions in front of it make readable.
+field s: Set[Ref]
+field f: Int
+
+predicate Then(x: Ref, b: Bool) {
+  b ==> acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+}
+
+predicate Else(x: Ref, b: Bool) {
+  b ? true : acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+}
+
+method then(x: Ref, b: Bool, r: Ref)
+  requires Then(x, b)
+  ensures Then(x, b)
+{
+  unfold Then(x, b)
+  if (b && r in x.s) { r.f := 0 }
+  fold Then(x, b)
+}
+
+method els(x: Ref, b: Bool, r: Ref)
+  requires Else(x, b)
+  ensures Else(x, b)
+{
+  unfold Else(x, b)
+  if (!b && r in x.s) { r.f := 0 }
+  fold Else(x, b)
+}
+
+function unfolds(x: Ref, b: Bool, r: Ref): Int
+  requires acc(Then(x, b), wildcard)
+{ unfolding acc(Then(x, b), wildcard) in b && r in x.s ? r.f : 0 }
+
+function pre(x: Ref, b: Bool, r: Ref): Int
+  requires b ==> acc(x.s) && (forall q: Ref :: { q in x.s } q in x.s ==> acc(q.f))
+{ b && r in x.s ? r.f : 0 }
+
+method contract(x: Ref, b: Bool)
+  requires b ==> acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+  ensures b ==> acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+{ }
+
+method calls(x: Ref, b: Bool, q: Ref)
+  requires b ==> acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+{
+  var i: Int := pre(x, b, q)
+  contract(x, b)
+}
+
+method loop(x: Ref, b: Bool, n: Int)
+  requires b ==> acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+  ensures b ==> acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+{
+  var i: Int := 0
+  while (i < n)
+    invariant b ==> acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+  { i := i + 1 }
+}
+
+predicate Pair(x: Ref, y: Set[Ref])
+
+// The second set reads `r.s`, which the first one holds because `xs == ys`.
+predicate Equal(xs: Set[Ref], ys: Set[Ref]) {
+  xs == ys &&
+  (forall r: Ref :: { r in xs } r in xs ==> acc(r.s)) &&
+  (forall r: Ref :: { r in ys } r in ys ==> acc(Pair(r, r.s)))
+}
+
+method equal(xs: Set[Ref], ys: Set[Ref], q: Ref)
+  requires Equal(xs, ys) && q in ys
+  ensures Equal(xs, ys)
+{
+  unfold Equal(xs, ys)
+  assert perm(Pair(q, q.s)) == write
+  fold Equal(xs, ys)
+}
+
+// A branch and an earlier conjunct together.
+method both(x: Ref, y: Ref, b: Bool, r: Ref)
+  requires b ==> acc(x.s) && x == y && (forall q: Ref :: { q in y.s } q in y.s ==> acc(q.f))
+  ensures b ==> acc(x.s) && x == y && (forall q: Ref :: { q in y.s } q in y.s ==> acc(q.f))
+{
+  if (b && r in x.s) { r.f := 0 }
+}
+
+// The condition in front may itself be a call.
+function good(y: Ref, xs: Set[Ref]): Bool { y in xs }
+
+function guardedByCall(xs: Set[Ref], y: Ref): Int
+  requires good(y, xs) && (forall x: Ref :: { x in xs } good(x, xs) ==> acc(x.f))
+{ y.f }
+
+method callsGuardedByCall(xs: Set[Ref], y: Ref)
+  requires y in xs && (forall x: Ref :: { x in xs } x in xs ==> acc(x.f))
+{
+  var i: Int := guardedByCall(xs, y)
+  assert i == y.f
+}
+
+// A call as the condition of a read: what `same` means is needed for it.
+function same(x: Ref, y: Ref): Bool { x == y }
+
+predicate Same(x: Ref, y: Ref) {
+  same(x, y) && acc(x.s) && (forall r: Ref :: { r in y.s } r in y.s ==> acc(r.f))
+}
+
+method sameRound(x: Ref, y: Ref, r: Ref)
+  requires Same(x, y)
+  ensures Same(x, y)
+{
+  unfold Same(x, y)
+  if (r in x.s) { r.f := 0 }
+  fold Same(x, y)
+}
+
+// A call as the condition of a call.
+function long(x: Ref): Bool
+  requires acc(x.s, wildcard)
+{ |x.s| > 0 }
+
+function nonempty(x: Ref): Set[Ref]
+  requires acc(x.s, wildcard) && |x.s| > 0
+{ x.s }
+
+predicate Long(x: Ref) {
+  acc(x.s) && long(x) && (forall r: Ref :: { r in nonempty(x) } r in nonempty(x) ==> acc(r.f))
+}
+
+method longRound(x: Ref)
+  requires Long(x)
+  ensures Long(x)
+{
+  unfold Long(x)
+  fold Long(x)
+}
+
+// Opened at a fraction, the predicate holds the field at an unknown amount.
+predicate Share(x: Ref, p: Perm) {
+  p > none && acc(x.s, p) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f, p))
+}
+
+method half(x: Ref, p: Perm)
+  requires acc(Share(x, p), 1/2)
+{ unfold acc(Share(x, p), 1/2) }
+
+method some(x: Ref, p: Perm)
+  requires acc(Share(x, p), wildcard)
+{ unfold acc(Share(x, p), wildcard) }

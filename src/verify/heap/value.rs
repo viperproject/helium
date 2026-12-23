@@ -11,7 +11,7 @@
 //! | operation | value                                  | recipe                       |
 //! |-----------|----------------------------------------|------------------------------|
 //! | join      | one of them, or [`Repr::join`]         | method bodies only: none     |
-//! | sum       | `joint_value` (see [`Value::sum`])     | `Ternary(0 < pa, ra, rb)`    |
+//! | sum       | `joint_value` (see [`Value::sum`])     | `Ternary(held_a, ra, rb)`    |
 //! | write     | [`Repr::store_at`]                     | method bodies only: none     |
 //! | read      | the value, or [`Map::read_at`]         | the recipe, or [`Map::read_recipe`] |
 //!
@@ -158,15 +158,14 @@ impl Value {
         Value::plain(repr.store_at(ctx, self.id, at, new))
     }
 
-    /// The value of a location two holders hold at once: `a` under amount
-    /// `pa`, `b` under `pb`, with the agreement between them assumed
-    /// ([`joint_value`]; `known` says which amounts are known positive under
-    /// `pc`).
+    /// The value of a location two holders hold at once, with the agreement
+    /// between them assumed ([`joint_value`]; `known` says which of them are
+    /// known to hold something under `pc`).
     ///
     /// The recipe mirrors the value [`joint_value`] picks: the known side's, or
-    /// for `ite(0 < pa, va, vb)` the term `Ternary(held_a, ra, rb)`, where
-    /// `held_a` is the recipe of `0 < pa` ([`Sum::held`]). Without every recipe
-    /// that needs, the value has none.
+    /// for `ite(a.is_held, va, vb)` the term `Ternary(held_a, ra, rb)`, where
+    /// `held_a` is the recipe of `a.is_held` ([`Sum::held`]). Without every
+    /// recipe that needs, the value has none.
     pub(super) fn sum(
         ctx: &mut VerifyContext<'_>,
         a: Sum<'_>,
@@ -174,7 +173,13 @@ impl Value {
         known: (bool, bool),
         pc: &[Lit],
     ) -> Value {
-        let id = joint_value(ctx, (a.perm, a.value.id), (b.perm, b.value.id), known, pc);
+        let id = joint_value(
+            ctx,
+            (a.is_held, a.value.id),
+            (b.is_held, b.value.id),
+            known,
+            pc,
+        );
         let recipe = match known {
             (true, _) => a.value.recipe.clone(),
             (false, true) => b.value.recipe.clone(),
@@ -190,16 +195,17 @@ impl Value {
     }
 }
 
-/// One operand of [`Value::sum`]: a holder's amount as an e-class, the recipe
-/// of its being positive, and its value.
+/// One operand of [`Value::sum`]: whether the holder's amount is positive, as an
+/// e-class and as a recipe, and its value.
 pub(super) struct Sum<'a> {
-    pub(super) perm: Id,
+    pub(super) is_held: Id,
     pub(super) held: Option<&'a Val>,
     pub(super) value: &'a Value,
 }
 
-/// The recipe of `0 < pa + pb` from those of `0 < pa` and `0 < pb`: amounts are
-/// never negative, so it is `0 < pa ∨ 0 < pb`. `None` unless both are known.
+/// The recipe that says whether two holders together hold anything, from those that
+/// say it of each: amounts are never negative, so one of them has to. `None` unless
+/// both are known.
 pub(super) fn held_sum(
     ctx: &mut VerifyContext<'_>,
     a: Option<&Val>,

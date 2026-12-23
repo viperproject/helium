@@ -68,9 +68,6 @@ fixed as well.
 | Missing reasoning | Error | Files | Where | Case |
 |---|---|---|---|---|
 | Quantified permission over a sequence stored in a field | insufficient permission | 5 | VerCors kernels in `Vi/viper/quantifiedpermissions/third_party`: `max-two-range`, `test_binomial_auto`, `test_forward_dep_pvl`, `test_kernel_example_pvl`, `test_kernel_example_v2_pvl` | `quantified_permission_over_field_sequence.vpr` |
-| Call in a postcondition whose precondition quantifies over a set | snap value outside footprint | 4 | Flow framework: `b-tree`, `composite`, `dijkstra`, `pip` | `set_function_in_postcondition.vpr` |
-| Call whose precondition needs a permission only conditionally | snap value outside footprint | 1 | Nagini `secc-ct.py` (`abs_max_list`) | `conditional_precondition_permission.vpr` |
-| `old` read covered through an alias | deref outside footprint | 1 | `arrays_quickselect_rec_index-shifting` (`swap`) | `old_read_through_alias.vpr` |
 | `acc(t.f)` implies `t != null` | assertion failed | 1 | `0075_AVLTree.nokeys` (`rebalance*`) | `field_permission_implies_non_null.vpr` |
 | Function through a nested `fold` | assertion failed | 1 | `linkedlists` (`append`, `insert`) | `function_through_nested_fold.vpr` |
 | Recursive call in the function's own postcondition | assertion failed | 1 | VerCors `RedBlack/Util.java` | `recursive_call_in_own_postcondition.vpr` |

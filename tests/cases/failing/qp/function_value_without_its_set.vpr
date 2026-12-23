@@ -1,0 +1,28 @@
+// On its branch a function may depend on what the members of its set hold.
+field s: Set[Ref]
+field f: Int
+
+function read(x: Ref, b: Bool): Int
+  requires b ==> acc(x.s) && (forall r: Ref :: { r.f } r in x.s ==> acc(r.f))
+
+method onBranch(x: Ref, b: Bool, r: Ref)
+  requires b && acc(x.s) && r in x.s && (forall q: Ref :: { q.f } q in x.s ==> acc(q.f))
+{
+  var i: Int := read(x, b)
+  r.f := 1
+  assert read(x, b) == i //~ ERROR: assertion failed
+}
+
+method unknownBranch(x: Ref, b: Bool, r: Ref)
+  requires b ==> acc(x.s) && r in x.s && (forall q: Ref :: { q.f } q in x.s ==> acc(q.f))
+{
+  var i: Int := read(x, b)
+  if (b) { r.f := 1 }
+  assert read(x, b) == i //~ ERROR: assertion failed
+}
+
+method otherArgument(x: Ref, b: Bool)
+  requires !b
+{
+  assert read(x, b) == read(null, b) //~ ERROR: assertion failed
+}

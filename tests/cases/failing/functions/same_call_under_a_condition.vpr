@@ -1,0 +1,33 @@
+// A function reads something only under a condition. Its value may change where the
+// condition holds and what is read changes.
+field f: Int
+
+define all(s, p) (forall r: Ref :: { r in s } r in s ==> acc(r.f, p))
+
+function one(x: Ref, b: Bool): Int
+  requires b ==> acc(x.f, wildcard)
+
+function sum(s: Set[Ref], b: Bool): Int
+  requires b ==> all(s, wildcard)
+
+method single(x: Ref, b: Bool)
+  requires acc(x.f) && one(x, b) == 1
+{
+  x.f := 2
+  assert !b ==> one(x, b) == 1
+  assert one(x, b) == 1 //~ ERROR: assertion failed
+}
+
+method quantified(x: Ref, s: Set[Ref], b: Bool)
+  requires all(s, write) && x in s && sum(s, b) == 1
+{
+  x.f := 2
+  assert !b ==> sum(s, b) == 1
+  assert sum(s, b) == 1 //~ ERROR: assertion failed
+}
+
+method anotherCondition(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f) && one(x, b) == 1
+{
+  assert one(x, c) == 1 //~ ERROR: assertion failed
+}

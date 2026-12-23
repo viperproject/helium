@@ -1,0 +1,16 @@
+// A function in a postcondition needs a quantified permission over a set, and the
+// contract holds it as a permission to one field.
+//
+// Flow framework (`Flo/last-edge`, `Flo/acyclic`):
+// `_lemma_prove_intValid` ensures `intValid(intCompSet(Set(yy)))`.
+field f: Int
+
+function comp(X: Set[Ref]): Int
+  requires forall z: Ref :: { z.f } z in X ==> acc(z.f)
+
+method keeps(y: Ref)
+  requires acc(y.f)
+  ensures acc(y.f)
+  ensures comp(Set(y)) == old(comp(Set(y)))
+{
+}

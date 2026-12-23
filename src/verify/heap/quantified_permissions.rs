@@ -756,7 +756,6 @@ pub(crate) fn resolve_reads(
     q: &vmir::QuantChunks,
     temps: Rc<[(usize, Id)]>,
     temp_recipes: Option<Rc<[Val]>>,
-    guards: Rc<[(Id, Polarity)]>,
     heap_of: &mut dyn FnMut(&mut VerifyContext<'_>, &vmir::HeapVal) -> Result<Heap, VerifyError>,
     pc: &[(Id, Polarity)],
 ) -> Result<Captures, VerifyError> {
@@ -764,7 +763,7 @@ pub(crate) fn resolve_reads(
         temps,
         temp_recipes,
         reads: Resolved::default(),
-        guards,
+        guards: Rc::default(),
         wildcard: None,
         scale: None,
     };
