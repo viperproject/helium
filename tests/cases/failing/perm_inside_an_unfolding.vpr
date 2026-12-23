@@ -1,29 +1,97 @@
-// A `perm` in an `unfolding` sees the opened heap, and only where the `unfolding` is
-// reached. What it is on one path says nothing about another.
+// `perm` counts what is held right now, not what is inside of the opened predicate. Silicon
+// verifies the methods marked with (S).
 field f: Int
 
 predicate P(x: Ref) { acc(x.f) }
 
+// (S)
 method underACondition(x: Ref, b: Bool)
   requires b ==> P(x)
 {
-  assert b ==> (unfolding P(x) in perm(P(x)) == none)
-  assert b ==> (unfolding P(x) in perm(x.f) < write) //~ ERROR: assertion failed
+  assert b ==> (unfolding P(x) in perm(x.f) == write) //~ ERROR: assertion failed
 }
 
-// The amount inside is not the amount outside.
-method outside(x: Ref, b: Bool)
+// (S)
+method onEitherBranch(x: Ref, y: Ref, b: Bool)
+  requires P(x) && P(y) && x != y
+{
+  var p: Perm := b ? (unfolding P(x) in perm(P(x))) : (unfolding P(x) in perm(P(y)))
+  assert p == (b ? none : write) //~ ERROR: assertion failed
+}
+
+// (S)
+method inAnOldState(x: Ref, b: Bool)
   requires b ==> P(x)
 {
-  assert b ==> (unfolding P(x) in perm(x.f) == write)
-  assert b ==> perm(x.f) == write //~ ERROR: assertion failed
+  label l
+  exhale b ==> P(x)
+  assert b ==> old[l](unfolding P(x) in perm(x.f) == write) //~ ERROR: assertion failed
 }
 
+// (S)
+method inAnInvariant(x: Ref, b: Bool, n: Int)
+  requires b ==> P(x)
+{
+  var i: Int := 0
+  while (i < n)
+    invariant [true, b ==> (unfolding P(x) in perm(x.f) == write)] //~ ERROR: assertion failed
+    invariant b ==> P(x)
+  {
+    i := i + 1
+  }
+}
+
+// (S)
+method nested(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires (b ==> P(x)) && (c ==> P(y)) && x != y
+{
+  assert b ==> (unfolding P(x) in
+    (c ==> (unfolding P(y) in perm(x.f) == write))) //~ ERROR: assertion failed
+}
+
+function write_only(p: Perm): Int
+  requires p == write
+{ 1 }
+
+// (S)
+method in_a_check(x: Ref)
+  requires P(x)
+{
+  assert unfolding P(x) in write_only(perm(x.f)) == 1 //~ ERROR: assertion failed
+}
+
+method given_away(x: Ref, y: Ref)
+  requires acc(x.f) && P(y)
+{
+  exhale acc(x.f) && (unfolding P(y) in perm(x.f) == write) //~ ERROR: assertion failed
+}
+
+method given_away_in_two_unfoldings(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f) && P(y) && P(z)
+{
+  exhale acc(x.f) && (unfolding P(y) in unfolding P(z) in perm(x.f) == write) //~ ERROR: assertion failed
+}
+
+method opened_predicate_given_away(x: Ref)
+  requires P(x)
+{
+  exhale P(x) && (unfolding P(x) in perm(x.f) == write) //~ ERROR: assertion failed
+}
+
+// `b` is false, so nothing is given away in between, and both must get the same answer.
+method two_answers(x: Ref, z: Ref, b: Bool)
+  requires P(x) && !b
+{
+  exhale (unfolding P(x) in perm(x.f) == none) && (b ==> acc(z.f)) &&
+    (unfolding P(x) in perm(x.f) == write) //~ ERROR: assertion failed
+}
+
+// The conditions under which an `unfolding` and a `perm` are reached.
 method conditionNotKnown(x: Ref, b: Bool, c: Bool)
   requires b ==> P(x)
 {
-  assert b && c ==> (unfolding P(x) in perm(x.f) == write)
-  assert c ==> (unfolding P(x) in perm(x.f) == write) //~ ERROR: insufficient permission
+  assert b && c ==> (unfolding P(x) in perm(x.f) == none)
+  assert c ==> (unfolding P(x) in perm(x.f) == none) //~ ERROR: insufficient permission
 }
 
 method atALabelOnABranch(x: Ref, b: Bool, c: Bool)
@@ -32,24 +100,6 @@ method atALabelOnABranch(x: Ref, b: Bool, c: Bool)
   if (b) { label l }
   assert b && c ==> old[l](unfolding P(x) in x.f == x.f)
   assert c ==> old[l](unfolding P(x) in x.f == x.f) //~ ERROR: label may not have been reached
-}
-
-method inAnInvariant(x: Ref, b: Bool, n: Int)
-  requires b ==> P(x)
-{
-  var i: Int := 0
-  while (i < n)
-    invariant [true, b ==> (unfolding P(x) in perm(x.f) == none)] //~ ERROR: assertion failed
-    invariant b ==> P(x)
-  {
-    i := i + 1
-  }
-}
-
-method nested(x: Ref, y: Ref, b: Bool, c: Bool)
-  requires (b ==> P(x)) && (c ==> P(y))
-{
-  assert b ==> (unfolding P(x) in (c ==> (unfolding P(y) in perm(x.f) == none))) //~ ERROR: assertion failed
 }
 
 // `x == y` is known only inside of `if (b)`.
