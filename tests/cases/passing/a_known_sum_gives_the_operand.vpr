@@ -1,0 +1,97 @@
+// suite: no-z3
+// `a == b + 1` and `a == 3` say that `b` is `2`, whichever of them is known first. A sum
+// that equals one of its operands says that the other one is `0`.
+// See failing/a_known_sum_gives_the_operand.vpr for the claims that must fail.
+
+field g: Int
+predicate P(x: Ref, i: Int)
+
+function f(n: Int): Int
+
+method the_sum_first(a: Int, b: Int)
+{
+  assume a == b + 1
+  assume a == 3
+  assert b == 2
+  assert b == a - 1
+}
+
+method the_number_first(a: Int, b: Int)
+{
+  assume a == 3
+  assume a == b + 1
+  assert b == a - 1
+}
+
+method a_difference(a: Int, b: Int, c: Int)
+{
+  assume a == b - 1 && a == c - b
+  assume a == 3
+  assert b == 4 && c == 7
+}
+
+method below_a_function(a: Int, b: Int)
+{
+  assume a == b + 1
+  assume a == 3
+  assert f(b) == f(2)
+}
+
+method in_a_field(x: Ref, b: Int)
+  requires acc(x.g) && x.g == b + 1 && x.g == 3
+{
+  assert b == 2
+}
+
+method under_a_condition(a: Int, b: Int, p: Bool)
+{
+  assume p ==> a == b + 1 && a == 3
+  assert p ==> b == 2
+}
+
+method permissions(p: Perm, q: Perm)
+{
+  assume p == q + 1/4
+  assume p == 3/4
+  assert q == 1/2
+}
+
+method the_sum_is_an_operand(a: Int, b: Int, c: Int)
+{
+  assume a == b + c
+  assume a == b
+  assert c == a - b
+  assert c == 0
+}
+
+method the_difference_is_zero(a: Int, b: Int)
+{
+  assume a - b == 0
+  assert (a - b) + b == a
+  assert a == b
+}
+
+method the_difference_is_an_operand(a: Int, b: Int)
+{
+  assume a - b == a
+  assert b == 0
+}
+
+method the_sum_is_an_operand_of_permissions(p: Perm, q: Perm, r: Perm)
+{
+  assume p == q + r && p == q
+  assert r == p - q
+}
+
+method the_sum_is_an_operand_of_lengths(s: Seq[Int], t: Seq[Int])
+{
+  assume |s| == |t| + |s ++ t| && |s| == |t|
+  assert |s ++ t| == |s| - |t|
+}
+
+method names_a_predicate(x: Ref, a: Int, b: Int, c: Int)
+  requires acc(P(x, c))
+{
+  assume a == b + c && a == b
+  exhale acc(P(x, a - b))
+}

@@ -16,9 +16,10 @@
 //! operands is the host's part: the constructors fold a term as it is built, and
 //! [`Host::fold`] folds it again when an operand changes. So a sum whose parts
 //! become numbers folds at once, however long it is, with one rebuild of egglog's
-//! tables after it. The other direction is there for two operators: an `==` that
-//! becomes `true` merges its operands, and an `ite` that cannot equal one of its
-//! arms decides its condition.
+//! tables after it. The other direction is there where it needs no search
+//! ([`Host::decide_parts`]): an `==` that becomes `true` merges its operands, an `ite`
+//! that cannot equal one of its arms decides its condition, and a sum gives an operand
+//! where the rest of it folds.
 //!
 //! The host also answers questions by folding alone ([`Host::decide`]): it assumes
 //! something, folds what follows, and takes everything back.
@@ -646,9 +647,8 @@ impl Host {
     }
 
     /// Fold the terms whose operands have changed since they were built or last
-    /// folded, until none is left: they equal what they would be built as now. And
-    /// merge the operands of each `==` that became `true`, and decide the condition of
-    /// each `ite` one arm of which is excluded.
+    /// folded, until none is left: they equal what they would be built as now, and what
+    /// is known of them is known of their parts ([`Self::decide_parts`]).
     /// A literal is as deep as the class that folds to it, so that the next
     /// instance is not handed a shallower binding than the term it comes from.
     ///
@@ -656,10 +656,10 @@ impl Host {
     /// the last changes lead. There, all that is assumed is taken apart before that.
     pub(super) fn fold(&mut self, rows: &impl Rows) {
         if self.question.is_some() {
-            self.take_apart();
+            self.take_apart(rows);
         }
         while let Some(changed) = self.pending.changed.pop() {
-            self.decide_parts(changed);
+            self.decide_parts(rows, changed);
             let users: Vec<_> = self.uses.of(changed).collect();
             for user in users {
                 if self.is_inconsistent() {
@@ -698,15 +698,15 @@ impl Host {
         if let Some(folded) = folded {
             self.union(id, folded);
         }
-        self.decide_parts(id);
+        self.decide_parts(rows, id);
     }
 
     /// What the changed terms say of their parts ([`Self::decide_parts`]), and what
     /// those say of theirs.
-    fn take_apart(&mut self) {
+    fn take_apart(&mut self, rows: &impl Rows) {
         let mut at = 0;
         while let Some(&id) = self.pending.changed.get_index(at) {
-            self.decide_parts(id);
+            self.decide_parts(rows, id);
             at += 1;
         }
     }
@@ -723,13 +723,39 @@ impl Host {
     /// one construction: each arm of another variant decides its guard, and folding
     /// exposes the next level.
     ///
-    /// Merging at once hides the terms in between from the rules: with `a == 3` known,
-    /// `a == b + 1` makes the sum one class with `3`, and `a - 1` is `2` before a rule
-    /// sees that it is `b`. That is left to the SMT rung.
-    fn decide_parts(&mut self, id: Id) {
+    /// An operand of a sum or difference is known where the rest folds to a number or a
+    /// class. The rules that cancel an operand cannot find it there: from `a == b + c`
+    /// they find `c` as `a - b`, but that is no term to match where it folds: to `2` once
+    /// `a` is `3` and `b` is `1`, and to `0` once `a` and `b` are one class.
+    ///
+    /// This ends: every step merges two classes, no term is built but a number, and an
+    /// operand gets a number only once, as a second one is a contradiction.
+    fn decide_parts(&mut self, rows: &impl Rows, id: Id) {
         match self.node(id) {
             Node::Bin(BinOp::Eq, [l, r]) if self.find(id) == TRUE => {
                 self.union(l, r);
+            }
+            Node::Bin(op, [l, r]) => {
+                // `l + r == whole` or `l - r == whole`.
+                let (undo_r, undo_l) = match op {
+                    BinOp::AddI => (BinOp::SubI, (BinOp::SubI, id, l)),
+                    BinOp::AddR => (BinOp::SubR, (BinOp::SubR, id, l)),
+                    BinOp::SubI => (BinOp::AddI, (BinOp::SubI, l, id)),
+                    BinOp::SubR => (BinOp::AddR, (BinOp::SubR, l, id)),
+                    _ => return,
+                };
+                // Nothing is left to find where all three are numbers. If they do not fit,
+                // folding the sum finds the contradiction.
+                if ([l, r, id].iter()).all(|&t| self.symbols.is_known(self.value(t))) {
+                    return;
+                }
+                for (operand, (op, a, b)) in [(l, (undo_r, id, r)), (r, undo_l)] {
+                    let depth =
+                        (self.symbols).generation_max(self.generation(a), self.generation(b));
+                    if let Ok(value) = self.fold_bin(rows, op, a, b, depth) {
+                        self.union(operand, value);
+                    }
+                }
             }
             Node::Ite([c, t, e]) => {
                 for (arm, taken) in [(t, FALSE), (e, TRUE)] {
@@ -759,7 +785,7 @@ impl Host {
             self.pending.is_empty(),
             "a question is asked between rebuilds"
         );
-        self.ask(path, goal, Self::take_apart)
+        self.ask(path, goal, |host| host.take_apart(rows))
             .or_else(|| self.ask(path, goal, |host| host.fold(rows)))
     }
 

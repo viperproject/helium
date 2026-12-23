@@ -1,0 +1,57 @@
+// The wrong claims for passing/a_known_sum_gives_the_operand.vpr.
+
+method another_number(a: Int, b: Int)
+{
+  assume a == b + 1
+  assume a == 3
+  assert b == 4 //~ ERROR: assertion failed
+}
+
+// The sum is known only under `p`.
+method after_a_condition(a: Int, b: Int, p: Bool)
+{
+  assume p ==> a == b + 1 && a == 3
+  assert p ==> b == 2
+  assert b == 2 //~ ERROR: assertion failed
+}
+
+// `a + b` is known, neither operand is.
+method two_unknown_operands(a: Int, b: Int)
+{
+  assume a + b == 4
+  assert a == 2 //~ ERROR: assertion failed
+}
+
+// Of the sum in the other branch nothing is known here.
+method after_a_branch(a: Int, b: Int, p: Bool)
+{
+  if (p) {
+    assume a == b + 1
+    assume a == 3
+  }
+  assert b == 2 //~ ERROR: assertion failed
+}
+
+// `c` is `0`, and `a` may be anything.
+method the_sum_is_an_operand(a: Int, b: Int, c: Int)
+{
+  assume a == b + c
+  assume a == b
+  assert c == 0
+  assert a == 0 //~ ERROR: assertion failed
+}
+
+method the_difference_is_zero(a: Int, b: Int)
+{
+  assume a - b == 0
+  assert a == b
+  assert a == 0 //~ ERROR: assertion failed
+}
+
+method the_sum_is_an_operand_under_a_condition(a: Int, b: Int, c: Int, p: Bool)
+{
+  assume a == b + c
+  assume p ==> a == b
+  assert p ==> c == 0
+  assert c == 0 //~ ERROR: assertion failed
+}
