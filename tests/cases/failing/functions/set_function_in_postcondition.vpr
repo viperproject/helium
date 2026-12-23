@@ -1,0 +1,21 @@
+// A function in a postcondition needs a quantified permission over a set, and the
+// contract holds it as a permission to one field.
+field f: Int
+
+function comp(X: Set[Ref]): Int
+  requires forall z: Ref :: { z.f } z in X ==> acc(z.f)
+
+method changes(y: Ref)
+  requires acc(y.f)
+  ensures acc(y.f)
+  ensures comp(Set(y)) == old(comp(Set(y))) //~ ERROR: assertion failed
+{
+  y.f := y.f + 1
+}
+
+method anotherLocation(x: Ref, y: Ref)
+  requires acc(x.f) && acc(y.f)
+  ensures acc(x.f) && acc(y.f)
+  ensures comp(Set(x)) == comp(Set(y)) //~ ERROR: assertion failed
+{
+}

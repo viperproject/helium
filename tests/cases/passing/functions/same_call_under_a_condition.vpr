@@ -1,0 +1,58 @@
+// suite: no-z3
+// A function reads something only under a condition. Its value in a contract and in the
+// body is the same.
+field f: Int
+
+define all(s, p) (forall r: Ref :: { r in s } r in s ==> acc(r.f, p))
+
+function one(x: Ref, b: Bool): Int
+  requires b ==> acc(x.f, wildcard)
+
+function sum(s: Set[Ref], b: Bool): Int
+  requires b ==> all(s, wildcard)
+
+function both(x: Ref, s: Set[Ref], b: Bool, c: Bool): Int
+  requires (b ==> acc(x.f, wildcard)) && (b && c ==> all(s, wildcard))
+
+method single(x: Ref, b: Bool)
+  requires acc(x.f, 1/2) && one(x, b) == 1
+{
+  assert one(x, b) == 1
+}
+
+method singleUnderTheCondition(x: Ref, b: Bool)
+  requires (b ==> acc(x.f, 1/2)) && one(x, b) == 1
+{
+  assert one(x, b) == 1
+}
+
+method quantified(s: Set[Ref], b: Bool)
+  requires all(s, 1/2) && sum(s, b) == 1
+{
+  assert sum(s, b) == 1
+}
+
+method quantifiedUnderTheCondition(s: Set[Ref], b: Bool)
+  requires (b ==> all(s, 1/2)) && sum(s, b) == 1
+{
+  assert sum(s, b) == 1
+}
+
+method underTwoConditions(x: Ref, s: Set[Ref], b: Bool, c: Bool)
+  requires x in s && all(s, 1/2) && both(x, s, b, c) == 1
+{
+  assert both(x, s, b, c) == 1
+}
+
+method returned(x: Ref, b: Bool)
+  requires acc(x.f)
+  ensures acc(x.f) && one(x, b) == old(one(x, b))
+{
+}
+
+method changedOffTheCondition(x: Ref, b: Bool)
+  requires acc(x.f) && !b && one(x, b) == 1
+{
+  x.f := 2
+  assert one(x, b) == 1
+}

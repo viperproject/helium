@@ -1,0 +1,25 @@
+// See `passing/qp/contract_set_reads_on_dead_path.vpr`. The path may be taken in these, or nothing contradicts itself.
+field f: Int
+field s: Set[Ref]
+
+predicate mayBeTaken(x: Ref, b: Bool) {
+  b ==> (forall r: Ref :: { r.f } r in x.s ==> acc(r.f)) //~ ERROR: insufficient permission
+}
+
+predicate branches(x: Ref, i: Int) {
+  i > 3 && (i < 2 ==> (forall r: Ref :: { r.f } r in x.s ==> acc(r.f)))
+}
+
+method nothingIsHeld(x: Ref, r: Ref)
+  requires branches(x, 4)
+{
+  unfold branches(x, 4)
+  r.f := 1 //~ ERROR: insufficient permission
+}
+
+method noContradiction(x: Ref)
+  requires branches(x, 4)
+{
+  unfold branches(x, 4)
+  assert false //~ ERROR: assertion failed
+}

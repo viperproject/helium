@@ -90,17 +90,24 @@ pub(crate) struct ReadRecipe {
     pub(crate) addr: Option<Val>,
 }
 
+/// In a certificate walk, where a single chunk is held, as recipes: a value picked among
+/// it and other holders is named by them (`heap::value`, `heap::spread`). A chunk has none
+/// outside such a walk, or where the walk has no recipe for one of them.
+#[derive(Debug, Clone)]
+pub(crate) struct HeldRecipe {
+    /// The chunk's address.
+    pub(crate) addr: Val,
+    /// That its amount is positive.
+    pub(crate) positive: Val,
+}
+
 /// What [`Heap::produce`] adds and [`Heap::consume`] takes.
 pub(crate) enum Access {
-    /// `acc(loc, perm)`. `held` is, in a certificate walk, the recipe of
-    /// `0 < perm`: a produce keeps it with the chunk, so a later sum at the
-    /// location can name the value it picks (see `heap::value`). `None`
-    /// outside one, or where the walk has no recipe for it; a consume ignores
-    /// it.
+    /// `acc(loc, perm)`. A produce keeps `held` with the chunk, a consume ignores it.
     Single {
         loc: Loc,
         perm: ChunkPerm,
-        held: Option<Val>,
+        held: Option<Box<HeldRecipe>>,
     },
     /// A quantified permission, its captured temps resolved.
     Set(QuantSpec),
@@ -759,8 +766,7 @@ impl Heap {
         presence: ChunkPerm,
         pc: &[(Id, Polarity)],
     ) -> Result<(Heap, Value), VerifyError> {
-        let pp = presence.to_id(ctx);
-        let guard = expr!(ctx, (0 / 1) < r { pp });
+        let guard = presence.is_held(ctx);
         let mut under_guard = pc.to_vec();
         under_guard.push((guard, Polarity::Positive));
         // The chunk at the address on ground, when there is one: `guard ⇒ 0 <

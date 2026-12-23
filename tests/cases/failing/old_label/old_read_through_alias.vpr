@@ -1,0 +1,38 @@
+// `old(y.f)` is covered by `acc(x.f)` if `x == y`, and by the second precondition
+// otherwise. It is the value of `y.f` before, not after.
+field f: Int
+
+method unchanged(x: Ref, y: Ref)
+  requires acc(x.f)
+  requires x != y ==> acc(y.f)
+  ensures acc(x.f)
+  ensures x != y ==> acc(y.f)
+  ensures x.f == old(x.f) //~ ERROR: assertion failed
+{
+  var t: Int := x.f
+  x.f := y.f
+  y.f := t
+}
+
+method onlyIfTheyDiffer(x: Ref, y: Ref)
+  requires acc(x.f)
+  requires x != y ==> acc(y.f)
+  ensures acc(x.f)
+  ensures x != y ==> acc(y.f)
+  ensures x.f == old(y.f) //~ ERROR: assertion failed
+{
+  if (x != y) { x.f := 0 }
+}
+
+method consistent(x: Ref, y: Ref)
+  requires acc(x.f)
+  requires x != y ==> acc(y.f)
+  ensures acc(x.f)
+  ensures x != y ==> acc(y.f)
+  ensures x.f == old(y.f)
+  ensures false //~ ERROR: assertion failed
+{
+  var t: Int := x.f
+  x.f := y.f
+  y.f := t
+}

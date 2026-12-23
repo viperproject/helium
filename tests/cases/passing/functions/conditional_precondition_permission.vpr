@@ -1,0 +1,30 @@
+// A call in a function body whose precondition asks for a permission only under a
+// condition that is false for this call. Nagini's `max` takes two integers or a list, and
+// only the list needs a permission.
+field f: Int
+
+function c(b: Bool, x: Ref): Int
+  requires b ==> acc(x.f)
+
+function d(x: Ref): Int
+{
+  c(false, x)
+}
+
+function onOneBranch(b: Bool, x: Ref): Int
+  requires b ==> acc(x.f)
+{
+  b ? c(true, x) : c(false, x)
+}
+
+// The value does not depend on `x.f`, whether it is held or not.
+method theSameValue(x: Ref)
+  requires acc(x.f)
+{
+  var before: Int := d(x)
+  assert before == c(false, x)
+  x.f := x.f + 1
+  assert before == c(false, x)
+  exhale acc(x.f)
+  assert before == c(false, x)
+}

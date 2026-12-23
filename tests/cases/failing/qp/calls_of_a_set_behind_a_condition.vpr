@@ -120,6 +120,17 @@ method call_proves_its_precondition(b: Bool)
   takes(b) //~ ERROR: assertion failed
 }
 
+method takes_above(b: Bool)
+  requires b && (forall i: Int :: { loc(i) } above(i, b) ==> acc(loc(i).f))
+
+// The same for a function with a body.
+method call_proves_its_precondition_by_a_body(b: Bool)
+  requires forall i: Int :: { loc(i) } acc(loc(i).f)
+{
+  var r: Ref := loc(5)
+  takes_above(b) //~ ERROR: assertion failed
+}
+
 method fold_proves_its_body(b: Bool)
   requires forall i: Int :: { loc(i) } acc(loc(i).f)
 {

@@ -1,0 +1,19 @@
+// `old(..)` in the amount of a quantified permission of a postcondition reads the
+// state before the call. Apart from `contract_set_reads_old.vpr` because it needs the
+// solver.
+field f: Int
+field k: Int
+
+method givesAmount(e: Set[Ref], y: Ref)
+  requires acc(y.k) && (forall r: Ref :: { r in e } r in e ==> acc(r.f, y.k == 1 ? write : none))
+  ensures acc(y.k) && (forall r: Ref :: { r in e } r in e ==> acc(r.f, old(y.k) == 1 ? write : none))
+{ y.k := 0 }
+
+method givenAmount(e: Set[Ref], y: Ref, q: Ref)
+  requires acc(y.k) && y.k == 1 && q in e
+  requires forall r: Ref :: { r in e } r in e ==> acc(r.f)
+{
+  givesAmount(e, y)
+  assume y.k == 0
+  q.f := 1
+}

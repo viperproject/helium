@@ -931,10 +931,12 @@ fn known_positive<'h>(
 /// holders' amounts as ids, in order.
 fn assume_pairwise(ctx: &mut VerifyContext<'_>, holders: &[Share], pc_lits: &[Lit]) -> Vec<Id> {
     let perms: Vec<Id> = holders.iter().map(|h| h.perm.to_id(ctx)).collect();
+    let held = perms.iter().map(|&p| expr!(ctx, (0 / 1) < r { p }));
+    let held: Vec<Id> = held.collect();
     for i in 0..holders.len() {
         for j in i + 1..holders.len() {
             let (vi, vj) = (holders[i].value, holders[j].value);
-            assume_agree(ctx, vi, vj, &[perms[j], perms[i]], pc_lits);
+            assume_agree(ctx, vi, vj, &[held[j], held[i]], pc_lits);
         }
     }
     perms

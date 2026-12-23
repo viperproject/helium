@@ -1,0 +1,73 @@
+// A location that a contract holds only through several of its permissions
+// together can be read in it, also inside a quantified permission.
+field s: Set[Ref]
+field f: Int
+field n: Int
+
+domain Loc {
+  function loc(i: Int): Ref
+  function idx(r: Ref): Int
+  axiom { forall i: Int :: { loc(i) } idx(loc(i)) == i }
+}
+
+// `y.s` is one of two fields.
+predicate OneOf(x: Ref, y: Ref, z: Ref) {
+  acc(x.s) && acc(z.s) && (y == x || y == z) &&
+  (forall r: Ref :: { r in y.s } r in y.s ==> acc(r.f))
+}
+
+method oneOf(x: Ref, y: Ref, z: Ref, r: Ref)
+  requires OneOf(x, y, z)
+  ensures OneOf(x, y, z)
+{
+  unfold OneOf(x, y, z)
+  if (r in y.s) { r.f := 1 }
+  fold OneOf(x, y, z)
+}
+
+predicate OneOfSingle(x: Ref, y: Ref, z: Ref, r: Ref) {
+  acc(x.s) && acc(z.s) && (y == x || y == z) && (r in y.s ==> acc(r.f))
+}
+
+method oneOfSingle(x: Ref, y: Ref, z: Ref, r: Ref)
+  requires OneOfSingle(x, y, z, r)
+  ensures OneOfSingle(x, y, z, r)
+{
+  unfold OneOfSingle(x, y, z, r)
+  if (r in y.s) { r.f := 1 }
+  fold OneOfSingle(x, y, z, r)
+}
+
+// `loc(i).n` is in one of two sets.
+predicate Halves() {
+  (forall i: Int :: { loc(i) } 0 <= i && i < 5 ==> acc(loc(i).n)) &&
+  (forall i: Int :: { loc(i) } 5 <= i && i < 10 ==> acc(loc(i).n)) &&
+  (forall i: Int :: { loc(i) } 0 <= i && i < 10 && loc(i).n > 0 ==> acc(loc(i).f))
+}
+
+method open()
+  requires Halves()
+{
+  unfold Halves()
+  if (loc(3).n > 0) { loc(3).f := 1 }
+}
+
+method close()
+  requires forall i: Int :: { loc(i) } 0 <= i && i < 10 ==> acc(loc(i).n)
+  requires forall i: Int :: { loc(i) } 0 <= i && i < 10 && loc(i).n > 0 ==> acc(loc(i).f)
+{ fold Halves() }
+
+// Two shares of one field, on two branches.
+predicate Either(x: Ref, b: Bool) {
+  (b ? acc(x.s, 1/2) : acc(x.s, 1/3)) &&
+  (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+}
+
+method either(x: Ref, b: Bool, r: Ref)
+  requires Either(x, b)
+  ensures Either(x, b)
+{
+  unfold Either(x, b)
+  if (r in x.s) { r.f := 1 }
+  fold Either(x, b)
+}

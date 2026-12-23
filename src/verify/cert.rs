@@ -10,8 +10,10 @@ use crate::dhash::HashMap;
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::error::VerifyError;
+use crate::verify::func_registry::FuncRegistry;
 use crate::verify::heap::LocationKind;
-use crate::verify::lang::FuncId;
+use crate::verify::lang::{FuncId, RecipeId, Symbolic};
+use crate::verify::quant::Resolution;
 use crate::verify::rewrite::{AxiomInst, AxiomPure};
 use crate::vmir;
 use crate::vmir::{MemberId, PermInst, PermVal, Polarity, Type, Val};
@@ -186,7 +188,7 @@ impl BodyRecipe {
         pc: &[(Id, Polarity)],
     ) -> (Vec<Id>, Id) {
         let seed: Vec<Id> = self.seed_refs.iter().map(resolve).collect();
-        ctx.state(&seed, pc, |graph, seed, pc| {
+        let (steps, res) = ctx.state(&seed, pc, |graph, seed, pc| {
             crate::verify::rewrite::build_instance_releasing_tokens(
                 graph,
                 &self.steps,
@@ -195,8 +197,35 @@ impl BodyRecipe {
                 &self.token_steps,
                 pc,
             )
-        })
+        });
+        // A spread map means nothing without its definition, so state it with the map.
+        for inst in &self.steps {
+            for (definition, caps) in definitions_named_by(ctx.alloc, inst) {
+                let caps: Vec<Id> = caps
+                    .iter()
+                    .map(|v| match v {
+                        Val::Temp(i) if *i < seed.len() => seed[*i],
+                        Val::Temp(i) => steps[i - seed.len()],
+                        Val::Literal(l) => ctx.add(Symbolic::Lit(l.clone())),
+                    })
+                    .collect();
+                crate::verify::heap::assume_definition(ctx, definition, &caps);
+            }
+        }
+        (steps, res)
     }
+}
+
+/// The definitions of the function that `inst` applies, if that is a spread map, each with
+/// its captures ([`FuncRegistry::spread_definitions`]).
+fn definitions_named_by(alloc: &FuncRegistry, inst: &AxiomInst) -> Vec<(RecipeId, Vec<Val>)> {
+    let AxiomInst::Val(AxiomPure::App { func, args, .. }) = inst else {
+        return Vec::new();
+    };
+    let definitions = alloc.spread_definitions(*func).iter();
+    definitions
+        .map(|(definition, of)| (*definition, of.iter().map(|&i| args[i].clone()).collect()))
+        .collect()
 }
 
 /// A footprint slot's permission in recipe space: the IR's `p`-temp steps with
@@ -271,6 +300,10 @@ pub(crate) enum SlotShape<R, P> {
     Quant {
         q: Rc<vmir::QuantChunks>,
         caps: Vec<(usize, R)>,
+        /// What stands for the body's heap reads and calls. Decided where the
+        /// resource is checked, in the heap the body names there and with proof
+        /// that it frames them; a use rebuilds the stand-ins and proves nothing.
+        reads: (Resolution, Vec<R>),
         /// The conditions in front of the set, branches and earlier conjuncts:
         /// the calls of the body were checked under them.
         guards: Vec<(R, Polarity)>,
@@ -298,6 +331,17 @@ enum RecipeStep {
     Inst(AxiomInst),
 }
 
+impl SlotShape<BodyRecipe, PermRecipe> {
+    /// Whether the slot holds something wherever its resource does
+    /// ([`crate::verify::quant::slot_presence`]).
+    pub(crate) fn is_always_present(&self) -> bool {
+        match self {
+            SlotShape::Single { perm, .. } => matches!(perm.res, PermVal::Wildcard),
+            SlotShape::Quant { guards, .. } => guards.is_empty(),
+        }
+    }
+}
+
 /// A footprint slot in the temps of a [`RecipeBuilder`], and how many tokens were
 /// emitted before it.
 struct PendingSlot {
@@ -312,9 +356,15 @@ struct PendingSlot {
 /// evaluated, so the certificate falls out of verification itself (no second
 /// purify walk to keep in arm-parity). Recipe-temp space: `Temp(0..n_params)`
 /// are the params (identity), then one temp per step.
+///
+/// Equal steps are one step, as equal terms are one e-class. So a term that is written out
+/// again, such as the address of a slot at each of its uses, adds nothing, and what is
+/// recorded stays as small as the terms are with their sharing.
 pub(crate) struct RecipeBuilder {
     n_params: usize,
     steps: Vec<RecipeStep>,
+    /// The temp of each `Inst` among the steps.
+    temps: HashMap<AxiomInst, Val>,
     /// In-SCC callees (a recursion cycle's members), lowered to their limited
     /// twin so a downstream unfold halts after one level.
     recursive_scc: Option<crate::dhash::HashSet<MemberId>>,
@@ -345,6 +395,7 @@ impl RecipeBuilder {
         Self {
             n_params,
             steps: Vec::new(),
+            temps: HashMap::default(),
             recursive_scc,
             post_contract: false,
             pending_slots: Vec::new(),
@@ -376,23 +427,21 @@ impl RecipeBuilder {
         self.token_steps.push(TokenStep { token, guards });
     }
 
-    /// Record `fact`, a definition that holds for any arguments (a recipe
-    /// temp of `Bool`), to be released wherever the recipe is instantiated: an
-    /// orphan step like a `g%pre` token, with no guard.
-    pub(crate) fn record_definition(&mut self, fact: Val) {
-        self.token_steps.push(TokenStep {
-            token: fact,
-            guards: Vec::new(),
-        });
-    }
-
     fn next_temp(&self) -> Val {
         Val::Temp(self.n_params + self.steps.len())
     }
 
     pub(crate) fn emit(&mut self, p: AxiomPure) -> Val {
+        self.emit_inst(AxiomInst::Val(p))
+    }
+
+    fn emit_inst(&mut self, inst: AxiomInst) -> Val {
+        if let Some(v) = self.temps.get(&inst) {
+            return v.clone();
+        }
         let v = self.next_temp();
-        self.steps.push(RecipeStep::Inst(AxiomInst::Val(p)));
+        self.temps.insert(inst.clone(), v.clone());
+        self.steps.push(RecipeStep::Inst(inst));
         v
     }
 
@@ -417,17 +466,39 @@ impl RecipeBuilder {
         go(self, &perm.res, &perm.steps)
     }
 
-    /// The temp index the next emitted step gets: steps prepared elsewhere
-    /// with their temps counting from here can be appended by
-    /// [`Self::emit_steps`].
+    /// The index from which the temps of steps that are prepared elsewhere have to count
+    /// ([`Self::emit_steps`]).
     pub(crate) fn next_index(&self) -> usize {
         self.n_params + self.steps.len()
     }
 
-    /// Append `steps`, whose temps count from [`Self::next_index`] as it was
-    /// when they were prepared.
-    pub(crate) fn emit_steps(&mut self, steps: Vec<AxiomInst>) {
-        self.steps.extend(steps.into_iter().map(RecipeStep::Inst));
+    /// Emit `steps`, whose temps count from [`Self::next_index`]. Returns their result `res`.
+    pub(crate) fn emit_steps(&mut self, steps: &[AxiomInst], res: &Val) -> Val {
+        let first = self.next_index();
+        let mut emitted: Vec<Val> = Vec::with_capacity(steps.len());
+        let moved = |emitted: &[Val], v: &Val| match v {
+            Val::Temp(i) if *i >= first => emitted[*i - first].clone(),
+            v => v.clone(),
+        };
+        for step in steps {
+            let step = map_operands(step, |v| moved(&emitted, v));
+            emitted.push(self.emit_inst(step));
+        }
+        moved(&emitted, res)
+    }
+
+    /// An unspecified value of type `ty`, `unwrap(None)`: for a read that no path reaches.
+    pub(crate) fn emit_unspecified(&mut self, alloc: &FuncRegistry, ty: Type) -> Val {
+        let none = self.emit(AxiomPure::App {
+            func: alloc.option_none(),
+            type_args: vec![ty.clone()],
+            args: Vec::new(),
+        });
+        self.emit(AxiomPure::App {
+            func: alloc.option_value(),
+            type_args: vec![ty],
+            args: vec![none],
+        })
     }
 
     pub(crate) fn emit_forall(
@@ -436,13 +507,11 @@ impl RecipeBuilder {
         type_args: Vec<crate::vmir::Type>,
         caps: Vec<Val>,
     ) -> Val {
-        let v = self.next_temp();
-        self.steps.push(RecipeStep::Inst(AxiomInst::Forall {
+        self.emit_inst(AxiomInst::Forall {
             recipe,
             type_args,
             caps,
-        }));
-        v
+        })
     }
 
     pub(crate) fn emit_seed(&mut self, s: SeedRef) -> Val {
@@ -473,9 +542,24 @@ impl RecipeBuilder {
     /// stream contains no `Seed` steps (params are pre-seeded), so it converts
     /// 1:1 — `token_steps` index into the same shared stream, as does the post
     /// fact the caller appends afterwards.
+    ///
+    /// The definitions of the spread maps it names are stated wherever it unfolds, as
+    /// [`BodyRecipe::build`] does for a resource.
     pub(crate) fn into_function_parts(
-        self,
+        mut self,
+        alloc: &FuncRegistry,
     ) -> Result<(Vec<AxiomInst>, Vec<TokenStep>), VerifyError> {
+        let steps = self.steps.iter().filter_map(|step| match step {
+            RecipeStep::Inst(inst) => Some(definitions_named_by(alloc, inst)),
+            RecipeStep::Seed(_) => None,
+        });
+        for (definition, caps) in steps.flatten().collect::<Vec<_>>() {
+            let token = self.emit_forall(definition, Vec::new(), caps);
+            self.token_steps.push(TokenStep {
+                token,
+                guards: Vec::new(),
+            });
+        }
         let steps = self
             .steps
             .into_iter()
@@ -520,8 +604,19 @@ impl RecipeBuilder {
                     // `Sink::gate_perm`).
                     perm: perm.try_map(&mut |v: &Val| self.slice(v))?,
                 },
-                SlotShape::Quant { q, caps, guards } => SlotShape::Quant {
+                SlotShape::Quant {
+                    q,
+                    caps,
+                    reads: (resolution, stands),
+                    guards,
+                } => SlotShape::Quant {
                     q: q.clone(),
+                    reads: (
+                        resolution.clone(),
+                        (stands.iter())
+                            .map(|v| self.slice(v))
+                            .collect::<Result<_, _>>()?,
+                    ),
                     caps: (caps.iter())
                         .map(|(k, v)| Ok((*k, self.slice(v)?)))
                         .collect::<Result<_, VerifyError>>()?,

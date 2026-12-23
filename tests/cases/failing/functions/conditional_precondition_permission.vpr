@@ -1,0 +1,39 @@
+// See `passing/functions/conditional_precondition_permission.vpr`.
+field f: Int
+
+function c(b: Bool, x: Ref): Int
+  requires b ==> acc(x.f)
+
+function d(x: Ref): Int
+{
+  c(false, x)
+}
+
+function needsIt(x: Ref): Int
+{
+  c(true, x) //~ ERROR: insufficient permission
+}
+
+function mayNeedIt(b: Bool, x: Ref): Int
+{
+  c(b, x) //~ ERROR: insufficient permission
+}
+
+function noContradiction(x: Ref): Int
+  ensures false //~ ERROR: assertion failed
+{
+  c(false, x)
+}
+
+method anotherLocation(x: Ref, y: Ref)
+{
+  assert d(x) == d(y) //~ ERROR: assertion failed
+}
+
+method anotherValue(x: Ref)
+  requires acc(x.f)
+{
+  var before: Int := c(true, x)
+  x.f := x.f + 1
+  assert before == c(true, x) //~ ERROR: assertion failed
+}

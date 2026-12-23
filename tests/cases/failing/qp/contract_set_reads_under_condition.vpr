@@ -1,0 +1,71 @@
+// A quantified permission reads locations that only the conditions in front of it make
+// readable. It is held only where these conditions hold.
+field s: Set[Ref]
+field f: Int
+
+predicate P(x: Ref, b: Bool) {
+  b ==> acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+}
+
+// Off the branch neither the field nor a member of the set is held.
+method fieldOffBranch(x: Ref, b: Bool)
+  requires P(x, b)
+{
+  unfold P(x, b)
+  var t: Set[Ref] := x.s //~ ERROR: insufficient permission
+}
+
+method memberOffBranch(x: Ref, b: Bool, r: Ref)
+  requires acc(x.s) && r in x.s
+  requires b ==> (forall q: Ref :: { q in x.s } q in x.s ==> acc(q.f))
+{
+  if (b) { r.f := 0 }
+  if (!b) { r.f := 0 } //~ ERROR: insufficient permission
+}
+
+// On the branch a `fold` needs both.
+method foldWithoutField(x: Ref, b: Bool)
+{
+  fold P(x, b) //~ ERROR: insufficient permission
+}
+
+method foldWithoutMembers(x: Ref, b: Bool)
+  requires b ==> acc(x.s)
+{
+  fold P(x, b) //~ ERROR: insufficient permission
+}
+
+// Opening the predicate does not make the branch unreachable.
+method reachable(x: Ref, b: Bool)
+  requires P(x, b)
+{
+  unfold P(x, b)
+  if (b) { assert false } //~ ERROR: assertion failed
+}
+
+// The set is held on a branch on which its field is not.
+predicate OtherBranch(x: Ref, b: Bool, c: Bool) {
+  (b ==> acc(x.s)) &&
+  (c ==> (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))) //~ ERROR: insufficient permission
+}
+
+// The conjunct that makes `r.s` readable stands behind the set that reads it,
+// and an assertion is evaluated from left to right.
+predicate Pair(x: Ref, y: Set[Ref])
+predicate EqualLater(xs: Set[Ref], ys: Set[Ref]) {
+  (forall r: Ref :: { r in xs } r in xs ==> acc(r.s)) &&
+  (forall r: Ref :: { r in ys } r in ys ==> acc(Pair(r, r.s))) && //~ ERROR: insufficient permission
+  xs == ys
+}
+
+// The condition has to hold where the predicate is folded.
+function same(x: Ref, y: Ref): Bool { x == y }
+predicate Same(x: Ref, y: Ref) {
+  same(x, y) && acc(x.s) && (forall r: Ref :: { r in y.s } r in y.s ==> acc(r.f))
+}
+
+method foldNotSame(x: Ref, y: Ref)
+  requires acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+{
+  fold Same(x, y) //~ ERROR: assertion failed
+}

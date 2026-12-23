@@ -1,0 +1,87 @@
+// suite: no-z3
+// What a quantified permission reads is held in two shares, and its predicate is
+// opened at any amount. Then each share is that part of its own.
+field f: Int
+field s: Set[Ref]
+
+function sum(t: Set[Ref]): Int
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.f, wildcard)
+
+predicate Two(x: Ref) {
+  acc(x.s, 1/2) && acc(x.s, 1/2) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+}
+
+function total(x: Ref): Int
+  requires acc(Two(x), wildcard)
+{ unfolding acc(Two(x), wildcard) in sum(x.s) }
+
+function ofAWhole(x: Ref): Int
+  requires Two(x)
+{ unfolding Two(x) in sum(x.s) }
+
+function member(x: Ref, r: Ref): Int
+  requires acc(Two(x), wildcard)
+{ unfolding acc(Two(x), wildcard) in (r in x.s ? r.f : 0) }
+
+method folds(x: Ref)
+  requires acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+{
+  var v: Int := sum(x.s)
+  fold Two(x)
+  assert total(x) == v
+}
+
+method unfolds(x: Ref)
+  requires Two(x)
+{
+  var v: Int := total(x)
+  unfold Two(x)
+  assert sum(x.s) == v
+}
+
+method someShare(x: Ref, r: Ref)
+  requires acc(Two(x), wildcard)
+{
+  unfold acc(Two(x), wildcard)
+  var v: Int := r in x.s ? r.f : 0
+  v := sum(x.s)
+}
+
+method aGivenShare(x: Ref, r: Ref, p: Perm)
+  requires p > none && acc(Two(x), p)
+{
+  unfold acc(Two(x), p)
+  var v: Int := r in x.s ? r.f : 0
+}
+
+method onABranch(x: Ref, r: Ref, b: Bool)
+  requires b ==> acc(Two(x), wildcard)
+{
+  if (b) {
+    unfold acc(Two(x), wildcard)
+    var v: Int := r in x.s ? r.f : 0
+  }
+}
+
+predicate Conditional(x: Ref, b: Bool) {
+  (b ==> acc(x.s, 1/2)) && acc(x.s, 1/2) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+}
+
+method underACondition(x: Ref, b: Bool, r: Ref)
+  requires acc(Conditional(x, b), wildcard)
+{
+  unfold acc(Conditional(x, b), wildcard)
+  var v: Int := r in x.s ? r.f : 0
+}
+
+predicate Three(x: Ref, b: Bool) {
+  acc(x.s, 1/4) && (b ==> acc(x.s, 1/4)) && acc(x.s, 1/2) &&
+  (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
+}
+
+method three(x: Ref, b: Bool, r: Ref)
+  requires acc(Three(x, b), wildcard)
+{
+  unfold acc(Three(x, b), wildcard)
+  var v: Int := r in x.s ? r.f : 0
+}
