@@ -1,8 +1,6 @@
-//! Type reconstruction for the **type-free** e-graph. `Symbolic` nodes carry no
-//! type; when the visualizer or the certificate transplanter needs one, it is
-//! recovered here from the node shape, the `Fresh` types recorded in
-//! `VerifyContext`'s side-oracle map, and each `FuncApp`'s static signature
-//! ([`VerifyContext::func_ret_type`](crate::verify::context::VerifyContext::func_ret_type)).
+//! Types in the **type-free** e-graph: `Symbolic` nodes carry none, but each has
+//! one, read off its shape, the types of the `Fresh` values and the functions'
+//! signatures.
 
 use crate::dhash::HashMap;
 use crate::verify::egraph::{EGraph, Id};
@@ -10,50 +8,35 @@ use crate::verify::egraph::{EGraph, Id};
 use crate::verify::lang::{FuncId, Symbolic};
 use crate::vmir::{BinOp, Literal, Type};
 
-/// Reconstruct an e-class's type from the type-free e-graph (memoized,
-/// cycle-safe, best-effort): `Lit`→literal type, `RealCast`→Real,
-/// `Binary`→`Bool` for comparisons else operand type, `Ite`→branch type, and
-/// the irreducible sources: `Fresh` from `fresh_types`, `FuncApp(f, tys, _)`
-/// from `func_ret(f, tys)`. Shared by grafting and the visualization.
-pub(crate) fn infer_type(
+/// The type of `id`'s class, read off the term built as `id`. Any of its terms would
+/// do: the typechecker gives both sides of an equality one type, and every rule merges
+/// terms of one type. An `ite` has the type of its branches, which were built before
+/// it, so following them ends.
+pub(crate) fn type_of(
     egraph: &EGraph,
     fresh_types: &HashMap<u32, Type>,
-    func_ret: &dyn Fn(FuncId, &[Type]) -> Option<Type>,
+    func_ret: impl Fn(FuncId, &[Type]) -> Type,
     id: Id,
-    memo: &mut HashMap<Id, Option<Type>>,
-) -> Option<Type> {
-    let canon = egraph.find(id);
-    if let Some(t) = memo.get(&canon) {
-        return t.clone();
+) -> Type {
+    let mut term = egraph.term(id);
+    while let Symbolic::Ite([_, then, _]) = term {
+        term = egraph.term(then);
     }
-    memo.insert(canon, None); // seed for cycles
-    let mut result = None;
-    for node in &egraph.class_terms(canon) {
-        let t = match node {
-            Symbolic::Lit(l) => Some(lit_type(l)),
-            Symbolic::RealCast(_) => Some(Type::Real),
-            Symbolic::Fresh(u) => fresh_types.get(u).cloned(),
-            // A wildcard is always a permission (`Real`).
-            // Addresses are ordinary func apps: a field/predicate address function
-            // has its `Addr{..}` return type in its signature like any other.
-            Symbolic::FuncApp(f, tys, _) => func_ret(*f, tys),
-            Symbolic::Binary(op, [l, _]) => match op {
-                BinOp::Eq | BinOp::LtI | BinOp::LtR => Some(Type::Bool),
-                _ => infer_type(egraph, fresh_types, func_ret, *l, memo),
-            },
-            Symbolic::Ite([_, then, _]) => infer_type(egraph, fresh_types, func_ret, *then, memo),
-            // A quantifier is a proposition.
-            Symbolic::Forall(..) => Some(Type::Bool),
-            Symbolic::Coll(tys, op, _) => Some(op.result_type(tys)),
-            Symbolic::CollLit(kind, elem_ty, _) => Some(Type::coll(*kind, [(**elem_ty).clone()])),
-        };
-        if t.is_some() {
-            result = t;
-            break;
+    match term {
+        Symbolic::Lit(lit) => lit_type(&lit),
+        Symbolic::Fresh(u) => fresh_types[&u].clone(),
+        Symbolic::Binary(BinOp::Eq | BinOp::LtI | BinOp::LtR, _) | Symbolic::Forall(..) => {
+            Type::Bool
         }
+        Symbolic::Binary(op, _) => op.sort().expect("arithmetic has one operand type"),
+        Symbolic::RealCast(_) => Type::Real,
+        Symbolic::Ite(_) => unreachable!("followed to a branch"),
+        // Addresses are ordinary function applications: a field or predicate address
+        // function has its `Addr{..}` return type in its signature like any other.
+        Symbolic::FuncApp(f, tys, _) => func_ret(f, &tys),
+        Symbolic::Coll(tys, op, _) => op.result_type(&tys),
+        Symbolic::CollLit(kind, elem_ty, _) => Type::coll(kind, [*elem_ty]),
     }
-    memo.insert(canon, result.clone());
-    result
 }
 
 /// Type of a literal value.

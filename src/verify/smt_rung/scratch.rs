@@ -1,9 +1,7 @@
 //! The solver scope of a throwaway graph (`VerifyContext::with_scratch_graph`).
 
 use super::failed::FailedQueries;
-use crate::HashMap;
 use crate::verify::context::VerifyContext;
-use crate::verify::egraph::Id;
 use crate::verify::stats;
 use crate::vmir::Type;
 
@@ -12,7 +10,6 @@ use crate::vmir::Type;
 pub(crate) struct ScratchScope {
     max_node_id: usize,
     max_merges_is: usize,
-    class_types: HashMap<Id, Type>,
     program_foralls: Vec<usize>,
     coll_axiom_nodes: Vec<usize>,
     coll_axiom_instances: crate::dhash::HashSet<(usize, Box<[Type]>)>,
@@ -33,7 +30,6 @@ pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
     ScratchScope {
         max_node_id: tr.max_node_id,
         max_merges_is: tr.max_merges_is,
-        class_types: tr.class_types.clone(),
         program_foralls: tr.program_foralls.clone(),
         coll_axiom_nodes: tr.coll_axiom_nodes.clone(),
         coll_axiom_instances: tr.coll_axiom_instances.clone(),
@@ -43,11 +39,10 @@ pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
 }
 
 /// Drop what the solver learned on the throwaway graph: its facts (`pop`), the
-/// watermarks past the live graph, and the sorts and constants cached for its
-/// ids (a reused id may name a term of another sort). The
-/// quantifier lists and the asserted axiom instances go back to the live
-/// graph's: the clone's ids are reused, and an instance asserted inside the
-/// scope was popped with it.
+/// watermarks past the live graph, and the constants cached for its ids (a reused
+/// id may name a term of another sort). The quantifier lists and the asserted
+/// axiom instances go back to the live graph's: the clone's ids are reused, and an
+/// instance asserted inside the scope was popped with it.
 pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, scope: ScratchScope) {
     let tr = &mut ctxt.smt;
     tr.solver.pop();
@@ -57,7 +52,6 @@ pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, scope: ScratchScope) {
     }
     tr.max_node_id = scope.max_node_id;
     tr.max_merges_is = scope.max_merges_is;
-    tr.class_types = scope.class_types;
     tr.program_foralls = scope.program_foralls;
     tr.coll_axiom_nodes = scope.coll_axiom_nodes;
     tr.coll_axiom_instances = scope.coll_axiom_instances;

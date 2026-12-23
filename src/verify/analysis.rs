@@ -46,9 +46,8 @@ pub struct ClassValue {
     pub unique: Option<UniqueConst>,
 }
 
-/// What a class's value may be. Only literals and ADT variant sets are tracked;
-/// other types are reconstructed for visualization from the side oracle in
-/// `verify::context`.
+/// What a class's value may be. Only literals and ADT variant sets are tracked; a value of
+/// any other type is `Unknown`.
 ///
 /// - `Unknown`: nothing known yet (for an ADT value: every variant possible).
 /// - `Known(lit)`: equals `lit`.

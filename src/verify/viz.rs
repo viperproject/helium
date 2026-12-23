@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use crate::dhash::{HashMap, HashSet};
+use crate::dhash::HashSet;
 
 use crate::verify::context::VerifyContext;
 use crate::verify::heap::Heap;
@@ -146,21 +146,17 @@ impl Drop for Snapshotter {
     }
 }
 
-/// The e-graph as a `digraph`: a cluster per class, colored by its inferred type
+/// The e-graph as a `digraph`: a cluster per class, colored by its type
 /// and labeled with the type and the value it folds to, with a node `<class>.<i>`
 /// per term and an edge from each to its children's clusters.
 fn render_graph(ctx: &VerifyContext<'_>) -> String {
     let eg = &ctx.egraph;
     let mut clusters = String::new();
     let mut edges = String::new();
-    let mut type_memo: HashMap<Id, Option<Type>> = HashMap::default();
     for class in eg.roots() {
         let c = class.index();
-        let ty = ctx.infer_type(class, &mut type_memo);
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(t) = &ty {
-            parts.push(escape(&ctx.type_name(t)));
-        }
+        let ty = ctx.class_type(class);
+        let mut parts = vec![escape(&ctx.type_name(&ty))];
         if let Some(lit) = eg.known(class) {
             parts.push(escape(&format!("= {lit}")));
         } else if eg.value(class).is_inconsistent() {
@@ -169,7 +165,7 @@ fn render_graph(ctx: &VerifyContext<'_>) -> String {
         let _ = write!(
             clusters,
             "  subgraph cluster_{c} {{\n    style=dotted\n    bgcolor=\"{}\"\n    label=\"{}\"\n",
-            cluster_color(ty.as_ref()),
+            cluster_color(&ty),
             parts.join("\\n")
         );
         for (i, term) in eg.class_terms(class).iter().enumerate() {
@@ -179,7 +175,7 @@ fn render_graph(ctx: &VerifyContext<'_>) -> String {
                     let tys: Vec<String> = tys.iter().map(|t| ctx.type_name(t)).collect();
                     format!("{}<{}>", ctx.func_name(*f), tys.join(", "))
                 }
-                Symbolic::Fresh(u) if ctx.fresh_types.contains_key(u) => {
+                Symbolic::Fresh(u) => {
                     format!("{}#{u}", ctx.type_name(&ctx.fresh_types[u]))
                 }
                 _ => term.to_string(),
@@ -383,16 +379,15 @@ pub(crate) fn render_node(ctx: &VerifyContext<'_>, node: &Symbolic) -> String {
     }
 }
 
-/// Background color for an e-class cluster, keyed by its (inferred) type.
-/// Primitives get distinct pastel hues; aggregate (`Domain`/`Addr`) and unknown
-/// types stay gray.
-fn cluster_color(ty: Option<&Type>) -> &'static str {
+/// Background color for an e-class cluster, keyed by its type. Primitives get
+/// distinct pastel hues; every other type stays gray.
+fn cluster_color(ty: &Type) -> &'static str {
     match ty {
-        Some(Type::Int) => "#cce5ff",  // blue
-        Some(Type::Bool) => "#d4edda", // green
-        Some(Type::Real) => "#fff3cd", // yellow
-        Some(Type::Ref) => "#e2d4f0",  // purple
-        _ => "#e0e0e0",                // gray: Domain/Addr or unknown
+        Type::Int => "#cce5ff",  // blue
+        Type::Bool => "#d4edda", // green
+        Type::Real => "#fff3cd", // yellow
+        Type::Ref => "#e2d4f0",  // purple
+        _ => "#e0e0e0",          // gray
     }
 }
 

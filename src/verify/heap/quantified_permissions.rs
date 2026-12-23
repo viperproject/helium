@@ -261,8 +261,7 @@ fn mint_and_assume_inverse_axiom(
     pc: &[(Id, Polarity)],
 ) -> Result<Rc<[FuncId]>, VerifyError> {
     let cap_ids = caps.cap_ids();
-    let cap_tys =
-        types_of(ctx, &cap_ids).expect("the captures of a chunk set have inferable types");
+    let cap_tys = types_of(ctx, &cap_ids);
     // Without a trigger the axiom could never fire; assuming nothing is sound.
     if q.triggers.is_empty() && caps.reads.is_empty() {
         crate::verify::qp_trace::note(|| "inverse axiom: none (no trigger)".to_string());

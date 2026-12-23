@@ -126,17 +126,3 @@ fn unique_members(ctxt: &VerifyContext, ty: &Type) -> Vec<(FuncId, Box<[Type]>)>
     }
     members
 }
-
-/// The return type of the unique function `f` at `tys`.
-pub(super) fn unique_ret_type(ctxt: &VerifyContext, f: FuncId, tys: &[Type]) -> Type {
-    let FuncKind::Decl(member) = ctxt.alloc.kind(&f) else {
-        panic!("unique function fn{} is not a declared function", f.0);
-    };
-    let (params, ret) = ctxt.function_signature(member, tys);
-    assert!(
-        params.is_empty(),
-        "unique function fn{} must be nullary",
-        f.0
-    );
-    ret
-}

@@ -1,13 +1,13 @@
 //! Which quantifiers are asserted, and at which type arguments.
 
-use super::classes::class_const;
+use super::classes::{class_const, class_fact};
 use super::expr::Expr;
 use super::quantifiers::{Says, forall_to_smt};
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::lang::{FuncId, Symbolic};
 use crate::verify::rewrite::{PreparedTerm, TermHead};
-use crate::verify::smt::{Op, Term};
+use crate::verify::smt::{Op, Sort, Term};
 use crate::vmir::Type;
 
 /// Assert each collection axiom at every type it has not been asserted at yet
@@ -22,9 +22,8 @@ pub(super) fn instantiate_coll_axioms(ctxt: &mut VerifyContext) {
             if ctxt.smt.coll_axiom_instances.contains(&key) {
                 continue;
             }
-            if let Some(fact) = forall_fact(ctxt, i, &key.1) {
-                ctxt.smt.assert(&fact);
-            }
+            let fact = forall_fact(ctxt, i, &key.1);
+            ctxt.smt.assert(&fact);
             ctxt.smt.coll_axiom_instances.insert(key);
         }
     }
@@ -42,9 +41,11 @@ pub(super) fn has_program_foralls(ctxt: &VerifyContext) -> bool {
 pub(super) fn assert_program_foralls(ctxt: &mut VerifyContext) {
     for i in ctxt.smt.program_foralls.clone() {
         for tys in forall_type_args(ctxt, i) {
-            let facts = [forall_fact(ctxt, i, &tys), shown_fact(ctxt, i, &tys)];
-            for fact in facts.iter().flatten() {
-                ctxt.smt.assert(fact);
+            let quantifier = forall_fact(ctxt, i, &tys);
+            let shown = shown_fact(ctxt, i, &tys);
+            ctxt.smt.assert(&quantifier);
+            if let Some(shown) = shown {
+                ctxt.smt.assert(&shown);
             }
         }
     }
@@ -66,29 +67,20 @@ fn shown_fact(ctxt: &mut VerifyContext, i: usize, tys: &[Type]) -> Option<Term> 
     };
     let checked = Symbolic::FuncApp(checked, payload, caps.clone());
     let checked = ctxt.egraph.lookup(&checked)?;
-    let shown = forall_to_smt(ctxt, rid, tys, &caps, Says::Shown)?;
-    let class = ctxt.egraph.find(checked);
-    let checked = class_const(ctxt, class)?.term;
+    let shown = forall_to_smt(ctxt, rid, tys, &caps, Says::Shown);
+    let checked = class_const(ctxt, checked).of_sort(&Sort::Bool);
     Some(Term::op(Op::Implies, [checked, shown]))
 }
 
 /// `c == ∀…` for the `Forall` node with index `i` at the ground type
-/// arguments `tys`, its class constant `c`. `None`, with a warning, when the
-/// quantifier does not translate (see [`forall_to_smt`]).
-fn forall_fact(ctxt: &mut VerifyContext, i: usize, tys: &[Type]) -> Option<Term> {
+/// arguments `tys`, its class constant `c`.
+fn forall_fact(ctxt: &mut VerifyContext, i: usize, tys: &[Type]) -> Term {
     let id = Id::from(i);
     let Symbolic::Forall(rid, _, caps) = ctxt.egraph.term(id) else {
         panic!("node {i} is listed as a quantifier but is not one");
     };
-    let Some(q) = forall_to_smt(ctxt, rid, tys, &caps, Says::Body) else {
-        eprintln!(
-            "[smt] warning: forall#{} does not translate; dropping it",
-            rid.0
-        );
-        return None;
-    };
-    let class = ctxt.egraph.find(id);
-    Some(class_const(ctxt, class)?.eq(&Expr::bool(q)))
+    let q = forall_to_smt(ctxt, rid, tys, &caps, Says::Body);
+    class_fact(ctxt, id, &Expr::bool(q))
 }
 
 /// The ground type arguments to instantiate the `Forall` node with index `i`

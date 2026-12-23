@@ -25,20 +25,22 @@ impl Expr {
         Term::op(Op::Eq, [self.term.clone(), other.term.clone()])
     }
 
-    /// The term if its sort is `sort`.
-    pub(super) fn of_sort(self, sort: &Sort) -> Option<Term> {
-        (self.sort == *sort).then_some(self.term)
+    /// The term. Panics if its sort is not `sort`.
+    pub(super) fn of_sort(self, sort: &Sort) -> Term {
+        assert_eq!(self.sort, *sort, "the sort of {}", self.term);
+        self.term
     }
 }
 
-/// `f(args)`, of sort `ret`.
+/// `f(args)`, of sort `ret`. The solver checks the sorts of `args`.
 pub(super) fn app(f: &Symbol, args: &[Expr], ret: &Sort) -> Expr {
     let args: Vec<Term> = args.iter().map(|a| a.term.clone()).collect();
     Expr::new(Term::app(f.clone(), args), ret.clone())
 }
 
-/// `l op r`, or `None` when the operands are not both of `op`'s sort.
-pub(super) fn binary(op: BinOp, l: Expr, r: Expr) -> Option<Expr> {
+/// `l op r`. Panics if the operands are not both of `op`'s sort, or, for `==`, not
+/// of the same sort.
+pub(super) fn binary(op: BinOp, l: Expr, r: Expr) -> Expr {
     let operand = match op.sort() {
         None => l.sort.clone(),
         Some(Type::Int) => Sort::Int,
@@ -55,19 +57,18 @@ pub(super) fn binary(op: BinOp, l: Expr, r: Expr) -> Option<Expr> {
         BinOp::Mod => (Op::Mod, operand.clone()),
         BinOp::DivR => (Op::RealDiv, operand.clone()),
     };
-    let args = [l.of_sort(&operand)?, r.of_sort(&operand)?];
-    Some(Expr::new(Term::op(op, args), ret))
+    let args = [l.of_sort(&operand), r.of_sort(&operand)];
+    Expr::new(Term::op(op, args), ret)
 }
 
-/// `cond ? then : els`, or `None` when the sorts do not fit.
-pub(super) fn ite(cond: Expr, then: Expr, els: Expr) -> Option<Expr> {
+/// `cond ? then : els`. Panics if the sorts do not fit.
+pub(super) fn ite(cond: Expr, then: Expr, els: Expr) -> Expr {
     let sort = then.sort;
-    let args = [cond.of_sort(&Sort::Bool)?, then.term, els.of_sort(&sort)?];
-    Some(Expr::new(Term::op(Op::Ite, args), sort))
+    let args = [cond.of_sort(&Sort::Bool), then.term, els.of_sort(&sort)];
+    Expr::new(Term::op(Op::Ite, args), sort)
 }
 
-/// The cast of an `Int` to `Real`, or `None` when `e` is no `Int`.
-pub(super) fn to_real(e: Expr) -> Option<Expr> {
-    let term = Term::op(Op::ToReal, [e.of_sort(&Sort::Int)?]);
-    Some(Expr::new(term, Sort::Real))
+/// The cast of an `Int` to `Real`.
+pub(super) fn to_real(e: Expr) -> Expr {
+    Expr::new(Term::op(Op::ToReal, [e.of_sort(&Sort::Int)]), Sort::Real)
 }

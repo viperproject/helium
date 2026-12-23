@@ -1,0 +1,20 @@
+// Before `Keys` is read, `Box[Int]` is only the type of `o.box` and `p.box`. The axiom of
+// `Boxes` has to be known at `Int` all the same. Only Z3 sees that `a` is `key(o)`, as that
+// takes two cases.
+adt Box[T] { Mk(n: Int, v: T) }
+adt Outer { Out(box: Box[Int]) }
+domain Boxes[T] { axiom { forall b: Box[T] :: { b.v } good(b.n) } }
+domain Keys {
+  function good(n: Int): Bool
+  function key(o: Outer): Int
+  function tag(n: Int): Bool
+  axiom { forall o: Outer :: { tag(key(o)) } tag(key(o)) == (o.box.v == 0 || good(o.box.n)) }
+}
+
+method m(o: Outer, p: Outer, a: Int, c: Bool)
+  requires o.box == p.box
+  requires c || a == key(o)
+  requires !c || a == key(o)
+{
+  assert tag(a)
+}

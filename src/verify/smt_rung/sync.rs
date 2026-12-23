@@ -1,17 +1,15 @@
 //! Keeping the solver's facts up to date with the e-graph.
 
-use super::classes::{class_const, class_const_given_sort};
+use super::classes::{class_const, class_fact};
 use super::instantiate::instantiate_coll_axioms;
 use super::nodes::symbol_to_smt;
-use super::unique::{assert_global_unique_sorts, assert_unique_sort, unique_ret_type};
+use super::unique::{assert_global_unique_sorts, assert_unique_sort};
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::func_registry::FuncKind;
 use crate::verify::lang::Symbolic;
 
 /// One equation `c_{class} == ⟦node⟧` per e-node (translation.typ, "The e-graph").
-/// An equation that needs a sort we cannot determine is dropped with a warning:
-/// leaving out an assumption only weakens what the solver knows, so it stays sound.
 ///
 /// Every fact is stated over the current roots, so of the merges since the
 /// last sync only those whose absorbed id the solver may have seen need to
@@ -43,19 +41,14 @@ pub(super) fn sync_facts(ctxt: &mut VerifyContext) {
             }
             continue;
         }
-        // A quantifier's token is the constant of its class: its captures have
-        // no recorded types to declare it over.
+        // A quantifier's token is the constant of its class: it has no signature
+        // to declare it by.
         if let Symbolic::FuncApp(f, ..) = node
             && matches!(ctxt.alloc.kind(&f), FuncKind::ForallToken)
         {
             continue;
         }
-        let Some(expr) = symbol_to_smt(ctxt, &node) else {
-            eprintln!(
-                "[smt] warning: an operand of `{node}` has no certain type; dropping its fact"
-            );
-            continue;
-        };
+        let expr = symbol_to_smt(ctxt, &node);
         // A generic unique constant: its sort at this instantiation is met
         // here first (a non-generic one's is already asserted, see
         // `assert_global_unique_sorts`).
@@ -63,15 +56,11 @@ pub(super) fn sync_facts(ctxt: &mut VerifyContext) {
             && !tys.is_empty()
             && ctxt.alloc.is_unique(*f)
         {
-            let ret = unique_ret_type(ctxt, *f, tys);
+            let ret = ctxt.func_ret_type(*f, tys);
             assert_unique_sort(ctxt, &ret);
         }
-        let class = ctxt.egraph.find(id);
-        let Some(c) = class_const(ctxt, class) else {
-            eprintln!("[smt] warning: could not create the class_const for {class}");
-            continue;
-        };
-        ctxt.smt.assert(&c.eq(&expr));
+        let fact = class_fact(ctxt, id, &expr);
+        ctxt.smt.assert(&fact);
     }
     ctxt.smt.max_node_id = end;
 
@@ -87,7 +76,7 @@ pub(super) fn sync_facts(ctxt: &mut VerifyContext) {
         let Some(Some(c_absorbed)) = ctxt.smt.consts.get(absorbed.index()).cloned() else {
             continue;
         };
-        let c_root = class_const_given_sort(ctxt, absorbed, &c_absorbed.sort);
+        let c_root = class_const(ctxt, absorbed);
         ctxt.smt.assert(&c_absorbed.eq(&c_root));
     }
     ctxt.smt.max_merges_is = end;
