@@ -1,9 +1,9 @@
 // `e == false` and `!e` are the same goal, and both must reach a pc contradiction.
 //
 // Negation lowers to `ite(e, false, true)` (translate/pure_exp.rs, UnOp::Not), and
-// `split_candidates` collects *ite conditions* reachable from the goal. So before
-// `eq-false-is-not-*`, a goal spelled `(x == 0) == false` offered the splitter nothing
-// to split on and could not reach the `0 < x` contradiction that the identical goal
+// `split_candidates` collects *ite conditions* reachable from the goal. While
+// `e == false` was a term of its own, a goal spelled `(x == 0) == false` offered the
+// splitter nothing to split on and could not reach the `0 < x` contradiction that the identical goal
 // spelled `!(x == 0)` reached immediately. Prusti emits MIR asserts in the `== false`
 // spelling, so this gap held back every divide-by-zero obligation it generates
 // (findings_2026-07-30_panic_freedom.md §2).

@@ -10,8 +10,8 @@
 // a negation proven false. Without the mirror, no Prusti-generated guard ever produced
 // its positive fact, and a contradiction between two guards was unreachable.
 //
-// Depends on `eq-false-is-not-*` (see goal_spelling_eq_false.vpr) to put
-// `g == false` and `ite(g, false, true)` in one class in the first place.
+// Depends on `g == false` being built as `ite(g, false, true)` in the first place
+// (see goal_spelling_eq_false.vpr).
 
 method negation_false_gives_operand(b: Bool)
 {

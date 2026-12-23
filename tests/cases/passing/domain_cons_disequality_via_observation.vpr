@@ -14,7 +14,7 @@
 //
 // `d1` was already provable by refutation before this rule (asserting a
 // disequality lets the prover merge and hit `1 == 2`). `d2` is the same fact
-// needed as an in-graph `Eq(..) = false` so that `ite-identity` and
+// needed as an in-graph `Eq(..) = false` so that folding and
 // `eq-false-then/else` can consume it, and that is what was missing.
 
 domain S {

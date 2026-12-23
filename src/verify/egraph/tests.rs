@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use num::BigInt;
+use num::{BigInt, BigRational};
 
 use super::symbols::{Role, Symbols};
 use super::*;
@@ -126,6 +126,84 @@ fn a_copy_does_not_change_its_original() {
     copy.rebuild();
     assert_eq!(g.term(ours), app(1, &[a]));
     assert_eq!(copy.term(theirs), app(2, &[a]));
+}
+
+// ---- Folding --------------------------------------------------------------------------
+
+/// What [`Host::fold`] finds before egglog is told of anything.
+fn fold(g: &mut EGraph) {
+    let Builder { host, rows } = g.builder();
+    host.fold(&rows);
+}
+
+/// A nest of `ite`s folds at once, also where every level has to wait for the one
+/// inside it: `ite(c, y, x)` is `x` once `y` is, whatever `c` is.
+#[test]
+fn a_nest_folds_at_once() {
+    let mut g = graph();
+    let [x, y] = fresh(&mut g);
+    let nest = (0..100).fold(y, |inner, _| {
+        let [c] = fresh(&mut g);
+        g.add(Symbolic::Ite([c, inner, x]))
+    });
+    g.rebuild();
+    g.union(x, y);
+    fold(&mut g);
+    assert_eq!(g.find(nest), g.find(x));
+}
+
+/// A sum over an unknown is a number once the unknown is one, also through a
+/// conversion, and whichever of the two classes that merge learns the number.
+#[test]
+fn a_sum_folds_once_its_parts_are_numbers() {
+    for number_first in [false, true] {
+        let mut g = graph();
+        if number_first {
+            g.add(int(5));
+        }
+        let [x] = fresh(&mut g);
+        let one = g.add(int(1));
+        let sum = (0..100).fold(x, |sum, _| g.add(bin(BinOp::AddI, sum, one)));
+        let real = g.add(Symbolic::RealCast(sum));
+        g.rebuild();
+        let five = g.add(int(5));
+        g.union(x, five);
+        fold(&mut g);
+        assert_eq!(g.known(sum), Some(Literal::Int(105.into())));
+        assert_eq!(
+            g.known(real),
+            Some(Literal::Real(BigRational::from_integer(105.into())))
+        );
+    }
+}
+
+/// `b == y` is `!b` once `y` is false.
+#[test]
+fn an_equality_with_false_folds_to_a_negation() {
+    let mut g = graph();
+    let [b, y] = fresh(&mut g);
+    let same = g.add(bin(BinOp::Eq, b, y));
+    let negation = g.add(Symbolic::Ite([b, FALSE, TRUE]));
+    g.rebuild();
+    g.union(y, FALSE);
+    fold(&mut g);
+    assert_eq!(g.find(same), g.find(negation));
+}
+
+/// An `ite` is `some(_)` once both arms are, whatever its condition is.
+#[test]
+fn an_ite_learns_the_variants_of_its_arms() {
+    let mut g = graph_of(option_roles(), RecipeTable::default());
+    let [c, t, e, x, y] = fresh(&mut g);
+    let either = g.add(Symbolic::Ite([c, t, e]));
+    g.rebuild();
+    for (arm, value) in [(t, x), (e, y)] {
+        let some = g.add(app(0, &[value]));
+        g.union(arm, some);
+    }
+    fold(&mut g);
+    let test = g.add(app(2, &[either]));
+    assert_eq!(g.truth(test), Some(true));
 }
 
 // ---- Saturation bookkeeping ---------------------------------------------------------

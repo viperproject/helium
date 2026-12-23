@@ -9,13 +9,19 @@
 //!
 //! The two sides stay equal by construction. New terms, unions and class values
 //! are collected in [`Pending`] and handed to egglog together
-//! ([`EGraph::flush`](super::EGraph)); unions egglog makes (by a rule or by
-//! congruence) come back through its union-find log.
+//! ([`EGraph::rebuild`](super::EGraph::rebuild)); unions egglog makes (by a rule
+//! or by congruence) come back through its union-find log.
+//!
+//! What an operator, a cast or an `ite` equals because of what is known about its
+//! operands is the host's part: the constructors fold a term as it is built, and
+//! [`Host::fold`] folds it again when an operand changes. So a sum whose parts
+//! become numbers folds at once, however long it is, with one rebuild of egglog's
+//! tables after it.
 
 use std::sync::Arc;
 
 use hashbrown::HashTable;
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use rustc_hash::{FxBuildHasher, FxHasher};
 
 use super::generation::GenerationId;
@@ -108,7 +114,9 @@ pub(crate) trait Rows {
     fn get(&self, table: Table, key: &[Id]) -> Option<Id>;
 }
 
-/// What the host has done that egglog has not been told yet.
+/// What is left to do before host and egglog agree
+/// ([`EGraph::rebuild`](super::EGraph::rebuild)): what the host has done that
+/// egglog has not been told yet, and what the host has to fold first.
 #[derive(Clone, Default)]
 pub(super) struct Pending {
     /// New terms by their encoding, so that a term built twice before the next
@@ -123,6 +131,9 @@ pub(super) struct Pending {
     pub(super) unions: Vec<[Id; 2]>,
     /// Values to merge into classes.
     pub(super) values: Vec<(Id, ValueId)>,
+    /// Ids whose class changed since the terms over them were last folded. A set, so
+    /// that these are folded once, however often the class changes in between.
+    changed: IndexSet<Id, FxBuildHasher>,
 }
 
 impl Pending {
@@ -131,9 +142,14 @@ impl Pending {
             && self.shallower.is_empty()
             && self.unions.is_empty()
             && self.values.is_empty()
+            && self.changed.is_empty()
     }
 
     fn clear(&mut self) {
+        assert!(
+            self.changed.is_empty(),
+            "pending terms must be folded before egglog is told of them"
+        );
         self.index.clear();
         self.nodes.clear();
         self.shallower.clear();
@@ -187,14 +203,42 @@ impl KeySet {
     }
 }
 
+/// For every id, the operators, casts and `ite`s that were built over it: the
+/// terms to fold again when its class changes. Lists linked through one vector,
+/// so that copying a graph does not copy them one by one.
+#[derive(Clone, Default)]
+struct Uses {
+    /// Per id, where its last use is in `links`.
+    last: Vec<Option<u32>>,
+    /// A user, and where the use before it is.
+    links: Vec<(Id, Option<u32>)>,
+}
+
+impl Uses {
+    fn add(&mut self, id: Id, user: Id) {
+        let at = u32::try_from(self.links.len()).expect("more than 2^32 uses");
+        let before = self.last[id.index()].replace(at);
+        self.links.push((user, before));
+    }
+
+    fn of(&self, id: Id) -> impl Iterator<Item = Id> + '_ {
+        let mut at = self.last[id.index()];
+        std::iter::from_fn(move || {
+            let (user, before) = self.links[at? as usize];
+            at = before;
+            Some(user)
+        })
+    }
+}
+
 /// What a binary operation is spelled as ([`Host::normalize_bin`]).
 enum Binary {
     /// A class there already is.
     Class(Id),
     /// The negation of a class.
     Not(Id),
-    /// A literal, of this generation.
-    Lit(LitId, GenerationId),
+    /// A literal.
+    Lit(LitId),
     /// The operation itself, encoded.
     Row([Id; 4]),
 }
@@ -220,6 +264,7 @@ pub(crate) struct Host {
     generation: Vec<GenerationId>,
     /// Every id that stopped being a class root, in order.
     absorbed: Vec<Id>,
+    uses: Uses,
     /// Fresh values by their number.
     fresh: Vec<Option<Id>>,
     /// The generation of the instance being built, 0 outside one.
@@ -268,6 +313,7 @@ impl Host {
             value: Vec::new(),
             generation: Vec::new(),
             absorbed: Vec::new(),
+            uses: Uses::default(),
             fresh: Vec::new(),
             building: GenerationId::INPUT,
             pending: Pending::default(),
@@ -459,6 +505,7 @@ impl Host {
         let mut at = gone;
         loop {
             self.class[at.index()] = keep;
+            self.pending.changed.insert(at);
             at = self.next[at.index()];
             if at == gone {
                 break;
@@ -480,7 +527,18 @@ impl Host {
     /// One contradictory class makes the whole graph contradictory, which is
     /// recorded in the graph itself, as `true == false`.
     fn set_value(&mut self, root: Id, value: ValueId) {
+        if value == self.value[root.index()] {
+            return;
+        }
         self.value[root.index()] = value;
+        let mut at = root;
+        loop {
+            self.pending.changed.insert(at);
+            at = self.next[at.index()];
+            if at == root {
+                break;
+            }
+        }
         if value == ValueId::INCONSISTENT {
             self.union(TRUE, FALSE);
         }
@@ -493,6 +551,42 @@ impl Host {
         if merged != self.value[root.index()] {
             self.pending.values.push((root, merged));
             self.set_value(root, merged);
+        }
+    }
+
+    /// Fold the terms whose operands have changed since they were built or last
+    /// folded, until none is left: they equal what they would be built as now.
+    /// A literal is as deep as the class that folds to it, so that the next
+    /// instance is not handed a shallower binding than the term it comes from.
+    pub(super) fn fold(&mut self, rows: &impl Rows) {
+        while let Some(changed) = self.pending.changed.pop() {
+            let users: Vec<_> = self.uses.of(changed).collect();
+            for user in users {
+                if self.is_inconsistent() {
+                    self.pending.changed.clear();
+                    return;
+                }
+                self.fold_again(rows, user);
+            }
+        }
+    }
+
+    fn fold_again(&mut self, rows: &impl Rows, id: Id) {
+        let depth = self.generation(id);
+        let folded = match self.node(id) {
+            Node::Bin(op, [l, r]) => self.fold_bin(rows, op, l, r, depth).ok(),
+            Node::Ite([c, t, e]) => {
+                let folded = self.fold_ite(c, t, e).ok();
+                if folded.is_none() {
+                    self.refine(id, self.ite_value(t, e));
+                }
+                folded
+            }
+            Node::Cast(x) => self.fold_cast(rows, x, depth),
+            _ => unreachable!("only a term that folds is a use"),
+        };
+        if let Some(folded) = folded {
+            self.union(id, folded);
         }
     }
 
@@ -572,6 +666,12 @@ impl Host {
         self.class.push(id);
         self.next.push(id);
         self.value.push(value);
+        self.uses.last.push(None);
+        if matches!(words[0].0, BIN | ITE | CAST) {
+            for &child in &words[children_at(words)..] {
+                self.uses.add(child, id);
+            }
+        }
         self.generation.push(depth);
         self.pending.nodes.push((id, depth));
         if value != ValueId::UNKNOWN {
@@ -656,12 +756,6 @@ impl Host {
         }
     }
 
-    /// A literal some term of class `of` folds to: as deep as that class, and as
-    /// the instance being built.
-    pub(crate) fn lit_of(&mut self, rows: &impl Rows, lit: LitId, of: Id) -> Id {
-        self.lit_at(rows, lit, self.generation(of))
-    }
-
     /// A literal that takes terms of `generation` to fold to: as deep as that,
     /// and as the instance being built.
     fn lit_at(&mut self, rows: &impl Rows, lit: LitId, generation: GenerationId) -> Id {
@@ -673,12 +767,27 @@ impl Host {
     }
 
     pub(crate) fn bin(&mut self, rows: &impl Rows, op: BinOp, l: Id, r: Id) -> Id {
-        match self.normalize_bin(op, l, r) {
+        let depth = (self.symbols).generation_max(self.generation(l), self.generation(r));
+        self.fold_bin(rows, op, l, r, depth)
+            .unwrap_or_else(|words| self.build(rows, &words, ValueId::UNKNOWN))
+    }
+
+    /// The class `op(l, r)` folds to, or else its encoding. A literal is as deep as
+    /// `depth`.
+    fn fold_bin(
+        &mut self,
+        rows: &impl Rows,
+        op: BinOp,
+        l: Id,
+        r: Id,
+        depth: GenerationId,
+    ) -> Result<Id, [Id; 4]> {
+        Ok(match self.normalize_bin(op, l, r) {
             Binary::Class(id) => id,
             Binary::Not(b) => self.not(rows, b),
-            Binary::Lit(lit, generation) => self.lit_at(rows, lit, generation),
-            Binary::Row(words) => self.build(rows, &words, ValueId::UNKNOWN),
-        }
+            Binary::Lit(lit) => self.lit_at(rows, lit, depth),
+            Binary::Row(words) => return Err(words),
+        })
     }
 
     /// What `op(l, r)` is spelled as, for building it and for looking it up.
@@ -694,10 +803,7 @@ impl Host {
             return Binary::Not(r);
         }
         if let Some(lit) = self.symbols.fold_binary(op, self.value(l), self.value(r)) {
-            let needs = self
-                .symbols
-                .generation_max(self.generation(l), self.generation(r));
-            return Binary::Lit(lit, needs);
+            return Binary::Lit(lit);
         }
         Binary::Row([Id(BIN), Id(op_code(op)), l, r])
     }
@@ -707,23 +813,38 @@ impl Host {
     }
 
     pub(crate) fn ite(&mut self, rows: &impl Rows, c: Id, t: Id, e: Id) -> Id {
+        self.fold_ite(c, t, e)
+            .unwrap_or_else(|words| self.build(rows, &words, self.ite_value(t, e)))
+    }
+
+    /// The class `c ? t : e` folds to, or else its encoding.
+    fn fold_ite(&self, c: Id, t: Id, e: Id) -> Result<Id, [Id; 4]> {
         let (c, t, e) = (self.find(c), self.find(t), self.find(e));
         if let Some(id) = ite_identity(c, t, e) {
-            return self.find(id);
+            return Ok(self.find(id));
         }
-        let value = self
-            .symbols
-            .join(self.value(t), self.value(e))
-            .unwrap_or(ValueId::UNKNOWN);
-        self.build(rows, &[Id(ITE), c, t, e], value)
+        Err([Id(ITE), c, t, e])
+    }
+
+    /// What is known of an `ite` with these arms: if both are constructions, it is
+    /// of one of their variants.
+    fn ite_value(&self, t: Id, e: Id) -> ValueId {
+        let either = self.symbols.join(self.value(t), self.value(e));
+        either.unwrap_or(ValueId::UNKNOWN)
     }
 
     pub(crate) fn cast(&mut self, rows: &impl Rows, x: Id) -> Id {
-        let x = self.find(x);
-        if let Some(lit) = self.symbols.fold_cast(self.value(x)) {
-            return self.lit_of(rows, lit, x);
-        }
-        self.build(rows, &[Id(CAST), x], ValueId::UNKNOWN)
+        self.fold_cast(rows, x, self.generation(x))
+            .unwrap_or_else(|| {
+                let words = [Id(CAST), self.find(x)];
+                self.build(rows, &words, ValueId::UNKNOWN)
+            })
+    }
+
+    /// The literal a cast of `x` folds to, as deep as `depth`.
+    fn fold_cast(&mut self, rows: &impl Rows, x: Id, depth: GenerationId) -> Option<Id> {
+        let lit = self.symbols.fold_cast(self.value(x))?;
+        Some(self.lit_at(rows, lit, depth))
     }
 
     /// A tester its argument decides is a term like any other, merged with its
@@ -778,16 +899,13 @@ impl Host {
             Node::Bin(op, [l, r]) => match self.normalize_bin(op, l, r) {
                 Binary::Class(id) => return Some(id),
                 Binary::Not(b) => return self.peek(rows, Node::Ite([b, FALSE, TRUE])),
-                Binary::Lit(lit, _) => return self.peek(rows, Node::Lit(lit)),
+                Binary::Lit(lit) => return self.peek(rows, Node::Lit(lit)),
                 Binary::Row(words) => words.into_iter().collect(),
             },
-            Node::Ite([c, t, e]) => {
-                let (c, t, e) = (self.find(c), self.find(t), self.find(e));
-                if let Some(id) = ite_identity(c, t, e) {
-                    return Some(self.find(id));
-                }
-                smallvec::smallvec![Id(ITE), c, t, e]
-            }
+            Node::Ite([c, t, e]) => match self.fold_ite(c, t, e) {
+                Ok(id) => return Some(id),
+                Err(words) => words.into_iter().collect(),
+            },
             Node::Cast(x) => {
                 if let Some(lit) = self.symbols.fold_cast(self.value(x)) {
                     return self.peek(rows, Node::Lit(lit));
@@ -819,7 +937,7 @@ fn hash(words: &[Id]) -> u64 {
 /// What `op(l, r)` equals whatever the values of its operands are, as far as
 /// their classes tell: the units, the absorbing zeros, and both operands being
 /// the same. No `x / x` and no `0 / x`, which are unspecified at zero.
-pub(crate) fn bin_identity(op: BinOp, l: Id, r: Id) -> Option<Id> {
+fn bin_identity(op: BinOp, l: Id, r: Id) -> Option<Id> {
     use BinOp::*;
     let pick = |holds: bool, id: Id| holds.then_some(id);
     let (zero, one) = match op {
@@ -842,7 +960,7 @@ pub(crate) fn bin_identity(op: BinOp, l: Id, r: Id) -> Option<Id> {
 }
 
 /// What `ite(c, t, e)` equals, as far as the classes of its parts tell.
-pub(crate) fn ite_identity(c: Id, t: Id, e: Id) -> Option<Id> {
+fn ite_identity(c: Id, t: Id, e: Id) -> Option<Id> {
     match (c, t, e) {
         (TRUE, _, _) => Some(t),
         (FALSE, _, _) => Some(e),

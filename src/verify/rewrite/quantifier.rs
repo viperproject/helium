@@ -325,7 +325,7 @@ pub(crate) fn install_quantifier(g: &mut EGraph, rid: RecipeId) {
     // The quantifier may be in the graph already, as a recipe with other
     // limits: whatever is known of one is known of the other.
     if let Some(earlier) = g.state_as(table.quantifier(rid), rid) {
-        g.rule(Phase::Fold, "forall-other-depths", |r| {
+        g.rule(Phase::Reduce, "forall-other-depths", |r| {
             let payload = r.symbol();
             let caps: Vec<Term> = (0..recipe.n_caps).map(|_| r.class()).collect();
             let node = |r: &mut Rule<'_>, rid: RecipeId| {

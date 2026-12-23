@@ -7,9 +7,9 @@
 //! ([`Table::Value`]), whose merge function is the lattice of
 //! [`ClassValue`](crate::verify::analysis::ClassValue).
 //!
-//! The half that is not relational is [`Host`]: building terms (folding and
-//! simplifying as they are built), and reading a class's terms and value. See
-//! its module docs for how the two are kept equal.
+//! The half that is not relational is [`Host`]: building terms, folding them (as
+//! they are built, and again when an operand changes), and reading a class's terms
+//! and value. See its module docs for how the two are kept equal.
 //!
 //! The rules are in [`crate::verify::rewrite`].
 
@@ -35,7 +35,7 @@ use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::{rewrite, stats};
 use crate::vmir::{Literal, Type};
 
-pub(crate) use host::{FALSE, Host, Node, Rows, TRUE, bin_identity, ite_identity, op_code, op_of};
+pub(crate) use host::{FALSE, Host, Node, Rows, TRUE, op_code, op_of};
 use symbols::{Head, Symbols};
 use tables::Tables;
 pub(crate) use tables::{DbRows, Rule, StateRows, Table, Term};
@@ -73,10 +73,8 @@ impl std::fmt::Display for Id {
 /// and every change starts over from the first.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Phase {
-    /// Folding, as part of [`EGraph::rebuild`]: what a term equals because of
-    /// what is known about its parts.
-    Fold,
-    /// The terminating reductions of `ite`s and algebraic data types.
+    /// The terminating reductions of `ite`s and algebraic data types, and the
+    /// quantifiers that differ only in their trigger limits.
     Reduce,
     /// The other structural rules.
     Simplify,
@@ -87,7 +85,7 @@ pub(crate) enum Phase {
 /// How far a [`saturation`](EGraph::saturate) goes.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Level {
-    /// [`Phase::Fold`] and [`Phase::Reduce`] only.
+    /// [`Phase::Reduce`] only.
     Reduced,
     /// Every phase.
     Full,
@@ -210,12 +208,10 @@ pub(crate) struct EGraph {
     host: Host,
     tables: Arc<Tables>,
     /// The installed rules, by [`Phase`].
-    rules: [Vec<RuleId>; 4],
+    rules: [Vec<RuleId>; 3],
     prims: Arc<rewrite::Prims>,
     /// How much of egglog's union-find log the host has seen.
     unions_seen: usize,
-    /// Whether anything changed since [`Phase::Fold`] last reached a fixpoint.
-    unfolded: bool,
     /// How far the rules have been run on exactly this graph. `None` once
     /// anything was added since.
     settled: Option<Level>,
@@ -285,7 +281,6 @@ impl EGraph {
             rules: Default::default(),
             prims,
             unions_seen: 0,
-            unfolded: true,
             settled: None,
             dropped: dropped.into(),
         };
@@ -525,18 +520,12 @@ impl EGraph {
     }
 
     /// Bring everything up to date with the terms and unions added since the
-    /// last call: congruence, and folding.
+    /// last call: folding, by the host, and congruence, by egglog. Each hands its
+    /// changes to the other until neither has any the other has not seen.
     pub(crate) fn rebuild(&mut self) {
-        self.flush();
-        while self.unfolded && !self.is_inconsistent() {
-            self.unfolded = self.run_once(Phase::Fold).0;
-        }
-    }
-
-    /// Hand the host's changes to egglog, and egglog's unions to the host, until
-    /// neither has any the other has not seen.
-    fn flush(&mut self) {
         loop {
+            let Builder { host, rows } = self.builder();
+            host.fold(&rows);
             self.stage_pending();
             let in_step = self.sync_unions();
             if in_step && self.host.pending().is_empty() {
@@ -552,7 +541,6 @@ impl EGraph {
         if self.host.pending().is_empty() {
             return;
         }
-        self.unfolded = true;
         self.settled = None;
         let mut rows = Vec::with_capacity(self.host.pending().nodes.len());
         let mut arities = Vec::new();
@@ -625,7 +613,6 @@ impl EGraph {
         for [a, b] in absorbed {
             self.host.merge(a, b);
         }
-        self.unfolded = true;
         self.settled = None;
         false
     }
@@ -653,7 +640,7 @@ impl EGraph {
         stats::bump(|s| s.note_rules(&report));
         let changed = report.changed() || !self.host.pending().is_empty();
         let took = start.elapsed();
-        self.flush();
+        self.rebuild();
         (changed, took)
     }
 
@@ -717,8 +704,8 @@ impl EGraph {
             rewrite::retry_waiting(&mut self.builder());
             changed |= !self.host.pending().is_empty();
             took += retry.elapsed();
+            self.rebuild();
         }
-        self.rebuild();
         log.iterations.push(Iteration {
             search_and_apply: took,
             rebuild: start.elapsed().saturating_sub(took),

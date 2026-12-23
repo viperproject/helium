@@ -623,8 +623,8 @@ impl<'a> VerifyContext<'a> {
     /// `tok == true` would release the callee's facts on sibling intra-block paths.
     ///
     /// The block scratch gets the same guarded implication, through the mirror in
-    /// [`Self::union`]. There the cube prefix of the guard chain collapses via
-    /// `ite-identity` (the scratch has assumed the cube), and any residual
+    /// [`Self::union`]. There the cube prefix of the guard chain folds away
+    /// (the scratch has assumed the cube), and any residual
     /// intra-block guard collapses in the probe clone, which assumes the
     /// obligation's extra pc literals (see [`Self::prove_via_scratch`]). The token
     /// therefore ends up true in the scratch on exactly the paths an obligation is

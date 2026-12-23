@@ -1,8 +1,8 @@
 //! The rules of the verifier, as egglog rules over the tables of
 //! [`crate::verify::egraph`].
 //!
-//! - [`structural`]: folding, conditionals, arithmetic, equality, algebraic data
-//!   types. Stated once per program, and, where a rule joins over applications,
+//! - [`structural`]: conditionals, arithmetic, equality, algebraic data types.
+//!   Stated once per program, and, where a rule joins over applications,
 //!   once per number of arguments.
 //! - [`function`]: unfolding function definitions and stating postconditions.
 //!   Three rules per number of arguments, joined with *facts*: which functions
