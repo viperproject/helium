@@ -79,3 +79,18 @@ method nested(x: Ref, y: Ref, b: Bool, c: Bool)
     assert false //~ ERROR: assertion failed
   }
 }
+
+predicate Part(x: Ref, p: Perm) { p >= none && acc(x.f, p) }
+
+// A `wildcard` of a predicate that holds nothing of `x.f`.
+method fold_a_wildcard_of_nothing(x: Ref, y: Ref, p: Perm, b: Bool)
+  requires p >= none
+{
+  inhale acc(x.f) && x.f == 1
+  if (b) { exhale acc(x.f) }
+  if (b && x == y && p == none) {
+    inhale acc(y.f) && y.f == 2
+    fold acc(Part(x, p), wildcard)
+    assert false //~ ERROR: assertion failed
+  }
+}

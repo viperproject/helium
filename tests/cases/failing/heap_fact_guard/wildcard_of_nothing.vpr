@@ -1,0 +1,47 @@
+// Of a predicate that holds `p` of `x.f`, a `wildcard` is `w * p`. Where `p` is
+// `none`, a `fold` takes nothing, so all of `x.f` stays. Each member verifies without
+// the marked claim.
+
+field f: Int
+
+predicate Part(x: Ref, p: Perm) { p >= none && acc(x.f, p) }
+
+method less(x: Ref, p: Perm)
+  requires p >= none && acc(x.f)
+{
+  fold acc(Part(x, p), wildcard)
+  assert perm(x.f) < write //~ ERROR: assertion failed
+}
+
+method less_of_nothing(x: Ref, p: Perm)
+  requires p >= none && acc(x.f)
+{
+  fold acc(Part(x, p), wildcard)
+  if (p == none) {
+    assert perm(x.f) < write //~ ERROR: assertion failed
+  }
+}
+
+method postcondition(x: Ref, p: Perm) returns (a: Perm)
+  requires p >= none && acc(x.f)
+  ensures a < write //~ ERROR: assertion failed
+{
+  fold acc(Part(x, p), wildcard)
+  a := perm(x.f)
+}
+
+method less_of_an_alias(x: Ref, y: Ref, p: Perm, b: Bool)
+  requires p >= none && acc(y.f) && (b ==> x == y)
+{
+  if (b) {
+    fold acc(Part(x, p), wildcard)
+    assert perm(y.f) < write //~ ERROR: assertion failed
+  }
+}
+
+method less_of_a_set(x: Ref, p: Perm, s: Set[Ref])
+  requires p >= none && x in s && (forall r: Ref :: { r.f } r in s ==> acc(r.f))
+{
+  fold acc(Part(x, p), wildcard)
+  assert perm(x.f) < write //~ ERROR: assertion failed
+}

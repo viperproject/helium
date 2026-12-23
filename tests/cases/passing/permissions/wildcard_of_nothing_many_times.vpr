@@ -1,0 +1,59 @@
+// Each `fold` may take something or nothing. The work must not double with each of them.
+
+field f: Int
+
+predicate Part(x: Ref, p: Perm) { p >= none && acc(x.f, p) }
+
+method from_one(x: Ref,
+  p0: Perm, p1: Perm, p2: Perm, p3: Perm, p4: Perm, p5: Perm, p6: Perm, p7: Perm, p8:
+  Perm, p9: Perm, p10: Perm, p11: Perm, p12: Perm, p13: Perm, p14: Perm, p15: Perm)
+  requires acc(x.f)
+  requires p0 >= none && p1 >= none && p2 >= none && p3 >= none && p4 >= none && p5 >= none && p6
+    >= none && p7 >= none && p8 >= none && p9 >= none && p10 >= none && p11 >= none &&
+    p12 >= none && p13 >= none && p14 >= none && p15 >= none
+{
+  fold acc(Part(x, p0), wildcard)
+  fold acc(Part(x, p1), wildcard)
+  fold acc(Part(x, p2), wildcard)
+  fold acc(Part(x, p3), wildcard)
+  fold acc(Part(x, p4), wildcard)
+  fold acc(Part(x, p5), wildcard)
+  fold acc(Part(x, p6), wildcard)
+  fold acc(Part(x, p7), wildcard)
+  fold acc(Part(x, p8), wildcard)
+  fold acc(Part(x, p9), wildcard)
+  fold acc(Part(x, p10), wildcard)
+  fold acc(Part(x, p11), wildcard)
+  fold acc(Part(x, p12), wildcard)
+  fold acc(Part(x, p13), wildcard)
+  fold acc(Part(x, p14), wildcard)
+  fold acc(Part(x, p15), wildcard)
+  assert none < perm(x.f) && perm(x.f) <= write
+}
+
+method from_a_set(x: Ref, s: Set[Ref],
+  p0: Perm, p1: Perm, p2: Perm, p3: Perm, p4: Perm, p5: Perm, p6: Perm, p7: Perm, p8:
+  Perm, p9: Perm, p10: Perm, p11: Perm, p12: Perm, p13: Perm, p14: Perm, p15: Perm)
+  requires x in s && (forall r: Ref :: { r.f } r in s ==> acc(r.f))
+  requires p0 >= none && p1 >= none && p2 >= none && p3 >= none && p4 >= none && p5 >= none && p6
+    >= none && p7 >= none && p8 >= none && p9 >= none && p10 >= none && p11 >= none &&
+    p12 >= none && p13 >= none && p14 >= none && p15 >= none
+{
+  fold acc(Part(x, p0), wildcard)
+  fold acc(Part(x, p1), wildcard)
+  fold acc(Part(x, p2), wildcard)
+  fold acc(Part(x, p3), wildcard)
+  fold acc(Part(x, p4), wildcard)
+  fold acc(Part(x, p5), wildcard)
+  fold acc(Part(x, p6), wildcard)
+  fold acc(Part(x, p7), wildcard)
+  fold acc(Part(x, p8), wildcard)
+  fold acc(Part(x, p9), wildcard)
+  fold acc(Part(x, p10), wildcard)
+  fold acc(Part(x, p11), wildcard)
+  fold acc(Part(x, p12), wildcard)
+  fold acc(Part(x, p13), wildcard)
+  fold acc(Part(x, p14), wildcard)
+  fold acc(Part(x, p15), wildcard)
+  assert none < perm(x.f) && perm(x.f) <= write
+}

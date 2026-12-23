@@ -696,6 +696,43 @@ pub(in crate::verify::heap) fn known_positive(ctx: &VerifyContext<'_>, h: Id, pc
     positive
 }
 
+/// What decides whether `amount` is positive: `p` for `w * p` with a `w` that is known
+/// to be positive. The e-graph derives neither `0 < p` nor `0 < w * p` from the other.
+pub(in crate::verify::heap) fn deciding_factor(
+    ctx: &mut VerifyContext<'_>,
+    amount: Id,
+    pc: &[Lit],
+) -> Id {
+    let mut decides = ctx.egraph.find(amount);
+    let mut seen = vec![decides];
+    loop {
+        let factors: Vec<[Id; 2]> = (ctx.egraph.members(decides))
+            .filter_map(|n| match n {
+                Node::Bin(BinOp::MulR, factors) => Some(factors),
+                _ => None,
+            })
+            .collect();
+        let other = factors.iter().find_map(|&[x, y]| {
+            [(x, y), (y, x)].into_iter().find_map(|(x, y)| {
+                let y = ctx.egraph.find(y);
+                (!seen.contains(&y) && known_positive(ctx, x, pc)).then_some(y)
+            })
+        });
+        let Some(other) = other else {
+            let positive = expr!(ctx, (0 / 1) < r { decides });
+            // The e-graph does not know the order of the numbers. So that it finds
+            // `0 < p` where `p` is neither negative nor zero:
+            let negative = expr!(ctx, { decides } < r(0 / 1));
+            let zero = expr!(ctx, { decides } == (0 / 1));
+            let not_one = |id| (id, Polarity::Negative);
+            ctx.assume_all_guarded([positive], &[not_one(negative), not_one(zero)]);
+            return decides;
+        };
+        decides = other;
+        seen.push(decides);
+    }
+}
+
 /// `0 < held` over a structured `held`, per leaf. Each leaf's query is
 /// attributed to `obligation` (`verify::origin`).
 pub(in crate::verify::heap) fn prove_perm_positive(
