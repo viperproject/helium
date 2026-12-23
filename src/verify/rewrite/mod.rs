@@ -60,6 +60,8 @@ pub(crate) struct Prims {
     pub(crate) merge_values: ExternalFunctionId,
     /// The merge function of the generations.
     pub(crate) min: ExternalFunctionId,
+    /// Tells the log of a match, in traced graphs.
+    pub(crate) matched: ExternalFunctionId,
     pub(crate) structural: structural::Prims,
     pub(crate) function: function::Actions,
     pub(crate) quantifier: quantifier::Prims,
@@ -81,6 +83,7 @@ impl Prims {
                     Some(symbols.generation_min(GenerationId(a), GenerationId(b)).0)
                 })
             },
+            matched: crate::verify::egraph::trace_action(db),
             structural: structural::Prims::register(db, symbols),
             function: function::Actions::register(db),
             quantifier: quantifier::Prims::register(db, symbols),
