@@ -15,10 +15,11 @@ use crate::{
             VerifyContext,
             scratch::{BlockScratch, ScratchId},
         },
-        egraph::{EGraph, FALSE, Id, TRUE},
+        egraph::{Answer, EGraph, FALSE, Id, TRUE},
+        lang::Symbolic,
         stats,
     },
-    vmir::{Literal, Polarity},
+    vmir::Polarity,
 };
 
 pub(crate) use crate::verify::origin::Obligation;
@@ -60,32 +61,35 @@ impl<'a> VerifyContext<'a> {
         &self.current_cube
     }
 
-    /// Prove `pc ⇒ goal` against the live e-graph, escalating through named
-    /// tiers (cheapest first) and **memoizing** the result. In execution order,
-    /// each named by the stat it bumps:
+    /// Prove `goal` under the path condition: the block's cube and `pc_lits`. In
+    /// execution order, each step named by the stat it bumps:
     ///
-    /// 1. `inconsistent` — the graph holds `true == false`, so everything is
-    ///    vacuously provable. Two `find`s, hence first: it is both the cheapest
-    ///    verdict and the one that makes all further work pointless.
-    /// 2. `dead_block` — the current block's control cube is unsatisfiable
-    ///    (`pc ⇒ false`), decided once when its scratch was built.
-    /// 3. `goal_true` — the goal is *unconditionally* true, so the implication
-    ///    holds whatever the pc is. Checked before the implication chain is
-    ///    built, because building it allocates nodes and const-folding
-    ///    obligations (`0 < 1/1`) are the bulk of the stream.
-    /// 4. `memo` — the implication itself is already `true` (a prior identical
-    ///    obligation merged it, or it is trivial).
-    /// 5. `saturate` — saturate the live graph (only **unconditional** facts
-    ///    live there) and re-check. No clone.
-    /// 6. `probe` — the only tier that clones: the block scratch, or (functions
-    ///    and resources, which have no CFG) the live graph. In the clone the path
-    ///    condition is assumed and the goal is assumed false, and the rules run once:
-    ///    the goal is proved if that is a contradiction ([`contradicts`]).
+    /// 1. `inconsistent`: the held facts contradict each other, so everything
+    ///    follows.
+    /// 2. `dead_block`: the block's cube cannot hold, as an earlier goal in the block
+    ///    has shown.
+    /// 3. `goal_true`: the goal holds on every path, as the live graph stands or
+    ///    after the rules have run on it.
+    /// 4. `memo`: the live graph knows, before that run, that the path condition
+    ///    implies the goal: it was proven before, or is trivial.
+    /// 5. `folding`: the path condition and the goal being false contradict each
+    ///    other by folding alone ([`EGraph::decide`]). In a block this is asked of the
+    ///    block's copy. If there is none yet, or the rules have not run on it since it
+    ///    changed, the live graph is asked too, and only then do they run on the copy.
+    /// 6. `probe`: they contradict each other after the rules have run on a copy made
+    ///    for this goal, in which both are assumed.
+    /// 7. Z3, as far as `effort` allows.
     ///
-    /// On success the implication is merged with `true` in the live graph so the
-    /// next identical obligation hits `memo`. (Tiers 1–5 already have it merged.)
+    /// So one kind of argument decides a goal in the graph, whatever its shape: a
+    /// goal `c ==> e` that is false makes `c` true and `e` false, and `!(x == 0)`
+    /// merges `x` with `0`. There is **no case split**: only what follows from the
+    /// assumptions is used, so a goal needing genuine reasoning by cases over an
+    /// opaque condition is left to Z3.
     ///
-    /// `effort` says whether the last rung, Z3, may run (see [`Effort`]).
+    /// The block's copy has the cube assumed, so step 6 copies that one in a block. The
+    /// live graph is run all the same: later blocks need not find again what the rules
+    /// find there, and the heap reads the classes of addresses from it.
+    /// A proven goal is recorded in the live graph, for the questions after it.
     pub(crate) fn prove_under_pc(
         &mut self,
         goal: Id,
@@ -94,136 +98,145 @@ impl<'a> VerifyContext<'a> {
         obligation: Obligation,
     ) -> bool {
         stats::bump(|s| s.prove_calls += 1);
-        // Inconsistent: the held facts are contradictory (e.g. a field location
-        // holds > 1/1 permission), so every goal is vacuously provable. Two
-        // `find`s — cheaper than building anything, hence first.
         if self.is_inconsistent() {
             stats::bump(|s| s.prove_inconsistent += 1);
             return true;
         }
-        // Dead block: the block's control cube is unsatisfiable, so nothing in it
-        // is reachable and all its obligations hold vacuously. Decided once, when
-        // the scratch was built, instead of rediscovered per obligation.
         if self.block_dead {
             stats::bump(|s| s.prove_dead_block += 1);
             return true;
         }
-        let true_ = expr!(self, true);
-        // `goal_true`: unconditionally true, checked before the implication chain
-        // is built (see the tier list above).
-        if self.egraph.find(goal) == self.egraph.find(true_) {
+        if self.egraph.find(goal) == TRUE {
             stats::bump(|s| s.prove_goal_true += 1);
             return true;
         }
-        // Asked before the implication is built: a refuted goal leaves no node
-        // behind and runs no rules.
-        if effort != Effort::Obligation && self.refuted_in_block(goal, pc_lits) {
-            stats::bump(|s| s.prove_refuted += 1);
-            return false;
-        }
-        let imp = self.implication(goal, pc_lits.iter().rev().copied());
-
-        // `memo`: already true (memoized / trivial).
-        if self.egraph.find(imp) == self.egraph.find(true_) {
+        if self.implied(goal, pc_lits) {
             stats::bump(|s| s.prove_memo += 1);
             return true;
         }
-
-        // `saturate`: saturate the live graph and re-check (no clone). Saturation
-        // can also expose a contradiction, so re-check inconsistency too.
         self.saturate();
-        if self.is_inconsistent() || self.egraph.find(imp) == self.egraph.find(true_) {
-            stats::bump(|s| s.prove_saturate += 1);
+        if self.is_inconsistent() || self.egraph.find(goal) == TRUE {
+            stats::bump(|s| s.prove_goal_true += 1);
             return true;
         }
-
-        // Inside a method block, discharge `probe`-tier proving against the per-block scratch
-        // graph (reused across the block's obligations) instead of cloning ground
-        // per obligation: it is warm, cube-assumed and kept in sync with ground, and
-        // its `tr` imports any ground operand it is missing.
-        //
-        // Functions/resources have no CFG — a whole-body scratch would just equal
-        // ground — so they keep the per-obligation clone path below.
-        if self.in_block {
-            // Z3 is the last rung: it runs on ground plus the cube, never on the
-            // scratch (translation.typ, "Inputs").
-            let mut proven = self.prove_via_scratch(goal, pc_lits);
-            if !proven {
-                // The scratch is saturated now, so it may refute what it did not
-                // when asked above.
-                if effort != Effort::Obligation && self.refuted_in_block(goal, pc_lits) {
-                    stats::bump(|s| s.prove_refuted += 1);
-                    return false;
-                }
-                proven = self.prove_by_smt(goal, pc_lits, effort, obligation);
+        let proven = match self.prove_in_graph(goal, pc_lits, effort) {
+            Some(true) => true,
+            Some(false) if effort != Effort::Obligation => {
+                stats::bump(|s| s.prove_refuted += 1);
+                false
             }
-            if proven {
-                // Export under the **full** path condition. `pc_lits` is only the
-                // instruction's delta; the block's cube is ambient — assumed by the
-                // scratch, absent from `imp`. Recording `imp` would publish a verdict
-                // that only holds under the cube as if it held under the delta alone,
-                // and for an empty delta that is the bare goal: a dead arm's
-                // `assert false` merged `false` with `true` in ground and poisoned
-                // every later block. Guarded by the cube it is exactly the fact the
-                // arm licenses (`¬b ⇒ false`), true even where the cube is unsat.
-                let cube = std::mem::take(&mut self.current_cube);
-                let full_imp = if cube.is_empty() {
-                    imp
-                } else {
-                    let lits: Vec<_> = cube.iter().chain(pc_lits).rev().copied().collect();
-                    self.implication(goal, lits.into_iter())
-                };
-                self.current_cube = cube;
-                self.record_proven(full_imp, true_);
-            }
-            return proven;
-        }
-
-        stats::bump(|s| s.prove_probe += 1);
-        let mut probe = ProbeGraph::clone_of(&self.egraph);
-        let assumed = pc_lits.iter().copied();
-        let proven = contradicts(&mut probe, assumed.chain([(goal, Polarity::Negative)]))
-            || self.prove_by_smt(goal, pc_lits, effort, obligation);
-
-        // Persist the result so future identical obligations hit the `memo` tier.
+            _ => self.prove_by_smt(goal, pc_lits, effort, obligation),
+        };
         if proven {
-            self.record_proven(imp, true_);
+            // Under the **full** path condition: `pc_lits` is only the
+            // instruction's delta, and what holds in a dead arm (`assert false`)
+            // must not hold in the blocks after it.
+            let path = self.path(pc_lits);
+            let imp = self.implication(goal, path.into_iter().rev());
+            self.union(imp, TRUE);
+            self.egraph.rebuild();
         }
         proven
     }
 
-    /// Whether the block scratch already settles `pc ⇒ goal` negatively: `goal`
-    /// folds to `false` there and every literal of `pc` to its required polarity.
-    /// The implication then holds only if the block is unreachable, which is a
-    /// question about the block and not about this goal.
-    ///
-    /// The typical asker is a positivity proof over a drained or conditional
-    /// chunk: in the arm `tag == 0`, a chunk held where `tag == 1` contributes `0`
-    /// under `¬(tag == 1)`, so `0 < 0` is asked under a literal the cube implies.
-    /// An N-variant enum asks it N-1 times per fold.
-    ///
-    /// A `false` for such a goal loses nothing a caller with a fallback needs: if
-    /// the block is reachable it is the right answer, and if it is not (and only
-    /// Z3 can tell), every later obligation in it is still proven from the
-    /// contradiction. An [`Effort::Obligation`] has no fallback, so it must not
-    /// stop here.
-    ///
-    /// No rule is run and no scratch is built: `false` when there is none yet.
-    fn refuted_in_block(&mut self, goal: Id, pc_lits: &[(Id, Polarity)]) -> bool {
-        if !self.in_block {
-            return false;
+    /// The block's cube and `pc_lits`.
+    fn path(&self, pc_lits: &[(Id, Polarity)]) -> Vec<(Id, Polarity)> {
+        self.current_cube.iter().chain(pc_lits).copied().collect()
+    }
+
+    /// Whether the live graph knows the implication of `goal` by the path. It is only
+    /// looked up: a term that is built makes the rules run again. A literal of the cube
+    /// that is false makes the block dead.
+    fn implied(&mut self, goal: Id, pc_lits: &[(Id, Polarity)]) -> bool {
+        let mut implication = Some(goal);
+        for (literal, polarity) in self.path(pc_lits).into_iter().rev() {
+            let holds = polarity == Polarity::Positive;
+            if self.egraph.truth(literal) == Some(!holds) {
+                self.block_dead |= self.current_cube.contains(&(literal, polarity));
+                return true;
+            }
+            implication = implication.and_then(|then| {
+                let arms = if holds { [then, TRUE] } else { [TRUE, then] };
+                (self.egraph).lookup(&Symbolic::Ite([literal, arms[0], arms[1]]))
+            });
         }
-        let Some(sc) = self.scratch.as_mut() else {
-            return false;
+        implication == Some(TRUE)
+    }
+
+    /// The steps `folding` and `probe` of [`Self::prove_under_pc`]. `Some(true)`: the
+    /// goal is proven. `Some(false)`: it is false, and the graph knows the path already,
+    /// so a copy cannot help. `None`: it is open.
+    fn prove_in_graph(
+        &mut self,
+        goal: Id,
+        pc_lits: &[(Id, Polarity)],
+        effort: Effort,
+    ) -> Option<bool> {
+        let mut answer = self.decide_in_copy(goal, pc_lits);
+        if !self.copy_is_settled() {
+            if answer.is_none() {
+                // The rules have run on the live graph, and not yet on the copy.
+                let path = self.path(pc_lits);
+                answer = self.egraph.decide(&path, goal);
+            }
+            // A goal that is false on its path holds only if the path cannot be taken,
+            // and the rules may still find that out. Only an obligation needs to know:
+            // other callers have a fallback, and if the path cannot be taken, the
+            // obligations on it are proven by that.
+            let open = match answer {
+                None => true,
+                Some(answer) => answer == Answer::Fails && effort == Effort::Obligation,
+            };
+            if self.in_block && open {
+                self.ensure_scratch();
+                self.saturate_scratch();
+                answer = self.decide_in_copy(goal, pc_lits);
+            }
+        }
+        match answer {
+            Some(Answer::Unreachable | Answer::Holds) => {
+                stats::bump(|s| s.prove_folding += 1);
+                self.block_dead |=
+                    self.in_block && pc_lits.is_empty() && answer == Some(Answer::Unreachable);
+                return Some(true);
+            }
+            // A copy would assume nothing that is not known here.
+            Some(Answer::Fails) => return Some(false),
+            None => {}
+        }
+        stats::bump(|s| s.prove_probe += 1);
+        let proven = match &mut self.scratch {
+            Some(sc) if self.in_block => {
+                let assumed: Vec<_> = (pc_lits.iter().copied())
+                    .chain([(goal, Polarity::Negative)])
+                    .map(|(id, polarity)| (sc.import(&self.egraph, id).in_clone(), polarity))
+                    .collect();
+                contradicts(&mut sc.detached_clone(), assumed)
+            }
+            _ => {
+                let assumed = self.path(pc_lits).into_iter();
+                let assumed = assumed.chain([(goal, Polarity::Negative)]);
+                contradicts(&mut ProbeGraph::clone_of(&self.egraph), assumed)
+            }
         };
-        let mut folds_to = |id: Id, want: bool| {
-            let id = sc.import(&self.egraph, id);
-            sc.known(id) == Some(Literal::Bool(want))
-        };
-        folds_to(goal, false)
-            && pc_lits
-                .iter()
-                .all(|(id, pol)| folds_to(*id, matches!(pol, Polarity::Positive)))
+        proven.then_some(true)
+    }
+
+    /// Whether the block has a copy and the rules have nothing left to do in it. Then the
+    /// live graph knows nothing more: every term and every fact that it is given is given
+    /// to the copy as well, and the rules find there what they find in the live graph.
+    fn copy_is_settled(&self) -> bool {
+        let copy = self.scratch.as_ref().filter(|_| self.in_block);
+        copy.is_some_and(|copy| !copy.needs_saturate())
+    }
+
+    /// [`EGraph::decide`] in the block's copy, if there is one. A copy that contradicts
+    /// itself says that the block cannot be reached, whatever is asked.
+    fn decide_in_copy(&mut self, goal: Id, pc_lits: &[(Id, Polarity)]) -> Option<Answer> {
+        let copy = self.scratch.as_mut().filter(|_| self.in_block)?;
+        let answer = copy.decide(&self.egraph, pc_lits, goal);
+        self.block_dead |= copy.is_inconsistent();
+        answer
     }
 
     /// Enter a method block: record its control cube (shared pc of all its
@@ -231,9 +244,9 @@ impl<'a> VerifyContext<'a> {
     /// when this cube implies the cube it assumed ([`BlockScratch::serves`]):
     /// it is refined with the extra literals and moved here, so no later block
     /// can receive it. Otherwise it is dropped (a sibling's cube contradicts it,
-    /// a join's is weaker), and the scratch is built lazily, on the block's first
-    /// `probe`-tier obligation — most blocks never reach the `probe` tier, and
-    /// building at entry measured 1.8x slower on `structs_enums`.
+    /// a join's is weaker), and the scratch is built lazily, for the block's first
+    /// goal that folding leaves open — most blocks have none, and building at entry
+    /// measured 1.8x slower on `structs_enums`.
     pub(crate) fn begin_block(&mut self, cube: Vec<(Id, Polarity)>) {
         self.block_dead = false;
         self.scratch = match self.scratch.take() {
@@ -283,7 +296,7 @@ impl<'a> VerifyContext<'a> {
         // once; every later obligation short-circuits at the top of
         // `prove_under_pc`. (The implication form would be strictly weaker —
         // const-fold does not collapse the `ite` chain of an unsatisfiable pc.)
-        self.block_dead = sc.is_inconsistent();
+        self.block_dead |= sc.is_inconsistent();
         if std::env::var_os("HELIUM_TRACE_SCRATCH").is_some() {
             eprintln!(
                 "[scratch-build] ground {}n/{}c ids {} cube {} | clone+union+rebuild {:?}",
@@ -307,123 +320,6 @@ impl<'a> VerifyContext<'a> {
         }
     }
 
-    /// Run only the terminating structural reductions on the block scratch — the
-    /// scratch counterpart of [`Self::reduce`], and what **framing** needs: address
-    /// matching wants snapshot towers collapsed, not the full rule set. Keeping this
-    /// separate from [`Self::saturate_scratch`] is what stops every heap lookup from
-    /// paying a full saturation (the in-block equivalent of ground's cheap `reduce`).
-    pub(super) fn reduce_scratch(&mut self) {
-        if let Some(sc) = self.scratch.as_mut().filter(|s| s.needs_reduce()) {
-            sc.reduce();
-        }
-    }
-
-    /// The `probe` tier against the per-block scratch. The scratch already has the block
-    /// cube assumed and saturated, so a goal that is true there needs no clone (a "free
-    /// hit"), nor does one whose pc is contradictory there, or which is false there under
-    /// a pc the cube implies. For every other one the *warm* scratch is cloned, and what it
-    /// does not know is assumed there: the extra pc literals (a perm-`Select` branch
-    /// condition), and that the goal is false ([`contradicts`]).
-    pub(super) fn prove_via_scratch(&mut self, goal: Id, pc_lits: &[(Id, Polarity)]) -> bool {
-        // Ground size at the moment the `probe` tier is reached, before the scratch is built or
-        // touched — paired below with the scratch size the obligation actually
-        // reasons over (`HELIUM_TRACE_SCRATCH`).
-        let trace = std::env::var_os("HELIUM_TRACE_SCRATCH").is_some();
-        let g0 = if trace {
-            super::graph_sizes(&self.egraph)
-        } else {
-            (0, 0, 0)
-        };
-        let fresh = self.scratch.is_none();
-        self.ensure_scratch();
-        // Building the scratch is what decides `pc ⇒ false`; if the cube is
-        // unsatisfiable there is nothing to translate or run.
-        if self.block_dead {
-            return true;
-        }
-        // Translate goal + pc into scratch space first: `import` may copy ground
-        // operands (a lazy/structural ground surfaces rule-canonical leaders),
-        // which dirties the scratch — so import before the saturation below.
-        let sc = self.scratch.as_mut().expect("scratch live");
-        let tg = sc.import(&self.egraph, goal);
-        let tpc: Vec<(ScratchId, Polarity)> = pc_lits
-            .iter()
-            .map(|(id, p)| (sc.import(&self.egraph, *id), *p))
-            .collect();
-        // Tier the scratch the way the ground path is tiered: try the cheap
-        // reductions first and saturate only if the goal is still open. Saturating
-        // unconditionally is what made the scratch expensive — with the block cube
-        // assumed outright, the cube's `ite` guards collapse and no longer throttle
-        // function-unfold / axiom-trigger / forall cascades, so a full run can grow
-        // the graph 20-30× for a goal the reductions already close.
-        self.reduce_scratch();
-        {
-            let sc = self.block_scratch();
-            // A cube that only contradicts once reduced still kills the block, and
-            // latching it here spares every later obligation the same discovery.
-            if sc.is_inconsistent() {
-                self.block_dead = true;
-                return true;
-            }
-            if sc.is_true(tg) {
-                stats::bump(|s| s.block_scratch_freehits += 1);
-                if trace {
-                    self.trace_probe(g0, fresh, "reduce");
-                }
-                return true;
-            }
-        }
-        self.saturate_scratch();
-        if trace {
-            self.trace_probe(g0, fresh, "saturate");
-        }
-
-        // A contradictory cube (or a mirrored union that conflicts under it)
-        // makes every goal vacuously provable — and kills the rest of the block.
-        if self.block_scratch().is_inconsistent() {
-            self.block_dead = true;
-            return true;
-        }
-        let sc = self.block_scratch();
-        if sc.is_true(tg) {
-            stats::bump(|s| s.block_scratch_freehits += 1);
-            return true;
-        }
-        // What the scratch says about the pc may settle the goal without a clone: it holds
-        // where a literal is known to be false, and nothing below can prove a goal that is
-        // `false` under a pc the cube implies (see [`Self::refuted_in_block`]).
-        let folds_to = |id, value| sc.known(id) == Some(Literal::Bool(value));
-        if tpc
-            .iter()
-            .any(|(id, pol)| folds_to(*id, *pol == Polarity::Negative))
-        {
-            return true;
-        }
-        if folds_to(tg, false)
-            && tpc
-                .iter()
-                .all(|(id, pol)| folds_to(*id, *pol == Polarity::Positive))
-        {
-            return false;
-        }
-
-        let mut probe = sc.detached_clone();
-        let assumed = tpc.into_iter().chain([(tg, Polarity::Negative)]);
-        contradicts(
-            &mut probe,
-            assumed.map(|(id, polarity)| (id.in_clone(), polarity)),
-        )
-    }
-
-    /// Persist a proven obligation, so future identical ones hit the `memo` tier,
-    /// by merging `imp` with `true`. A proven `Eq` or discriminator goal also
-    /// collapses its argument classes that way (`eq-true-union`,
-    /// `contra-congruence`), and a conditional one gives its goal once its pc holds.
-    fn record_proven(&mut self, imp: Id, true_: Id) {
-        self.union(imp, true_);
-        self.egraph.rebuild();
-    }
-
     /// The SMT rung ([`smt_rung::prove`]), as far as `effort` allows.
     fn prove_by_smt(
         &mut self,
@@ -445,7 +341,7 @@ impl<'a> VerifyContext<'a> {
         };
         // The block's cube is ambient (assumed by the scratch, not in `pc_lits`),
         // so it has to be added here for its guarded facts to apply.
-        let pc: Vec<_> = self.current_cube().iter().chain(pc_lits).copied().collect();
+        let pc = self.path(pc_lits);
         smt_rung::prove(self, goal, &pc, foralls, obligation)
     }
 
@@ -525,14 +421,17 @@ impl<'a> VerifyContext<'a> {
     /// would leave `map` entries keyed by ids that cease to mean anything, and a
     /// stale entry makes `tr` hand back an unrelated class. Detached, `f`'s
     /// obligations take the non-block path (saturate + clone the throwaway).
+    /// If the throwaway refutes the block's cube, that says nothing about the block.
     pub(crate) fn with_scratch_graph<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let copy = self.egraph.scratch_clone();
         let live = std::mem::replace(&mut self.egraph, copy);
         let scratch = self.scratch.take();
         let in_block = std::mem::replace(&mut self.in_block, false);
+        let block_dead = self.block_dead;
         let solver_state = smt_rung::enter_scratch(self);
         let out = f(self);
         smt_rung::leave_scratch(self, solver_state);
+        self.block_dead = block_dead;
         self.in_block = in_block;
         self.scratch = scratch;
         self.egraph = live;
@@ -541,11 +440,11 @@ impl<'a> VerifyContext<'a> {
 }
 
 /// Whether `assumed` cannot all hold, by the rules alone. `graph` is a copy: they stay
-/// assumed in it. To prove a goal, assume its path condition and that it is false.
+/// assumed in it. A goal is proved by assuming that it is false where it is asked.
 ///
 /// The rules read off what a false goal says: `c ==> e` is false where `c` is true and
-/// `e` is not, `a || b` where neither holds, and an `ite` does not take an arm whose value
-/// it cannot have. There is no case split: a false `a && b` says nothing about `a`
+/// `e` is not, `a || b` where neither holds, and an `ite` that has the value of one arm
+/// only takes that arm. There is no case split: a false `a && b` says nothing about `a`
 /// until `b` is known.
 fn contradicts(graph: &mut ProbeGraph, assumed: impl IntoIterator<Item = (Id, Polarity)>) -> bool {
     let clash = assumed.into_iter().any(|(id, polarity)| {
@@ -562,4 +461,30 @@ fn contradicts(graph: &mut ProbeGraph, assumed: impl IntoIterator<Item = (Id, Po
     };
     stats::bump(|s| s.prove_contradiction += u64::from(proven));
     proven
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::verify::test_support::fresh_ctx;
+    use crate::vmir::Type;
+
+    /// What is assumed in a throwaway graph may refute the block's cube there. Then
+    /// every goal holds in that graph, and not in the block.
+    #[test]
+    fn a_throwaway_graph_does_not_make_the_block_dead() {
+        let interner = lasso::Rodeo::default();
+        let mut ctx = fresh_ctx(&interner);
+        let [b, goal] = [(); 2].map(|_| ctx.fresh_symbolic_value(Type::Bool));
+        ctx.begin_block(vec![(b, Polarity::Positive)]);
+        let ask = |ctx: &mut VerifyContext| {
+            ctx.prove_under_pc(goal, &[], Effort::Probe, Obligation::Assert)
+        };
+        assert!(ctx.with_scratch_graph(|ctx| {
+            ctx.union(b, FALSE);
+            ctx.egraph.rebuild();
+            ask(ctx)
+        }));
+        assert!(!ask(&mut ctx), "the mark outlived its throwaway graph");
+    }
 }

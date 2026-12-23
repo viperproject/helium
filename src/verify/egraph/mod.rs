@@ -33,9 +33,9 @@ use egglog_numeric_id::NumericId as _;
 use crate::verify::analysis::ClassValue;
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::{rewrite, stats};
-use crate::vmir::{Literal, Type};
+use crate::vmir::{Literal, Polarity, Type};
 
-pub(crate) use host::{FALSE, Host, Node, Rows, TRUE, op_code, op_of};
+pub(crate) use host::{Answer, FALSE, Host, Node, Rows, TRUE, op_code, op_of};
 use symbols::{Head, Symbols};
 use tables::Tables;
 pub(crate) use tables::{DbRows, Rule, StateRows, Table, Term};
@@ -517,6 +517,16 @@ impl EGraph {
     /// Merge two classes. `false` if they were one already.
     pub(crate) fn union(&mut self, a: Id, b: Id) -> bool {
         self.host.union(a, b)
+    }
+
+    /// What folding says about `goal` where every literal of `path` holds
+    /// ([`Host::decide`]). Nothing stays in the graph.
+    pub(crate) fn decide(&mut self, path: &[(Id, Polarity)], goal: Id) -> Option<Answer> {
+        self.rebuild();
+        let positive = |&(id, p)| (id, p == Polarity::Positive);
+        let path: Vec<_> = path.iter().map(positive).collect();
+        let Builder { host, rows } = self.builder();
+        host.decide(&rows, &path, goal)
     }
 
     /// Bring everything up to date with the terms and unions added since the
