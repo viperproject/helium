@@ -14,8 +14,8 @@ fn run(input: &str) -> vmir::Program {
     let mut globals_collector = GlobalsCollector::new(&interner);
     program.walk(&mut globals_collector);
     let globals = globals_collector.finalize().expect("globals error");
-    disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
+    disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck failed");
     translate(&typed, &crate::Config::default()).expect("translation failed")
 }
@@ -30,8 +30,8 @@ fn run_err(input: &str) -> TranslationError {
     let mut globals_collector = GlobalsCollector::new(&interner);
     program.walk(&mut globals_collector);
     let globals = globals_collector.finalize().expect("globals error");
-    disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
+    disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck failed");
     translate(&typed, &crate::Config::default())
         .expect_err("expected translation to fail")
@@ -284,8 +284,8 @@ method m(x: Perm, y: Perm)
     let mut globals_collector = GlobalsCollector::new(&interner);
     program.walk(&mut globals_collector);
     let globals = globals_collector.finalize().expect("globals error");
-    disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
+    disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     typecheck_program(&mut program, interner, &globals)
         .expect_err("`\\` on Perm operands must be rejected");
 }
@@ -1136,8 +1136,8 @@ predicate broken(this: Ref) {
     let mut globals_collector = GlobalsCollector::new(&interner);
     program.walk(&mut globals_collector);
     let globals = globals_collector.finalize().expect("globals error");
-    disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
+    disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck failed");
 
     // Must return `Err` cleanly — no panic from the unfilled `DeclSlot`.

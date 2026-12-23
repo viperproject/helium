@@ -213,6 +213,16 @@ pub fn run_file_timed(
                 .map_err(|e| PipelineError::Typecheck(format!("{e:?}")))?
         });
 
+        if let Err(errors) = phase!("macros", inline_macros(&mut program, &interner)) {
+            let named = errors
+                .iter()
+                .map(|(n, e)| (n.as_str(), MemberStatus::Rejected(e.to_string())));
+            if reject(&units, &mut rejected, named) {
+                continue;
+            }
+            return Err(PipelineError::Typecheck(format!("{errors:?}")));
+        }
+
         let disambiguation_errors = phase!(
             "disambiguate",
             disambiguate_reporting(&mut program, &interner, &globals)
@@ -231,12 +241,6 @@ pub fn run_file_timed(
                 "{disambiguation_errors:?}"
             )));
         }
-
-        phase!(
-            "macros",
-            inline_macros(&mut program, &interner)
-                .map_err(|e| PipelineError::Typecheck(format!("{e:?}")))?
-        );
 
         let (typed, type_errors) = phase!(
             "typecheck",

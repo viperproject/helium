@@ -205,6 +205,8 @@ peg::parser! {
             / let_in_exp()
             / forperm_exp()
             / a:acc_exp() { ExpKind::Acc(a) }
+            / kw(<"new">) _ "(" _ "*" _ ")" { ExpKind::New(StarOrNames::Star) }
+            / kw(<"new">) _ "(" _ args:(ident() ** comma()) _ ")" { ExpKind::New(StarOrNames::Names(args)) }
             / func_app()
             / i:ident() { ExpKind::Ident(i) }
 
@@ -416,15 +418,7 @@ peg::parser! {
             _ => Err("assignment lhs must be identifier or field access"),
         }}
 
-        rule assign_rhs() -> AssignRhs =
-              kw(<"new">) _ "(" _ "*" _ ")" { AssignRhs::New(StarOrNames::Star) }
-            / kw(<"new">) _ "(" _ args:(ident() ** comma()) _ ")" { AssignRhs::New(StarOrNames::Names(args))}
-            // An annotated call is an expression, as in Viper: only a bare call
-            // may be a method's.
-            / e:exp() { match *e.kind {
-                ExpKind::Call(Call { name, args, .. }) if e.annotations.is_empty() => AssignRhs::Call(Call { kind: None, name, args }),
-                _ => AssignRhs::Exp(e)
-            }}
+        rule assign_rhs() -> AssignRhs = e:exp() { AssignRhs::Exp(e) }
 
         rule constraining_block() -> () = kw(<"constraining">) _ "(" _ exp() ++ comma() _ ")" _ block()
 
@@ -446,7 +440,7 @@ peg::parser! {
             { Import { path: r.0, local: r.1, annotations } }
 
         rule define() -> Define = annotations:annotations() kw(<"define">) _ nm:idndecl() _ ids:(tupled(<idndecl()>))? _ body:expression_or_block()
-            { Define { name: nm, args: ids.unwrap_or_default(), body, annotations } }
+            { Define { name: nm, args: ids, body, annotations } }
 
         rule multi_decl() -> Vec<Declaration> =
             domain() / field() / adt()
@@ -1192,11 +1186,10 @@ fn annotations_are_kept_in_locations() {
     assert!(parse(r#"unfolding P(@a("x") r) in true"#).is_ok());
 }
 
-/// A call that is all of an assignment's right-hand side is a method call
-/// until it is resolved, and a method call has nowhere to keep annotations. An
-/// annotated one is an expression, as in Viper.
+/// The annotations of a call that is all of an assignment's right-hand side are
+/// kept: they say that it is an expression and not the call of a method.
 #[test]
-fn an_annotated_call_is_an_expression() {
+fn annotations_are_kept_on_an_assigned_call() {
     let rhs = |src| {
         let program = viper_parser::vpr_program(src).unwrap();
         let Declaration::Method(m) = &program.0[0] else {
@@ -1207,10 +1200,6 @@ fn an_annotated_call_is_an_expression() {
             other => panic!("expected an assignment, got {other:?}"),
         }
     };
-    assert!(matches!(
-        rhs("method m() { y := f(x) }"),
-        AssignRhs::Call(_)
-    ));
     for annotated in [
         r#"method m() { y := @a("x") f(x) }"#,
         r#"method m() { y := (@a("x") f(x)) }"#,

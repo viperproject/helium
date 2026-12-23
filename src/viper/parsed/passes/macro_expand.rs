@@ -4,9 +4,10 @@ use std::fmt;
 use lasso::Spur;
 
 use crate::viper::{
-    AssignLhs, AssignRhs, Define, Exp, ExpCallKind, ExpKind, ExpOrBlock, Program, Statement,
-    StatementKind, StmtCallKind,
+    Annotations, AssignLhs, AssignRhs, Block, Declaration, Define, Exp, ExpKind, ExpOrBlock, Ident,
+    IdnDecl, Program, Statement, StatementKind, StmtBlock,
     interner::Interner,
+    units::unit_name_interned,
     walk::{AstWalkable, AstWalkerMut},
 };
 
@@ -18,7 +19,12 @@ pub enum MacroResolutionError {
         expected: usize,
         found: usize,
     },
-    AssigningBlockMacro(String),
+    WithoutArguments(String),
+    StatementsInExpression(String),
+    ArgumentDoesNotFit {
+        parameter: String,
+        name: String,
+    },
 }
 
 impl fmt::Display for MacroResolutionError {
@@ -37,8 +43,17 @@ impl fmt::Display for MacroResolutionError {
                     "macro `{name}` expected {expected} argument(s), found {found}"
                 )
             }
-            MacroResolutionError::AssigningBlockMacro(name) => {
-                write!(f, "cannot assign statement macro `{name}` to a target")
+            MacroResolutionError::WithoutArguments(name) => {
+                write!(f, "macro `{name}` is used without its arguments")
+            }
+            MacroResolutionError::StatementsInExpression(name) => {
+                write!(f, "`{name}` stands for statements, not for an expression")
+            }
+            MacroResolutionError::ArgumentDoesNotFit { parameter, name } => {
+                write!(
+                    f,
+                    "the argument for `{parameter}` does not fit where macro `{name}` uses it"
+                )
             }
         }
     }
@@ -46,254 +61,310 @@ impl fmt::Display for MacroResolutionError {
 
 impl std::error::Error for MacroResolutionError {}
 
-struct ParameterSubstitutor<'a> {
-    bindings: &'a HashMap<Spur, Exp>,
-}
-
-impl<'a> AstWalkerMut<'_> for ParameterSubstitutor<'a> {
-    fn walk_mut_exp(&mut self, exp: &mut Exp) {
-        if let ExpKind::Ident(ident) = &*exp.kind
-            && let Some(arg) = self.bindings.get(&ident.id())
-        {
-            replace(exp, arg.clone());
-            return;
-        }
-        exp.walk_mut_children(self);
-    }
-}
-
-/// Put `by` where `exp` is: its kind, and its annotations after those written
-/// on `exp` itself.
-fn replace(exp: &mut Exp, by: Exp) {
-    exp.kind = by.kind;
-    exp.annotations.0.extend(by.annotations.0);
-}
-
+/// Replaces every use of a macro by the macro's body and drops the definitions.
+/// This comes before the names are resolved, so an argument can be the name of
+/// anything. The first error of each declaration comes with its name.
 pub fn inline_macros(
     program: &mut Program,
     interner: &Interner,
-) -> Result<(), Vec<MacroResolutionError>> {
-    let mut macro_dict = HashMap::default();
-
-    // Extract and remove all Define declarations from the AST
+) -> Result<(), Vec<(String, MacroResolutionError)>> {
+    let mut macros = HashMap::default();
     program.0.retain(|decl| {
-        if let crate::viper::Declaration::Define(define) = decl {
-            macro_dict.insert(define.name.0.id(), define.clone());
-            false // Remove from AST
-        } else {
-            true // Keep
-        }
+        let Declaration::Define(define) = decl else {
+            return true;
+        };
+        macros.insert(define.name.0.id(), define.clone());
+        false
     });
 
-    let mut inliner = MacroInliner {
+    let mut expander = MacroExpander {
         interner,
-        macro_dict,
-        expansion_stack: Vec::new(),
-        errors: Vec::new(),
+        macros: &macros,
+        stack: Vec::new(),
+        error: None,
     };
-
-    program.walk_mut(&mut inliner);
-
-    if inliner.errors.is_empty() {
+    let mut errors = Vec::new();
+    for decl in &mut program.0 {
+        decl.walk_mut(&mut expander);
+        if let Some(error) = expander.error.take() {
+            errors.push((unit_name_interned(decl, interner), error));
+        }
+    }
+    if errors.is_empty() {
         Ok(())
     } else {
-        Err(inliner.errors)
+        Err(errors)
     }
 }
 
-struct MacroInliner<'i> {
-    interner: &'i Interner,
-    macro_dict: HashMap<Spur, Define>,
-    expansion_stack: Vec<Spur>,
-    errors: Vec<MacroResolutionError>,
+/// Walks a declaration, and the body of each macro it uses. What it puts in, an
+/// argument or a body, is expanded already and is not walked again.
+struct MacroExpander<'m> {
+    interner: &'m Interner,
+    macros: &'m HashMap<Spur, Define>,
+    /// The macros whose bodies are walked. The parameters in scope are those of the
+    /// last.
+    stack: Vec<Use>,
+    /// The first error in the declaration. Nothing is expanded after it.
+    error: Option<MacroResolutionError>,
 }
 
-impl<'i> MacroInliner<'i> {
-    fn macro_name(&self, macro_id: Spur) -> String {
-        self.interner.resolve(&macro_id).to_string()
+/// A use of a macro.
+struct Use {
+    name: Spur,
+    /// By parameter. Wherever the name of a parameter stands it is the parameter,
+    /// never something else of that name.
+    arguments: HashMap<Spur, ExpOrBlock>,
+    /// The arguments that are macros, `None` for every other argument. What the body
+    /// expands to depends only on the macro and on these. So a use inside one with the
+    /// same two would never end, and any other expansion does.
+    macro_arguments: Vec<Option<Spur>>,
+}
+
+impl MacroExpander<'_> {
+    fn error(&mut self, error: MacroResolutionError) {
+        self.error.get_or_insert(error);
     }
 
-    fn try_enter_expansion(&mut self, macro_id: Spur) -> Result<(), MacroResolutionError> {
-        if self.expansion_stack.contains(&macro_id) {
-            Err(MacroResolutionError::CyclicMacroExpansion(
-                self.macro_name(macro_id),
-            ))
-        } else {
-            self.expansion_stack.push(macro_id);
-            Ok(())
+    fn text(&self, name: Spur) -> String {
+        self.interner.resolve(&name).to_string()
+    }
+
+    /// The argument for `name`, if it is a parameter of the macro at hand.
+    fn argument(&self, name: Spur) -> Option<ExpOrBlock> {
+        self.stack.last()?.arguments.get(&name).cloned()
+    }
+
+    /// Puts the argument for the parameter `name` in a place for a name that is no
+    /// expression: only another name can stand there.
+    fn put_name(&mut self, name: &mut Ident) {
+        let Some(argument) = self.argument(name.id()) else {
+            return;
+        };
+        if let ExpOrBlock::Exp(by) = argument
+            && by.annotations.is_empty()
+            && let ExpKind::Ident(by) = *by.kind
+        {
+            *name = by;
+            return;
         }
+        let used = self.stack.last().expect("it has the parameter");
+        self.error(MacroResolutionError::ArgumentDoesNotFit {
+            parameter: self.text(name.id()),
+            name: self.text(used.name),
+        });
     }
 
-    fn exit_expansion(&mut self) {
-        self.expansion_stack.pop();
-    }
-
-    fn check_arity(
-        &self,
-        macro_id: Spur,
-        expected: usize,
-        found: usize,
-    ) -> Result<(), MacroResolutionError> {
-        if expected != found {
-            Err(MacroResolutionError::ArityMismatch {
-                name: self.macro_name(macro_id),
-                expected,
-                found,
-            })
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Helper to expand a statement macro into a list of statements
-    fn expand_stmt_macro(
-        &mut self,
-        lhs: &[AssignLhs],
-        call: &mut crate::viper::Call<StmtCallKind>,
-    ) -> Option<Vec<Statement>> {
-        let macro_id = call.name.id();
-
-        if !lhs.is_empty() {
-            self.errors.push(MacroResolutionError::AssigningBlockMacro(
-                self.macro_name(macro_id),
-            ));
+    /// Expands `exp`, or returns the statements that it stands for. The bare name
+    /// of a macro with parentheses stays: it can be the argument of a macro that
+    /// calls it.
+    fn expand(&mut self, exp: &mut Exp) -> Option<StmtBlock> {
+        if self.error.is_some() {
             return None;
         }
-
-        let macro_def = self
-            .macro_dict
-            .get(&macro_id)
-            .expect("Macro definition to be present");
-
-        if let Err(e) = self.check_arity(macro_id, macro_def.args.len(), call.args.len()) {
-            self.errors.push(e);
-            return None;
-        }
-
-        let mut expanded_block = match &macro_def.body {
-            ExpOrBlock::Block(block) => block.clone(),
-            ExpOrBlock::Exp(_) => {
-                unreachable!("CallResolver should prevent exp macros in statement calls")
+        let (name, args) = match &mut *exp.kind {
+            ExpKind::Ident(name) => {
+                let name = name.id();
+                if let Some(argument) = self.argument(name) {
+                    return replace(exp, argument);
+                }
+                (name, None)
+            }
+            ExpKind::Call(call) => {
+                call.name.walk_mut(self);
+                (call.name.id(), Some(&mut call.args))
+            }
+            kind => {
+                // The variables of a quantifier hide parameters, as in Viper. That
+                // of `let` does not.
+                let mut hidden = Vec::new();
+                if let ExpKind::Quantifier(_, variables, ..) | ExpKind::ForPerm(variables, ..) =
+                    kind
+                    && let Some(used) = self.stack.last_mut()
+                {
+                    let names = variables.iter().map(|v| v.idn.0.id());
+                    hidden.extend(names.filter_map(|name| used.arguments.remove_entry(&name)));
+                }
+                kind.walk_mut_children(self);
+                if let Some(used) = self.stack.last_mut() {
+                    used.arguments.extend(hidden);
+                }
+                return None;
             }
         };
-
-        let mut bindings = HashMap::default();
-        for (param, arg) in macro_def.args.iter().zip(std::mem::take(&mut call.args)) {
-            bindings.insert(param.0.id(), arg);
-        }
-
-        let mut substitutor = ParameterSubstitutor {
-            bindings: &bindings,
+        let Some(define) = self.macros.get(&name) else {
+            for arg in args.into_iter().flatten() {
+                arg.walk_mut(self);
+            }
+            return None;
         };
-
-        if let Err(e) = self.try_enter_expansion(macro_id) {
-            self.errors.push(e);
+        if args.is_none() && define.args.is_some() {
+            return None;
+        }
+        let args = args.map(std::mem::take).unwrap_or_default();
+        let parameters = define.args.as_deref().unwrap_or_default();
+        if parameters.len() != args.len() {
+            self.error(MacroResolutionError::ArityMismatch {
+                name: self.text(name),
+                expected: parameters.len(),
+                found: args.len(),
+            });
             return None;
         }
 
-        // 1. Substitute the parameters
-        expanded_block.walk_mut(&mut substitutor);
-
-        // 2. Walk the expanded block with the inliner itself!
-        // This recursively flattens and inlines any nested macro calls perfectly.
-        expanded_block.walk_mut(self);
-
-        self.exit_expansion();
-
-        Some(expanded_block.0)
+        let args: Vec<_> = args.into_iter().map(|arg| self.value(arg)).collect();
+        let is_macro = |name: &Spur| self.macros.contains_key(name);
+        let macro_arguments = args.iter().map(|arg| match arg {
+            ExpOrBlock::Exp(arg) => named(arg).filter(is_macro),
+            ExpOrBlock::Block(_) => None,
+        });
+        let used = Use {
+            name,
+            macro_arguments: macro_arguments.collect(),
+            arguments: parameters.iter().map(|p| p.0.id()).zip(args).collect(),
+        };
+        let inside =
+            |outer: &Use| outer.name == name && outer.macro_arguments == used.macro_arguments;
+        if self.stack.iter().any(inside) {
+            self.error(MacroResolutionError::CyclicMacroExpansion(self.text(name)));
+            return None;
+        }
+        self.stack.push(used);
+        let body = match define.body.clone() {
+            ExpOrBlock::Exp(body) => self.value(body),
+            ExpOrBlock::Block(mut body) => {
+                self.statements(&mut body);
+                ExpOrBlock::Block(body)
+            }
+        };
+        self.stack.pop();
+        replace(exp, body)
     }
-}
 
-impl<'i> AstWalkerMut<'_> for MacroInliner<'i> {
-    // NEW: Intercept blocks to splice expanded macros directly into the statement list
-    fn walk_mut_block(&mut self, block: &mut crate::viper::StmtBlock) {
-        let mut new_stmts = Vec::new();
+    /// What `exp` stands for, expanded.
+    fn value(&mut self, mut exp: Exp) -> ExpOrBlock {
+        match self.expand(&mut exp) {
+            Some(block) => ExpOrBlock::Block(block),
+            None => ExpOrBlock::Exp(exp),
+        }
+    }
 
+    /// Expands the statements of `block`. The statements of a macro become
+    /// statements of the block that uses it, so what they declare is in scope
+    /// after it.
+    fn statements(&mut self, block: &mut StmtBlock) {
         for mut stmt in std::mem::take(&mut block.0) {
-            // Check if the statement is a macro call
-            if let StatementKind::Assign(lhs, AssignRhs::Call(call)) = &mut stmt.kind
-                && call.kind == Some(StmtCallKind::Macro)
+            if let StatementKind::Assign(targets, AssignRhs::Exp(exp)) = &mut stmt.kind
+                && targets.is_empty()
             {
-                // Walk the macro's arguments BEFORE expanding (matches the original order)
-                for arg in &mut call.args {
-                    arg.walk_mut(self);
-                }
-
-                if let Some(expanded_stmts) = self.expand_stmt_macro(lhs, call) {
-                    // INLINE the statements directly into the current block!
-                    // Annotations on the call are dropped with it: they have
-                    // nothing left to be on.
-                    new_stmts.extend(expanded_stmts);
+                // The parser puts the annotations before an expression that is a
+                // whole statement on the statement.
+                let annotations = std::mem::take(&mut stmt.annotations.0);
+                exp.annotations.0.splice(0..0, annotations);
+                if let Some(body) = self.expand(exp) {
+                    block.0.extend(body.0);
                     continue;
                 }
+                self.check_use(exp);
+                stmt.annotations = std::mem::take(&mut exp.annotations);
+            } else {
+                stmt.walk_mut(self);
             }
-
-            // If it's not a macro (or expansion failed), walk normally and keep it
-            stmt.walk_mut(self);
-            new_stmts.push(stmt);
+            block.0.push(stmt);
         }
-
-        block.0 = new_stmts;
     }
 
-    fn walk_mut_statement(&mut self, stmt: &mut Statement) {
-        stmt.walk_mut_children(self);
-
-        // Fallback: If a statement macro is called in a weird AST position where it
-        // wasn't inside a block (e.g. if you allow single-statement `if` branches without `{}`),
-        // we wrap it in a block here. Usually, `walk_mut_block` will intercept it first!
-        if let StatementKind::Assign(lhs, AssignRhs::Call(call)) = &mut stmt.kind
-            && call.kind == Some(StmtCallKind::Macro)
+    /// An error if `exp`, which is expanded, is the bare name of a macro.
+    fn check_use(&mut self, exp: &Exp) {
+        if let Some(name) = named(exp)
+            && self.macros.contains_key(&name)
         {
-            if let Some(expanded_stmts) = self.expand_stmt_macro(lhs, call) {
-                stmt.kind = StatementKind::Block(crate::viper::Block(expanded_stmts));
-            }
+            self.error(MacroResolutionError::WithoutArguments(self.text(name)));
         }
+    }
+}
+
+/// Put `by` where `exp` is. The annotations written on `exp` are on what takes its
+/// place, before its own. Statements cannot stand there and are returned.
+fn replace(exp: &mut Exp, by: ExpOrBlock) -> Option<StmtBlock> {
+    match by {
+        ExpOrBlock::Exp(by) => {
+            exp.kind = by.kind;
+            exp.annotations.0.extend(by.annotations.0);
+            None
+        }
+        ExpOrBlock::Block(mut block) => {
+            if block.0.is_empty() && !exp.annotations.is_empty() {
+                // Something for them to be on.
+                block.0.push(Statement {
+                    kind: StatementKind::Block(Block(Vec::new())),
+                    annotations: Annotations::default(),
+                });
+            }
+            for stmt in &mut block.0 {
+                let annotations = exp.annotations.0.iter().cloned();
+                stmt.annotations.0.splice(0..0, annotations);
+            }
+            Some(block)
+        }
+    }
+}
+
+/// The name that `exp` is.
+fn named(exp: &Exp) -> Option<Spur> {
+    match &*exp.kind {
+        ExpKind::Ident(name) => Some(name.id()),
+        _ => None,
+    }
+}
+
+impl AstWalkerMut<'_> for MacroExpander<'_> {
+    fn walk_mut_block(&mut self, block: &mut StmtBlock) {
+        self.statements(block);
     }
 
     fn walk_mut_exp(&mut self, exp: &mut Exp) {
-        exp.walk_mut_children(self);
-
-        if let ExpKind::Call(call) = &mut *exp.kind
-            && let Some(ExpCallKind::Macro) = call.kind
-        {
-            let macro_id = call.name.id();
-            let macro_def = self
-                .macro_dict
-                .get(&macro_id)
-                .expect("Macro definition to be present");
-
-            if let Err(e) = self.check_arity(macro_id, macro_def.args.len(), call.args.len()) {
-                self.errors.push(e);
-                return;
-            }
-
-            let mut expanded_exp = match &macro_def.body {
-                ExpOrBlock::Exp(exp) => exp.clone(),
-                ExpOrBlock::Block(_) => {
-                    unreachable!("CallResolver should prevent block macros in expression calls")
-                }
-            };
-
-            let mut bindings = HashMap::default();
-            for (param, arg) in macro_def.args.iter().zip(std::mem::take(&mut call.args)) {
-                bindings.insert(param.0.id(), arg);
-            }
-
-            let mut substitutor = ParameterSubstitutor {
-                bindings: &bindings,
-            };
-            expanded_exp.walk_mut(&mut substitutor);
-
-            if let Err(e) = self.try_enter_expansion(macro_id) {
-                self.errors.push(e);
-                return;
-            }
-            expanded_exp.walk_mut(self);
-            self.exit_expansion();
-
-            replace(exp, expanded_exp);
+        let name = match &*exp.kind {
+            ExpKind::Call(call) => Some(call.name.id()),
+            _ => named(exp),
+        };
+        if self.expand(exp).is_some() {
+            let name = name.expect("only a name stands for statements");
+            self.error(MacroResolutionError::StatementsInExpression(
+                self.text(name),
+            ));
         }
+        self.check_use(exp);
+    }
+
+    fn walk_mut_assign_lhs(&mut self, lhs: &mut AssignLhs) {
+        let AssignLhs::Ident(name) = lhs else {
+            return lhs.walk_mut_children(self);
+        };
+        if let Some(ExpOrBlock::Exp(argument)) = self.argument(name.id())
+            && let ExpKind::Field(receiver, field) = *argument.kind
+            && argument.annotations.is_empty()
+        {
+            *lhs = AssignLhs::Field(receiver, field);
+        } else {
+            self.put_name(name);
+        }
+    }
+
+    fn walk_mut_ident(&mut self, name: &mut Ident) {
+        self.put_name(name);
+    }
+
+    /// The name of a parameter is no parameter in a declaration.
+    fn walk_mut_idn_decl(&mut self, _: &mut IdnDecl) {}
+
+    /// The name of a label is the exception: a parameter can give it. Both are
+    /// Viper's rules.
+    fn walk_mut_statement_kind(&mut self, stmt: &mut StatementKind) {
+        if let StatementKind::Label(name, _) = stmt {
+            self.put_name(&mut name.0);
+        }
+        stmt.walk_mut_children(self);
     }
 }
 
@@ -319,8 +390,8 @@ method m(y: Int) { assert @outer("o") positive(@arg("x") y) }
         let mut globals = GlobalsCollector::new(&interner);
         program.walk(&mut globals);
         let globals = globals.finalize().unwrap();
-        disambiguate(&mut program, &interner, &globals).unwrap();
         inline_macros(&mut program, &interner).unwrap();
+        disambiguate(&mut program, &interner, &globals).unwrap();
 
         let body = program.0.iter().find_map(|d| match d {
             Declaration::Method(m) => m.body.as_ref(),

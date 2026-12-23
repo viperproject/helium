@@ -3,9 +3,6 @@ use num::{BigInt, BigRational};
 
 use crate::viper::parsed::ast::*;
 
-type ExpCall = Call<ExpCallKind>;
-type StmtCall = Call<StmtCallKind>;
-
 macro_rules! walk_children {
     ($name:ident, $l:lifetime, $ty:ident) => {
         fn $name(&mut self, ast: &$l $ty) {
@@ -34,9 +31,7 @@ pub trait AstWalker<'a>: Sized {
     walk_children!(walk_exp, 'a, Exp);
     walk_children!(walk_exp_kind, 'a, ExpKind);
     walk_children!(walk_exp_call_kind, 'a, ExpCallKind);
-    walk_children!(walk_stmt_call_kind, 'a, StmtCallKind);
-    walk_children!(walk_exp_call, 'a, ExpCall);
-    walk_children!(walk_stmt_call, 'a, StmtCall);
+    walk_children!(walk_exp_call, 'a, Call);
     walk_children!(walk_const, 'a, ConstKind);
     walk_children!(walk_quantifier_kind, 'a, QuantifierKind);
     walk_children!(walk_acc_exp, 'a, AccExp);
@@ -101,9 +96,7 @@ pub trait AstWalkerMut<'a>: Sized {
     walk_mut_children!(walk_mut_exp, 'a, Exp);
     walk_mut_children!(walk_mut_exp_kind, 'a, ExpKind);
     walk_mut_children!(walk_mut_exp_call_kind, 'a, ExpCallKind);
-    walk_mut_children!(walk_mut_stmt_call_kind, 'a, StmtCallKind);
-    walk_mut_children!(walk_mut_exp_call, 'a, ExpCall);
-    walk_mut_children!(walk_mut_stmt_call, 'a, StmtCall);
+    walk_mut_children!(walk_mut_exp_call, 'a, Call);
     walk_mut_children!(walk_mut_const, 'a, ConstKind);
     walk_mut_children!(walk_mut_quantifier_kind, 'a, QuantifierKind);
     walk_mut_children!(walk_mut_acc_exp, 'a, AccExp);
@@ -288,6 +281,7 @@ walk_enum!(
     Acc(a),
     Field(e, i),
     Call(a),
+    New(n),
     AdtDestructor(e, i),
     AdtDiscriminator(e, i),
     Unfolding(acc_exp, e),
@@ -309,25 +303,9 @@ walk_enum!(
     Function,
     DomainFunction,
     Predicate,
-    AdtConstructor,
-    Macro
+    AdtConstructor
 );
-walk_enum!(
-    StmtCallKind,
-    walk_stmt_call_kind,
-    walk_mut_stmt_call_kind,
-    Method,
-    Macro
-);
-walk_struct!(ExpCall, walk_exp_call, walk_mut_exp_call, kind, name, args);
-walk_struct!(
-    StmtCall,
-    walk_stmt_call,
-    walk_mut_stmt_call,
-    kind,
-    name,
-    args
-);
+walk_struct!(Call, walk_exp_call, walk_mut_exp_call, kind, name, args);
 walk_enum!(
     ConstKind,
     walk_const,
@@ -433,8 +411,7 @@ walk_enum!(
     AssignRhs,
     walk_assign_rhs,
     walk_mut_assign_rhs,
-    New(n),
-    Call(k),
+    Call(name, args),
     Exp(e)
 );
 walk_enum!(

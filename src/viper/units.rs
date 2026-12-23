@@ -9,9 +9,9 @@
 //! it, since half a domain is not a domain.
 //!
 //! Each unit records what it **provides** (the global names it introduces) and
-//! what it **uses** (every identifier mentioned anywhere inside it, an
-//! over-approximation: a local shadowing a global name is counted as a use of
-//! the global). That is enough to answer the one question the pipeline asks:
+//! what it **uses** (every identifier mentioned anywhere inside it but the
+//! parameters of a macro, an over-approximation: a local shadowing a global name
+//! is counted as a use of the global). That is enough to answer the one question the pipeline asks:
 //! once a unit is rejected, which other units cannot be verified either?
 
 use crate::dhash::{HashMap, HashSet};
@@ -219,5 +219,11 @@ fn idents_of(decl: &Declaration) -> HashSet<String> {
     }
     let mut c = Collect(HashSet::default());
     decl.walk(&mut c);
+    // In a macro the name of a parameter stands for its argument.
+    if let Declaration::Define(define) = decl {
+        for parameter in define.args.iter().flatten() {
+            c.0.remove(&ident_name(&parameter.0));
+        }
+    }
     c.0
 }

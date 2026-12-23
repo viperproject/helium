@@ -131,10 +131,10 @@ pub fn check_declaration(decl: &Declaration) -> Result<(), AnnotationError> {
     check.0
 }
 
-/// The first misuse of [`DEPTH`] before an expression of `decl`, in source
-/// order. For a declaration whose macros are expanded and whose calls are
-/// resolved: an annotation before a macro's use is on what the macro expands
-/// to, and a `forall` over a predicate is a quantified permission.
+/// The first misuse of [`DEPTH`] in `decl`, in source order. For a declaration
+/// whose macros are expanded and whose calls are resolved: an annotation before
+/// a macro's use is on what the macro expands to, and a `forall` over a
+/// predicate is a quantified permission.
 pub fn check_depths(decl: &Declaration) -> Result<(), AnnotationError> {
     let mut check = Expanded(Ok(()));
     decl.walk(&mut check);
@@ -192,5 +192,12 @@ impl<'a> AstWalker<'a> for Expanded {
             };
         }
         exp.kind.walk(self);
+    }
+
+    /// Those of everything that is not an expression.
+    fn walk_annotations(&mut self, annotations: &'a Annotations) {
+        if self.0.is_ok() && annotations.has(DEPTH) {
+            self.0 = Err(AnnotationError::Misused(DEPTH, "is for a quantifier"));
+        }
     }
 }

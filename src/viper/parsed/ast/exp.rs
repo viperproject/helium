@@ -58,7 +58,10 @@ pub enum ExpKind {
 
     /// Application of a function, predicate, macro, or adt constructor.
     /// ident(e1, ..., en)
-    Call(Call<ExpCallKind>),
+    Call(Call),
+
+    /// `new(f, g)` or `new(*)`. Only an assignment may use it.
+    New(StarOrNames),
 
     /// adt.member
     AdtDestructor(Exp, Ident),
@@ -103,23 +106,23 @@ pub enum ExpKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum StarOrNames {
+    Star,
+    Names(Vec<Ident>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ExpCallKind {
     Function,
     DomainFunction,
     Predicate,
     AdtConstructor,
-    Macro,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum StmtCallKind {
-    Method,
-    Macro,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Call<KnownCallKind> {
-    pub kind: Option<KnownCallKind>,
+pub struct Call {
+    /// `None` until the names are resolved.
+    pub kind: Option<ExpCallKind>,
     pub name: Ident,
     pub args: Vec<Exp>,
 }

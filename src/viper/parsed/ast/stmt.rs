@@ -38,14 +38,9 @@ pub enum AssignLhs {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AssignRhs {
     Exp(Exp),
-    Call(Call<StmtCallKind>),
-    New(StarOrNames),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum StarOrNames {
-    Star,
-    Names(Vec<Ident>),
+    /// The call of a method. The parser cannot tell it from an expression, so it
+    /// is one until the names are resolved.
+    Call(Ident, Vec<Exp>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

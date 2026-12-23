@@ -1,0 +1,15 @@
+// The names in the body of a macro are looked up where the macro is used, so one that
+// is not used may mention anything.
+//
+// The reachability and flow-framework preambles (`Rea/reachability/_preambles`,
+// `Flo/_preambles/array`) define macros over names that only the importing
+// file declares.
+field val: Int
+
+define SLOT(a, i) loc(a, i).val
+
+method m(x: Ref)
+  requires acc(x.val)
+{
+  x.val := 1
+}

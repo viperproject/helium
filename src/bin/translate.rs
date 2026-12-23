@@ -45,8 +45,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     program.walk(&mut globals_collector);
     let globals = globals_collector.finalize().expect("globals error");
 
-    disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
+    disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
 
     let typed = typecheck_program(&mut program, interner, &globals)
         .map_err(|e| format!("typecheck failed: {e:?}"))?;

@@ -104,8 +104,7 @@ pub enum GlobalKind {
     Domain,
     Adt,
     AdtConstructor,
-    ExpMacro,
-    StmtMacro,
+    Macro,
     /// The kinds below have no [`GlobalSignature`]: they only take part in
     /// Viper's duplicate-identifier check.
     AdtField,
@@ -124,8 +123,7 @@ impl fmt::Display for GlobalKind {
             Self::Domain => "domain",
             Self::Adt => "ADT",
             Self::AdtConstructor => "ADT constructor",
-            Self::ExpMacro => "macro",
-            Self::StmtMacro => "macro",
+            Self::Macro => "macro",
             Self::AdtField => "ADT field",
             Self::Axiom => "axiom",
             Self::TypeParam => "type parameter",
@@ -144,8 +142,7 @@ pub enum GlobalSignature {
     Domain(DomainSig),
     Adt(AdtSig),
     AdtConstructor(AdtConstructorSig),
-    ExpMacro,
-    StmtMacro,
+    Macro,
 }
 
 impl GlobalSignature {
@@ -159,8 +156,7 @@ impl GlobalSignature {
             Self::Domain(_) => GlobalKind::Domain,
             Self::Adt(_) => GlobalKind::Adt,
             Self::AdtConstructor(_) => GlobalKind::AdtConstructor,
-            Self::ExpMacro => GlobalKind::ExpMacro,
-            Self::StmtMacro => GlobalKind::StmtMacro,
+            Self::Macro => GlobalKind::Macro,
         }
     }
 }
@@ -570,12 +566,7 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
     }
 
     fn walk_define(&mut self, define: &'ast super::Define) {
-        let sig_enum = match define.body {
-            super::ExpOrBlock::Exp(_) => GlobalSignature::ExpMacro,
-            super::ExpOrBlock::Block(_) => GlobalSignature::StmtMacro,
-        };
-
-        self.register(&define.name, sig_enum);
+        self.register(&define.name, GlobalSignature::Macro);
     }
 }
 
