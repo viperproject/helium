@@ -80,6 +80,23 @@ pub(crate) fn mentions_pair(exp: &Exp) -> bool {
     find.0
 }
 
+/// Whether an expression contains a `perm` that is not inside of a pair `[A, B]`.
+pub(crate) fn mentions_perm_outside_pair(exp: &Exp) -> bool {
+    struct FindPerm(bool);
+    impl<'a> AstWalker<'a> for FindPerm {
+        fn walk_exp_kind(&mut self, exp: &'a ExpKind) {
+            match exp {
+                ExpKind::BinOp(BinOp::InhaleExhale, ..) => {}
+                ExpKind::UnOp(UnOp::Perm, _) => self.0 = true,
+                _ => exp.walk_children(self),
+            }
+        }
+    }
+    let mut find = FindPerm(false);
+    exp.walk(&mut find);
+    find.0
+}
+
 /// Whether an expression contains a pair `[A, B]` with a permission in either
 /// side.
 pub(crate) fn mentions_acc_in_pair(exp: &Exp) -> bool {

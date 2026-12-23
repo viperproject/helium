@@ -1,0 +1,79 @@
+// Where an invariant is checked, `acc(x.f)` was given up and `perm(x.f)` is `none`.
+// Where it is assumed, `acc(x.f)` was gained. So one `perm` for both proves `false`.
+field f: Int
+
+predicate P(x: Ref) { acc(x.f) }
+
+method in_a_loop(x: Ref, n: Int)
+  requires acc(x.f)
+{
+  var i: Int := 0
+  while (i < n)
+    invariant acc(x.f) && perm(x.f) == none //~ ERROR: `perm` in an invariant is only allowed inside an inhale-exhale assertion
+  {
+    i := i + 1
+  }
+  assert false
+}
+
+method at_a_label(x: Ref, n: Int)
+  requires acc(x.f)
+{
+  var i: Int := 0
+  label head
+    invariant acc(x.f)
+    invariant perm(x.f) == none //~ ERROR: `perm` in an invariant is only allowed inside an inhale-exhale assertion
+  i := i + 1
+  if (i < n) {
+    goto head
+  }
+  assert false
+}
+
+// The rule also covers a `perm` below other expressions.
+method in_an_unfolding(x: Ref, n: Int)
+  requires P(x)
+{
+  var i: Int := 0
+  while (i < n)
+    invariant P(x) && (unfolding P(x) in perm(x.f) == none) //~ ERROR: `perm` in an invariant is only allowed inside an inhale-exhale assertion
+  {
+    i := i + 1
+  }
+}
+
+method in_an_amount(x: Ref, n: Int)
+  requires acc(x.f)
+{
+  var i: Int := 0
+  while (i < n)
+    invariant acc(x.f, perm(x.f)) //~ ERROR: `perm` in an invariant is only allowed inside an inhale-exhale assertion
+  {
+    i := i + 1
+  }
+}
+
+method beside_a_pair(x: Ref, n: Int)
+  requires acc(x.f)
+{
+  var i: Int := 0
+  while (i < n)
+    invariant acc(x.f) && [perm(x.f) == write, true] && perm(x.f) == none //~ ERROR: `perm` in an invariant is only allowed inside an inhale-exhale assertion
+  {
+    i := i + 1
+  }
+}
+
+// Each half says what is true where it is used.
+method in_a_pair(x: Ref, n: Int)
+  requires acc(x.f)
+{
+  var i: Int := 0
+  while (i < n)
+    invariant acc(x.f) && [perm(x.f) == write, perm(x.f) == none]
+  {
+    i := i + 1
+  }
+  assert perm(x.f) == write
+  assert false //~ ERROR: assertion failed
+}
