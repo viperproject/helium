@@ -96,6 +96,16 @@ pub(in crate::verify::heap) fn merge_heaps(
             }
         }
     }
+    // Each arm stated what its permissions allow under its own condition. For what both
+    // hold it is stated once more, and then it is known whichever arm was taken. That can
+    // make two addresses one (`b ? x : y` once `b` is known), so it comes after the
+    // pairing. `held_on_both` is only for this: the single chunks first, so that each set
+    // meets all of them.
+    let mut held_on_both = on_both
+        .into_iter()
+        .fold(Heap::empty_in(region), |h, (kind, chunk)| {
+            with_room_for(ctx, &h, kind, chunk)
+        });
     // Chunk sets: one held on both arms is kept once (see `merge_sets`).
     let kinds = h_then.kinds().chain(h_els.kinds()).collect::<HashSet<_>>();
     for kind in kinds {
@@ -105,19 +115,13 @@ pub(in crate::verify::heap) fn merge_heaps(
             h_then.qp_chunks_of(kind),
             h_els.qp_chunks_of(kind),
         );
-        for set in sets {
+        for (set, both) in sets {
+            if both {
+                held_on_both = with_room_for_set(ctx, &held_on_both, kind, set.clone());
+            }
             out = out.with_qp_chunk(kind, set);
         }
     }
-    // Each arm stated what its permissions allow under its own condition. For what both
-    // hold it is stated once more, and then it is known whichever arm was taken. That can
-    // make two addresses one (`b ? x : y` once `b` is known), so it comes after the
-    // pairing. The heap built here only says which of them are beside each other.
-    on_both
-        .into_iter()
-        .fold(Heap::empty_in(region), |h, (kind, chunk)| {
-            with_room_for(ctx, &h, kind, chunk)
-        });
     ctx.egraph.rebuild();
     out
 }
@@ -126,13 +130,14 @@ pub(in crate::verify::heap) fn merge_heaps(
 ///
 /// A set held on both arms is two copies of one inhale: they share their
 /// `origin`. Such a pair is kept once ([`merge_set`]). A set held on one arm
-/// only counts where that arm was taken: its guard gets the arm's literal.
+/// only counts where that arm was taken: its guard gets the arm's literal. Each comes
+/// with whether both arms hold it.
 fn merge_sets(
     ctx: &mut VerifyContext<'_>,
     cond: Id,
     then: &[QuantChunk],
     els: &[QuantChunk],
-) -> Vec<QuantChunk> {
+) -> Vec<(QuantChunk, bool)> {
     let mut els_left: Vec<Option<&QuantChunk>> = els.iter().map(Some).collect();
     let mut out = Vec::new();
     for t in then {
@@ -143,12 +148,12 @@ fn merge_sets(
             })
             .and_then(Option::take);
         out.push(match partner {
-            Some(e) => merge_set(ctx, cond, t, e),
-            None => t.under(ctx, (cond, Polarity::Positive)),
+            Some(e) => (merge_set(ctx, cond, t, e), true),
+            None => (t.under(ctx, (cond, Polarity::Positive)), false),
         });
     }
     for e in els_left.into_iter().flatten() {
-        out.push(e.under(ctx, (cond, Polarity::Negative)));
+        out.push((e.under(ctx, (cond, Polarity::Negative)), false));
     }
     out
 }
@@ -288,10 +293,11 @@ pub(in crate::verify::heap) fn union_heaps(
                     break;
                 }
             }
-            out = match hit {
-                Some((j, c)) => out.with_qp_chunk_replaced(kind, j, c),
-                None => out.with_qp_chunk(kind, set.clone()),
+            let (beside, set) = match hit {
+                Some((j, c)) => (out.with_qp_chunk_removed(kind, j), c),
+                None => (out, set.clone()),
             };
+            out = with_room_for_set(ctx, &beside, kind, set);
         }
     }
     ctx.egraph.rebuild();

@@ -1,0 +1,140 @@
+// What fits beside a quantified permission may be one of its locations, and so may what
+// is never held together with it.
+field f: Int
+field g: Int
+
+predicate P(x: Ref)
+
+predicate Both(s: Set[Ref], b: Ref) {
+  (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && acc(b.f)
+}
+
+method alloc() returns (b: Ref)
+  ensures acc(b.f)
+
+// There is room for another half.
+method half(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+{
+  inhale acc(b.f, 1/2)
+  assert b != a //~ ERROR: assertion failed
+}
+
+method halfOfASetSecond(s: Set[Ref], b: Ref)
+  requires acc(b.f, 1/2)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+{
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+method anotherField(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  inhale acc(b.g)
+  assert b != a //~ ERROR: assertion failed
+}
+
+// One predicate can be held twice.
+method aPredicate(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> P(x))
+{
+  inhale P(b)
+  assert b != a //~ ERROR: assertion failed
+}
+
+// Never both at once.
+method onOtherBranches(s: Set[Ref], a: Ref, b: Ref, c: Bool)
+  requires a in s
+{
+  if (c) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) } else { inhale acc(b.f) }
+  assert b != a //~ ERROR: assertion failed
+}
+
+method onOneBranch(s: Set[Ref], a: Ref, b: Ref, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  if (c) { inhale acc(b.f) }
+  assert b != a //~ ERROR: assertion failed
+}
+
+// `a.f` was given away, so `b` may be `a`.
+method takenBefore(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale acc(a.f)
+  inhale acc(b.f)
+  assert b != a //~ ERROR: assertion failed
+}
+
+// `c.f` comes in as a whole, so both halves were taken from it: `a` is `c`.
+method aPartWasTakenBefore(s: Set[Ref], a: Ref, c: Ref)
+  requires a in s && c in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale acc(a.f, 1/2)
+  exhale acc(c.f, 1/2)
+  inhale acc(c.f)
+  assert a != c //~ ERROR: assertion failed
+}
+
+method anAmountThatFitsOnOneBranch(s: Set[Ref], b: Ref, c: Bool)
+  requires c ? acc(b.f) : acc(b.f, 1/2)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+{
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+// Half of `Both` holds half of each, so `b` can be in `s`.
+method aPartOfAPredicate(s: Set[Ref], b: Ref)
+  requires b in s && acc(Both(s, b), 1/2)
+{
+  unfold acc(Both(s, b), 1/2)
+  assert false //~ ERROR: assertion failed
+}
+
+// What is known of `b` is no contradiction.
+method consistent(s: Set[Ref], a: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var b: Ref
+  b := alloc()
+  assert false //~ ERROR: assertion failed
+}
+
+// `a` may be the one that comes in: what is left of it and what comes in are a whole.
+method theTakenOne(s: Set[Ref], a: Ref, b: Ref, c: Ref)
+  requires a in s && b in s && c in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale acc(a.f, 1/2)
+  exhale acc(b.f, 1/2)
+  inhale acc(c.f, 1/2)
+  assert c == a || c == b
+  assert c == a //~ ERROR: assertion failed
+}
+
+// A half of `b.f` fits beside the half that `s` has.
+method afterALoopOverAPart(s: Set[Ref], t: Set[Ref], n: Int)
+  requires t subset s && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+{
+  var b: Ref
+  var i: Int := 0
+  b := alloc()
+  while (i < n)
+    invariant acc(b.f, 1/2)
+    invariant forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+  {
+    b := alloc()
+    i := i + 1
+  }
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+// Less than a half is left of `a.f`, so another half fits.
+method anUnknownShareWasTaken(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale acc(a.f, 1/2)
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  inhale acc(b.f, 1/2)
+  assert b != a //~ ERROR: assertion failed
+}
