@@ -24,10 +24,14 @@
 //! rule timings and the SMT rung's build/solve time.
 //!
 //! `--json` prints one JSON object on stdout instead of the text rows: every
-//! member's status, the phase timings, per-member verify times, the full
-//! [`VerifyStats`](helium::verify::VerifyStats), peak memory and the git
-//! commit the binary was built from. Nothing is printed on stderr unless
-//! `--breakdown` asks for it. This is the interface the benchmark runner reads.
+//! member's status, the warnings if there are any, the phase timings,
+//! per-member verify times, the full [`VerifyStats`](helium::verify::VerifyStats),
+//! peak memory and the git commit the binary was built from. Nothing is printed
+//! on stderr unless `--breakdown` asks for it. This is the interface the
+//! benchmark runner reads.
+//!
+//! A `[WARNING]` line below the text rows says what the rows leave out
+//! ([`helium::viper::warnings`]).
 //!
 //! Exit status is 1 if any row is not `[OK]` — an unproved obligation, an
 //! unsupported construct, a declaration skipped because one it depends on was
@@ -37,8 +41,9 @@
 mod cli;
 
 use clap::Parser;
-use helium::pipeline::{MemberResult, PhaseTimings, PipelineError};
+use helium::pipeline::{Outcome, PipelineError};
 use helium::verify::VerifyStats;
+use helium::viper::warnings::Warning;
 use helium::{Config, peak_memory, pipeline};
 use serde::{Serialize, Serializer};
 use std::{path::Path, process::ExitCode, time::Duration};
@@ -69,17 +74,6 @@ const VERSION: &str = concat!(
 /// true after the rules have run on the live graph, and `stats.prove_refuted` also those
 /// outside a block.
 const JSON_SCHEMA: u64 = 4;
-
-/// What [`pipeline::run_file_timed`] returns.
-type Outcome = Result<
-    (
-        Vec<MemberResult>,
-        PhaseTimings,
-        Vec<(String, Duration)>,
-        VerifyStats,
-    ),
-    PipelineError,
->;
 
 #[derive(Parser)]
 #[command(version = VERSION)]
@@ -119,7 +113,7 @@ fn main() -> ExitCode {
             }
         }
     };
-    let outcome = pipeline::run_file_timed(Path::new(&args.file), &config);
+    let outcome = pipeline::run_file(Path::new(&args.file), &config);
     if args.json {
         report_json(&args, config_path.as_deref(), overrides, &outcome)
     } else {
@@ -163,6 +157,8 @@ struct Report<'a> {
 #[derive(Serialize)]
 struct Run<'a> {
     results: Vec<MemberRow<'a>>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    warnings: &'a [Warning],
     #[serde(serialize_with = "seconds")]
     phases: &'a [(&'static str, Duration)],
     total: f64,
@@ -191,28 +187,27 @@ fn report_json(
     args: &Args,
     config: Option<&Path>,
     overrides: Vec<String>,
-    outcome: &Outcome,
+    outcome: &Result<Outcome, PipelineError>,
 ) -> ExitCode {
-    let run = outcome
-        .as_ref()
-        .ok()
-        .map(|(results, timings, member_times, stats)| Run {
-            results: results
-                .iter()
-                .map(|(name, status)| MemberRow {
-                    name,
-                    status: status.tag(),
-                    detail: Some(status.to_string()).filter(|d| !d.is_empty()),
-                })
-                .collect(),
-            phases: &timings.phases,
-            total: timings.total.as_secs_f64(),
-            member_times,
-            stats,
-        });
+    let run = outcome.as_ref().ok().map(|outcome| Run {
+        results: outcome
+            .results
+            .iter()
+            .map(|(name, status)| MemberRow {
+                name,
+                status: status.tag(),
+                detail: Some(status.to_string()).filter(|d| !d.is_empty()),
+            })
+            .collect(),
+        warnings: &outcome.warnings,
+        phases: &outcome.timings.phases,
+        total: outcome.timings.total.as_secs_f64(),
+        member_times: &outcome.member_times,
+        stats: &outcome.stats,
+    });
     let clean = outcome
         .as_ref()
-        .is_ok_and(|(results, ..)| results.iter().all(|(_, s)| s.is_ok()));
+        .is_ok_and(|outcome| outcome.results.iter().all(|(_, s)| s.is_ok()));
     let report = Report {
         schema: JSON_SCHEMA,
         commit: env!("HELIUM_GIT_COMMIT"),
@@ -229,15 +224,21 @@ fn report_json(
         "{}",
         serde_json::to_string(&report).expect("a report is plain data")
     );
-    if let (true, Ok((_, _, member_times, stats))) = (args.breakdown, outcome) {
-        print_breakdown(member_times, stats);
+    if let (true, Ok(outcome)) = (args.breakdown, outcome) {
+        print_breakdown(&outcome.member_times, &outcome.stats);
     }
     exit_code(clean)
 }
 
-/// The default text rows on stdout, timings and counters on stderr.
-fn report_text(outcome: &Outcome, breakdown: bool) -> ExitCode {
-    let (results, timings, member_times, stats) = match outcome {
+/// The default text rows and warnings on stdout, timings and counters on stderr.
+fn report_text(outcome: &Result<Outcome, PipelineError>, breakdown: bool) -> ExitCode {
+    let Outcome {
+        results,
+        warnings,
+        timings,
+        member_times,
+        stats,
+    } = match outcome {
         Ok(o) => o,
         Err(e) => {
             eprintln!("[PIPELINE-ERROR] {e}");
@@ -255,6 +256,9 @@ fn report_text(outcome: &Outcome, breakdown: bool) -> ExitCode {
         } else {
             println!("  [{tag}] {name}: {detail}");
         }
+    }
+    for warning in warnings {
+        println!("[WARNING] {warning}");
     }
     eprintln!(
         "[TIMING]

@@ -1,10 +1,12 @@
 //! Runs the corpus under `tests/cases/` with [`ui_test`].
 //!
-//! Every case in `passing/` must verify. A case in any other directory must
-//! not, and it marks each member that does not verify where the problem is:
+//! Every case in `passing/` and `warnings/` must verify, and a case in any
+//! other directory must not. Outside `passing/`, a case marks each warning and
+//! each member that does not verify where the problem is:
 //!
 //! ```text
 //! assert x == 1        //~ ERROR: assertion failed
+//! decreases n          //~ WARN: termination is not checked: f, g
 //! method caller()      //~ NOTE: depends on `callee`, which was not verified
 //! ```
 //!
@@ -20,7 +22,7 @@
 //! `ui_test` runs a command per case, so this binary runs itself with
 //! [`CASE`] to verify a single file.
 
-use helium::pipeline::{self, MemberStatus};
+use helium::pipeline::{self, MemberStatus, Outcome};
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
@@ -47,12 +49,13 @@ fn main() -> ui_test::Result<ExitCode> {
     std::env::set_current_dir(env!("CARGO_MANIFEST_DIR"))?;
     let args = Args::test()?;
     let mut configs = vec![
-        config("passing", true),
-        config("failing", false),
+        config("passing", true, false),
+        config("warnings", true, true),
+        config("failing", false, true),
         // Promote a case that starts to verify to `passing/`, and update the
         // tracking doc named in its header.
-        config("known_limitations", false),
-        config("unsupported", false),
+        config("known_limitations", false, true),
+        config("unsupported", false, true),
     ];
     for config in &mut configs {
         config.with_args(&args);
@@ -78,7 +81,7 @@ fn main() -> ui_test::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn config(category: &str, verifies: bool) -> Config {
+fn config(category: &str, verifies: bool, annotated: bool) -> Config {
     let mut config = Config::dummy();
     config.root_dir = Path::new("tests/cases").join(category);
     assert!(config.root_dir.is_dir(), "no cases in {category}/");
@@ -90,17 +93,21 @@ fn config(category: &str, verifies: bool) -> Config {
     config.diagnostic_extractor = diagnostics;
     let defaults = config.comment_defaults.base();
     defaults.exit_status = Spanned::dummy(if verifies { 0 } else { 1 }).into();
-    defaults.require_annotations = Spanned::dummy(!verifies).into();
+    defaults.require_annotations = Spanned::dummy(annotated).into();
     defaults.require_annotations_for_level = Spanned::dummy(Level::Note).into();
     config
 }
 
-/// Verify one case with the suite's settings and report each member that did
-/// not verify on stderr, in the form [`diagnostics`] reads back. A case that
-/// could not be run is reported in a form no annotation matches.
+/// Verify one case with the suite's settings and report each warning and each
+/// member that did not verify on stderr, in the form [`diagnostics`] reads
+/// back. A case that could not be run is reported in a form no annotation
+/// matches.
 fn run_case(path: &Path) -> ExitCode {
-    let results = match pipeline::run_file(path, &helium::Config::for_suite(path)) {
-        Ok(results) => results,
+    let outcome = pipeline::run_file(path, &helium::Config::for_suite(path));
+    let Outcome {
+        results, warnings, ..
+    } = match outcome {
+        Ok(outcome) => outcome,
         Err(e) => {
             eprintln!("pipeline error: {e}");
             return ExitCode::FAILURE;
@@ -109,6 +116,13 @@ fn run_case(path: &Path) -> ExitCode {
     if results.is_empty() {
         eprintln!("pipeline error: no members to verify");
         return ExitCode::FAILURE;
+    }
+    for warning in &warnings {
+        eprintln!(
+            "warning: {}: {}",
+            warning.message,
+            warning.members.join(", ")
+        );
     }
     for (member, status) in &results {
         match status {

@@ -28,7 +28,11 @@ use std::time::{Duration, Instant};
 
 use crate::viper::{
     GlobalsCollector, IdentCollector, annotations, disambiguate_reporting, inline_macros,
-    typecheck_program_reporting, units::Units, unsupported::scan_declaration, walk::AstWalkable,
+    typecheck_program_reporting,
+    units::Units,
+    unsupported::scan_declaration,
+    walk::AstWalkable,
+    warnings::{Warning, warnings},
 };
 use crate::vmir::AnalysisError;
 use crate::{translate, verify, viper_parser, vmir};
@@ -120,28 +124,25 @@ impl std::fmt::Display for PhaseTimings {
     }
 }
 
-/// Run the full pipeline on a `.vpr` file. Returns one row per unit, or a
-/// `PipelineError` if the file could not be parsed at all.
-pub fn run_file(path: &Path, config: &Config) -> Result<Vec<MemberResult>, PipelineError> {
-    run_file_timed(path, config).map(|(results, _, _, _)| results)
+/// What a run on a file found out.
+#[derive(Debug)]
+pub struct Outcome {
+    /// One row per unit.
+    pub results: Vec<MemberResult>,
+    /// What the rows leave out. Never a reason for the run to fail.
+    pub warnings: Vec<Warning>,
+    /// The timings of the pass that reached the verifier. Earlier passes,
+    /// discarded because a unit was rejected, count only in the total.
+    pub timings: PhaseTimings,
+    /// How long each member took to verify.
+    pub member_times: Vec<(String, Duration)>,
+    /// The verifier's cost metrics.
+    pub stats: verify::VerifyStats,
 }
 
-/// Like [`run_file`] but also returns the [`PhaseTimings`] for each phase and the
-/// verifier cost metrics ([`verify::VerifyStats`]) for the run. Timings are for
-/// the pass that reached the verifier; earlier passes discarded because a unit
-/// was rejected are not counted.
-pub fn run_file_timed(
-    path: &Path,
-    config: &Config,
-) -> Result<
-    (
-        Vec<MemberResult>,
-        PhaseTimings,
-        Vec<(String, Duration)>,
-        verify::VerifyStats,
-    ),
-    PipelineError,
-> {
+/// Run the full pipeline on a `.vpr` file, or say with a `PipelineError` why
+/// there is no verdict on any unit, such as a file that could not be parsed.
+pub fn run_file(path: &Path, config: &Config) -> Result<Outcome, PipelineError> {
     let mut timings = PhaseTimings::default();
     let overall = Instant::now();
 
@@ -195,7 +196,7 @@ pub fn run_file_timed(
     // Dependents of a rejected unit are dropped too — their names really are
     // gone, so leaving them in would produce a cascade of "undefined" errors
     // that name the wrong thing.
-    let analyzed = loop {
+    let (analyzed, warnings) = loop {
         let dropped = dropped_units(&units, &rejected);
         let mut program = filtered(&parsed, &units, &dropped);
 
@@ -222,6 +223,8 @@ pub fn run_file_timed(
             }
             return Err(PipelineError::Typecheck(format!("{errors:?}")));
         }
+
+        let warnings = warnings(&program, &interner);
 
         let disambiguation_errors = phase!(
             "disambiguate",
@@ -273,7 +276,7 @@ pub fn run_file_timed(
         };
 
         match phase!("analyze", vmir::analyze(vmir)) {
-            Ok(analyzed) => break analyzed,
+            Ok(analyzed) => break (analyzed, warnings),
             Err(e) => {
                 if let AnalysisError::CircularDependencies(cycles) = &e
                     && reject(&units, &mut rejected, cycles.iter().flat_map(on_cycle))
@@ -300,7 +303,7 @@ pub fn run_file_timed(
     // ── Rows ──
     // Rejected units first, in source order, then the units that were actually
     // verified. A unit that depends on a rejected one is reported as skipped.
-    let mut rows: Vec<MemberResult> = Vec::new();
+    let mut results: Vec<MemberResult> = Vec::new();
     let rejected_idx: HashSet<usize> = rejected.iter().map(|(idx, _)| *idx).collect();
     let skipped = units.dependents_of(&rejected_idx);
     let mut all: Vec<(usize, MemberStatus)> = rejected;
@@ -310,11 +313,11 @@ pub fn run_file_timed(
             .map(|(idx, on)| (idx, MemberStatus::Skipped { on })),
     );
     all.sort_by_key(|(idx, _)| *idx);
-    rows.extend(
+    results.extend(
         all.into_iter()
             .map(|(idx, status)| (units.0[idx].name.clone(), status)),
     );
-    rows.extend(verified.into_iter().map(|(name, outcome)| {
+    results.extend(verified.into_iter().map(|(name, outcome)| {
         let status = match outcome {
             Ok(()) => MemberStatus::Verified,
             Err(verify::VerifyError::DependsOnFailed { on }) => MemberStatus::Skipped { on },
@@ -324,7 +327,13 @@ pub fn run_file_timed(
     }));
 
     timings.total = overall.elapsed();
-    Ok((rows, timings, member_times, stats))
+    Ok(Outcome {
+        results,
+        warnings,
+        timings,
+        member_times,
+        stats,
+    })
 }
 
 /// The units that must not reach the verifier: those rejected outright and

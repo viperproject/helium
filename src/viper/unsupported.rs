@@ -10,8 +10,8 @@
 //!
 //! The rule this module encodes: **if we cannot give a construct its Viper
 //! meaning, the declaration that mentions it does not verify.** Constructs we
-//! merely lower differently (`decreases`, dropped, with termination checked
-//! nowhere) belong in the documentation, not here — a scan hit means the
+//! merely lower differently belong in the documentation, and those we drop
+//! (`decreases`) in [`crate::viper::warnings`], not here — a scan hit means the
 //! declaration is rejected.
 
 use crate::viper::parsed::ast::*;

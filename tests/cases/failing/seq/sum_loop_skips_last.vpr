@@ -3,7 +3,7 @@
 // passing version, so only the bug can make it fail.
 
 function sum(xs: Seq[Int]): Int
-  decreases |xs|
+  decreases |xs| //~ WARN: termination is not checked: sum
 {
   |xs| == 0 ? 0 : sum(xs[..|xs| - 1]) + xs[|xs| - 1]
 }
