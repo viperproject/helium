@@ -11,7 +11,8 @@ the verifier knows that it is done, so it runs whatever is fused.
 
     python tools/rule_combos.py <log>... [--min-files N] [--top N]
 
-Three tables:
+Three tables. The first two leave out matches triggered by what the verifier states
+(`input`) or by a guard that became true (`forall-retry`): there is no rule to fuse.
 
 - follows:  how often C is triggered by A, through which tables, and what it did.
             Mostly `nothing` or `rows`: A may know the result already, so that C
