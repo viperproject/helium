@@ -54,7 +54,7 @@ pub struct Timing {
     /// Running the rules: finding their matches and applying them, which egglog
     /// does in one pass.
     pub rules: f64,
-    /// Congruence closure and folding after it: after every iteration, and once
+    /// Folding and congruence closure: after every iteration, and once
     /// at the start of a run.
     pub rebuild: f64,
 }

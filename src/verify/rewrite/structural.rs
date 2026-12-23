@@ -1,10 +1,10 @@
 //! The structural rules: what a term equals because of its shape and of what is
 //! known about its parts.
 //!
-//! Four groups, by [`Phase`]. Building a term already simplifies it
-//! ([`Host`](crate::verify::egraph::Host)'s constructors), so these rules only
-//! add what becomes derivable *later*, when a union or a new class value changes
-//! what is known about a term's parts.
+//! Operators, casts and `ite`s are folded by the host, when they are built and when
+//! an operand changes ([`Host`](crate::verify::egraph::Host)). These rules are the
+//! rest: algebraic data types, and what follows from several terms together or from
+//! what is known about a term itself.
 //!
 //! A rule that merges classes existing already is a plain egglog rule. One that
 //! needs a new term ends in an *action*, a callback building it.
@@ -16,20 +16,15 @@ use egglog_core_relations::ExternalFunctionId;
 
 use super::{applied, as_deep_as};
 use crate::verify::egraph::generation::GenerationId;
-use crate::verify::egraph::symbols::{HeadId, LitId, Role, Symbols, TysId, ValueId};
+use crate::verify::egraph::symbols::{HeadId, Role, Symbols, TysId, ValueId};
 use crate::verify::egraph::{
-    EGraph, FALSE, Id, Phase, Rows as _, Rule, TRUE, Table, Term, action, bin_identity,
-    ite_identity, op_code, op_of, primitive, words,
+    EGraph, FALSE, Id, Phase, Rows as _, Rule, TRUE, Table, Term, action, op_code, op_of,
+    primitive, words,
 };
 use crate::vmir::BinOp;
 
 /// Every rule `rewrite.drop_rules` can name.
-const RULES: [&str; 29] = [
-    "fold-binary",
-    "fold-cast",
-    "binary-identity",
-    "ite-identity",
-    "ite-value",
+const RULES: [&str; 22] = [
     "ite-arm-excluded-then",
     "ite-arm-excluded-else",
     "is",
@@ -40,8 +35,6 @@ const RULES: [&str; 29] = [
     "proj-ite-demand-arms",
     "proj-ite",
     "proj",
-    "eq-false-is-not-l",
-    "eq-false-is-not-r",
     "eq-true-union",
     "eq-mirror",
     "add-sub-cancel-r",
@@ -64,16 +57,6 @@ pub(crate) fn static_rule_names() -> Vec<String> {
 }
 
 pub(crate) struct Prims {
-    /// `(op, value, value) -> literal`.
-    fold_binary: ExternalFunctionId,
-    /// `(value) -> literal`.
-    fold_cast: ExternalFunctionId,
-    /// `(op, l, r) -> class`.
-    bin_identity: ExternalFunctionId,
-    /// `(c, t, e) -> class`.
-    ite_identity: ExternalFunctionId,
-    /// `(value, value) -> value`.
-    join: ExternalFunctionId,
     /// Whether two values exclude each other.
     differ: ExternalFunctionId,
     /// `(head, value) -> true or false`, for a tester.
@@ -88,16 +71,12 @@ pub(crate) struct Prims {
     add_sub: ExternalFunctionId,
     sub_add: ExternalFunctionId,
 
-    /// `(x, literal)`: `x` equals the literal.
-    become_literal: ExternalFunctionId,
     /// `(x, value)`.
     refine: ExternalFunctionId,
     /// `(head, types, arg.., x)`: state the fields of the construction `x`.
     accessors: ExternalFunctionId,
     /// `(projection, types, x, c, a, b)`: the field of `x` is `c ? a : b`.
     field_of_ite: ExternalFunctionId,
-    /// `(b, x)`: `x` is `!b`.
-    is_not: ExternalFunctionId,
     /// `(a, b)`: they differ.
     disequal: ExternalFunctionId,
     /// `(a.., b..)`: some `f(a..)` and `f(b..)` differ.
@@ -120,13 +99,6 @@ impl Prims {
             }};
         }
         Self {
-            fold_binary: prim!(|s, [op, l, r]| s
-                .fold_binary(op_of(op), ValueId(l), ValueId(r))
-                .map(|l| l.0)),
-            fold_cast: prim!(|s, [x]| s.fold_cast(ValueId(x)).map(|l| l.0)),
-            bin_identity: prim!(|_s, [op, l, r]| bin_identity(op_of(op), Id(l), Id(r)).map(|x| x.0)),
-            ite_identity: prim!(|_s, [c, t, e]| ite_identity(Id(c), Id(t), Id(e)).map(|x| x.0)),
-            join: prim!(|s, [a, b]| s.join(ValueId(a), ValueId(b)).map(|v| v.0)),
             differ: prim!(|s, [a, b]| holds(s.differ(ValueId(a), ValueId(b)))),
             test: prim!(
                 |s, [head, v]| s.test(HeadId(head), ValueId(v)).map(|h| if h {
@@ -154,12 +126,6 @@ impl Prims {
                 (BinOp::SubI, BinOp::AddI) | (BinOp::SubR, BinOp::AddR)
             ))),
 
-            become_literal: action(db, |act, args| {
-                let &[x, lit] = args else { unreachable!() };
-                let b = act.builder();
-                let lit = b.host.lit_of(&b.rows, LitId(lit.0), x);
-                b.host.union(x, lit);
-            }),
             refine: action(db, |act, args| {
                 let &[x, value] = args else { unreachable!() };
                 act.host.refine(x, ValueId(value.0));
@@ -202,12 +168,6 @@ impl Prims {
                 }
                 let field = build.host.ite(&build.rows, c, a, b);
                 act.insert(Table::Field, &[projection, tys, x, field]);
-            }),
-            is_not: action(db, |act, args| {
-                let &[x, class] = args else { unreachable!() };
-                let b = act.builder();
-                let not = b.host.not(&b.rows, x);
-                b.host.union(class, not);
             }),
             disequal: action(db, |act, args| {
                 let &[l, r] = args else { unreachable!() };
@@ -269,54 +229,6 @@ pub(crate) fn install_structural(g: &mut EGraph) {
     let prims = g.prims();
     let p = &prims.structural;
 
-    // ---- Folding -------------------------------------------------------------
-
-    // A binary operator on operands whose values are known, or exclude each
-    // other.
-    g.rule(Phase::Fold, "fold-binary", |r| {
-        let [a, b, x] = r.classes();
-        let [op, va, vb, lit] = r.symbols();
-        r.row(Table::Bin, &[op.clone(), a.clone(), b.clone(), x.clone()]);
-        r.row(Table::Value, &[a, va.clone()]);
-        r.row(Table::Value, &[b, vb.clone()]);
-        r.prim(p.fold_binary, &[op, va, vb, lit.clone()]);
-        r.run(p.become_literal, &[x, lit]);
-    });
-    g.rule(Phase::Fold, "fold-cast", |r| {
-        let [a, x] = r.classes();
-        let [va, lit] = r.symbols();
-        r.row(Table::Cast, &[a.clone(), x.clone()]);
-        r.row(Table::Value, &[a, va.clone()]);
-        r.prim(p.fold_cast, &[va, lit.clone()]);
-        r.run(p.become_literal, &[x, lit]);
-    });
-    // `x + 0`, `x * 1`, `x - x`, `x == x`, ... See `bin_identity`.
-    g.rule(Phase::Fold, "binary-identity", |r| {
-        let [a, b, x, y] = r.classes();
-        let op = r.symbol();
-        r.row(Table::Bin, &[op.clone(), a.clone(), b.clone(), x.clone()]);
-        r.prim(p.bin_identity, &[op, a, b, y.clone()]);
-        r.union(&x, &y);
-    });
-    // `ite(true, x, y)`, `ite(c, x, x)`, `ite(c, true, false)`, ... See
-    // `ite_identity`.
-    g.rule(Phase::Fold, "ite-identity", |r| {
-        let [c, t, e, x, y] = r.classes();
-        r.row(Table::Ite, &[c.clone(), t.clone(), e.clone(), x.clone()]);
-        r.prim(p.ite_identity, &[c, t, e, y.clone()]);
-        r.union(&x, &y);
-    });
-    // An `ite` of constructions is one of their variants.
-    g.rule(Phase::Fold, "ite-value", |r| {
-        let [c, t, e, x] = r.classes();
-        let [vt, ve, v] = r.symbols();
-        r.row(Table::Ite, &[c, t.clone(), e.clone(), x.clone()]);
-        r.row(Table::Value, &[t, vt.clone()]);
-        r.row(Table::Value, &[e, ve.clone()]);
-        r.prim(p.join, &[vt, ve, v.clone()]);
-        r.run(p.refine, &[x, v]);
-    });
-
     // ---- Conditionals ----------------------------------------------------------
 
     // An arm whose value excludes the value of the `ite` is not the one taken,
@@ -327,7 +239,7 @@ pub(crate) fn install_structural(g: &mut EGraph) {
     //
     // On constructors this inverts a tower of `ite`s (an enum snapshot) equated
     // with one construction: each arm of another variant decides its guard, and
-    // `ite-identity` exposes the next level.
+    // folding exposes the next level.
     for (name, then) in [
         ("ite-arm-excluded-then", true),
         ("ite-arm-excluded-else", false),
@@ -373,16 +285,6 @@ pub(crate) fn install_structural(g: &mut EGraph) {
 
     // ---- Equality ----------------------------------------------------------------
 
-    // `b == false` is `!b`, i.e. `ite(b, false, true)`, the spelling the prover
-    // decomposes.
-    for (name, flip) in [("eq-false-is-not-l", false), ("eq-false-is-not-r", true)] {
-        g.rule(Phase::Simplify, name, |r| {
-            let [b, x] = r.classes();
-            let f = r.the(FALSE);
-            eq_row(r, flip, &f, &b, &x);
-            r.run(p.is_not, &[b, x]);
-        });
-    }
     g.rule(Phase::Simplify, "eq-true-union", |r| {
         let [a, b] = r.classes();
         let t = r.the(TRUE);

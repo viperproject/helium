@@ -1,5 +1,5 @@
 // Inverting a Prusti-shaped enum *snapshot tower* after a snapshot round-trip.
-// This is the end-to-end shape the constructor half of `ite-identity`'s
+// This is the end-to-end shape the constructor half of `ite-arm-excluded`'s
 // pinning exists for (see ctor_arm_pins_ite_condition.vpr).
 //
 // `make_generic` / `make_concrete` destroy the `Outer` chunk and re-inhale a

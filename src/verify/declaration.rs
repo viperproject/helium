@@ -39,8 +39,7 @@ enum WildcardAs {
     /// Full permission `1`, so a gated wildcard builds the slot's **presence**
     /// indicator `ite(guard, 1, 0)` whose `0 < …` folds to `guard`. Used by a
     /// frame-only exhale, which needs presence but no amount: building the wildcard
-    /// would leave un-collapsible `ite` residue in the persistent graph for
-    /// `ite-identity` to churn on.
+    /// would leave un-collapsible `ite` residue in the persistent graph.
     One,
 }
 
@@ -646,7 +645,7 @@ fn walk_footprint(
     // precondition check): a bare-wildcard footprint slot skips building the
     // wildcard perm and subtracting — sufficiency becomes a "holds a positive
     // share" prove, presence is unconditional. Keeps the wildcard `ite` residue
-    // (which `ite-identity` churns on) out of the persistent e-graph. `false` for
+    // out of the persistent e-graph. `false` for
     // the consuming/producing walks.
     //
     // This was `is_snap` while `PureInst::Snap` existed. Stage 3b turned that

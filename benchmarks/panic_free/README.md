@@ -45,8 +45,8 @@ panic-freedom incompleteness, and the Prusti corpus is the constraint that gover
   **not** a missing `0 < d ==> d != 0` — that inference worked all along. They were a
   goal-*spelling* gap: Prusti emits the MIR assert as `_t == false`, negation lowers to
   `ite(e, false, true)`, and the case splitter only ever collected `Ite` conditions, so
-  the `== false` spelling handed it nothing to split on. Fixed by four normalisation
-  rewrites (`eq-false-is-not-{l,r}`, `eq-true-is-self-{l,r}`); see
+  the `== false` spelling handed it nothing to split on. Fixed by building
+  `e == false` as `!e` and `e == true` as `e`; see
   `../../findings_2026-07-30_panic_freedom.md` §2.
 - **Tier C: 1/10.** `neg_bounded` — it needed one guard fact, not a range, so it was
   mis-tiered. `div_after_join` (literal divisors on both arms) passed here until the case

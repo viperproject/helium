@@ -4214,7 +4214,7 @@ method exhaustive(v: TwoCase) {
 #[test]
 fn enum_exhaustiveness_three_variants_via_boxed_discriminator() {
     // Nested-`ite` discriminator (3+ variants): the unit propagation must chain —
-    // pinning the outer condition lets `ite-identity` collapse `d` onto the inner
+    // pinning the outer condition folds `d` onto the inner
     // `ite`, whose node then sits in `d`'s e-class for the next exclusion.
     let input = r#"
 domain BoxedInt {

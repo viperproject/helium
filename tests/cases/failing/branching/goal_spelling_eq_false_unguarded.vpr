@@ -1,4 +1,4 @@
-// The soundness side of `eq-false-is-not-*` / `eq-true-is-self-*`: normalising the
+// The soundness side of building `e == false` as `!e` and `e == true` as `e`: one
 // spelling must not make an *unproven* boolean goal provable. Without the guard
 // `0 < x` there is nothing to contradict, so `(x == 0) == false` must be rejected
 // exactly as `!(x == 0)` is. Companion to
