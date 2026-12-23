@@ -325,9 +325,10 @@ impl<'a> VerifyContext<'a> {
         use crate::verify::func_registry::FuncKind;
         match self.alloc.kind(&f) {
             FuncKind::Decl(m) | FuncKind::Limited(m) => self.function_signature(m, tys).1,
-            FuncKind::PreToken(_) | FuncKind::ForallToken | FuncKind::IsVariant { .. } => {
-                Type::Bool
-            }
+            FuncKind::PreToken(_)
+            | FuncKind::MadeToken(_)
+            | FuncKind::ForallToken
+            | FuncKind::IsVariant { .. } => Type::Bool,
             FuncKind::Cons { head, .. } => self.adt_type(head, tys),
             FuncKind::Proj {
                 head,
@@ -628,8 +629,8 @@ impl<'a> VerifyContext<'a> {
     }
 
     /// [`Self::assume_guarded`] for a **release key** rather than a fact about
-    /// program state: a callee's `f%pre` token, minted at a call site under that
-    /// call's path condition. Records the guarded implication exactly like
+    /// program state: a callee's `f%pre` or `f%made` token, minted at a call site
+    /// under that call's path condition. Records the guarded implication exactly like
     /// [`Self::assume_guarded`]; it is a separate entry point only to name the
     /// token's role.
     ///

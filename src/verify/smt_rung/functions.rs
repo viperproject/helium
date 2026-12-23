@@ -89,8 +89,8 @@ pub(super) fn apply_function(
             let (params, ret) = ctxt.function_signature(func, ty);
             uninterpreted_app(ctxt, *f_id, ty, &params, &ret, args)
         }
-        // `f%pre`: over `f`'s own parameters, returning `Bool`.
-        FuncKind::PreToken(func) => {
+        // Over `f`'s own parameters, returning `Bool`.
+        FuncKind::PreToken(func) | FuncKind::MadeToken(func) => {
             let (params, _) = ctxt.function_signature(func, ty);
             uninterpreted_app(ctxt, *f_id, ty, &params, &Type::Bool, args)
         }
@@ -145,9 +145,10 @@ fn uninterpreted_app(
 /// must have when passed to [`apply_function`].
 pub(super) fn param_types(ctxt: &VerifyContext, f_id: &FuncId, ty: &[Type]) -> Vec<Type> {
     match ctxt.alloc.kind(f_id) {
-        FuncKind::Decl(m) | FuncKind::Limited(m) | FuncKind::PreToken(m) => {
-            ctxt.function_signature(m, ty).0
-        }
+        FuncKind::Decl(m)
+        | FuncKind::Limited(m)
+        | FuncKind::PreToken(m)
+        | FuncKind::MadeToken(m) => ctxt.function_signature(m, ty).0,
         FuncKind::Cons { head, variant } => ctxt.field_types(head, variant, ty),
         FuncKind::Proj { head, .. } | FuncKind::IsVariant { head, .. } => {
             vec![ctxt.adt_type(head, ty)]

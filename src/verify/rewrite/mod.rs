@@ -30,7 +30,7 @@ pub(crate) use quantifier::{
     CompiledRecipe, PreparedTerm, PreparedTrigger, TermHead, Waiting, install_quantifier,
     retry_waiting,
 };
-pub(crate) use recipe::{AxiomInst, AxiomPure, Call, Calls, build_instance_releasing_tokens};
+pub(crate) use recipe::{AxiomInst, AxiomPure, Call, Calls, Gate, build_instance_releasing_tokens};
 pub(crate) use structural::{install_arity, install_structural, static_rule_names};
 
 /// The deepest instance generation built. A termination bound: a matching loop

@@ -775,8 +775,9 @@ pub(crate) const OPERAND_RECIPE: &str = "purify: operand without a recipe";
 /// resolve an address that only aliases a held chunk under the branch (e.g.
 /// `y.f` where `x == y` holds on this path); a `FunctionCall` assumes the
 /// callee's `f%pre` token under it (the token's truth is what releases the
-/// callee's body equality and exported facts), and a `Forall` the token of its
-/// calls. Every other variant ignores it.
+/// callee's body equality and exported facts), or in a recursion cycle its
+/// `f%made` token, which releases the induction hypothesis, and a `Forall` the
+/// tokens of its calls. Every other variant ignores it.
 ///
 /// The caller has shown, or trusts, that `pi` is well-defined under `pc_lits`:
 /// the precondition of a call, the whole body of a `Forall`.
@@ -906,7 +907,7 @@ pub(crate) fn eval_pure_inst(
             let args: Vec<Id> = fc.args.iter().map(|v| state.get_val(ctx, v)).collect();
             let func_id = crate::verify::func_registry::func_id_for_member(fc.function);
             let id = ctx.add_func_app_id(func_id, fc.type_args.clone().into(), args.clone().into());
-            // Silicon's `f%pre`, assumed only at call sites. Every genuine
+            // Silicon's `f%pre`, assumed only at call sites. A genuine
             // value-position call mints the callee's `f%pre(args)` token node,
             // whose *presence* lets `rewrite::function` materialize the
             // callee's body here, and whose *truth* is what releases the resulting
@@ -923,10 +924,12 @@ pub(crate) fn eval_pure_inst(
             // outermost-first and `implication` folds innermost-first (cf.
             // `InstKind::Assume`).
             //
-            // A callee in the recursion cycle being verified has no cert yet, but
-            // still gets its token: the spec-derived post rule of the batch
-            // (`rewrite::function`) replays the induction hypothesis only behind
-            // it, i.e. only on the path that makes the call.
+            // A callee in the recursion cycle being verified has no cert yet, and a
+            // token of its own, `f%made`: the post rule of the batch
+            // (`rewrite::function`) replays the induction hypothesis only behind it,
+            // i.e. only for the calls of this body and only on the path that makes them.
+            // The recipe is paused while the body of a quantifier is checked, so a call in
+            // it has no token then ([`Calls`](crate::verify::rewrite::Calls)).
             let in_scc = ctx
                 .recipe
                 .as_ref()
@@ -937,7 +940,15 @@ pub(crate) fn eval_pure_inst(
                     .is_none_or(|certs| certs.contains_key(&fc.function))
             {
                 let name = ctx.member_name(fc.function);
-                if let FuncPreToken::PreToken(tok) = ctx.alloc.fn_pre_token(fc.function, &name) {
+                let token = if in_scc {
+                    ctx.alloc.made_token(fc.function)
+                } else {
+                    match ctx.alloc.fn_pre_token(fc.function, &name) {
+                        FuncPreToken::PreToken(token) => Some(token),
+                        FuncPreToken::Opaque => None,
+                    }
+                };
+                if let Some(tok) = token {
                     let tok_id = ctx.add_func_app_id(tok, fc.type_args.clone().into(), args.into());
                     ctx.assume_token_guarded(tok_id, pc_lits.iter().rev().copied());
                 }
@@ -1055,8 +1066,18 @@ pub(crate) fn eval_pure_inst(
             let id = ctx.add(Symbolic::Forall(
                 recipe_id,
                 type_args.iter().cloned().collect(),
-                caps,
+                caps.clone(),
             ));
+            // The recipe is paused while the body of an outer quantifier is checked: the
+            // instances of that one state the token ([`Gate::Made`](crate::verify::rewrite::Gate)).
+            let made = (ctx.alloc.quant_table().read().expect("recipe table lock"))
+                .calls(recipe_id)
+                .and_then(|calls| calls.made)
+                .filter(|_| ctx.recipe.is_some());
+            if let Some(made) = made {
+                let made = ctx.add(Symbolic::FuncApp(made, type_args.clone().into(), caps));
+                ctx.assume_token_guarded(made, pc_lits.iter().rev().copied());
+            }
             let recipe = if ctx.recipe.is_some() {
                 let mut caps: Vec<Val> = free
                     .iter()

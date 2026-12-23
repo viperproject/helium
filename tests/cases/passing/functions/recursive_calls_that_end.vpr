@@ -1,0 +1,14 @@
+// Mutual induction: each postcondition needs that of the other function.
+function even(n: Int): Bool
+  requires n >= 0
+  ensures result ==> n % 2 == 0
+{
+  n == 0 ? true : odd(n - 1)
+}
+
+function odd(n: Int): Bool
+  requires n >= 0
+  ensures result ==> n % 2 == 1
+{
+  n == 0 ? false : even(n - 1)
+}

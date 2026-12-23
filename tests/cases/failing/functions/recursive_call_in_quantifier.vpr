@@ -1,0 +1,45 @@
+// `passing/functions/recursive_call_in_quantifier.vpr` with one less in the result:
+// the postconditions of the calls are there, and do not prove these.
+domain D {
+  function h(n: Int): Int
+  function k(n: Int): Int
+  function b(n: Int): Bool
+}
+
+function inst(n: Int): Int
+  ensures result > 0 //~ ERROR: assertion failed
+{
+  n > 0 && (forall m: Int :: { h(m) } 0 <= m && m < n ==> h(m) == inst(m)) ? h(0) - 1 : 1
+}
+
+function nested(n: Int): Int
+  ensures result >= 0 //~ ERROR: assertion failed
+{
+  n > 1 &&
+  (forall i: Int :: { h(i) } 0 <= i && i < n ==>
+    (forall j: Int :: { k(j) } 0 <= j && j < i ==> k(j) == nested(j) + h(i))) &&
+  h(1) == 0 ? k(0) - 1 : 0
+}
+
+function in_exists(n: Int): Int
+  ensures result >= 0 //~ ERROR: assertion failed
+{
+  n > 0 && !(exists m: Int :: { h(m) } 0 <= m && m < n && h(m) != in_exists(m)) ? h(0) - 1 : 0
+}
+
+function nested_exists(n: Int): Int
+  ensures result >= 0 //~ ERROR: assertion failed
+{
+  n > 1 &&
+  (forall i: Int :: { h(i) } 0 <= i && i < n ==>
+    !(exists j: Int :: { k(j) } 0 <= j && j < i && k(j) != nested_exists(j) + h(i))) &&
+  h(1) == 0 ? k(0) - 1 : 0
+}
+
+function in_true_exists(n: Int): Int
+  ensures result > 0 //~ ERROR: assertion failed
+{
+  n > 0 && b(n) == b(n) &&
+  (exists i: Int :: { b(i) } (forall m: Int :: { h(m) } 0 <= m && m < n ==> h(m) == in_true_exists(m)))
+    ? h(0) - 1 : 1
+}

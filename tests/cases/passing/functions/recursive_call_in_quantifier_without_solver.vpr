@@ -1,0 +1,16 @@
+// suite: no-z3
+// An instance of the quantifier in the body has the postcondition of the call in it.
+adt List {
+  Nil()
+  Cons(head: Int, tail: List)
+}
+
+domain D {
+  function t(l: List): Bool
+}
+
+function all(l: List): Bool
+  ensures result
+{
+  l.isCons && (forall m: List :: { t(m) } m == l.tail ==> t(m) == all(m)) ? t(l.tail) : true
+}

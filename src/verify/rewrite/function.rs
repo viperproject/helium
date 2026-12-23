@@ -7,6 +7,8 @@
 //! produced (a term in a dead branch of another unfolding) has none and stays
 //! opaque. Its *truth* is what the definition is stated under:
 //! `f%pre(args) ==> f(args) == body`.
+//! While a recursion cycle is verified, its calls have the token `f%made` instead, and
+//! only their postconditions are stated.
 //!
 //! Which functions there are to unfold is data, in the tables `Unfold` and
 //! `Post`, joined with the application and its token:
@@ -272,10 +274,10 @@ pub(super) fn install_arity(g: &mut EGraph, n: usize) {
     });
 }
 
-fn define(g: &mut EGraph, table: Table, f: FuncId, pre: FuncId, def: PublishedDef) {
+fn define(g: &mut EGraph, table: Table, f: FuncId, token: FuncId, def: PublishedDef) {
     g.ensure_arity(def.n_params);
-    let [f, pre] = [f, pre].map(|f| Id(g.symbols().func(f).0));
-    g.insert(table, &[f, pre, Id(def.compiled)]);
+    let [f, token] = [f, token].map(|f| Id(g.symbols().func(f).0));
+    g.insert(table, &[f, token, Id(def.compiled)]);
 }
 
 /// Let calls of `f` unfold to `def` behind their token `pre`. For a recursive
@@ -292,11 +294,11 @@ pub(crate) fn install_unfold(g: &mut EGraph, f: FuncId, pre: FuncId, def: Publis
     }
 }
 
-/// State the postcondition of `def` at calls of `f`, behind their token `pre`,
-/// and unfold nothing. What a member of a recursive group may assume about the
-/// others while they are being verified (Silicon's phase-1 `post` axiom). A
-/// recursive call is made under its path condition, so the induction hypothesis
-/// holds only on the path that makes the call.
-pub(crate) fn install_post(g: &mut EGraph, f: FuncId, pre: FuncId, def: PublishedDef) {
-    define(g, Table::Post, f, pre, def);
+/// State the postcondition of `def` at calls of `f`, behind `token(args)`, and unfold
+/// nothing. This is what a member of a recursion cycle may assume about the calls that it
+/// makes into the cycle while it is verified (Silicon's phase-1 `post` axiom). `token` is
+/// then [`FuncRegistry::made_token`](crate::verify::func_registry::FuncRegistry::made_token),
+/// which holds only on the path that makes the call.
+pub(crate) fn install_post(g: &mut EGraph, f: FuncId, token: FuncId, def: PublishedDef) {
+    define(g, Table::Post, f, token, def);
 }

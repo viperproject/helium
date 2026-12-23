@@ -484,7 +484,14 @@ impl Match<'_> {
         let outer = std::mem::replace(&mut b.host.building, generation);
         recipe.body.build(b, self.tys, &mut vals);
         if let Some(calls) = &recipe.calls {
-            calls.state(b, self.payload, self.tys, &vals, recipe.n_caps);
+            calls.state(
+                b,
+                self.quantifier,
+                self.payload,
+                self.tys,
+                &vals,
+                recipe.n_caps,
+            );
         }
         let res = b.operand(&vals, recipe.res);
         let fact = b.implies(self.quantifier, res);
