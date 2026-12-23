@@ -13,7 +13,7 @@
 - Helium's own proof procedures must terminate and avoid exponential
   worst-case cost, even if that means sending more goals to Z3. Leave
   general-purpose search such as CDCL to Z3. For example, avoid a tier that
-  splits on goal conditions or known disjunctions.
+  splits on known disjunctions.
 - Avoid arbitrary limits. When a computation scales poorly, consider both
   how to handle the full workload efficiently and how to reduce the work
   required in the first place. Justify any bound needed for termination.

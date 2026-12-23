@@ -13,10 +13,10 @@ pub(super) type Fact = (Id, bool);
 /// A goal, taken apart into the facts that it is made of.
 ///
 /// `a && b` fails where `a` fails, or where `a` holds and `b` fails; `c ==> d` fails where
-/// `c` holds and `d` fails; `!(a || b)` where `a` holds, or where only `b` does. So a
-/// goal can only fail at one of its *places*: where it uses a part that is not taken apart
-/// further. What holds on every way from the goal to a place holds there, and every part on
-/// the way fails.
+/// `c` holds and `d` fails; `!(a || b)` where `a` holds, or where only `b` does; `c ? a : b`
+/// where `c` holds and `a` fails, or where neither `c` nor `b` holds. So a goal can only fail
+/// at one of its *places*: where it uses a part that is not taken apart further. What holds on
+/// every way from the goal to a place holds there, and every part on the way fails.
 ///
 /// Only the goal as it is written is taken apart, where a local variable stands for the formula
 /// that was assigned to it. What has a name of its own is not: a call, a comparison, or a
@@ -31,7 +31,9 @@ pub(super) type Fact = (Id, bool);
 /// used, as for `s` in `c ==> (a ==> s) && (b ==> s)`, where `s` is a conjunction and `a` and
 /// `b` each imply it.
 ///
-/// Conditions are assumed as they are: `a || b ==> d` is not taken apart into `a ==> d` and
+/// Both arms of `c ? a : b` have to be proved, as both sides of `a && b` have to. So a choice
+/// adds the places of its arms, and does not double those of the parts that the arms share.
+/// What is assumed is not taken apart: `a || b ==> d` does not become `a ==> d` and
 /// `b ==> d`, which would be a case split.
 pub(super) struct Parts {
     /// Those with several places, each before the parts it is made of.
@@ -249,7 +251,7 @@ fn forms_of(graph: &EGraph, (id, value): Fact) -> Vec<Form> {
         [_, Some(true)] => vec![vec![where_c(true, then)]],
         [_, Some(false)] => vec![vec![is(true), where_c(true, then)]],
         [Some(false), _] => vec![vec![is(false), where_c(false, other)]],
-        [None, None] => Vec::new(),
+        [None, None] => vec![vec![where_c(true, then), where_c(false, other)]],
     }
 }
 
@@ -354,6 +356,27 @@ mod tests {
             asked
         };
         assert_eq!([10, 20, 40].map(refutations), [42, 82, 162]);
+    }
+
+    /// Both arms of each choice use the two choices of the level below.
+    #[test]
+    fn parts_that_the_arms_of_a_choice_share_are_taken_apart_once() {
+        let refutations = |levels: usize| {
+            let mut f = Formulas::new();
+            let [a, b, c, d, mut x, mut y] = f.variables;
+            for _ in 0..levels {
+                let both = f.ite(x, y, FALSE);
+                let [left, right] = [c, d].map(|part| f.ite(both, part, FALSE));
+                [x, y] = [a, b].map(|guard| f.ite(guard, left, right));
+            }
+            let mut asked = 0;
+            Parts::of(&f.graph, x).hold(|_| {
+                asked += 1;
+                true
+            });
+            asked
+        };
+        assert_eq!([10, 20, 40].map(refutations), [22, 42, 82]);
     }
 
     /// What holds on every way to a shared part is assumed there, and nothing else.
@@ -474,6 +497,8 @@ mod tests {
             f.ite(c, TRUE, both),
             f.ite(c, both, TRUE),
             f.ite(c, neither, TRUE),
+            f.ite(c, a, b),
+            f.ite(c, both, not_a),
         ];
         let asked = goals.map(|goal| {
             let mut asked = 0;
@@ -484,7 +509,7 @@ mod tests {
             asked
         });
         // The fourth is `!a || !b ==> c`: its condition is not taken apart.
-        assert_eq!(asked, [2, 2, 2, 0, 2, 2, 2, 2]);
+        assert_eq!(asked, [2, 2, 2, 0, 2, 2, 2, 2, 2, 3]);
     }
 
     /// No goal is proved that is false for a single assignment.
@@ -502,12 +527,13 @@ mod tests {
             let mut f = Formulas::new();
             let mut formulas = f.variables.to_vec();
             for _ in 0..12 {
-                let [a, b] = [(); 2].map(|()| formulas[below(formulas.len())]);
-                formulas.push(match below(8) {
+                let [a, b, c] = [(); 3].map(|()| formulas[below(formulas.len())]);
+                formulas.push(match below(9) {
                     0..=2 => f.ite(a, b, FALSE),
                     3 | 4 => f.ite(a, b, TRUE),
                     5 => f.ite(a, TRUE, b),
                     6 => f.ite(a, FALSE, b),
+                    7 => f.ite(a, b, c),
                     _ => f.ite(a, FALSE, TRUE),
                 });
                 if below(6) == 0 {

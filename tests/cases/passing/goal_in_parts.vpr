@@ -191,6 +191,25 @@ method defined_like_a_call(a: Bool, c: Bool, e: Bool, p: Bool, q: Bool, h: Int, 
   assert (a ==> p && K) && (h == 0 ==> r(h) == 0) && (h == 1 ==> r(h) == 4)
 }
 
+// Both arms of a choice are parts of the goal.
+method choice(c: Bool, h: Int, x: Int, y: Int)
+  requires c ==> x == r(h)
+  requires !c ==> y == 1
+{
+  assert c ? (h == 0 ==> x == 0) && (h == 1 ==> x == 4) : y + 1 == 2
+  assert !(c ? (h == 0 && x != 0) || (h == 1 && x != 4) : y + 1 != 2)
+}
+
+// Both arms use `X`.
+method choice_that_shares(c: Bool, h: Int, x: Int, y: Int, z: Int)
+  requires x == r(h)
+  requires c ==> y == 1
+  requires !c ==> z == 1
+{
+  var X: Bool := (h == 0 ==> x == 0) && (h == 1 ==> x == 4)
+  assert c ? X && y + 1 == 2 : X && z + 1 == 2
+}
+
 // `0 <= i && i < n` is one formula, known for another reason in each clause.
 method clauses_that_share(a: Bool, b: Bool, i: Int, j: Int, k: Int, n: Int)
   requires 0 <= j && j < n

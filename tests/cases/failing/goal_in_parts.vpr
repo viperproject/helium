@@ -129,6 +129,53 @@ method called_for_one_reason(v: Int, h: Int, x: Int)
   assert (v == 4 ==> valid(h, x)) && (v == 6 ==> valid(h, x)) //~ ERROR: assertion failed
 }
 
+method choice_first(c: Bool, h: Int, x: Int, y: Int)
+  requires c ==> x == r(h)
+  requires !c ==> y == 1
+{
+  assert c ? (h == 0 ==> x == 0) && (h == 1 ==> x == 5) : y + 1 == 2 //~ ERROR: assertion failed
+}
+
+method choice_second(c: Bool, h: Int, x: Int, y: Int)
+  requires c ==> x == r(h)
+  requires !c ==> y == 1
+{
+  assert c ? (h == 0 ==> x == 0) && (h == 1 ==> x == 4) : y + 1 == 3 //~ ERROR: assertion failed
+}
+
+// What holds in one arm is not known in the other.
+method choice_exchanged(c: Bool, x: Int)
+  requires c ==> x == 1
+  requires !c ==> x == 2
+{
+  assert c ? x + 1 == 3 : x + 1 == 2 //~ ERROR: assertion failed
+}
+
+method choice_that_is_to_fail(c: Bool, x: Int, y: Int)
+  requires c ==> x == 1
+{
+  assert !(c ? x + 1 != 2 : y == 1) //~ ERROR: assertion failed
+}
+
+// Only one of the two uses of `X` holds.
+method choice_that_shares(c: Bool, h: Int, x: Int, y: Int, z: Int)
+  requires c ==> x == r(h) && y == 1
+  requires !c ==> z == 1
+{
+  var X: Bool := (h == 0 ==> x == 0) && (h == 1 ==> x == 4)
+  assert c ? X && y + 1 == 2 : X && z + 1 == 2 //~ ERROR: assertion failed
+}
+
+function fits(c: Bool, h: Int, x: Int): Bool {
+  c ? valid(h, x) : x == 7
+}
+
+method choice_in_functions(b: Bool, c: Bool, h: Int, x: Int)
+  requires b == c ? h == 1 && x == 4 : x == 8
+{
+  assert b ? fits(c, h, x) : fits(!c, h, x) //~ ERROR: assertion failed
+}
+
 domain Defined {
   function by_axiom(h: Int, x: Int): Bool
   axiom {
