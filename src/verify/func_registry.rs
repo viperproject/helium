@@ -43,7 +43,10 @@ pub enum FuncKind {
         variant: usize,
     },
     Limited(MemberId),
+    /// `f%pre`, over the parameters of `f`.
     PreToken(MemberId),
+    /// `f%made`, over the parameters of `f`.
+    MadeToken(MemberId),
     /// A quantifier's token, over its captures, at its type arguments
     /// ([`Calls`](crate::verify::rewrite::Calls)).
     ForallToken,
@@ -132,6 +135,8 @@ pub struct FuncRegistry {
     /// *truth*, released at the call under that call's pc, is what lets the
     /// function's facts fire. The one and only precondition token.
     fn_pre_token: HashMap<MemberId, FuncPreToken>,
+    /// See [`FuncRegistry::made_token`].
+    made_token: HashMap<MemberId, FuncId>,
     /// The value-map functions of each location kind a quantified permission
     /// uses, minted on first use (see [`Self::value_map`]).
     fn_value_map: HashMap<LocationKind, ValueFunction>,
@@ -323,6 +328,7 @@ impl FuncRegistry {
             adt_is: HashMap::default(),
             limited: HashMap::default(),
             fn_pre_token: HashMap::default(),
+            made_token: HashMap::default(),
             fn_value_map: Default::default(),
             names,
             roles,
@@ -388,9 +394,29 @@ impl FuncRegistry {
         token
     }
 
-    /// Mint a quantifier's token (see [`FuncKind::ForallToken`]).
-    pub(crate) fn forall_token(&mut self) -> FuncId {
-        self.mint("forall%checked".to_string(), FuncKind::ForallToken)
+    /// Mint a quantifier's token `name` (see [`FuncKind::ForallToken`]).
+    pub(crate) fn forall_token(&mut self, name: &str) -> FuncId {
+        self.mint(name.to_string(), FuncKind::ForallToken)
+    }
+
+    /// Mint the token `f%made` of a function `f` of a recursion cycle. Before any
+    /// quantifier is compiled: equal quantifiers share their
+    /// [`Calls`](crate::verify::rewrite::Calls), and the first one that is compiled,
+    /// maybe an axiom's, sets them.
+    pub(crate) fn mint_made_token(&mut self, func: MemberId, name: &str) {
+        let id = self.mint(format!("{name}%made"), FuncKind::MadeToken(func));
+        self.made_token.insert(func, id);
+    }
+
+    /// The token `f%made(args)`: the body or contract being verified makes the call
+    /// `f(args)`. It releases the induction hypothesis, so only the walk of that body may
+    /// state it. For a call in a quantifier, the walk states
+    /// [`Calls::made`](crate::verify::rewrite::Calls), and the instances state `f%made`.
+    /// `f%pre` would not do: an axiom states it too, even for the call whose
+    /// postcondition is being proven. `None` if `f` is in no recursion cycle or has no
+    /// postcondition.
+    pub(crate) fn made_token(&self, func: MemberId) -> Option<FuncId> {
+        self.made_token.get(&func).copied()
     }
 
     /// Mint a skolem function `name` of signature `sig` (see [`FuncKind::Skolem`]).

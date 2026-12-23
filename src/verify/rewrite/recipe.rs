@@ -56,27 +56,53 @@ pub(crate) enum AxiomInst {
     },
 }
 
-/// A token that a quantifier's body needs: the `f%pre` of a call, or the token
-/// of a nested quantifier that makes calls ([`Calls`]). `guards` is the path
+/// A token that a quantifier's body needs: the `f%pre` or `f%made` of a call, or a
+/// token of a nested quantifier that makes calls ([`Calls`]). `guards` is the path
 /// condition inside the body, outermost first.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Call {
+    pub(crate) gate: Gate,
     pub(crate) token: FuncId,
     pub(crate) type_args: Vec<Type>,
     pub(crate) args: Vec<Val>,
     pub(crate) guards: Vec<(Val, Polarity)>,
 }
 
-/// The calls of a quantifier's body, behind the quantifier's own token:
-/// `checked<types>(caps) ==> forall binders :: guards ==> token(args)` for each. The
-/// token is assumed where the body was shown to be well-defined, or belongs to an
+/// When an instance of a quantifier states the token of a [`Call`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Gate {
+    /// Where the calls of the quantifier were checked ([`Calls::checked`]).
+    Checked,
+    /// Where the body being verified evaluates the quantifier ([`Calls::made`]). For a
+    /// nested quantifier: it is evaluated whether the outer one is true or not, as in an
+    /// `exists` that is true.
+    Made,
+    /// As `Made`, and only where the quantifier is true. For a recursive call: without
+    /// the second condition, `(forall m :: g(m) == f(m)) ? 3 : 3` would supply the
+    /// postcondition of every `f(m)`, also of the call that is being proven.
+    MadeAndTrue,
+}
+
+/// The calls of a quantifier's body. An instance states the token of each, behind a
+/// token of the quantifier that its [`Gate`] names:
+/// `checked<types>(caps) ==> forall binders :: guards ==> token(args)`. `checked`
+/// is assumed where the body was shown to be well-defined, or belongs to an
 /// axiom, which is trusted to be
 /// ([`VerifyContext::assume_calls_checked`](crate::verify::context::VerifyContext::assume_calls_checked)).
 ///
 /// The quantifier's truth is no substitute: `forall i :: f(i) == f(i)` is true
-/// where nothing shows the precondition of `f`.
+/// where nothing shows the precondition of `f`. Nor does `checked` say that the
+/// quantifier is true, only that every precondition in its body holds for every binding.
+/// So the check of a body must not use the postcondition of a recursive call in it
+/// ([`Gate::MadeAndTrue`]).
 pub(crate) struct Calls {
     pub(crate) checked: FuncId,
+    /// The token of the calls into a recursion cycle, if there are any: the body
+    /// that is being verified evaluates the quantifier. An equal quantifier in an
+    /// axiom is the same quantifier, and `checked` holds for it everywhere, but it
+    /// must not supply an induction hypothesis
+    /// ([`FuncRegistry::made_token`](crate::verify::func_registry::FuncRegistry::made_token)).
+    pub(crate) made: Option<FuncId>,
     pub(crate) calls: Vec<Call>,
 }
 
@@ -192,46 +218,56 @@ impl Step {
     }
 }
 
-/// [`Calls`], compiled.
-pub(crate) struct CompiledCalls {
-    checked: HeadId,
-    calls: Box<[(HeadId, TysId, Box<[Operand]>, Guards)]>,
+/// [`Calls`], compiled: every call with the token of the quantifier that it waits for,
+/// and whether it waits for the quantifier's truth, too.
+pub(crate) struct CompiledCalls(Box<[CompiledCall]>);
+
+struct CompiledCall {
+    gate: HeadId,
+    if_true: bool,
+    token: HeadId,
+    tys: TysId,
+    args: Box<[Operand]>,
+    guards: Guards,
 }
 
 impl CompiledCalls {
     pub(crate) fn compile(symbols: &Symbols, calls: &Calls) -> Self {
-        let call = |c: &Call| {
-            let (args, guards) = (operands(symbols, &c.args), guards(symbols, &c.guards));
-            (
-                symbols.func(c.token),
-                symbols.tys(&c.type_args),
-                args,
-                guards,
-            )
+        let call = |c: &Call| CompiledCall {
+            gate: symbols.func(match c.gate {
+                Gate::Checked => calls.checked,
+                Gate::Made | Gate::MadeAndTrue => calls.made.expect("minted for these calls"),
+            }),
+            if_true: c.gate == Gate::MadeAndTrue,
+            token: symbols.func(c.token),
+            tys: symbols.tys(&c.type_args),
+            args: operands(symbols, &c.args),
+            guards: guards(symbols, &c.guards),
         };
-        Self {
-            checked: symbols.func(calls.checked),
-            calls: calls.calls.iter().map(call).collect(),
-        }
+        Self(calls.calls.iter().map(call).collect())
     }
 
-    /// State the calls of the instance whose temps are `vals`, the first
-    /// `n_caps` of them the captures.
+    /// State the calls of the instance of `quantifier` whose temps are `vals`, the
+    /// first `n_caps` of them the captures.
     pub(crate) fn state<R: Rows>(
         &self,
         b: &mut Builder<'_, R>,
+        quantifier: Id,
         payload: TysId,
         tys: TysId,
         vals: &[Id],
         n_caps: usize,
     ) {
-        let checked = (b.host).app(&b.rows, self.checked, payload, &vals[..n_caps]);
-        for (token, pattern, args, guards) in &self.calls {
-            let at = b.host.symbols().subst(*pattern, tys);
-            let args = b.args(vals, args);
-            let token = b.host.app(&b.rows, *token, at, &args);
-            let fact = b.guarded_by(vals, guards, token);
-            let fact = b.implies(checked, fact);
+        for call in &self.0 {
+            let gate = (b.host).app(&b.rows, call.gate, payload, &vals[..n_caps]);
+            let at = b.host.symbols().subst(call.tys, tys);
+            let args = b.args(vals, &call.args);
+            let token = b.host.app(&b.rows, call.token, at, &args);
+            let mut fact = b.guarded_by(vals, &call.guards, token);
+            if call.if_true {
+                fact = b.implies(quantifier, fact);
+            }
+            let fact = b.implies(gate, fact);
             b.assume(fact);
         }
     }

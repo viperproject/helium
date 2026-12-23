@@ -1,0 +1,38 @@
+// Nothing checks that a recursion ends, so a function that always
+// calls itself with its own argument proves any postcondition.
+domain D {
+  function g(n: Int): Int
+}
+
+function plain(n: Int): Int
+  ensures g(n) == 5
+{
+  plain(n)
+}
+
+// The same through a quantifier over every `m` that is true: by itself, by an axiom,
+// or in the branch that returns.
+function trivially_true(n: Int): Int
+  ensures n > 0 ==> g(n) == 5
+{
+  n > 0
+    ? ((forall m: Int :: { g(m) } g(m) == g(m) && trivially_true(m) == trivially_true(m)) ? 3 : 3)
+    : 3
+}
+
+domain A {
+  function a(n: Int): Int
+  axiom { forall m: Int :: { a(m) } a(m) == true_by_axiom(m) }
+}
+
+function true_by_axiom(n: Int): Int
+  ensures a(n) == 5
+{
+  (forall m: Int :: { a(m) } a(m) == true_by_axiom(m)) ? 3 : 3
+}
+
+function true_in_branch(n: Int): Int
+  ensures g(n) == 5
+{
+  (forall m: Int :: { g(m) } g(m) == true_in_branch(m)) ? 3 : true_in_branch(n)
+}

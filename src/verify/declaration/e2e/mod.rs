@@ -3339,8 +3339,8 @@ fn recursive_function_postcondition_by_induction() {
     // Induction via the limited encoding: while checking `f`'s body, `f`'s own
     // spec-derived post rule is installed (Silicon's phase-1 `post` axiom), so
     // the recursive call's post (`f(next(x)) == 0`, behind the call's
-    // `f%pre(next(x))` token, whose precondition `ok(next(x))` the axiom
-    // discharges) proves the exit assert. At the outer call site the post rides
+    // `f%made(next(x))` token) proves the exit assert. The axiom discharges the
+    // call's precondition `ok(next(x))`. At the outer call site the post rides
     // the certificate's post fact.
     //
     // The recursive call is unconditional (no termination check, as in Silicon

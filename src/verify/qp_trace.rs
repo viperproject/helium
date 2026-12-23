@@ -43,7 +43,7 @@ use crate::verify::context::VerifyContext;
 use crate::verify::heap::LocationKind;
 use crate::verify::lang::{FuncId, RecipeId};
 use crate::verify::quant::{Resolved, Stand};
-use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
+use crate::verify::rewrite::{AxiomInst, AxiomPure, Gate, PreparedTerm, TermHead};
 use crate::vmir::{self, Polarity, Val, display::VmirDisplay};
 
 /// The unit filter from the env var: `None` = tracing off, `Some([])` = every
@@ -393,7 +393,12 @@ fn render_recipe(
             when += &format!("{not}{} ==> ", name(v));
         }
         let (token, args) = (func(call.token, &call.type_args), names(&call.args));
-        let _ = writeln!(out, "  if checked: {when}{token}({args})");
+        let gate = match call.gate {
+            Gate::Checked => "checked",
+            Gate::Made => "made",
+            Gate::MadeAndTrue => "made and true",
+        };
+        let _ = writeln!(out, "  if {gate}: {when}{token}({args})");
     }
     let _ = writeln!(out, "  result: {}", name(&r.res));
     out

@@ -2164,13 +2164,14 @@ pub(crate) fn prepare_body(
     ),
     VerifyError,
 > {
-    use crate::verify::rewrite::{AxiomInst, AxiomPure, Call};
+    use crate::verify::rewrite::{AxiomInst, AxiomPure, Call, Gate};
     let mut out = Vec::with_capacity(insts.len());
     let mut calls = Vec::new();
     // `token(args)` at `inst`, guarded by the path condition of `inst`: a call
     // under `i > 0 ==> ..` must not state the callee's facts at a σ where
     // `i > 0` fails.
-    let call = |inst: &Inst, token, type_args, args: std::slice::Iter<Val>| Call {
+    let call = |inst: &Inst, gate, token, type_args, args: std::slice::Iter<Val>| Call {
+        gate,
         token,
         type_args,
         args: args.map(rename).collect(),
@@ -2203,12 +2204,17 @@ pub(crate) fn prepare_body(
             let (recipe, free) = quants.entry_of(q)?;
             let caps: Vec<Val> = free.iter().map(|&k| Val::Temp(k)).collect();
             if let Some(inner) = quants.calls(*recipe) {
+                let types = quants.get(*recipe).open_types();
                 calls.push(call(
                     inst,
+                    Gate::Checked,
                     inner.checked,
-                    quants.get(*recipe).open_types(),
+                    types.clone(),
                     caps.iter(),
                 ));
+                if let Some(made) = inner.made {
+                    calls.push(call(inst, Gate::Made, made, types, caps.iter()));
+                }
             }
             push(
                 &mut out,
@@ -2222,7 +2228,8 @@ pub(crate) fn prepare_body(
         }
         // As on the eval walk (`eval_pure_inst`'s `FunctionCall` arm): the
         // application, and the callee's `f%pre(args)` token that lets
-        // `rewrite::function` unfold its body *here*. Without the token an
+        // `rewrite::function` unfold its body *here*, and for a function of a
+        // recursion cycle its `f%made(args)`. Without the first token an
         // instance materializes `f(σ)` opaquely and the callee never unfolds
         // under the quantifier.
         if let InstKind::Pure(_, PureInst::FunctionCall(fc)) = &inst.kind {
@@ -2237,7 +2244,23 @@ pub(crate) fn prepare_body(
             if let FuncPreToken::PreToken(pre_token) =
                 alloc.fn_pre_token(fc.function, &names(fc.function))
             {
-                calls.push(call(inst, pre_token, fc.type_args.clone(), fc.args.iter()));
+                let (types, args) = (&fc.type_args, &fc.args);
+                calls.push(call(
+                    inst,
+                    Gate::Checked,
+                    pre_token,
+                    types.clone(),
+                    args.iter(),
+                ));
+                if let Some(made) = alloc.made_token(fc.function) {
+                    calls.push(call(
+                        inst,
+                        Gate::MadeAndTrue,
+                        made,
+                        types.clone(),
+                        args.iter(),
+                    ));
+                }
             }
             continue;
         }
@@ -2751,11 +2774,10 @@ pub(crate) fn verify_function(
     // while this body is checked (Silicon emits `post` in phase 1, before the
     // phase-2 body check) — this is what lets the exit assert use a recursive
     // call's postcondition (induction; termination is not checked, same as
-    // Silicon without `decreases`). Like any post, it is gated by the call's
-    // `f%pre` token, which the `FunctionCall` arm mints under the call's path
-    // condition.
-    for &(func, pre_token, post) in recursive_scc.iter().flat_map(|scc| &scc.posts) {
-        crate::verify::rewrite::install_post(&mut ctx.egraph, func, pre_token, post);
+    // Silicon without `decreases`). It is gated by the call's `f%made` token, which
+    // the `FunctionCall` arm assumes under the call's path condition.
+    for &(func, made, post) in recursive_scc.iter().flat_map(|scc| &scc.posts) {
+        crate::verify::rewrite::install_post(&mut ctx.egraph, func, made, post);
     }
     // Params seed the initial `Val::Temp(0..n_params)` slots (heap-free: no ctx heap).
     let params: Vec<Id> = function
@@ -2827,7 +2849,7 @@ pub(crate) fn verify_function(
 pub(crate) struct RecursiveScc {
     members: crate::dhash::HashSet<MemberId>,
     /// What each body may assume about the calls it makes inside the cycle: the
-    /// function, its `f%pre` token and its postcondition. Published once, and
+    /// function, its `f%made` token and its postcondition. Published once, and
     /// installed in the graph of every member that is verified.
     posts: Vec<(FuncId, FuncId, PublishedDef)>,
 }
@@ -2843,11 +2865,10 @@ impl RecursiveScc {
             let vmir::Declaration::Function(f) = &program.decls[m] else {
                 unreachable!("analyze guarantees a recursive SCC contains only functions");
             };
-            if let Some(post) = contract_post_definition(alloc, program, m, f, false)
-                && let FuncPreToken::PreToken(pre_token) = alloc.fn_pre_token(m, program.name(m))
-            {
+            if let Some(post) = contract_post_definition(alloc, program, m, f, false) {
+                let made = alloc.made_token(m).expect("a cycle's tokens are minted");
                 let func = crate::verify::func_registry::func_id_for_member(m);
-                posts.push((func, pre_token, post));
+                posts.push((func, made, post));
             }
         }
         Self {
@@ -2867,7 +2888,8 @@ impl RecursiveScc {
 /// slice of the body's stream, so that replaying it needs no body instance.
 ///
 /// The fact carries **no guards of its own**: it is gated by the call-site
-/// `f%pre` token, which is minted exactly where the precondition was checked.
+/// token: `f%pre`, which is minted exactly where the precondition was checked,
+/// or `f%made` while the recursion cycle of `f` is verified.
 /// It expresses the result as the application
 /// `f(params)` — not a rebuilt body — so at a recursive unroll's `f'(smaller)`
 /// occurrence it talks about that very node, which is Silicon's `post` axiom.

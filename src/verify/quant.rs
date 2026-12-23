@@ -29,7 +29,9 @@ use crate::verify::declaration::{prepare_body, prepare_trig_term};
 use crate::verify::error::VerifyError;
 use crate::verify::func_registry::FuncRegistry;
 use crate::verify::lang::RecipeId;
-use crate::verify::rewrite::{AxiomInst, AxiomPure, Call, Calls, PreparedTerm, PreparedTrigger};
+use crate::verify::rewrite::{
+    AxiomInst, AxiomPure, Call, Calls, Gate, PreparedTerm, PreparedTrigger,
+};
 use crate::vmir::{self, InstKind, PureInst, Type, Val};
 
 /// A compiled `forall` body: the pure steps, the boolean result, the binder arity,
@@ -217,8 +219,15 @@ impl RecipeTable {
     pub(crate) fn set_calls(&mut self, alloc: &mut FuncRegistry, id: RecipeId, calls: Vec<Call>) {
         let id = self.quantifier(id);
         if !calls.is_empty() && !self.calls.contains_key(&id) {
-            let checked = alloc.forall_token();
-            self.calls.insert(id, Calls { checked, calls });
+            let checked = alloc.forall_token("forall%checked");
+            let made = calls.iter().any(|call| call.gate != Gate::Checked);
+            let made = made.then(|| alloc.forall_token("forall%made"));
+            let calls = Calls {
+                checked,
+                made,
+                calls,
+            };
+            self.calls.insert(id, calls);
         }
     }
 

@@ -1,0 +1,61 @@
+// The postcondition of a recursive function is assumed for the calls that its
+// body makes, not wherever else the function is mentioned: `f(n)` in the axiom
+// is the call that `g(n) == 5` is being proven for.
+domain D {
+  function g(n: Int): Int
+  function h(n: Int): Int
+  axiom { forall n: Int :: { g(n) } g(n) == f(n) }
+  axiom { forall n: Int :: { h(n) } h(n) == quantified(n) }
+}
+
+function f(n: Int): Int
+  ensures g(n) == 5 //~ ERROR: assertion failed
+{
+  n > 0 ? (f(n - 1) == 5 ? 3 : 3) : 3
+}
+
+// A quantifier in the body makes its calls for the bindings that reach them. The
+// inner one equals the axiom's, so Helium has one term for both, but no binding of
+// the body reaches it.
+domain T { function t(n: Int): Bool }
+
+function quantified(n: Int): Int
+  ensures h(n) == 5 //~ ERROR: assertion failed
+{
+  t(n) && (forall k: Int :: { t(k) } k < k ==> (forall m: Int :: { h(m) } h(m) == quantified(m)))
+    ? 3 : 3
+}
+
+// The quantifier equals the axiom's, so it is true, but the body evaluates it only for
+// `n > 0`.
+domain E {
+  function e(n: Int): Int
+  axiom { forall n: Int :: { e(n) } e(n) == branch(n) }
+}
+
+function branch(n: Int): Int
+  ensures e(n) == 5 //~ ERROR: assertion failed
+{
+  n > 0 ? ((forall m: Int :: { e(m) } e(m) == branch(m)) ? 3 : 3) : 3
+}
+
+// `branch` and `quantified` again, with an `exists`, which is a negated `forall`.
+domain G {
+  function i(n: Int): Int
+  function j(n: Int): Int
+  axiom { forall n: Int :: { i(n) } i(n) == in_exists(n) }
+  axiom { forall n: Int :: { j(n) } j(n) == nested_exists(n) }
+}
+
+function in_exists(n: Int): Int
+  ensures i(n) == 5 //~ ERROR: assertion failed
+{
+  n > 0 ? ((exists m: Int :: { i(m) } i(m) != in_exists(m)) ? 3 : 3) : 3
+}
+
+function nested_exists(n: Int): Int
+  ensures j(n) == 5 //~ ERROR: assertion failed
+{
+  t(n) && (forall k: Int :: { t(k) } k < k ==> (exists m: Int :: { j(m) } j(m) != nested_exists(m)))
+    ? 3 : 3
+}

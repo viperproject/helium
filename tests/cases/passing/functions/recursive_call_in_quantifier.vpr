@@ -1,0 +1,93 @@
+// The recursive calls that a quantifier in the body makes satisfy the
+// postcondition too, for every binding.
+domain D {
+  function h(n: Int): Int
+  function k(n: Int): Int
+  function b(n: Int): Bool
+}
+
+// `h(0)` is returned only where the quantifier is true, so its instance has the
+// postcondition of `inst(0)`.
+function inst(n: Int): Int
+  ensures result > 0
+{
+  n > 0 && (forall m: Int :: { h(m) } 0 <= m && m < n ==> h(m) == inst(m)) ? h(0) : 1
+}
+
+function nested(n: Int): Int
+  ensures result >= 0
+{
+  n > 1 &&
+  (forall i: Int :: { h(i) } 0 <= i && i < n ==>
+    (forall j: Int :: { k(j) } 0 <= j && j < i ==> k(j) == nested(j) + h(i))) &&
+  h(1) == 0 ? k(0) : 0
+}
+
+// An `exists` is a negated `forall`.
+function in_exists(n: Int): Int
+  ensures result >= 0
+{
+  n > 0 && !(exists m: Int :: { h(m) } 0 <= m && m < n && h(m) != in_exists(m)) ? h(0) : 0
+}
+
+function nested_exists(n: Int): Int
+  ensures result >= 0
+{
+  n > 1 &&
+  (forall i: Int :: { h(i) } 0 <= i && i < n ==>
+    !(exists j: Int :: { k(j) } 0 <= j && j < i && k(j) != nested_exists(j) + h(i))) &&
+  h(1) == 0 ? k(0) : 0
+}
+
+// The outer quantifier is known to be false, the inner one is true for some `i`.
+function in_true_exists(n: Int): Int
+  ensures result > 0
+{
+  n > 0 && b(n) == b(n) &&
+  (exists i: Int :: { b(i) } (forall m: Int :: { h(m) } 0 <= m && m < n ==> h(m) == in_true_exists(m)))
+    ? h(0) : 1
+}
+
+function even(n: Int): Int
+  ensures result >= 0
+{
+  n > 0 && (forall m: Int :: { h(m) } 0 <= m && m < n ==> h(m) == odd(m)) ? h(0) : 0
+}
+
+function odd(n: Int): Int
+  ensures result >= 0
+{
+  n > 0 ? even(n - 1) : 1
+}
+
+// The quantifier is in a postcondition of the cycle, and `inverse` needs the
+// postcondition of `base` there.
+function base(n: Int): Int
+  ensures result > 0
+{
+  n > 0 && in_contract(n - 1) == 0 ? 1 : 2
+}
+
+function in_contract(n: Int): Int
+  ensures (forall m: Int :: { h(m) } h(m) == base(m)) ==> inverse(h(0)) == inverse(h(0))
+
+function inverse(n: Int): Int
+  requires n > 0
+{
+  100 \ n
+}
+
+// Another function's precondition needs the postcondition of the call in the quantifier.
+function positive(x: Int): Int
+  requires x > 0
+  ensures result == x
+{
+  x
+}
+
+function through_precondition(n: Int): Int
+  ensures result > 0
+{
+  n > 0 && (forall m: Int :: { h(m) } 0 <= m && m < n ==> h(m) == through_precondition(m))
+    ? positive(h(0)) : 1
+}

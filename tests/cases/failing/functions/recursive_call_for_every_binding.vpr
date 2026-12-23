@@ -1,0 +1,79 @@
+// Each function calls itself for every `m`, also for its own `n`, in a quantifier
+// that nothing shows to be true. Such a quantifier must not supply the postcondition
+// of the call that is being proven. None of these was accepted before `f%made`: they
+// guard the rule that the quantifier has to be true.
+domain D {
+  function g(n: Int): Int
+}
+
+function in_quantifier(n: Int): Int
+  ensures g(n) == 5 //~ ERROR: assertion failed
+{
+  (forall m: Int :: { g(m) } g(m) == in_quantifier(m)) ? 3 : 3
+}
+
+function mutual_1(n: Int): Int
+  ensures g(n) == 5 //~ ERROR: assertion failed
+{
+  (forall m: Int :: { g(m) } g(m) == mutual_2(m)) ? 3 : 3
+}
+
+function mutual_2(n: Int): Int
+  ensures g(n) == 5 //~ ERROR: assertion failed
+{
+  (forall m: Int :: { g(m) } g(m) == mutual_1(m)) ? 3 : 3
+}
+
+// Through a function that calls it outside of a quantifier.
+function through_plain_call(n: Int): Int
+  ensures g(n) == 5 //~ ERROR: assertion failed
+{
+  (forall m: Int :: { g(m) } g(m) == plain_call(m)) ? 3 : 3
+}
+
+function plain_call(n: Int): Int
+  ensures g(n) == 5
+{
+  through_plain_call(n)
+}
+
+// The quantifier in the postcondition has the same trigger.
+function beside_quantified_post(n: Int): Int
+  ensures g(n) == 5 //~ ERROR: assertion failed
+  ensures forall m: Int :: { g(m) } g(m) == g(m)
+{
+  (forall m: Int :: { g(m) } g(m) == beside_quantified_post(m)) ? 3 : 3
+}
+
+// The inner quantifier is not known to be true, the outer one is.
+domain T {
+  function t(n: Int): Bool
+}
+
+function nested(n: Int): Int
+  ensures g(n) == 5 //~ ERROR: assertion failed
+{
+  t(n) && (forall i: Int :: { t(i) }
+    (forall m: Int :: { g(m) } g(m) == nested(m)) ? t(i) : t(i)) ? 3 : 3
+}
+
+// The precondition of `five(g(m))` follows only from the postcondition of
+// `through_precondition(m)`, which is not known while the body of the quantifier is
+// checked. If it were, the postcondition of `five` would give `g(m) == 5` for every
+// `m > 0`, although the quantifier is false at `m == 0`.
+function holds(x: Int): Bool {
+  true
+}
+
+function five(x: Int): Bool
+  requires x == 5
+  ensures x == 5
+{
+  true
+}
+
+function through_precondition(n: Int): Int
+  ensures n > 0 ==> g(n) == 5
+{
+  (forall m: Int :: { g(m) } m > 0 && holds(through_precondition(m)) && five(g(m))) ? 3 : 3 //~ ERROR: assertion failed
+}

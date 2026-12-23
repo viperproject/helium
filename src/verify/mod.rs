@@ -97,6 +97,18 @@ pub fn verify_with_stats(
     // skipped instead, like a dependent of a rejected unit (`pipeline`).
     let mut unproven: crate::dhash::HashMap<vmir::MemberId, String> =
         crate::dhash::HashMap::default();
+    let is_cycle = |group: &[vmir::MemberId]| {
+        group.len() > 1 || analyzed.dep_graph.contains_edge(group[0], group[0])
+    };
+    // Before any quantifier is compiled, see `mint_made_token`.
+    for &id in (analyzed.scc_order.iter())
+        .filter(|g| is_cycle(g))
+        .flatten()
+    {
+        if matches!(&program.decls[id], vmir::Declaration::Function(f) if f.ensures.is_some()) {
+            alloc.mint_made_token(id, program.name(id));
+        }
+    }
     for group in groups {
         if let Some(on) = failed_dependency(analyzed, &group, &unproven) {
             for &id in &group {
@@ -115,8 +127,7 @@ pub fn verify_with_stats(
         // certificates inserted into `fn_certs` only after the whole batch is
         // verified — so no member sees another's (or its own) unfold rule while
         // being verified, which is what makes recursion terminate.
-        let recursive = group.len() > 1 || analyzed.dep_graph.contains_edge(group[0], group[0]);
-        if recursive {
+        if is_cycle(&group) {
             let scc = declaration::RecursiveScc::publish(program, &group, &mut alloc);
             let mut batch_defs = Vec::new();
             for &id in &group {

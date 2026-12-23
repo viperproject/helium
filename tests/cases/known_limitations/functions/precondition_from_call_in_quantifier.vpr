@@ -1,0 +1,43 @@
+// KNOWN LIMITATION: `f` should verify, currently rejected. `carried_out` is wrong.
+//
+// `positive(h(0))` needs `h(0) > 0`, which only the postcondition of `f(0)` gives, where
+// the inner quantifier is true. The check of the outer one uses no postcondition of a
+// recursive call in its body: `carried_out` would take `g(m) == 5` out of its quantifier,
+// which is false at `m == 0`, with the postcondition of `five`. The same precondition
+// outside of the quantifier is fine.
+domain D {
+  function g(n: Int): Int
+  function h(n: Int): Int
+  function t(n: Int): Bool
+}
+
+function positive(x: Int): Int
+  requires x > 0
+{
+  x
+}
+
+function f(n: Int): Int
+  ensures result > 0
+{
+  (forall i: Int :: { t(i) } //~ ERROR: assertion failed
+    0 < i && i <= n && (forall m: Int :: { h(m) } 0 <= m && m < i && i <= n ==> h(m) == f(m))
+      ==> positive(h(0)) > 0) ? 1 : 2
+}
+
+function holds(x: Int): Bool {
+  true
+}
+
+function five(x: Int): Bool
+  requires x == 5
+  ensures x == 5
+{
+  true
+}
+
+function carried_out(n: Int): Int
+  ensures n > 0 ==> g(n) == 5
+{
+  (forall m: Int :: { g(m) } m > 0 && holds(carried_out(m)) && five(g(m))) ? 3 : 3 //~ ERROR: assertion failed
+}
