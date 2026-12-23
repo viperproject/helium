@@ -1,7 +1,7 @@
 use crate::dhash::HashMap;
 use crate::verify::egraph::Id;
 use crate::verify::eval::{
-    EvalState, OPERAND_RECIPE, check_forall_wd, collect_pc_lits, display_heaps, eval_perm,
+    EvalState, InstPc, OPERAND_RECIPE, check_forall_wd, collect_pc_lits, display_heaps, eval_perm,
     eval_perm_inst, eval_perm_structural, eval_pure_inst, format_inst, get_heap,
     get_heap_unrehomed, pc_lits_raw, perm_recipe, pure_obligations,
 };
@@ -282,9 +282,7 @@ fn eval_heap_inst(
                 if let Access::Single { held, .. } = &mut access {
                     *held = Some(rb.emit_positive(&perm_r));
                 }
-                let i = rb.pending_slots.len();
-                let seed = rb.emit_seed(SeedRef::SlotValue(i));
-                rb.pending_slots.push((
+                value.recipe = Some(rb.push_slot(
                     l.kind.clone(),
                     l.kind.value.clone(),
                     SlotShape::Single {
@@ -292,7 +290,6 @@ fn eval_heap_inst(
                         perm: perm_r,
                     },
                 ));
-                value.recipe = Some(seed);
             }
             base_h.produce(ctx, access, value, &pc_lits)
         }
@@ -318,20 +315,20 @@ fn eval_heap_inst(
                         .into_iter()
                         .map(|k| Ok((k, state.require_recipe(&Val::Temp(k), OPERAND_RECIPE)?)))
                         .collect::<Result<Vec<_>, VerifyError>>()?;
+                    let guards = state.recipe_pc(pc)?;
                     let rb = ctx
                         .recipe
                         .as_mut()
                         .expect("`with self` outside a resource-body (certificate) walk");
-                    let i = rb.pending_slots.len();
-                    let seed = rb.emit_seed(SeedRef::SlotValue(i));
-                    rb.pending_slots.push((
+                    let seed = rb.push_slot(
                         spec.kind(),
                         map_ty.clone(),
                         SlotShape::Quant {
                             q: spec.q.clone(),
                             caps,
+                            guards,
                         },
-                    ));
+                    );
                     Value {
                         id: ctx.fresh_symbolic_value(map_ty),
                         recipe: Some(seed),
@@ -387,15 +384,15 @@ fn eval_resource_body_inst(
 ) -> Result<(), VerifyError> {
     match &inst.kind {
         InstKind::Pure(ty, pi) => {
-            let pc_lits = collect_pc_lits(ctx, state, &inst.pc);
-            let (id, recipe) = eval_pure_inst(ctx, state, ty, pi, &pc_lits, Some(&inst.pc))?;
+            let pc_lits = collect_pc_lits(ctx, state, inst);
+            let (id, recipe) = eval_pure_inst(ctx, state, ty, pi, &pc_lits)?;
             state.push_val(id, ty.clone(), recipe);
         }
         // The consume half of a desugared `unfold`: yields what it removed.
         InstKind::Heap(HeapInst::Sub {
             yields_value: true, ..
         }) => {
-            eval_sub_yield(ctx, state, inst, &inst.pc)?;
+            eval_sub_yield(ctx, state, inst)?;
         }
         // The two resource operations of a contract or a definition. A
         // heap-dependent function call checks the callee's precondition, and takes
@@ -462,15 +459,15 @@ fn eval_method_inst(
 ) -> Result<(), VerifyError> {
     match &inst.kind {
         InstKind::Pure(ty, pi) => {
-            let pc_lits = collect_pc_lits(ctx, state, &inst.pc);
-            let (id, recipe) = eval_pure_inst(ctx, state, ty, pi, &pc_lits, Some(&inst.pc))?;
+            let pc_lits = collect_pc_lits(ctx, state, inst);
+            let (id, recipe) = eval_pure_inst(ctx, state, ty, pi, &pc_lits)?;
             state.push_val(id, ty.clone(), recipe);
         }
         // The consume half of a desugared `unfold`: yields what it removed.
         InstKind::Heap(HeapInst::Sub {
             yields_value: true, ..
         }) => {
-            eval_sub_yield(ctx, state, inst, &inst.pc)?;
+            eval_sub_yield(ctx, state, inst)?;
         }
         InstKind::Heap(HeapInst::Inhale { .. } | HeapInst::Exhale { .. }) => {
             eval_resource_op(ctx, state, inst, certs)?;
@@ -487,7 +484,7 @@ fn eval_method_inst(
             let id = state.get_val(ctx, val);
             // Guard by the path condition: an `assume` inside a branch holds only
             // on that branch (rev to match `implication`'s innermost-first fold).
-            let pc_lits = collect_pc_lits(ctx, state, &inst.pc);
+            let pc_lits = collect_pc_lits(ctx, state, inst);
             ctx.assume_guarded(id, pc_lits.iter().rev().copied());
         }
         InstKind::Assert(val) => {
@@ -655,6 +652,7 @@ fn walk_footprint(
     let before = base.clone();
     let mut heap = base;
     let mut values: Vec<Id> = Vec::with_capacity(def.footprint.len());
+    let mut built: Vec<Id> = Vec::new();
     let mut recipes: Vec<Option<Val>> = Vec::with_capacity(def.footprint.len());
     let mut frames: Vec<Option<SlotFrame>> = Vec::with_capacity(def.footprint.len());
     let mut snaps: Vec<SnapSlot> = Vec::with_capacity(def.footprint.len());
@@ -671,6 +669,11 @@ fn walk_footprint(
         before: &before,
     };
     for (i, slot) in def.footprint.iter().enumerate() {
+        if !slot.tokens.token_steps.is_empty() {
+            let resolve = |r: &SeedRef| r.resolve(args, &values, &built);
+            let (steps, _) = slot.tokens.build_steps(ctx, resolve, pc_lits);
+            built.extend(steps);
+        }
         let SlotOut {
             value,
             recipe,
@@ -681,7 +684,7 @@ fn walk_footprint(
             SlotShape::Single { addr, perm } => walk_single_slot(
                 ctx, &walk, i, &slot.kind, &slot.elem, addr, perm, &values, &recipes, &mut heap,
             )?,
-            SlotShape::Quant { q, caps } => {
+            SlotShape::Quant { q, caps, guards } => {
                 // The amount the set holds (produce: `unfold acc(P(..), s)`,
                 // an `unfolding` at `wildcard`) or demands (consume:
                 // `fold acc(P(..), s)`) per binding is scaled by `qp_scale`:
@@ -712,7 +715,8 @@ fn walk_footprint(
                     }
                 });
                 walk_qp_slot(
-                    ctx, &walk, i, &slot.elem, q, caps, qp_scale, &values, &recipes, &mut heap,
+                    ctx, &walk, i, &slot.elem, q, caps, guards, qp_scale, &values, &recipes,
+                    &mut heap,
                 )?
             }
         };
@@ -723,10 +727,10 @@ fn walk_footprint(
         snaps.push(snap);
     }
     // The body boolean over params ++ all slot values.
-    // `bool_guard`, not `pc_lits`: it is the path condition at every call site
-    // (an `inhale` extends it with `0 < scale`, the others pass `pc_lits`
-    // itself), so it is the tighter of the two and always a superset.
-    let bool_id = def.bool.build(ctx, |r| r.resolve(args, &values), pc_lits);
+    // Its calls are stated under `pc_lits`, each behind the conditions in front
+    // of it. That the boolean holds is proven or assumed under `bool_guard`.
+    let resolve = |r: &SeedRef| r.resolve(args, &values, &built);
+    let bool_id = def.bool.build(ctx, resolve, pc_lits);
     match direction {
         // The precondition/predicate body must hold over the consumed values.
         Direction::Consume => {
@@ -829,7 +833,7 @@ fn walk_single_slot(
     // **presence** indicator rather than the wildcard perm — the same shape with
     // the wildcard leaf built as full permission `1`, so `ite(guard, 1, 0)`
     // whose `0 < …` folds to the gating guard (see [`frame_wildcard_slot`]).
-    let resolve = |r: &SeedRef| r.resolve(w.args, values);
+    let resolve = |r: &SeedRef| r.resolve(w.args, values, &[]);
     let wc_slot = w.frame_only && perm_r.has_wildcard();
     let before = ctx.egraph.len();
     let addr = addr_r.build(ctx, resolve, w.pc_lits);
@@ -933,6 +937,7 @@ fn walk_qp_slot(
     elem: &Type,
     q: &Rc<vmir::QuantChunks>,
     caps_r: &[(usize, BodyRecipe)],
+    guards: &[(BodyRecipe, Polarity)],
     // The set's `Captures::scale`.
     scale: Option<Scale>,
     values: &[Id],
@@ -943,15 +948,31 @@ fn walk_qp_slot(
         matches!(elem, Type::ValueMap(..)),
         "element type of a qp must be a value map"
     );
-    let resolve = |r: &SeedRef| r.resolve(w.args, values);
+    let resolve = |r: &SeedRef| r.resolve(w.args, values, &[]);
     let before = ctx.egraph.len();
     let caps = caps_r
         .iter()
         .map(|(k, recipe)| (*k, recipe.build(ctx, resolve, w.pc_lits)))
         .collect::<Rc<_>>();
+    let mut guards = guards
+        .iter()
+        .map(|(guard, p)| (guard.build(ctx, resolve, w.pc_lits), *p))
+        .collect::<Vec<_>>();
 
     if ctx.egraph.len() != before {
         ctx.reduce()
+    }
+    // The calls in the set say something only behind the conditions in front of it. The
+    // set is taken before the walk proves those. The ones that are known to hold already
+    // are dropped, so that the calls can be used now. The others stay as conditions.
+    if let Direction::Consume = w.direction {
+        let mut pc = w.pc_lits.to_vec();
+        guards.retain(|&guard| {
+            let known =
+                crate::verify::heap::lit_holds_under(ctx, &pc, guard, Effort::QuantifierFree);
+            pc.push(guard);
+            !known
+        });
     }
     let caps: Rc<[(usize, Id)]> = caps
         .iter()
@@ -995,8 +1016,15 @@ fn walk_qp_slot(
         Direction::Consume | Direction::Build => w.before.clone(),
     };
     let mut heap_of = |_: &mut VerifyContext<'_>, _: &_| Ok(reads_from.clone());
-    let mut caps =
-        crate::verify::heap::resolve_reads(ctx, q, caps, cap_recipes, &mut heap_of, w.pc_lits)?;
+    let mut caps = crate::verify::heap::resolve_reads(
+        ctx,
+        q,
+        caps,
+        cap_recipes,
+        guards.into(),
+        &mut heap_of,
+        w.pc_lits,
+    )?;
     caps.scale = scale;
     let member_caps = caps.clone();
 
@@ -1033,6 +1061,9 @@ fn walk_qp_slot(
                 });
                 held
             } else {
+                // Not under `guards`: the walk goes on with this heap on every path. If
+                // a branch in front of the set is not taken, nothing was given away, so
+                // a heap without the set would be wrong there.
                 let (out, held) =
                     heap.consume(ctx, Access::Set(spec), ConsumeMode::Take, w.pc_lits)?;
                 *heap = out;
@@ -1240,7 +1271,6 @@ fn eval_sub_yield(
     ctx: &mut VerifyContext<'_>,
     state: &mut EvalState,
     inst: &Inst,
-    pc: &PathConds,
 ) -> Result<(), VerifyError> {
     let InstKind::Heap(HeapInst::Sub {
         base, loc, perm, ..
@@ -1248,7 +1278,7 @@ fn eval_sub_yield(
     else {
         unreachable!("eval_sub_yield called on a non-yielding-Sub instruction");
     };
-    let pc_lits = collect_pc_lits(ctx, state, pc);
+    let pc_lits = collect_pc_lits(ctx, state, inst);
     let base_h = get_heap(ctx, state, base, &pc_lits)?;
     let l = state
         .loc(ctx, loc)
@@ -1330,7 +1360,7 @@ fn eval_resource_op(
     // is discarded, and a bare-wildcard slot takes the presence path
     // rather than materializing a wildcard permission.
     let frame_only = hi.frame_exhale().is_some();
-    let pc_lits = collect_pc_lits(ctx, state, &inst.pc);
+    let pc_lits = collect_pc_lits(ctx, state, inst);
     // The instruction's own path condition, not only the block's: the heap an
     // `unfolding` opens exists only where the `unfolding` is reached.
     let base_h = get_heap(ctx, state, base, &pc_lits)?;
@@ -1376,7 +1406,7 @@ fn eval_resource_op(
         (
             ValueSource::ReadHeap(base_h.clone()),
             Direction::Consume,
-            pc_lits.clone(),
+            pc_lits.to_vec(),
         )
     };
     let FootprintResult {
@@ -1843,11 +1873,11 @@ fn ground_timed<T>(f: impl FnOnce() -> T) -> T {
 /// which address functions are injective. Nothing here depends on which units were
 /// verified before, so [`unit_context`] assumes it once.
 ///
-/// An axiom's ground call mints its callee's `f%pre` token whether or not the
-/// callee is verified yet (no `fn_certs` here, see the `FunctionCall` arm of
-/// `eval_pure_inst`), as a call in a quantified axiom's body always does
-/// (`prepare_body`). The token only lets the callee's rules fire in the units
-/// that install them.
+/// An axiom's ground call states its callee's `f%pre` token, under the conditions
+/// in front of the call, whether or not the callee is verified yet (no `fn_certs`
+/// here, see the `FunctionCall` arm of `eval_pure_inst`), as a call in a
+/// quantified axiom's body always does (`prepare_body`). The token has an effect
+/// only in the units that install the callee's rules.
 fn assume_program_axioms(
     ctx: &mut VerifyContext<'_>,
     program: &vmir::Program,
@@ -1860,16 +1890,9 @@ fn assume_program_axioms(
         for inst in &ax.body.insts {
             match &inst.kind {
                 InstKind::Pure(ty, pi) => {
-                    // Axiom bodies are heap-free and trusted — no `Deref`, so the
-                    // path condition is irrelevant here.
-                    let (id, _) = eval_pure_inst(ctx, &state, ty, pi, &[], None)?;
+                    let pc_lits = InstPc::new(ctx, &state, &[], inst);
+                    let (id, _) = eval_pure_inst(ctx, &state, ty, pi, &pc_lits)?;
                     state.push_val(id, ty.clone(), None);
-                }
-                InstKind::Assume(val) => {
-                    let id = state.get_val(ctx, val);
-                    let true_ = expr!(ctx, true);
-                    ctx.union(id, true_);
-                    ctx.egraph.rebuild();
                 }
                 // An axiom body is never verified — a stray obligation
                 // (there are none today: callees are precondition-free)
@@ -2123,6 +2146,9 @@ pub(crate) fn prepare_trig_term(
 /// `rename` (into the recipe's temp space). A `Deref` that `read` resolves
 /// compiles as its [`ReadStep`](crate::verify::quant::ReadStep) says; any other
 /// `Deref` is refused.
+///
+/// Returns the steps, and the tokens they need
+/// ([`Call`](crate::verify::rewrite::Call)).
 pub(crate) fn prepare_body(
     alloc: &mut crate::verify::func_registry::FuncRegistry,
     quants: &crate::verify::quant::RecipeTable,
@@ -2131,9 +2157,27 @@ pub(crate) fn prepare_body(
     rename: &dyn Fn(&Val) -> Val,
     read: &dyn Fn(&vmir::HeapVal, &Val) -> Option<crate::verify::quant::ReadStep>,
     spliced: &[Vec<crate::verify::rewrite::AxiomInst>],
-) -> Result<Vec<crate::verify::rewrite::AxiomInst>, VerifyError> {
-    use crate::verify::rewrite::{AxiomInst, AxiomPure};
+) -> Result<
+    (
+        Vec<crate::verify::rewrite::AxiomInst>,
+        Vec<crate::verify::rewrite::Call>,
+    ),
+    VerifyError,
+> {
+    use crate::verify::rewrite::{AxiomInst, AxiomPure, Call};
     let mut out = Vec::with_capacity(insts.len());
+    let mut calls = Vec::new();
+    // `token(args)` at `inst`, guarded by the path condition of `inst`: a call
+    // under `i > 0 ==> ..` must not state the callee's facts at a σ where
+    // `i > 0` fails.
+    let call = |inst: &Inst, token, type_args, args: std::slice::Iter<Val>| Call {
+        token,
+        type_args,
+        args: args.map(rename).collect(),
+        guards: (inst.pc.conds.iter())
+            .map(|(v, p)| (rename(v), *p))
+            .collect(),
+    };
     let push = |out: &mut Vec<AxiomInst>, i: AxiomInst| {
         out.push(crate::verify::cert::map_operands(&i, rename))
     };
@@ -2157,49 +2201,43 @@ pub(crate) fn prepare_body(
         // the innermost-first intern that ran just before this one.
         if let InstKind::Pure(_, PureInst::Forall(q)) = &inst.kind {
             let (recipe, free) = quants.entry_of(q)?;
+            let caps: Vec<Val> = free.iter().map(|&k| Val::Temp(k)).collect();
+            if let Some(inner) = quants.calls(*recipe) {
+                calls.push(call(
+                    inst,
+                    inner.checked,
+                    quants.get(*recipe).open_types(),
+                    caps.iter(),
+                ));
+            }
             push(
                 &mut out,
                 AxiomInst::Forall {
                     recipe: *recipe,
                     type_args: quants.get(*recipe).open_types(),
-                    caps: free.iter().map(|&k| Val::Temp(k)).collect(),
+                    caps,
                 },
             );
             continue;
         }
-        // A call is two steps, exactly as on the eval walk (`eval_pure_inst`'s
-        // `FunctionCall` arm): the application, plus the callee's `f%pre(args)`
-        // presence token that lets `rewrite::function` unfold its body *here*.
-        // Without the token an instance materializes `f(σ)` opaquely and the callee
-        // never unfolds under the quantifier. The token step occupies no temp slot,
-        // so the application keeps this inst's slot.
+        // As on the eval walk (`eval_pure_inst`'s `FunctionCall` arm): the
+        // application, and the callee's `f%pre(args)` token that lets
+        // `rewrite::function` unfold its body *here*. Without the token an
+        // instance materializes `f(σ)` opaquely and the callee never unfolds
+        // under the quantifier.
         if let InstKind::Pure(_, PureInst::FunctionCall(fc)) = &inst.kind {
-            let args: Vec<Val> = fc.args.iter().cloned().collect();
             push(
                 &mut out,
                 AxiomInst::Val(AxiomPure::App {
                     func: crate::verify::func_registry::func_id_for_member(fc.function),
                     type_args: fc.type_args.clone(),
-                    args: args.clone(),
+                    args: fc.args.iter().cloned().collect(),
                 }),
             );
-            // The token's truth is released under this inst's own path condition —
-            // a call under `i > 0 ==> ..` inside the body must not fire the
-            // callee's axioms at a σ where `i > 0` fails. No `recipe_pc` needed:
-            // a prepared body's `Val`s *are* the host body's temps, used
-            // identity-wise, so `inst.pc`'s literals transfer directly.
             if let FuncPreToken::PreToken(pre_token) =
                 alloc.fn_pre_token(fc.function, &names(fc.function))
             {
-                push(
-                    &mut out,
-                    AxiomInst::Token {
-                        func: pre_token,
-                        type_args: fc.type_args.clone(),
-                        args,
-                        guards: inst.pc.conds.clone(),
-                    },
-                );
+                calls.push(call(inst, pre_token, fc.type_args.clone(), fc.args.iter()));
             }
             continue;
         }
@@ -2271,7 +2309,6 @@ pub(crate) fn prepare_body(
                     elem: elem.clone(),
                 },
             }),
-            InstKind::Assume(v) => AxiomInst::Assume(v.clone()),
             // Never verified; nothing to record.
             InstKind::Assert(_) => continue,
             // A permission step defines no value (only a quantified permission's
@@ -2281,7 +2318,7 @@ pub(crate) fn prepare_body(
         };
         push(&mut out, prepared);
     }
-    Ok(out)
+    Ok((out, calls))
 }
 
 /// The chunk set a quantified permission denotes at this program point: its
@@ -2308,6 +2345,7 @@ fn quant_spec_of(
         q,
         temps.collect(),
         temp_recipes,
+        Rc::default(),
         &mut heap_of,
         &pc_lits,
     )?;
@@ -2363,7 +2401,7 @@ fn walk_body(
         };
         crate::verify::qp_trace::at_inst(inst_idx, insts.len(), || inst_text(program));
         crate::verify::origin::at_inst(inst.origin, inst_idx, || inst_text(program));
-        let pc_lits = collect_pc_lits(ctx, state, &inst.pc);
+        let pc_lits = collect_pc_lits(ctx, state, inst);
         for (goal, err) in inst_obligations(ctx, state, &inst.kind, &pc_lits) {
             if !ctx.prove_under_pc(
                 goal,
@@ -2623,45 +2661,13 @@ pub(crate) fn verify_resource(
     // from the recipe and re-derives any merge it needs itself (Finding C).
     // Slot address/permission recipes and the body boolean are sliced out of
     // the shared step stream the walk built.
-    use crate::verify::cert::SlotRecipe;
     let rb = ctx.recipe.take().expect("resource walk builds a recipe");
-    let footprint = rb
-        .pending_slots
-        .iter()
-        .map(|(kind, elem, shape)| {
-            let shape = match shape {
-                SlotShape::Single { addr, perm } => SlotShape::Single {
-                    addr: rb.slice(addr)?,
-                    // One `slice` per operand, shape preserved. Permission step
-                    // lists are short (a `PermInst::Ite` only arises from a
-                    // branch gate or a read-only weakening — see
-                    // `Sink::gate_perm`).
-                    perm: perm.try_map(&mut |v: &Val| rb.slice(v))?,
-                },
-                SlotShape::Quant { q, caps } => SlotShape::Quant {
-                    q: q.clone(),
-                    caps: caps
-                        .iter()
-                        .map(|(k, v)| Ok((*k, rb.slice(v)?)))
-                        .collect::<Result<_, VerifyError>>()?,
-                },
-            };
-            Ok(SlotRecipe {
-                kind: kind.clone(),
-                elem: elem.clone(),
-                shape,
-            })
-        })
-        .collect::<Result<Vec<_>, VerifyError>>()?;
     let bool_r = state
         .recipe_of(&body.res.1)
         .ok_or(VerifyError::Unimplemented(
             "purify: resource bool without a recipe",
         ))?;
-    Ok(ResourceDefinition {
-        footprint,
-        bool: rb.slice_with_tokens(&bool_r)?,
-    })
+    rb.into_resource(&bool_r)
 }
 
 /// Verify a non-recursive function and capture its body as a **pure term

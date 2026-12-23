@@ -68,20 +68,18 @@ fixed as well.
 
 | Missing reasoning | Error | Files | Where | Case |
 |---|---|---|---|---|
-| Definition of a function at a quantified variable | assertion failed | 5 | `Vi/viper/dp`: `frog_dp`, `med_dp`, `frogVar_dp`, `RC_general_dp_seqs`, `dpRodCut_general_arrays` | `recursive_function_in_quantified_goal.vpr` |
 | Quantified permission over a sequence stored in a field | insufficient permission | 5 | VerCors kernels in `Vi/viper/quantifiedpermissions/third_party`: `max-two-range`, `test_binomial_auto`, `test_forward_dep_pvl`, `test_kernel_example_pvl`, `test_kernel_example_v2_pvl` | `quantified_permission_over_field_sequence.vpr` |
 | Call in a postcondition whose precondition quantifies over a set | snap value outside footprint | 4 | Flow framework: `b-tree`, `composite`, `dijkstra`, `pip` | `set_function_in_postcondition.vpr` |
-| Permission amount given by a function, under a quantifier | insufficient permission | 4 | Prusti binary searches in `Ru1/prusti/verify_overflow/pass` | `permission_amount_from_function.vpr` |
 | Call whose precondition needs a permission only conditionally | snap value outside footprint | 1 | Nagini `secc-ct.py` (`abs_max_list`) | `conditional_precondition_permission.vpr` |
 | `old` read covered through an alias | deref outside footprint | 1 | `arrays_quickselect_rec_index-shifting` (`swap`) | `old_read_through_alias.vpr` |
 | `acc(t.f)` implies `t != null` | assertion failed | 1 | `0075_AVLTree.nokeys` (`rebalance*`) | `field_permission_implies_non_null.vpr` |
 | Function through a nested `fold` | assertion failed | 1 | `linkedlists` (`append`, `insert`) | `function_through_nested_fold.vpr` |
 | Recursive call in the function's own postcondition | assertion failed | 1 | VerCors `RedBlack/Util.java` | `recursive_call_in_own_postcondition.vpr` |
-| Not reduced | | 49 | [below](#not-reduced) | |
+| Not reduced | | 56 | [below](#not-reduced) | |
 
 A case shows the first gap of a file. Closing it does not have to make the whole
-file verify: the five `Vi/viper/dp` files, for example, fail a later check once
-the base case is asserted.
+file verify. Two of the 73 files verify since that run: Prusti's `binary_search`
+and `search_fixed` in `binary_search_slice`.
 
 ### Not reduced
 
@@ -91,14 +89,18 @@ the base case is asserted.
 - **Prusti lifetime tokens** (9 files, insufficient permission): `purification`
   (3) and `branch` (6) in `Ru2/new/viper_programs`. The failing check is the
   precondition of `lft_tok_sep_return$N` or `endlft`.
-- **`Vi/viper`** (8 files, assertion failed): `coins_dp`, `lis_dp`, `frog_memo`,
-  `fib_memo_arr`, `graph-copy`, `arraylist-quantified-permissions`,
+- **`Vi/viper`** (13 files, assertion failed): `coins_dp`, `lis_dp`, `frog_dp`,
+  `med_dp`, `frogVar_dp`, `RC_general_dp_seqs`, `dpRodCut_general_arrays`,
+  `frog_memo`, `fib_memo_arr`, `graph-copy`, `arraylist-quantified-permissions`,
   `sequence_incompletenesses`, `testHistogram`.
 - **Nagini** (5 files): `007-filter_by_substring.py` (`InArray`) and
   `029-filter_by_prefix.py` (`starts__with`), both functions that quantify over
   list elements; `secc-db-pred.py`, `secc-encrypt.py` and `secc-cddc.py`.
 - **Gobra** (5 files): `chap10`, `list_of_interfaces`, `pair_insertion_sort`,
   `relaxed_prefix`, `scion_select_getInterfaceState`.
+- **Prusti binary searches** (2 files): `binary_search2` (assertion failed), and
+  `main` in `binary_search_slice` (unimplemented: a trigger reads a location its
+  quantifier's body does not read).
 - **Single files** (2): Prusti's `bisect.rs`, and `pldi16_so_PokerHand_true`
   (`compare`) in `PP/mpp`.
 

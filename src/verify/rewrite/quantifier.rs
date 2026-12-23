@@ -6,7 +6,8 @@
 //!
 //! ```text
 //! q = Q(tys, caps..), a = f(x, b), b = g(c), d = h(x)
-//!     => build the instance at (caps.., x), behind q
+//!     => build the instance at (caps.., x), behind q,
+//!        and state its calls, behind the token of q
 //! ```
 //!
 //! one per group. So trigger matching is a join of egglog's, over every
@@ -37,7 +38,7 @@ use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 use smallvec::SmallVec;
 
-use super::recipe::{Body, Operand, Step, operand};
+use super::recipe::{Body, Calls, CompiledCalls, Operand, Step, operand};
 use super::{MAX_GENERATION, applied};
 use crate::dhash::{HashMap, HashSet};
 use crate::verify::egraph::generation::{GenerationId, TriggerSet};
@@ -120,6 +121,7 @@ pub(crate) struct CompiledRecipe {
     own_tys: Vec<usize>,
     body: Body,
     res: Operand,
+    calls: Option<CompiledCalls>,
     /// The steps and the conjuncts of the condition an instance waits for.
     guard: Option<(Body, Box<[Operand]>)>,
     /// [`RecipeTable::limits`](crate::verify::quant::RecipeTable::limits).
@@ -133,6 +135,7 @@ impl CompiledRecipe {
     pub(crate) fn compile(
         symbols: &Symbols,
         recipe: &QuantRecipe,
+        calls: Option<&Calls>,
         limits: &[SetLimit],
         counted_as: RecipeId,
     ) -> Self {
@@ -144,6 +147,7 @@ impl CompiledRecipe {
             own_tys: recipe.own_tys.clone(),
             body: Body::compile(symbols, &recipe.insts),
             res: operand(symbols, &recipe.res),
+            calls: calls.map(|calls| CompiledCalls::compile(symbols, calls)),
             guard: recipe.guard.as_ref().map(|g| {
                 let conds = g.conds.iter().map(|c| operand(symbols, c)).collect();
                 (Body::compile(symbols, &g.insts), conds)
@@ -222,6 +226,7 @@ impl Prims {
                 let m = Match {
                     rid,
                     quantifier,
+                    payload: TysId(payload.0),
                     tys: TysId(tys.0),
                     seed,
                 };
@@ -417,6 +422,9 @@ struct Match<'a> {
     rid: RecipeId,
     /// The quantifier's own class.
     quantifier: Id,
+    /// The types the quantifier was stated at, where its token is.
+    payload: TysId,
+    /// The types of the instance: those of `payload`, and those the match fixed.
     tys: TysId,
     /// The captures, then the binders.
     seed: &'a [Id],
@@ -424,8 +432,9 @@ struct Match<'a> {
 
 impl Match<'_> {
     /// Build the instance and state it behind the quantifier: `quantifier ==>
-    /// body`. So instantiating is sound whether or not the quantifier holds. If
-    /// its guard does not hold yet, what that depended on.
+    /// body`. Its calls are stated behind the quantifier's token ([`Calls`]).
+    /// So instantiating is sound whether or not the quantifier holds. Returns
+    /// what the guard depended on if it does not hold yet.
     fn instantiate<R: Rows>(
         &self,
         b: &mut Builder<'_, R>,
@@ -471,12 +480,12 @@ impl Match<'_> {
         }
         stats::bump(|s| s.inst_generation_peak = s.inst_generation_peak.max(depth.into()));
 
-        // Every term the instance adds is made at its generation. A token in the
-        // body is assumed only behind the quantifier, like the instance itself.
+        // Every term the instance adds is made at its generation.
         let outer = std::mem::replace(&mut b.host.building, generation);
-        recipe
-            .body
-            .build(b, self.tys, &mut vals, Some(self.quantifier));
+        recipe.body.build(b, self.tys, &mut vals);
+        if let Some(calls) = &recipe.calls {
+            calls.state(b, self.payload, self.tys, &vals, recipe.n_caps);
+        }
         let res = b.operand(&vals, recipe.res);
         let fact = b.implies(self.quantifier, res);
         b.assume(fact);
@@ -529,6 +538,7 @@ pub(crate) struct Waiting {
 struct OwnedMatch {
     rid: RecipeId,
     quantifier: Id,
+    payload: TysId,
     tys: TysId,
     /// Inline up to the size of nearly every match: a copy of a graph copies
     /// these.
@@ -540,6 +550,7 @@ impl OwnedMatch {
         Match {
             rid: self.rid,
             quantifier: self.quantifier,
+            payload: self.payload,
             tys: self.tys,
             seed: &self.seed,
         }
@@ -560,6 +571,7 @@ impl Waiting {
         let m = OwnedMatch {
             rid: m.rid,
             quantifier: m.quantifier,
+            payload: m.payload,
             tys: m.tys,
             seed: m.seed.into(),
         };
@@ -735,7 +747,6 @@ fn guard_holds<R: Rows>(
                     folded_app(symbols, *head, tys, &args)
                 })
             }
-            Step::Assume(_) | Step::Token { .. } => continue,
         };
         probes.push(probe);
     }

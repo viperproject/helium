@@ -41,8 +41,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::verify::eval::{
-    BodyReads, EvalState, body_call_snapshot, eval_body_checked, eval_perm_inst,
-    eval_perm_structural, eval_pure_inst, pc_lits_raw,
+    BodyReads, EvalState, InstPc, body_call_snapshot, eval_body_checked, eval_perm_inst,
+    eval_perm_structural, eval_pure_inst,
 };
 use crate::verify::heap::QpCheck;
 use crate::verify::heap::algebra::{PermSum, WildcardAsks, prove_sufficient_aligned};
@@ -319,6 +319,7 @@ fn mint_and_assume_inverse_axiom(
         bound: q.bound.clone(),
         groups: c.groups.clone(),
         insts: c.insts.clone(),
+        calls: c.calls.clone(),
         ante: ante.clone(),
         loc: loc.clone(),
     };
@@ -364,6 +365,7 @@ fn mint_and_assume_inverse_axiom(
                 res,
                 guard: None,
             });
+            table.set_calls(ctx.alloc, rid, c.calls);
             table
                 .inverse_axioms
                 .insert(key, (rid, inv.iter().copied().collect()));
@@ -375,6 +377,7 @@ fn mint_and_assume_inverse_axiom(
         let what = format!("inverse axiom (inverses {})", names.join(", "));
         crate::verify::qp_trace::recipe(ctx, &what, rid, &cap_ids);
     }
+    ctx.assume_calls_checked(rid, &[], &cap_ids, &[pc, &caps.guards].concat());
     let node = ctx.add(Symbolic::Forall(rid, Box::new([]), cap_ids.into()));
     ctx.assume_guarded(node, pc.iter().rev().copied());
     Ok(inv)
@@ -409,6 +412,7 @@ pub(crate) struct InverseShape {
     bound: Box<[vmir::Type]>,
     groups: Vec<Vec<PreparedTrigger>>,
     insts: Vec<crate::verify::rewrite::AxiomInst>,
+    calls: Vec<crate::verify::rewrite::Call>,
     ante: Val,
     loc: Val,
 }
@@ -448,8 +452,8 @@ pub(super) fn positive(c: &mut Canonical, p: &PermVal, perms: &[&PermInst]) -> V
 /// another temp space or after the captured variables were reassigned. Body
 /// permission temps count from 0, so the frame starts with no permissions.
 ///
-/// The body holds `Pure` and `Perm` instructions, and the `Assert`/`Assume` of
-/// a call to a contract-bearing function; its location is an address call
+/// The body holds `Pure` and `Perm` instructions, and the `Assert` of a call to
+/// a function with a precondition; its location is an address call
 /// (both guaranteed by `lower_quant_chunks`). Anything else is a lowering bug
 /// and panics. Its side conditions and `Assert`s are not checked here: a set
 /// exists only once [`check_qp_well_formed`] showed them for an arbitrary
@@ -483,8 +487,9 @@ fn eval_body_at(
     mut hook: Option<&mut dyn BodyReads>,
 ) -> Result<EvalState, VerifyError> {
     let mut state = instance_frame(caps, q, binders);
+    let host_pc = [host_pc, &caps.guards].concat();
     for inst in &q.body.insts {
-        let pc_lits = body_inst_pc(ctx, &state, inst, host_pc);
+        let pc_lits = InstPc::new(ctx, &state, &host_pc, inst);
         match &inst.kind {
             InstKind::Pure(ty, PureInst::Deref(heap, addr)) if let Some(h) = &mut hook => {
                 let id = h.read(ctx, &state, heap, addr, &pc_lits)?;
@@ -495,7 +500,7 @@ fn eval_body_at(
                 state.push_val(id, vmir::Type::Snap(call.resource), None);
             }
             InstKind::Pure(ty, pi) => {
-                let (id, _) = eval_pure_inst(ctx, &state, ty, pi, &pc_lits, None)?;
+                let (id, _) = eval_pure_inst(ctx, &state, ty, pi, &pc_lits)?;
                 state.push_val(id, ty.clone(), None);
             }
             InstKind::Perm(pi) => {
@@ -504,13 +509,6 @@ fn eval_body_at(
             }
             // A callee's precondition: shown by the well-formedness check.
             InstKind::Assert(_) => {}
-            // A callee's postcondition: it holds where the call is
-            // well-defined, which is what the pc (with the binding's
-            // condition) says.
-            InstKind::Assume(val) => {
-                let id = state.get_val(ctx, val);
-                ctx.assume_guarded(id, pc_lits.iter().rev().copied());
-            }
             other => panic!("quantified permission body holds a non-pure inst: {other:?}"),
         }
     }
@@ -751,12 +749,14 @@ where
 }
 
 /// The captures of `q`'s body: the captured `temps`, and its heap reads
-/// resolved by one walk at fresh binders ([`ReadResolver`]).
+/// resolved by one walk at fresh binders ([`ReadResolver`]). `guards` as in
+/// [`Captures::guards`].
 pub(crate) fn resolve_reads(
     ctx: &mut VerifyContext<'_>,
     q: &vmir::QuantChunks,
     temps: Rc<[(usize, Id)]>,
     temp_recipes: Option<Rc<[Val]>>,
+    guards: Rc<[(Id, Polarity)]>,
     heap_of: &mut dyn FnMut(&mut VerifyContext<'_>, &vmir::HeapVal) -> Result<Heap, VerifyError>,
     pc: &[(Id, Polarity)],
 ) -> Result<Captures, VerifyError> {
@@ -764,6 +764,7 @@ pub(crate) fn resolve_reads(
         temps,
         temp_recipes,
         reads: Resolved::default(),
+        guards,
         wildcard: None,
         scale: None,
     };
@@ -784,8 +785,8 @@ pub(crate) fn resolve_reads(
 /// [`eval_qp_instance`] with the body's side conditions discharged as it is
 /// evaluated ([`eval_body_checked`]): the instance at fresh `binders` that
 /// shows the body well-defined for every binding. The receiver and amount are
-/// checked only where the binding's condition holds: it is in their `pc`
-/// ([`body_inst_pc`]).
+/// checked only where the binding's condition holds, which is among the guards of
+/// their instructions.
 fn eval_qp_instance_checked(
     ctx: &mut VerifyContext<'_>,
     caps: &Captures,
@@ -793,11 +794,12 @@ fn eval_qp_instance_checked(
     binders: &[Id],
     host_pc: &[(Id, Polarity)],
 ) -> Result<QpInstance, VerifyError> {
+    assert!(
+        caps.guards.is_empty(),
+        "a set of a contract or a definition was checked there, under its guards"
+    );
     let mut state = instance_frame(caps, q, binders);
-    let mut pc_of = |ctx: &mut VerifyContext<'_>, state: &EvalState, inst: &vmir::Inst| {
-        body_inst_pc(ctx, state, inst, host_pc)
-    };
-    eval_body_checked(ctx, &mut state, &q.body.insts, &mut pc_of, None)?;
+    eval_body_checked(ctx, &mut state, &q.body.insts, host_pc, None)?;
     Ok(instance_of(ctx, caps, &state, q))
 }
 
@@ -830,23 +832,6 @@ fn instance_of(
         addr: state.get_val(ctx, &q.body.loc),
         perm,
     }
-}
-
-/// The path condition of one body instruction `inst`, evaluated in `state`
-/// under the host's `host_pc`: the host's, then the instruction's own guards.
-/// Those include the binding's condition `c(xs)` for the location and the
-/// amount, which Viper evaluates only where it holds (`forall xs :: c(xs) ==>
-/// acc(e(xs).f, p(xs))`): that guard is what lets `c(xs)` establish their
-/// well-definedness and their callees' postconditions.
-fn body_inst_pc(
-    ctx: &mut VerifyContext<'_>,
-    state: &EvalState,
-    inst: &vmir::Inst,
-    host_pc: &[(Id, Polarity)],
-) -> Vec<(Id, Polarity)> {
-    let mut pc = host_pc.to_vec();
-    pc.extend(pc_lits_raw(ctx, state, &inst.pc));
-    pc
 }
 
 /// The permission a quantified chunk set holds at `addr`, gated by its presence

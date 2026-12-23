@@ -1,0 +1,259 @@
+// A quantifier can be true where its calls were never checked: `let x ==
+// (body(b)) in true` holds whatever `b` is, and Z3 knows it. So its truth must
+// not release the postcondition of `body`, which says `b`. The definitions that the
+// verifier states for quantified permissions hold on every path, too, even without Z3
+// (`from_restriction`, `from_amount`, `from_loop_invariant`).
+
+field f: Bool
+
+domain D {
+  function k(x: Ref): Bool
+  function h(x: Int): Bool
+  function place(x: Bool): Ref
+  function flag(x: Bool): Bool
+  function loc(x: Int): Ref
+  function index(r: Ref): Int
+  axiom { forall x: Int :: { loc(x) } index(loc(x)) == x }
+}
+
+function body(b: Bool): Bool
+  requires b
+  ensures b
+{ true }
+
+function pos(i: Int, b: Bool): Int
+  requires i > 0 || b
+  ensures i > 0 || b
+{ 1 }
+
+// Its postcondition is only known where it is called.
+function positive(n: Int): Bool
+  ensures n > 0
+
+// The quantifier is checked, and true, only where `enabled()` is.
+domain Conditional {
+  function enabled(): Bool
+  function q(i: Int): Bool
+  axiom { enabled() ==> (forall i: Int :: { q(i) } positive(i)) }
+}
+
+function in_body(b: Bool): Bool
+{ b ? (forall j: Ref :: { k(j) } let x == (body(b)) in true) : true }
+
+function in_requires(b: Bool): Bool
+  requires b
+  requires forall j: Ref :: { k(j) } let x == (body(b)) in true
+{ true }
+
+function in_ensures(b: Bool): Bool
+  ensures b ==> (forall j: Ref :: { k(j) } let x == (body(b)) in true)
+{ true }
+
+function restricted(r: Ref, b: Bool): Bool
+  requires b
+  requires forall i: Ref :: body(b) && i == r ==> acc(i.f)
+{ r.f }
+
+predicate P(b: Bool) {
+  b ==> (forall j: Ref :: { k(j) } let x == (body(b)) in true)
+}
+
+predicate Slot(r: Ref, b: Bool) {
+  acc(r.f, b && (forall j: Ref :: { k(j) } let x == (body(b)) in true) ? 1/2 : 1/4)
+}
+
+function in_slot(r: Ref, b: Bool): Bool
+  requires b
+  requires acc(r.f, (forall j: Ref :: { k(j) } let x == (body(b)) in true) ? 1/2 : 1/4)
+{ r.f }
+
+function opens_slot(r: Ref, b: Bool): Bool
+  requires Slot(r, b)
+{ unfolding Slot(r, b) in r.f }
+
+function calls_in_slot(r: Ref, b: Bool): Bool
+  requires acc(r.f)
+{ b ? in_slot(r, b) : true }
+
+method branch(r: Ref, b: Bool)
+  requires k(r)
+{
+  if (b) {
+    var p: Bool := forall j: Ref :: { k(j) } let x == (body(b)) in true
+  }
+  assert b //~ ERROR: assertion failed
+}
+
+method without_a_precondition(r: Ref, n: Int, b: Bool)
+  requires k(r)
+{
+  if (b) {
+    var p: Bool := forall j: Ref :: { k(j) } let x == (positive(n)) in true
+  }
+  assert n > 0 //~ ERROR: assertion failed
+}
+
+method guarded(r: Ref, b: Bool)
+  requires k(r)
+{
+  var p: Bool := b ==> (forall j: Ref :: { k(j) } let x == (body(b)) in true)
+  assert b //~ ERROR: assertion failed
+}
+
+method nested(r: Ref, b: Bool)
+  requires k(r)
+{
+  if (b) {
+    var p: Bool := forall i: Ref :: { k(i) } forall j: Ref :: { k(j) } let x == (body(b)) in true
+  }
+  assert b //~ ERROR: assertion failed
+}
+
+method from_function_body(r: Ref, b: Bool)
+  requires k(r)
+{
+  var p: Bool := in_body(b)
+  assert b //~ ERROR: assertion failed
+}
+
+method from_function_precondition(r: Ref, b: Bool)
+  requires k(r)
+{
+  var p: Bool := in_requires(b) //~ ERROR: assertion failed
+}
+
+method from_function_postcondition(r: Ref, b: Bool)
+  requires k(r)
+{
+  var p: Bool := in_ensures(b)
+  assert b //~ ERROR: assertion failed
+}
+
+method from_predicate(r: Ref, b: Bool)
+  requires k(r) && P(b)
+{
+  unfold P(b)
+  assert b //~ ERROR: assertion failed
+}
+
+method from_slot(r: Ref, b: Bool)
+  requires k(r) && Slot(r, b)
+{
+  unfold Slot(r, b)
+  assert b //~ ERROR: assertion failed
+}
+
+method from_slot_in_unfolding(r: Ref, b: Bool)
+  requires k(r) && Slot(r, b)
+{
+  var p: Bool := opens_slot(r, b)
+  assert b //~ ERROR: assertion failed
+}
+
+// The amount is known before the conjunct that justifies it is checked.
+method from_slot_of_call(r: Ref, b: Bool)
+  requires k(r) && acc(r.f)
+{
+  var p: Bool := in_slot(r, b) //~ ERROR: assertion failed
+}
+
+method from_slot_in_function_body(r: Ref, b: Bool)
+  requires k(r) && acc(r.f)
+{
+  var p: Bool := calls_in_slot(r, b)
+  assert b //~ ERROR: assertion failed
+}
+
+method from_slot_in_quantifier(r: Ref, b: Bool)
+  requires k(r) && acc(r.f)
+{
+  var p: Bool := forall i: Ref :: { k(i) } b ==> in_slot(r, b)
+  assert b //~ ERROR: assertion failed
+}
+
+// The set holds nothing, so its inverse axiom is true whatever `b` is.
+method from_inverse_axiom(r: Ref, b: Bool)
+{
+  if (b) { inhale forall i: Ref :: body(b) ==> acc(i.f, none) }
+  var p: Perm := perm(r.f)
+  assert b //~ ERROR: assertion failed
+}
+
+method from_axiom()
+  requires q(-1)
+{
+  assert false //~ ERROR: assertion failed
+}
+
+method from_loop_invariant(b: Bool, c: Bool)
+  requires forall i: Int :: { loc(i) } acc(loc(i).f)
+{
+  var again: Bool := c
+  if (b) {
+    while (again)
+      invariant forall i: Int :: { loc(i) } body(b) && i > 0 ==> acc(loc(i).f)
+    { again := false }
+  }
+  var p: Perm := perm(loc(5).f)
+  assert b //~ ERROR: assertion failed
+}
+
+// The definition of the footprint's restricted map is assumed on every path.
+method from_restriction(r: Ref, b: Bool)
+  requires forall i: Ref :: i == r ==> acc(i.f)
+{
+  if (b) { var p: Bool := restricted(r, b) }
+  assert b //~ ERROR: assertion failed
+}
+
+// The definition of the amount a set holds at a location is assumed on every
+// path.
+method from_amount(r: Ref, s: Ref, b: Bool)
+{
+  if (b) {
+    inhale forall i: Ref :: body(b) && i == r ==> acc(i.f, 1/2)
+    inhale forall i: Ref :: i == r || i == s ==> acc(i.f, 1/2)
+    var v: Bool := r.f
+    exhale forall i: Ref :: i == r ==> acc(i.f)
+  }
+  assert b //~ ERROR: assertion failed
+}
+
+// The two quantifiers build the same terms, but the call is checked for every
+// `i` in one and for positive ones in the other.
+method checked_for_less(b: Bool)
+  requires h(-1)
+{
+  var p: Bool
+  if (b) { p := forall i: Int :: { h(i) } let c == (i > 0) in let x == (pos(i, b)) in c ==> x == x }
+  else   { p := forall i: Int :: { h(i) } let c == (i > 0) in c ==> (let x == (pos(i, b)) in x == x) }
+  assert b //~ ERROR: assertion failed
+}
+
+method set_checked_for_less(b: Bool)
+{
+  if (b) {
+    inhale forall i: Int :: { loc(i) } (let c == (i > 0) in let x == (pos(i, b)) in c && x == x) ==> acc(loc(i).f)
+  } else {
+    inhale forall i: Int :: { loc(i) } (let c == (i > 0) in c && (let x == (pos(i, b)) in x == x)) ==> acc(loc(i).f)
+  }
+  var p: Perm := perm(loc(-1).f)
+  assert b //~ ERROR: assertion failed
+}
+
+// The amount of the first set contains a quantifier, and the definition of the
+// amount is assumed on every path. Where `b` is false, that definition and the
+// quantifier's formula together must not say that `body` was called.
+method from_quantifier_in_amount(r: Ref, x: Ref, b: Bool)
+  requires k(x) && place(true) == r
+  requires b ? place(false) != r : place(false) == r
+{
+  if (b) {
+    inhale forall i: Bool :: { place(i) }
+      acc(place(i).f, (forall j: Ref :: { k(j) } body(b) == body(b) || flag(i)) ? 1/2 : 1/4)
+    inhale forall y: Ref :: y == r ==> acc(y.f, 1/2)
+    var v: Bool := r.f
+    exhale forall y: Ref :: y == r ==> acc(y.f, 3/4)
+  }
+  assert b //~ ERROR: assertion failed
+}

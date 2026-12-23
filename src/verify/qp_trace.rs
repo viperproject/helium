@@ -285,13 +285,20 @@ pub(crate) fn recipe(ctx: &VerifyContext<'_>, what: &str, rid: RecipeId, caps: &
     }
     if first {
         let table = ctx.alloc.quant_table().read().expect("recipe table lock");
-        indent_into(&mut out, &render_recipe(ctx, table.get(rid)));
+        indent_into(
+            &mut out,
+            &render_recipe(ctx, table.get(rid), table.calls(rid)),
+        );
     }
     emit(&out);
 }
 
 /// A recipe in its canonical space.
-fn render_recipe(ctx: &VerifyContext<'_>, r: &crate::verify::quant::QuantRecipe) -> String {
+fn render_recipe(
+    ctx: &VerifyContext<'_>,
+    r: &crate::verify::quant::QuantRecipe,
+    calls: Option<&crate::verify::rewrite::Calls>,
+) -> String {
     let n_caps = r.n_caps;
     let n_bound = r.bound.len();
     let name = |v: &Val| match v {
@@ -377,35 +384,16 @@ fn render_recipe(ctx: &VerifyContext<'_>, r: &crate::verify::quant::QuantRecipe)
                 );
                 next += 1;
             }
-            AxiomInst::Assume(v) => {
-                let _ = writeln!(out, "  assume {}", name(v));
-            }
-            AxiomInst::Token {
-                func: f,
-                type_args,
-                args,
-                guards,
-            } => {
-                let g: Vec<String> = guards
-                    .iter()
-                    .map(|(v, p)| match p {
-                        Polarity::Positive => name(v),
-                        Polarity::Negative => format!("!{}", name(v)),
-                    })
-                    .collect();
-                let when = if g.is_empty() {
-                    String::new()
-                } else {
-                    format!("   if {}", g.join(" && "))
-                };
-                let _ = writeln!(
-                    out,
-                    "  token {}({}){when}",
-                    func(*f, type_args),
-                    names(args)
-                );
-            }
         }
+    }
+    for call in calls.iter().flat_map(|c| &c.calls) {
+        let mut when = String::new();
+        for (v, p) in &call.guards {
+            let not = if *p == Polarity::Positive { "" } else { "!" };
+            when += &format!("{not}{} ==> ", name(v));
+        }
+        let (token, args) = (func(call.token, &call.type_args), names(&call.args));
+        let _ = writeln!(out, "  if checked: {when}{token}({args})");
     }
     let _ = writeln!(out, "  result: {}", name(&r.res));
     out

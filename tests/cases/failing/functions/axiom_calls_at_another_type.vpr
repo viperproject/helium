@@ -1,0 +1,45 @@
+// The axioms call `positive` at a type `T` only where the condition in front holds at
+// `T`. That it holds for `Int` says nothing for `Bool`, so the token of a quantifier needs
+// its types.
+
+function positive(n: Int): Bool
+  ensures n > 0
+
+domain D[T] {
+  function c(y: T): Bool
+  function t(y: T): Bool
+  function k(x: T): Bool
+  function v(x: T): Int
+  axiom { forall y: T :: { t(y) } c(y) ==> (forall x: T :: { k(x) } positive(v(x))) }
+}
+
+domain E[T] {
+  function some(): T
+  function on(x: T): Bool
+  function k2(x: T, i: Int): Bool
+  function w(x: T): Int
+  axiom {
+    on(some()) ==> (forall x: T :: { w(x) } (forall i: Int :: { k2(x, i) } positive(w(x))))
+  }
+}
+
+method in_a_quantifier(x: Bool)
+  requires t(1) && c(1)
+  requires t(x) && !c(x) && k(x) && v(x) == -1
+{
+  assert false //~ ERROR: assertion failed
+}
+
+method one_deeper(x: Bool)
+  requires on((some(): Int)) && w(3) == 1 && k2(3, 0)
+  requires !on((some(): Bool)) && w(x) == -1 && k2(x, 0)
+{
+  assert false //~ ERROR: assertion failed
+}
+
+method at_the_same_type(x: Bool)
+  requires t(x) && c(x) && k(x)
+{
+  assert v(x) > 0
+  assert v(x) > 1 //~ ERROR: assertion failed
+}

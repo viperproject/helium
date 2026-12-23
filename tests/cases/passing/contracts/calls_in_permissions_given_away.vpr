@@ -1,0 +1,84 @@
+// suite: no-z3
+// Whoever gives a permission away knows what the calls in it return: in its amount, in its
+// location and in what a quantified permission uses from outside of its quantifier.
+
+field f: Int
+
+function half(c: Bool): Perm
+  requires c
+  ensures result == 1/2
+
+function same(x: Ref, c: Bool): Ref
+  requires c
+  ensures result == x
+
+predicate Both(x: Ref, c: Bool) { c && acc(same(x, c).f, half(c)) }
+
+predicate All(xs: Set[Ref], c: Bool) {
+  c && (let p == (half(c)) in (forall x: Ref :: { x in xs } x in xs ==> acc(x.f, p)))
+}
+
+method amount(x: Ref, c: Bool)
+  requires c && acc(x.f, half(c))
+
+method location(x: Ref, c: Bool)
+  requires c && acc(same(x, c).f)
+
+method in_a_branch(x: Ref, b: Bool, c: Bool)
+  requires b ==> c && acc(x.f, half(c))
+
+method all_but(xs: Set[Ref], y: Ref, c: Bool)
+  requires c && (let z == (same(y, c)) in
+    (forall x: Ref :: { x in xs } x in xs && x != z ==> acc(x.f)))
+
+// The amount of the location is known also where `b` is false.
+method beside_a_set(xs: Set[Ref], y: Ref, b: Bool, c: Bool)
+  requires c && (b ==> (forall x: Ref :: { x in xs } x in xs ==> acc(x.f, half(c)))) &&
+    acc(y.f, half(c))
+
+method calls_amount(x: Ref)
+  requires acc(x.f, 1/2)
+{
+  amount(x, true)
+}
+
+method calls_location(x: Ref)
+  requires acc(x.f)
+{
+  location(x, true)
+}
+
+method calls_in_a_branch(x: Ref, b: Bool, c: Bool)
+  requires c && acc(x.f)
+{
+  in_a_branch(x, b, c)
+}
+
+method calls_all_but(xs: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in xs } x in xs && x != y ==> acc(x.f)
+{
+  all_but(xs, y, true)
+}
+
+method calls_beside_a_set(xs: Set[Ref], y: Ref, b: Bool, c: Bool)
+  requires c && !b && acc(y.f)
+{
+  beside_a_set(xs, y, b, c)
+}
+
+method folds(x: Ref)
+  requires acc(x.f)
+{
+  fold Both(x, true)
+}
+
+method folds_all(xs: Set[Ref])
+  requires forall x: Ref :: { x in xs } x in xs ==> acc(x.f)
+{
+  fold All(xs, true)
+}
+
+method gives_back(x: Ref, c: Bool)
+  requires c && acc(x.f)
+  ensures acc(same(x, c).f, half(c))
+{ }

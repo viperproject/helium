@@ -94,6 +94,9 @@ pub(super) fn apply_function(
             let (params, _) = ctxt.function_signature(func, ty);
             uninterpreted_app(ctxt, *f_id, ty, &params, &Type::Bool, args)
         }
+        FuncKind::ForallToken => {
+            unreachable!("a quantifier's token is never declared to the solver")
+        }
         // A skolem function is uninterpreted: its axioms reach the solver only as the
         // ground facts the e-graph instantiated.
         FuncKind::Skolem(i) => {
@@ -148,6 +151,9 @@ pub(super) fn param_types(ctxt: &VerifyContext, f_id: &FuncId, ty: &[Type]) -> V
         FuncKind::Cons { head, variant } => ctxt.field_types(head, variant, ty),
         FuncKind::Proj { head, .. } | FuncKind::IsVariant { head, .. } => {
             vec![ctxt.adt_type(head, ty)]
+        }
+        FuncKind::ForallToken => {
+            unreachable!("a quantifier's token is never declared to the solver")
         }
         FuncKind::Skolem(i) => ctxt.alloc.skolem_signature(i, ty).0,
     }

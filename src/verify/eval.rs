@@ -149,7 +149,7 @@ impl EvalState {
 
     /// The path condition translated into recipe space (guards of an exported
     /// fact). Errors if a guard value has no recipe.
-    fn recipe_pc(&self, pc: &PathConds) -> Result<Vec<(Val, Polarity)>, VerifyError> {
+    pub(crate) fn recipe_pc(&self, pc: &PathConds) -> Result<Vec<(Val, Polarity)>, VerifyError> {
         pc.conds
             .iter()
             .map(|(v, p)| {
@@ -511,25 +511,6 @@ pub(crate) fn pure_obligations(
     }
 }
 
-/// The path condition of one instruction of a quantifier's body, given the
-/// body state it is evaluated in (see [`eval_body_checked`]).
-pub(crate) type BodyPc<'a> =
-    dyn FnMut(&mut VerifyContext<'_>, &EvalState, &Inst) -> Vec<(Id, Polarity)> + 'a;
-
-/// Evaluate a quantifier's body `insts` into `state` (whose binders are fresh
-/// values) while discharging what makes it well-defined, so the body is shown
-/// well-defined **for an arbitrary binding**: each instruction's
-/// [`pure_obligations`], and the `assert f#requires(..)` stitched at a call to
-/// a contract-bearing function. A callee's postcondition (`Assume`) is assumed
-/// under the same pc. A nested `forall` is checked by [`check_forall_wd`].
-///
-/// `pc_of` gives each instruction's path condition: the host's plus the body's
-/// own guards (short-circuit lowering emits them, so a guard proves its own
-/// consequent's WD), and for a quantified permission also the binding's
-/// condition. `Perm` instructions are evaluated; a pure `forall` has none.
-///
-/// The caller runs this on a scratch graph with the recipe paused: whatever
-/// the fresh binders touch must not reach the live graph or a certificate.
 /// How a walk at fresh binders hands each heap access of a quantifier body to
 /// a [`crate::verify::heap::ReadResolver`] instead of evaluating it: a `Deref`
 /// ([`Self::read`]) and a heap-dependent call's frame-only exhale
@@ -580,15 +561,29 @@ pub(crate) fn body_call_snapshot(
     h.call(ctx, state, heap, call, pc)
 }
 
+/// Evaluate a quantifier's body `insts` into `state` (whose binders are fresh
+/// values) while discharging what makes it well-defined, so the body is shown
+/// well-defined **for an arbitrary binding**: each instruction's
+/// [`pure_obligations`], and the `assert f#requires(..)` stitched at a call to
+/// a contract-bearing function. A nested `forall` is checked by
+/// [`check_forall_wd`].
+///
+/// Each instruction is checked under `host_pc` and the body's own guards
+/// (short-circuit lowering emits them, so a guard proves its own consequent's
+/// WD), and for a quantified permission also the binding's condition. `Perm`
+/// instructions are evaluated; a pure `forall` has none.
+///
+/// The caller runs this on a scratch graph with the recipe paused: whatever
+/// the fresh binders touch must not reach the live graph or a certificate.
 pub(crate) fn eval_body_checked(
     ctx: &mut VerifyContext<'_>,
     state: &mut EvalState,
     insts: &[Inst],
-    pc_of: &mut BodyPc<'_>,
+    host_pc: &[(Id, Polarity)],
     mut hook: Option<&mut dyn BodyReads>,
 ) -> Result<(), VerifyError> {
     for inst in insts {
-        let pc_lits = pc_of(ctx, state, inst);
+        let pc_lits = InstPc::new(ctx, state, host_pc, inst);
         match &inst.kind {
             InstKind::Pure(ty, PureInst::Deref(heap, addr)) if let Some(h) = &mut hook => {
                 let id = h.read(ctx, state, heap, addr, &pc_lits)?;
@@ -621,16 +616,12 @@ pub(crate) fn eval_body_checked(
                     );
                     check_forall_wd(ctx, inner, state, &pc_lits)?;
                 }
-                let (id, _) = eval_pure_inst(ctx, state, ty, pi, &pc_lits, None)?;
+                let (id, _) = eval_pure_inst(ctx, state, ty, pi, &pc_lits)?;
                 state.push_val(id, ty.clone(), None);
             }
             InstKind::Perm(pi) => {
                 let p = eval_perm_inst(ctx, state, pi);
                 state.push_perm(p, pi.clone());
-            }
-            InstKind::Assume(val) => {
-                let id = state.get_val(ctx, val);
-                ctx.assume_guarded(id, pc_lits.iter().rev().copied());
             }
             // The reason a WD check needs the *ambient* facts: the guard that
             // establishes a callee's precondition may be the body's own
@@ -646,7 +637,7 @@ pub(crate) fn eval_body_checked(
                     return Err(VerifyError::AssertionFailed);
                 }
             }
-            InstKind::Refute(_) | InstKind::Heap(_) => {
+            InstKind::Assume(_) | InstKind::Refute(_) | InstKind::Heap(_) => {
                 return Err(VerifyError::Unimplemented(
                     "impure inst in a quantifier body",
                 ));
@@ -712,18 +703,7 @@ pub(crate) fn check_forall_wd(
             // the ambient cube — the body's ambient *is* `host_pc`. Prepending
             // the cube a second time would break `cube_matches`'s length test
             // and silently disable the block scratch.
-            let mut pc_of = |ctx: &mut VerifyContext<'_>, state: &EvalState, inst: &Inst| {
-                let mut pc = host_pc.to_vec();
-                pc.extend(pc_lits_raw(ctx, state, &inst.pc));
-                pc
-            };
-            eval_body_checked(
-                ctx,
-                &mut state,
-                &q.body.insts,
-                &mut pc_of,
-                Some(&mut resolver),
-            )
+            eval_body_checked(ctx, &mut state, &q.body.insts, host_pc, Some(&mut resolver))
         })
     })?;
     resolver.finish(ctx, host_pc)
@@ -741,15 +721,46 @@ pub(crate) fn check_forall_wd(
 /// `end_block` before its join walk, which is exactly the phase split the delta
 /// rule names — a join materializes its own cube literals, so there the ambient
 /// is empty and the delta is the whole pc.
-pub(crate) fn collect_pc_lits(
+pub(crate) fn collect_pc_lits<'i>(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
-    pc: &PathConds,
-) -> Vec<(Id, Polarity)> {
-    // Owned first: `state.get_val` needs `&mut ctx`.
-    let mut lits = ctx.current_cube().to_vec();
-    lits.extend(pc_lits_raw(ctx, state, pc));
-    lits
+    inst: &'i Inst,
+) -> InstPc<'i> {
+    // Owned: `state.get_val` needs `&mut ctx`.
+    let cube = ctx.current_cube().to_vec();
+    InstPc::new(ctx, state, &cube, inst)
+}
+
+/// The path condition of an instruction, outermost first: what holds around the
+/// body it belongs to, then its own guards. It can only be made from the
+/// instruction, so its own guards cannot be forgotten. What holds around the body is
+/// up to the walk of that body.
+pub(crate) struct InstPc<'i> {
+    lits: Vec<(Id, Polarity)>,
+    own: &'i PathConds,
+}
+
+impl<'i> InstPc<'i> {
+    pub(crate) fn new(
+        ctx: &mut VerifyContext<'_>,
+        state: &EvalState,
+        host_pc: &[(Id, Polarity)],
+        inst: &'i Inst,
+    ) -> Self {
+        let mut lits = host_pc.to_vec();
+        lits.extend(pc_lits_raw(ctx, state, &inst.pc));
+        InstPc {
+            lits,
+            own: &inst.pc,
+        }
+    }
+}
+
+impl std::ops::Deref for InstPc<'_> {
+    type Target = [(Id, Polarity)];
+    fn deref(&self) -> &Self::Target {
+        &self.lits
+    }
 }
 
 /// Error tag for a certificate-walk operand whose recipe is missing — cannot
@@ -764,23 +775,21 @@ pub(crate) const OPERAND_RECIPE: &str = "purify: operand without a recipe";
 /// resolve an address that only aliases a held chunk under the branch (e.g.
 /// `y.f` where `x == y` holds on this path); a `FunctionCall` assumes the
 /// callee's `f%pre` token under it (the token's truth is what releases the
-/// callee's body equality and exported facts). Every other variant ignores it.
+/// callee's body equality and exported facts), and a `Forall` the token of its
+/// calls. Every other variant ignores it.
 ///
-/// `recipe_pc` is the *same* path condition before lowering, needed only when a
-/// recipe is being built: a propagated `g%pre` token records it in recipe space
-/// (via [`EvalState::recipe_pc`]) so the token is released only under the
-/// body-internal condition guarding its call. `None` where no recipe-space pc can
-/// be recovered — a trusted axiom body, or a `forall` WD check whose pc is the
-/// concatenation `host_pc ++ inst.pc` with the host half already lowered to ids.
-/// `None` records empty guards, i.e. exactly the pre-guard behavior: it can only
-/// release a token too eagerly, never too late, so it cannot mask a real failure.
+/// The caller has shown, or trusts, that `pi` is well-defined under `pc_lits`:
+/// the precondition of a call, the whole body of a `Forall`.
+///
+/// A token in a recipe carries the instruction's own guards in recipe space (via
+/// [`EvalState::recipe_pc`]), so it is released only under the body-internal
+/// condition guarding its call.
 pub(crate) fn eval_pure_inst(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
     ty: &Type,
     pi: &PureInst,
-    pc_lits: &[(Id, Polarity)],
-    recipe_pc: Option<&PathConds>,
+    pc_lits: &InstPc<'_>,
 ) -> Result<(Id, Option<Val>), VerifyError> {
     use crate::verify::rewrite::AxiomPure;
     Ok(match pi {
@@ -908,9 +917,11 @@ pub(crate) fn eval_pure_inst(
             // The truth is assumed under this call's path condition, so a call
             // under a ternary/implication cannot release the callee's facts onto a
             // sibling intra-block path. This is the only place a pc enters the
-            // function-unfold encoding; every axiom above inherits it transitively
-            // through the token. `.rev()` because `pc_lits` is outermost-first and
-            // `implication` folds innermost-first (cf. `InstKind::Assume`).
+            // function-unfold encoding for a call outside of a quantifier (for the
+            // others see `assume_calls_checked`); every axiom above inherits it
+            // transitively through the token. `.rev()` because `pc_lits` is
+            // outermost-first and `implication` folds innermost-first (cf.
+            // `InstKind::Assume`).
             //
             // A callee in the recursion cycle being verified has no cert yet, but
             // still gets its token: the spec-derived post rule of the batch
@@ -927,7 +938,7 @@ pub(crate) fn eval_pure_inst(
             {
                 let name = ctx.member_name(fc.function);
                 if let FuncPreToken::PreToken(tok) = ctx.alloc.fn_pre_token(fc.function, &name) {
-                    let tok_id = ctx.add(Symbolic::FuncApp(tok, Box::new([]), args.into()));
+                    let tok_id = ctx.add_func_app_id(tok, fc.type_args.clone().into(), args.into());
                     ctx.assume_token_guarded(tok_id, pc_lits.iter().rev().copied());
                 }
             }
@@ -980,23 +991,12 @@ pub(crate) fn eval_pure_inst(
                     args: args.clone(),
                 });
                 if let Some(FuncPreToken::PreToken(g_pre)) = g_pre {
-                    let tok = rb.emit(AxiomPure::App {
-                        func: g_pre,
-                        type_args: Vec::new(),
-                        args,
-                    });
                     // The callee-internal pc of *this* call, in recipe space: the
                     // release becomes `f%pre(a) ==> (pc[x:=a] ==> g%pre(gargs))`, so
                     // a conditionally-called callee's axioms do not fire at args the
                     // body never calls it at.
-                    let guards = match recipe_pc {
-                        Some(pc) => state.recipe_pc(pc)?,
-                        None => Vec::new(),
-                    };
-                    // The token's value is never consumed, so `RecipeBuilder::slice`
-                    // would prune it as unreachable from the result. Register it as
-                    // a slice root.
-                    rb.record_token_step(tok, guards);
+                    let guards = state.recipe_pc(pc_lits.own)?;
+                    rb.emit_token(g_pre, fc.type_args.clone(), args, guards);
                 }
                 Some(call)
             } else {
@@ -1007,9 +1007,10 @@ pub(crate) fn eval_pure_inst(
         // A `forall` is a single e-node: the compiled body (its `RecipeId`, interned
         // program-wide) as payload, the captured terms as children. Nothing is
         // instantiated here — the one generic rule (`rewrite::quantifier`) does that
-        // at the next saturation, guarded on this node merging `true`. In a recipe
-        // it is a `Forall` step: replayed at each call site, it rebuilds the
-        // quantifier e-node with the caller's arguments as capture children.
+        // at the next saturation: it states what the body says behind this node, and
+        // the body's calls behind the quantifier's token. In a recipe it is a
+        // `Forall` step: replayed at each call site, it rebuilds the quantifier
+        // e-node with the caller's arguments as capture children.
         PureInst::Forall(q) => {
             // Its heap reads, resolved by this program point's `check_forall_wd`.
             let reads = &state.forall_reads;
@@ -1050,6 +1051,7 @@ pub(crate) fn eval_pure_inst(
             if !reads.is_empty() {
                 crate::verify::qp_trace::recipe(ctx, "pure forall recipe", recipe_id, &caps);
             }
+            let checked = ctx.assume_calls_checked(recipe_id, &type_args, &caps, pc_lits);
             let id = ctx.add(Symbolic::Forall(
                 recipe_id,
                 type_args.iter().cloned().collect(),
@@ -1068,6 +1070,10 @@ pub(crate) fn eval_pure_inst(
                     ))?);
                 }
                 let rb = ctx.recipe.as_mut().unwrap();
+                if let Some(checked) = checked {
+                    let guards = state.recipe_pc(pc_lits.own)?;
+                    rb.emit_token(checked, type_args.clone(), caps.clone(), guards);
+                }
                 Some(rb.emit_forall(recipe_id, type_args, caps))
             } else {
                 None

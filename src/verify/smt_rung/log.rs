@@ -386,6 +386,7 @@ impl Renderer<'_, '_> {
             FuncKind::IsVariant { head: h, .. } => head(h).map_or(name, |h| format!("{h}::is")),
             FuncKind::Limited(_) => "fn#lim".to_string(),
             FuncKind::PreToken(_) => "fn%pre".to_string(),
+            FuncKind::ForallToken => name,
             // A value map's name carries the program's location group
             // (`vmap#g3.lookup`); the other skolems are built-in.
             FuncKind::Skolem(_) => strip_group(&name),

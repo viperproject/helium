@@ -44,6 +44,9 @@ pub enum FuncKind {
     },
     Limited(MemberId),
     PreToken(MemberId),
+    /// A quantifier's token, over its captures, at its type arguments
+    /// ([`Calls`](crate::verify::rewrite::Calls)).
+    ForallToken,
     /// A skolem function: the witness of an existential in a built-in axiom's
     /// conclusion, applied to the instance's binders, so every instance at one
     /// σ has the same witness. Indexes the registry's skolem signatures (see
@@ -383,6 +386,11 @@ impl FuncRegistry {
             FuncPreToken::PreToken(self.mint(format!("{name}%pre"), FuncKind::PreToken(func)));
         self.fn_pre_token.insert(func, token);
         token
+    }
+
+    /// Mint a quantifier's token (see [`FuncKind::ForallToken`]).
+    pub(crate) fn forall_token(&mut self) -> FuncId {
+        self.mint("forall%checked".to_string(), FuncKind::ForallToken)
     }
 
     /// Mint a skolem function `name` of signature `sig` (see [`FuncKind::Skolem`]).

@@ -1,0 +1,135 @@
+// The calls in a quantified permission of a contract were checked under the
+// conditions in front of it: a branch, or the conjuncts before it. Where those
+// may be false, the postconditions of the calls are not known. Most methods that
+// fail here would otherwise prove something false for `b == false`.
+
+field f: Int
+
+domain Location {
+  function loc(i: Int): Ref
+  function c(i: Int): Bool
+  function index(r: Ref): Int
+  axiom { forall i: Int :: { loc(i) } index(loc(i)) == i }
+}
+
+function half(b: Bool): Perm
+  requires b
+  ensures b && result == 1/2
+
+function in_set(i: Int, b: Bool): Bool
+  requires b
+  ensures b && result == c(i)
+
+predicate Behind(b: Bool) {
+  b ==> (forall i: Int :: { loc(i) } i > 0 ==> acc(loc(i).f, half(b)))
+}
+
+predicate After(b: Bool) {
+  b && (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f))
+}
+
+function above(i: Int, b: Bool): Bool
+  requires b
+  ensures b
+{ i > 0 }
+
+function footprint(b: Bool): Int
+  requires b ==> (forall i: Int :: { loc(i) } above(i, b) ==> acc(loc(i).f))
+{ b ? (above(5, b) ? loc(5).f : 0) : 7 }
+
+function false_postcondition(b: Bool): Int
+  requires b ==> (forall i: Int :: { loc(i) } i > 0 ==> acc(loc(i).f, half(b)))
+  ensures b //~ ERROR: assertion failed
+{ b ? loc(5).f : 0 }
+
+method takes(b: Bool)
+  requires b && (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f))
+
+method gives(b: Bool)
+  ensures b ==> (forall i: Int :: { loc(i) } i > 0 ==> acc(loc(i).f, half(b)))
+
+method in_precondition(b: Bool)
+  requires b ==> (forall i: Int :: { loc(i) } i > 0 ==> acc(loc(i).f, half(b)))
+{
+  var p: Perm := perm(loc(5).f)
+  assert b //~ ERROR: assertion failed
+}
+
+method write_without_permission(b: Bool)
+  requires b ==> (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f))
+{
+  assume c(5)
+  loc(5).f := 1 //~ ERROR: insufficient permission
+}
+
+method in_callee_postcondition(b: Bool)
+{
+  gives(b)
+  var p: Perm := perm(loc(5).f)
+  assert b //~ ERROR: assertion failed
+}
+
+method in_predicate(b: Bool)
+  requires Behind(b)
+{
+  unfold Behind(b)
+  var p: Perm := perm(loc(5).f)
+  assert b //~ ERROR: assertion failed
+}
+
+method in_footprint(b: Bool)
+  requires !b
+{
+  var x: Int := footprint(b)
+  assert false //~ ERROR: assertion failed
+}
+
+// The address is the bound variable itself, so its inverse needs no condition. The
+// call in the amount does.
+method at_a_variable(xs: Set[Ref], r: Ref, b: Bool)
+  requires r in xs
+  requires b ==> (forall x: Ref :: { x in xs } x in xs ==> acc(x.f, half(b)))
+{
+  var p: Perm := perm(r.f)
+  assert b //~ ERROR: assertion failed
+}
+
+method in_a_branch(xs: Set[Ref], r: Ref, b: Bool)
+  requires r in xs
+{
+  if (b) { inhale forall x: Ref :: { x in xs } x in xs ==> acc(x.f, half(b)) }
+  var p: Perm := perm(r.f)
+  assert b //~ ERROR: assertion failed
+}
+
+method takes_half(b: Bool)
+  requires b && (forall i: Int :: { loc(i) } i > 0 ==> acc(loc(i).f, half(b)))
+
+// How much `half(b)` is, is known only where `b` holds.
+method condition_is_missing(b: Bool)
+  requires forall i: Int :: { loc(i) } acc(loc(i).f)
+{
+  takes_half(b) //~ ERROR: insufficient permission
+}
+
+// The conjunct in front must not be proven by the set that needs it.
+method call_proves_its_precondition(b: Bool)
+  requires forall i: Int :: { loc(i) } acc(loc(i).f)
+{
+  var r: Ref := loc(7)
+  takes(b) //~ ERROR: assertion failed
+}
+
+method fold_proves_its_body(b: Bool)
+  requires forall i: Int :: { loc(i) } acc(loc(i).f)
+{
+  var r: Ref := loc(7)
+  fold After(b) //~ ERROR: assertion failed
+}
+
+method postcondition_proves_itself(b: Bool)
+  requires forall i: Int :: { loc(i) } acc(loc(i).f)
+  ensures b && (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f)) //~ ERROR: assertion failed
+{
+  var r: Ref := loc(7)
+}

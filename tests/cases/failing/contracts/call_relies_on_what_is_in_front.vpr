@@ -1,0 +1,102 @@
+// A call in a contract relies on something in front of it. Whoever gives the contract away has
+// to show that, and does not get it from what the call ensures.
+
+field f: Int
+
+function need(b: Bool): Bool
+  requires b
+  ensures b
+{ true }
+
+function half(b: Bool): Perm
+  requires b
+  ensures b && result == 1/2
+{ 1/2 }
+
+predicate Both(x: Ref, y: Ref, b: Bool) {
+  acc(x.f) && b && need(b) && acc(y.f, half(b))
+}
+
+method between(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && b && need(b) && acc(y.f)
+
+method before(x: Ref, b: Bool)
+  requires b && need(b) && acc(x.f)
+
+method behind(x: Ref, b: Bool)
+  requires b && acc(x.f) && need(b)
+
+method in_a_branch(x: Ref, y: Ref, b: Bool)
+  requires (b ==> need(b) && acc(x.f)) && acc(y.f)
+
+method in_both_branches(x: Ref, b: Bool)
+  requires b ? (need(b) && acc(x.f)) : (need(!b) && acc(x.f))
+
+method from_two_permissions(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f) && acc(y.f) && need(x != y) && acc(z.f)
+
+method call_between(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && acc(y.f)
+{
+  between(x, y, b) //~ ERROR: assertion failed
+}
+
+method call_before(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  before(x, b) //~ ERROR: assertion failed
+}
+
+method call_behind(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  behind(x, b) //~ ERROR: assertion failed
+}
+
+// The call itself is right: the arm is taken only if `b` holds.
+method call_in_a_branch(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && acc(y.f)
+{
+  in_a_branch(x, y, b)
+  assert b //~ ERROR: assertion failed
+}
+
+method call_in_both_branches(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  in_both_branches(x, b)
+  assert b //~ ERROR: assertion failed
+}
+
+method call_from_two_permissions(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f) && acc(z.f)
+{
+  from_two_permissions(x, y, z) //~ ERROR: insufficient permission
+}
+
+method folds(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && acc(y.f)
+{
+  fold Both(x, y, b) //~ ERROR: insufficient permission
+}
+
+method gives_back(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && acc(y.f)
+  ensures acc(x.f) && b && need(b) && acc(y.f, half(b)) //~ ERROR: insufficient permission
+{ }
+
+method given_on_one_path(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires acc(x.f) && acc(y.f)
+{
+  if (c) {
+    assume b
+    exhale acc(x.f) && b && need(b) && acc(y.f, half(b))
+  }
+  assert b //~ ERROR: assertion failed
+}
+
+method received_on_one_path(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale c ==> acc(x.f) && b && need(b) && acc(y.f, half(b))
+  assert b //~ ERROR: assertion failed
+}

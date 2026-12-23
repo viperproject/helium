@@ -1,0 +1,60 @@
+// A contract that states nothing but permissions says what its calls return, but only
+// where their preconditions were checked.
+
+field f: Int
+field g: Int
+
+function half_if(b: Bool): Perm
+  requires b
+  ensures b && result == 1/2
+
+predicate Behind(x: Ref, b: Bool) { b ==> acc(x.f, half_if(b)) }
+
+// A predicate can be held at any share, so two permissions do not show that `x` and `y`
+// differ.
+predicate Different(x: Ref, y: Ref, z: Ref) {
+  acc(x.f) && acc(y.f) && acc(z.g, half_if(x != y)) //~ ERROR: assertion failed
+}
+
+function read(x: Ref, b: Bool): Int
+  requires b ==> acc(x.f, half_if(b))
+{ b ? x.f : 0 }
+
+method gives(x: Ref, b: Bool)
+  ensures b ==> acc(x.f, half_if(b))
+
+method in_a_contract(x: Ref, b: Bool)
+  requires b ==> acc(x.f, half_if(b))
+{
+  var p: Perm := perm(x.f)
+  assert b //~ ERROR: assertion failed
+}
+
+method after_a_call(x: Ref, b: Bool)
+{
+  gives(x, b)
+  var p: Perm := perm(x.f)
+  assert b //~ ERROR: assertion failed
+}
+
+method after_a_fold(x: Ref, b: Bool)
+  requires acc(x.f) && !b
+{
+  fold Behind(x, b)
+  assert false //~ ERROR: assertion failed
+}
+
+method after_an_unfold(x: Ref, b: Bool)
+  requires Behind(x, b)
+{
+  unfold Behind(x, b)
+  var p: Perm := perm(x.f)
+  assert b //~ ERROR: assertion failed
+}
+
+method after_a_function_call(x: Ref, b: Bool)
+  requires acc(x.f) && !b
+{
+  var v: Int := read(x, b)
+  assert false //~ ERROR: assertion failed
+}

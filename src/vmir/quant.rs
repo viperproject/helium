@@ -281,8 +281,8 @@ pub struct QuantChunks {
 }
 
 /// The body of a [`QuantChunks`]: `Pure` and `Perm` instructions, plus the
-/// `Assert`/`Assume` a call to a contract-bearing function stitches in, then the
-/// per-binding location and permission.
+/// `Assert` of a call to a function with a precondition, then the per-binding
+/// location and permission.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QuantBody {
     pub insts: Vec<crate::vmir::Inst>,
