@@ -32,8 +32,9 @@ use crate::verify::egraph::Id;
 use crate::verify::error::VerifyError;
 use crate::verify::heap::agree::assume_agree;
 use crate::verify::heap::algebra::{
-    PermSum, WildcardAsks, chunk_share_at, chunk_under_pc, demands_nothing, gate_amount_by_pc,
-    perm_sub, perm_sub_aligned, prove_perm_positive, prove_sufficient, prove_sufficient_aligned,
+    Demand, PermSum, WildcardAsks, chunk_share_at, chunk_under_pc, deciding_factor,
+    demands_nothing, gate_amount_by_pc, known_positive as amount_known_positive, perm_sub,
+    perm_sub_aligned, prove_perm_positive, prove_sufficient, prove_sufficient_aligned,
 };
 use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::interface::{ReadRecipe, Value};
@@ -542,12 +543,28 @@ impl Shares {
         Ok((out, value))
     }
 
+    /// Take `needed` at `addr` from these holders by the rule for its `demand`:
+    /// a fixed amount must be covered ([`Shares::take`]), a `wildcard` asks only
+    /// for a positive share ([`Shares::take_wildcard`]).
+    pub(super) fn take_demand(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        out: Heap,
+        addr: Id,
+        needed: &ChunkPerm,
+        demand: Demand,
+    ) -> Result<(Heap, Value), VerifyError> {
+        match demand {
+            Demand::Concrete => self.take(ctx, out, addr, needed),
+            Demand::Wildcard => self.take_wildcard(ctx, out, addr, needed),
+        }
+    }
+
     /// Take a `wildcard` share at `addr` from these holders. The rule is the
     /// one `debit_wildcard` applies to a single chunk, per arm of the demand
     /// ([`wildcard_debit`]): where something is demanded the holders must hold
-    /// a positive amount, and a fresh `d` leaves them, `0 < d` (from its
-    /// minting) and `d < held` (assumed there), so what stays is positive and
-    /// smaller.
+    /// a positive amount, and a fresh `d` leaves them, `0 < d` and `d < held`
+    /// there, so what stays is positive and smaller.
     ///
     /// - **One chunk set** ([`View::set_shares`]), held there outright: `d` is
     ///   recorded as a debit at `addr` ([`Taken::Single`]), which
@@ -564,7 +581,13 @@ impl Shares {
         addr: Id,
         needed: &ChunkPerm,
     ) -> Result<(Heap, Value), VerifyError> {
-        let [s] = &self.shares[..] else {
+        let [
+            s @ Share {
+                source: ShareSource::Set(_),
+                ..
+            },
+        ] = &self.shares[..]
+        else {
             let total = self.total();
             let debit = wildcard_debit(ctx, &total, needed, &mut self.pc.clone())?;
             if matches!(debit, ChunkPerm::Zero) {
@@ -572,7 +595,6 @@ impl Shares {
             }
             return self.take(ctx, out, addr, &debit);
         };
-        debug_assert!(matches!(s.source, ShareSource::Set(_)));
         // A set's condition, its address gate and its debits are all inside
         // its amount (`qp_perm_at`), so its share has no `when` today. Checked
         // at run time anyway: a debit taken without its `when` would take
@@ -586,7 +608,8 @@ impl Shares {
             return Ok((out, self.resolve(ctx, None)));
         }
         let mut covered = self.clone_shares();
-        if debit.as_leaf().is_some() {
+        let asked = needed.to_id(ctx);
+        if amount_known_positive(ctx, asked, &pc) {
             // Demanded on every path, so the set was shown to hold some there.
             covered.shares[0].positivity = Positivity::Proven;
         }
@@ -728,12 +751,76 @@ impl Share {
     }
 }
 
+/// What a `wildcard` takes from a holder of `held` where a share is demanded: a fresh
+/// `d` with `d < held` assumed under `pc`, after proving `0 < held` there.
+fn share_debit(
+    ctx: &mut VerifyContext<'_>,
+    held: &PermSum,
+    pc: &[Lit],
+) -> Result<ChunkPerm, VerifyError> {
+    if !prove_perm_positive(
+        ctx,
+        held,
+        pc,
+        Effort::Obligation,
+        crate::verify::origin::Obligation::PermPositive,
+    ) {
+        return Err(VerifyError::InsufficientPermission);
+    }
+    let held = held.to_id(ctx);
+    let d = ctx.fresh_wildcard();
+    let below = expr!(ctx, { d } < r { held });
+    ctx.assume_all_guarded([below], pc);
+    Ok(ChunkPerm::wild_leaf(d))
+}
+
+/// [`share_debit`] where it is open whether a share is demanded: it is where `decides`
+/// is positive, and elsewhere `d` is nothing. As in `debit_share_where`, one fresh `d` for
+/// both cases: a branch would be copied into what stays, again at each take.
+fn share_debit_where(
+    ctx: &mut VerifyContext<'_>,
+    held: &PermSum,
+    decides: Id,
+    pc: &[Lit],
+) -> Result<ChunkPerm, VerifyError> {
+    let pos = expr!(ctx, (0 / 1) < r { decides });
+    let mut demanded = pc.to_vec();
+    demanded.push((pos, Polarity::Positive));
+    if !prove_perm_positive(
+        ctx,
+        held,
+        &demanded,
+        Effort::Obligation,
+        crate::verify::origin::Obligation::PermPositive,
+    ) {
+        return Err(VerifyError::InsufficientPermission);
+    }
+    let held = held.to_id(ctx);
+    let d = ctx.fresh_symbolic_value(Type::Real);
+    let some = expr!(ctx, (0 / 1) < r { d });
+    let less = expr!(ctx, { d } < r { held });
+    ctx.assume_all_guarded([some, less], &demanded);
+    let nothing = expr!(ctx, { d } == (0 / 1));
+    let mut elsewhere = pc.to_vec();
+    elsewhere.push((pos, Polarity::Negative));
+    ctx.assume_all_guarded([nothing], &elsewhere);
+    // These follow by cases on `pos`, which only Z3 splits.
+    let not_negative = expr!(ctx, not({ d } < r(0 / 1)));
+    let no_more = expr!(ctx, not({ held } < r { d }));
+    ctx.assume_all_guarded([not_negative, no_more], pc);
+    if amount_known_positive(ctx, held, pc) {
+        ctx.assume_all_guarded([less], pc);
+    }
+    Ok(ChunkPerm::wild_leaf(d))
+}
+
 /// What a `wildcard` demand `needed` takes from a holder that holds `held`,
 /// walking the demand's branches with their literals pushed onto `pc`: nothing
 /// on an arm where the demand is provably not positive; elsewhere a fresh
 /// `d` with `d < held` assumed under the arm's pc, after proving `0 < held`
-/// there. The debits keep the demand's branch structure, so a guarded
-/// `exhale b ==> acc(x.f, wildcard)` takes only where `b` holds.
+/// there, or where that is open, a `d` that may be nothing
+/// ([`share_debit_where`]). The debits keep the demand's branch structure, so a
+/// guarded `exhale b ==> acc(x.f, wildcard)` takes only where `b` holds.
 fn wildcard_debit(
     ctx: &mut VerifyContext<'_>,
     held: &PermSum,
@@ -743,25 +830,15 @@ fn wildcard_debit(
     match needed.shape() {
         Shape::Zero => Ok(ChunkPerm::Zero),
         Shape::Leaf { id, .. } => {
-            // A probe: on `false` the arm is treated as demanded, so something must be
-            // held there.
-            if demands_nothing(ctx, id, pc, Effort::Probe) {
+            if amount_known_positive(ctx, id, pc) {
+                return share_debit(ctx, held, pc);
+            }
+            // As in `debit_wildcard_walk`: nothing where nothing is demanded.
+            let decides = deciding_factor(ctx, id, pc);
+            if demands_nothing(ctx, decides, pc, Effort::Probe) {
                 return Ok(ChunkPerm::Zero);
             }
-            if !prove_perm_positive(
-                ctx,
-                held,
-                pc,
-                Effort::Obligation,
-                crate::verify::origin::Obligation::PermPositive,
-            ) {
-                return Err(VerifyError::InsufficientPermission);
-            }
-            let held = held.to_id(ctx);
-            let d = ctx.fresh_wildcard();
-            let below = expr!(ctx, { d } < r { held });
-            ctx.assume_all_guarded([below], pc);
-            Ok(ChunkPerm::wild_leaf(d))
+            share_debit_where(ctx, held, decides, pc)
         }
         Shape::Branch { cond, then, els } => {
             pc.push((cond, Polarity::Positive));

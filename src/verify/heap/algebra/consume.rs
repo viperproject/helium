@@ -114,7 +114,7 @@ pub(in crate::verify::heap) fn heap_subtract(
         // pc-guarded fact ground e-class matching cannot see), or under an equality
         // the pc does not mention.
         return heap_subtract_summarized_fallbacks(
-            ctx, held, out, kind, None, addr, &needed, pc_lits,
+            ctx, held, out, kind, None, addr, &needed, pc_lits, demand,
         );
     };
 
@@ -170,6 +170,7 @@ pub(in crate::verify::heap) fn heap_subtract(
             addr,
             &needed,
             pc_lits,
+            demand,
         );
         if let Err(VerifyError::InsufficientPermission) = summarized {
             // Last: the chunk alone again, this time with Z3.
@@ -221,7 +222,8 @@ fn debit_wildcard(
 /// At a demand **leaf**:
 /// - a provably-zero demand is a no-op — the held permission is returned untouched,
 ///   with no `held > 0` obligation and no fact about a fresh share. This is the arm
-///   a gate switches off;
+///   a gate switches off. Where it is open whether anything is demanded, this is
+///   the rule on the paths where nothing is;
 /// - otherwise the wildcard rule: require the location hold *some* permission
 ///   (`held > 0`) — a wildcard has no fixed value to compare against — and hand back
 ///   a **fresh remainder** assumed strictly smaller (`r < held`) under the pc,
@@ -247,29 +249,17 @@ fn debit_wildcard_walk(
         // Nothing demanded on this arm: no obligation, no fact, no debit.
         Shape::Zero => (held.clone(), None),
         Shape::Leaf { id, .. } => {
-            // A demand that is provably not positive on this arm is nothing
-            // demanded: no obligation, no fact, no debit.
-            // A probe: on `false` the arm is treated as demanded, so something must be
-            // held there.
-            if demands_nothing(ctx, id, pc_lits, Effort::Probe) {
+            if known_positive(ctx, id, pc_lits) {
+                return debit_share(ctx, held, pc_lits);
+            }
+            // Whether anything is demanded may be open: a slot `acc(x.f, p)` scaled by
+            // a wildcard demands `w * p`, which is nothing where `p` is.
+            let decides = deciding_factor(ctx, id, pc_lits);
+            // A probe: on `false` something must be held where `decides` is positive.
+            if demands_nothing(ctx, decides, pc_lits, Effort::Probe) {
                 return (held.clone(), None);
             }
-            // `0 < held`, split over `held`'s own branch structure: an arm the pc
-            // refutes is skipped, and a wildcard leaf is positive by construction.
-            if !prove_perm_positive(
-                ctx,
-                &PermSum::of(held),
-                pc_lits,
-                Effort::Obligation,
-                crate::verify::origin::Obligation::PermHeld,
-            ) {
-                return (held.clone(), Some(VerifyError::InsufficientPermission));
-            }
-            let held_id = held.to_id(ctx);
-            let remainder = ctx.fresh_wildcard();
-            let lt = expr!(ctx, { remainder } < r { held_id });
-            ctx.assume_all_guarded([lt], pc_lits);
-            (ChunkPerm::wild_leaf(remainder), None)
+            debit_share_where(ctx, held, decides, pc_lits)
         }
         Shape::Branch { cond, then, els } => {
             let ht = ChunkPerm::restrict(ctx, cond, held.clone(), true);
@@ -283,6 +273,84 @@ fn debit_wildcard_walk(
             (ChunkPerm::select(ctx, cond, t, e), e1.or(e2))
         }
     }
+}
+
+/// The wildcard rule where a share is demanded, see [`debit_wildcard_walk`]: `held`
+/// is positive, and what stays is a fresh `r < held`.
+fn debit_share(
+    ctx: &mut VerifyContext<'_>,
+    held: &ChunkPerm,
+    pc_lits: &[(Id, Polarity)],
+) -> (ChunkPerm, Option<VerifyError>) {
+    if !holds_a_share(ctx, held, pc_lits) {
+        return (held.clone(), Some(VerifyError::InsufficientPermission));
+    }
+    let held_id = held.to_id(ctx);
+    let remainder = ctx.fresh_wildcard();
+    let lt = expr!(ctx, { remainder } < r { held_id });
+    ctx.assume_all_guarded([lt], pc_lits);
+    (ChunkPerm::wild_leaf(remainder), None)
+}
+
+/// [`debit_share`] where it is open whether a share is demanded: it is where `decides`
+/// is positive, and elsewhere all of `held` stays.
+///
+/// What stays is one fresh `r` in both cases. A branch would have `held` in the other
+/// arm, so each take would copy what the ones before it left.
+fn debit_share_where(
+    ctx: &mut VerifyContext<'_>,
+    held: &ChunkPerm,
+    decides: Id,
+    pc_lits: &[(Id, Polarity)],
+) -> (ChunkPerm, Option<VerifyError>) {
+    let pos = expr!(ctx, (0 / 1) < r { decides });
+    let mut demanded = pc_lits.to_vec();
+    demanded.push((pos, Polarity::Positive));
+    if !holds_a_share(ctx, held, &demanded) {
+        return (held.clone(), Some(VerifyError::InsufficientPermission));
+    }
+    let held_id = held.to_id(ctx);
+    // Something stays wherever something was held. That is a fact of its own unless
+    // `held` is known to be positive everywhere.
+    let r = if known_positive(ctx, held_id, pc_lits) {
+        ctx.fresh_wildcard()
+    } else {
+        let r = ctx.fresh_symbolic_value(crate::vmir::Type::Real);
+        let some_held = expr!(ctx, (0 / 1) < r { held_id });
+        let some_stays = expr!(ctx, (0 / 1) < r { r });
+        let not_negative = expr!(ctx, not({ r } < r(0 / 1)));
+        ctx.assume_all_guarded([not_negative], pc_lits);
+        let mut there = pc_lits.to_vec();
+        there.push((some_held, Polarity::Positive));
+        ctx.assume_all_guarded([some_stays], &there);
+        r
+    };
+    let less = expr!(ctx, { r } < r { held_id });
+    ctx.assume_all_guarded([less], &demanded);
+    let all = expr!(ctx, { r } == { held_id });
+    let mut elsewhere = pc_lits.to_vec();
+    elsewhere.push((pos, Polarity::Negative));
+    ctx.assume_all_guarded([all], &elsewhere);
+    // Follows by cases on `pos`, which only Z3 splits.
+    let no_more = expr!(ctx, not({ held_id } < r { r }));
+    ctx.assume_all_guarded([no_more], pc_lits);
+    (ChunkPerm::wild_leaf(r), None)
+}
+
+/// `0 < held`, split over `held`'s own branch structure: an arm the pc refutes is
+/// skipped, and a wildcard leaf is positive by construction.
+fn holds_a_share(
+    ctx: &mut VerifyContext<'_>,
+    held: &ChunkPerm,
+    pc_lits: &[(Id, Polarity)],
+) -> bool {
+    prove_perm_positive(
+        ctx,
+        &PermSum::of(held),
+        pc_lits,
+        Effort::Obligation,
+        crate::verify::origin::Obligation::PermHeld,
+    )
 }
 
 /// The two **summarized** resolutions of a consume that the direct path could not
@@ -318,6 +386,7 @@ fn heap_subtract_summarized_fallbacks(
     addr: Id,
     needed: &ChunkPerm,
     pc_lits: &[(Id, Polarity)],
+    demand: Demand,
 ) -> Result<(Heap, Value), VerifyError> {
     // 1. pc-implied aliasing. The whole partner *set* is collected, not the first
     //    hit: several held chunks can coincide with the demand under the pc, and only
@@ -333,13 +402,14 @@ fn heap_subtract_summarized_fallbacks(
     if !partners.is_empty() {
         let members = pc_alias_members(h1, kind, existing, &partners);
         if !members.is_empty() {
-            return Shares::pc_aliased(ctx, kind, &members, pc_lits).take(ctx, out, addr, needed);
+            return Shares::pc_aliased(ctx, kind, &members, pc_lits)
+                .take_demand(ctx, out, addr, needed, demand);
         }
     }
     // 2. Whole-group Σ-ite summary.
     let summary = h1.view(pc_lits).point_shares(ctx, kind, addr);
     if summary.len() > usize::from(existing.is_some())
-        && let Ok(taken) = summary.take(ctx, out.clone(), addr, needed)
+        && let Ok(taken) = summary.take_demand(ctx, out.clone(), addr, needed, demand)
     {
         return Ok(taken);
     }

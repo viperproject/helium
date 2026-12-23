@@ -1,0 +1,32 @@
+// suite: no-z3
+// The value of what a call takes is the one that is read there: with `b`, `y.f`
+// is held by two permissions that say 1 and 2, so there is no such path.
+
+field f: Int
+
+method lend(x: Ref, b: Bool)
+  requires b ==> acc(x.f, 1/2)
+  ensures b ==> acc(x.f, 1/2)
+
+method caller(x: Ref, y: Ref, b: Bool)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  inhale b ==> acc(y.f, 1/4) && y.f == 2
+  if (x == y) { lend(y, b) }
+  assert b ==> y.f == 2
+}
+
+method some_of(x: Ref, b: Bool)
+  requires b ==> acc(x.f, wildcard)
+
+// The same with a `wildcard`, and `x.f` is held only with `b`.
+method caller_of_some(x: Ref, y: Ref, b: Bool)
+{
+  if (b) { inhale acc(x.f, 1/2) && x.f == 1 }
+  inhale acc(y.f, 1/2) && y.f == 3
+  if (!b) { exhale acc(y.f, 1/2) }
+  if (x == y) {
+    some_of(y, b)
+    assert !b
+  }
+}

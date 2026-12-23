@@ -1,0 +1,68 @@
+// The true twins of `failing/heap_fact_guard/wildcard_of_nothing.vpr`.
+
+field f: Int
+
+predicate Part(x: Ref, p: Perm) { p >= none && acc(x.f, p) }
+
+method no_more_than_before(x: Ref, p: Perm)
+  requires p >= none && acc(x.f)
+{
+  fold acc(Part(x, p), wildcard)
+  assert perm(x.f) <= write
+}
+
+method all_stays_where_nothing_goes(x: Ref, p: Perm)
+  requires p >= none && acc(x.f)
+{
+  fold acc(Part(x, p), wildcard)
+  if (p == none) {
+    assert perm(x.f) == write
+    x.f := 1
+  }
+}
+
+method less_where_something_goes(x: Ref, p: Perm)
+  requires p > none && acc(x.f)
+{
+  fold acc(Part(x, p), wildcard)
+  assert none < perm(x.f) && perm(x.f) < write
+}
+
+method nothing_is_needed_for_nothing(x: Ref, p: Perm)
+  requires p >= none && (p > none ==> acc(x.f))
+{
+  fold acc(Part(x, p), wildcard)
+}
+
+method of_an_alias(x: Ref, y: Ref, p: Perm, b: Bool)
+  requires p > none && acc(y.f) && (b ==> x == y)
+{
+  if (b) {
+    fold acc(Part(x, p), wildcard)
+    assert none < perm(y.f) && perm(y.f) < write
+  }
+}
+
+method of_a_set(x: Ref, p: Perm, s: Set[Ref])
+  requires p >= none && x in s && (forall r: Ref :: { r.f } r in s ==> acc(r.f))
+{
+  fold acc(Part(x, p), wildcard)
+  if (p == none) {
+    assert perm(x.f) == write
+  }
+}
+
+method neither_negative_nor_none(x: Ref, p: Perm)
+  requires p >= none && p != none && acc(x.f)
+{
+  fold acc(Part(x, p), wildcard)
+  assert perm(x.f) < write
+}
+
+method the_value_stays(x: Ref, p: Perm)
+  requires p >= none && acc(x.f) && x.f == 3
+{
+  fold acc(Part(x, p), wildcard)
+  unfold acc(Part(x, p), wildcard)
+  assert x.f == 3
+}

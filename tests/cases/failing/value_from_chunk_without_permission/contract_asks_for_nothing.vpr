@@ -1,0 +1,96 @@
+// `x.f` is given away with the value 1 and comes back through its alias `y` with the
+// value 2. Then a contract or a predicate has `x.f` under a condition that is false, so
+// nothing is taken. The two values must not become equal by that.
+
+field f: Int
+
+predicate P(x: Ref) { acc(x.f) }
+predicate Maybe(x: Ref, c: Bool) { c ==> acc(x.f, wildcard) }
+
+function value(x: Ref): Int
+  requires acc(P(x), wildcard)
+{ unfolding acc(P(x), wildcard) in x.f }
+
+method maybe(x: Ref, c: Bool)
+  requires c ==> acc(x.f, wildcard)
+
+method maybe_predicate(x: Ref, c: Bool)
+  requires c ==> acc(P(x), wildcard)
+
+method call(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale acc(x.f) && x.f == 1
+  if (b) { exhale acc(x.f) }
+  if (b && x == y && !c) {
+    inhale acc(y.f) && y.f == 2
+    maybe(x, c)
+    assert false //~ ERROR: assertion failed
+  }
+}
+
+method fold_it(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale acc(x.f) && x.f == 1
+  if (b) { exhale acc(x.f) }
+  if (b && x == y && !c) {
+    inhale acc(y.f) && y.f == 2
+    fold Maybe(x, c)
+    assert false //~ ERROR: assertion failed
+  }
+}
+
+method predicate_instead_of_a_field(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale P(x) && value(x) == 1
+  if (b) { exhale P(x) }
+  if (b && x == y && !c) {
+    inhale P(y) && value(y) == 2
+    maybe_predicate(x, c)
+    assert false //~ ERROR: assertion failed
+  }
+}
+
+predicate Full(x: Ref, c: Bool) { c ==> acc(x.f) }
+predicate Nested(x: Ref, c: Bool) { c ==> acc(P(x), wildcard) }
+
+// The `wildcard` is only the scale.
+method scale(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale acc(x.f) && x.f == 1
+  if (b) { exhale acc(x.f) }
+  if (b && x == y && !c) {
+    inhale acc(y.f) && y.f == 2
+    fold acc(Full(x, c), wildcard)
+    assert false //~ ERROR: assertion failed
+  }
+}
+
+// The value is the snapshot of a predicate.
+method nested(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale acc(x.f) && x.f == 1
+  fold P(x)
+  if (b) { exhale P(x) }
+  if (b && x == y && !c) {
+    inhale acc(y.f) && y.f == 2
+    fold P(y)
+    fold Nested(x, c)
+    unfold P(y)
+    assert false //~ ERROR: assertion failed
+  }
+}
+
+predicate Part(x: Ref, p: Perm) { p >= none && acc(x.f, p) }
+
+// A `wildcard` of a predicate that holds nothing of `x.f`.
+method fold_a_wildcard_of_nothing(x: Ref, y: Ref, p: Perm, b: Bool)
+  requires p >= none
+{
+  inhale acc(x.f) && x.f == 1
+  if (b) { exhale acc(x.f) }
+  if (b && x == y && p == none) {
+    inhale acc(y.f) && y.f == 2
+    fold acc(Part(x, p), wildcard)
+    assert false //~ ERROR: assertion failed
+  }
+}

@@ -1,0 +1,89 @@
+// The true claims beside `failing/value_from_chunk_without_permission/contract_asks_for_nothing.vpr`:
+// where a contract asks for nothing, the value is still the one that is held, and where it
+// takes something, the value that it takes is known.
+
+field f: Int
+
+predicate P(x: Ref) { acc(x.f) }
+predicate Maybe(x: Ref, c: Bool) { c ==> acc(x.f, wildcard) }
+
+function value(x: Ref): Int
+  requires acc(P(x), wildcard)
+{ unfolding acc(P(x), wildcard) in x.f }
+
+method maybe(x: Ref, c: Bool)
+  requires c ==> acc(x.f, wildcard)
+
+method maybe_predicate(x: Ref, c: Bool)
+  requires c ==> acc(P(x), wildcard)
+
+method call(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale acc(x.f) && x.f == 1
+  if (b) { exhale acc(x.f) }
+  if (b && x == y && !c) {
+    inhale acc(y.f) && y.f == 2
+    maybe(x, c)
+    assert y.f == 2
+  }
+}
+
+method fold_it(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale acc(x.f) && x.f == 1
+  if (b) { exhale acc(x.f) }
+  if (b && x == y && !c) {
+    inhale acc(y.f) && y.f == 2
+    fold Maybe(x, c)
+    assert y.f == 2
+  }
+}
+
+method predicate_instead_of_a_field(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale P(x) && value(x) == 1
+  if (b) { exhale P(x) }
+  if (b && x == y && !c) {
+    inhale P(y) && value(y) == 2
+    maybe_predicate(x, c)
+    assert value(y) == 2
+  }
+}
+
+method the_value_that_is_taken_is_known(x: Ref, c: Bool)
+{
+  inhale acc(x.f) && x.f == 1
+  fold Maybe(x, c)
+  unfold Maybe(x, c)
+  assert c ==> x.f == 1
+}
+
+predicate Full(x: Ref, c: Bool) { c ==> acc(x.f) }
+predicate Nested(x: Ref, c: Bool) { c ==> acc(P(x), wildcard) }
+
+// The `wildcard` is only the scale.
+method scale(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale acc(x.f) && x.f == 1
+  if (b) { exhale acc(x.f) }
+  if (b && x == y && !c) {
+    inhale acc(y.f) && y.f == 2
+    fold acc(Full(x, c), wildcard)
+    assert y.f == 2
+  }
+}
+
+// The value is the snapshot of a predicate.
+method nested(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale acc(x.f) && x.f == 1
+  fold P(x)
+  if (b) { exhale P(x) }
+  if (b && x == y && !c) {
+    inhale acc(y.f) && y.f == 2
+    fold P(y)
+    fold Nested(x, c)
+    unfold P(y)
+    assert y.f == 2
+  }
+}

@@ -44,7 +44,7 @@ use std::rc::Rc;
 use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::algebra::{
-    Demand, PermSum, find_chunk_consolidated, heap_union, merge_heaps, perm_value,
+    Demand, PermSum, find_chunk_consolidated, heap_union, known_positive, merge_heaps, perm_value,
     prove_perm_positive, prove_perm_write, subtract_location, union_heaps,
 };
 use crate::verify::heap::amount;
@@ -409,7 +409,9 @@ impl Heap {
 
     /// Take `access` from this heap under `pc` (or, in [`ConsumeMode::Frame`],
     /// only check that it is held). Returns the heap after and the value that
-    /// was held: a location's value, or the covering chunk set's value map.
+    /// was held: a location's value, or the covering chunk set's value map. It means
+    /// something only where the amount is positive: where nothing is asked for, it can
+    /// be the value left in a chunk that holds nothing any more.
     pub(crate) fn consume(
         &self,
         ctx: &mut VerifyContext<'_>,
@@ -422,12 +424,17 @@ impl Heap {
             Access::Single { loc, perm, .. } => match mode {
                 ConsumeMode::Take => {
                     // Before a holder gives up its share, its value is tied to
-                    // every other holder there (a chunk set among them: two
-                    // single chunks already agree where they were merged).
+                    // every other holder there: a chunk set, or a single chunk that
+                    // is there only under the pc. The read of the location has done
+                    // that for single chunks, except where it was read only where
+                    // something is taken: then one holder may have been enough.
+                    let view = self.view(pc);
+                    let amount = perm.to_id(ctx);
                     if !self.qp_chunks_of(&loc.kind).is_empty() {
-                        self.view(pc)
-                            .all_shares(ctx, &loc.kind, loc.addr)?
+                        view.all_shares(ctx, &loc.kind, loc.addr)?
                             .assume_agreement(ctx);
+                    } else if !known_positive(ctx, amount, pc) {
+                        view.shares(ctx, &loc.kind, loc.addr)?.assume_agreement(ctx);
                     }
                     self.take_single(ctx, &loc, perm, pc)
                 }

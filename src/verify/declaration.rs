@@ -859,25 +859,20 @@ fn walk_single_slot(
         addr,
     };
     let slot_loc = loc.clone();
-    // A frame check's presence `0 < ite(guard, 1, 0)` (folds to the gating
-    // guard). The slot's value matters only where it is present -- the member
-    // is `present ? Some(v) : None` -- so it is read under the pc extended by
-    // presence: a conditional precondition slot (`x != null ==> acc(P(x))`)
-    // reached where the pc leaves `x != null` open is then still read from the
-    // chunk that holds it wherever it is present.
-    let presence = wc_slot.then(|| {
-        let pp = perm.to_id(ctx);
-        expr!(ctx, (0 / 1) < r { pp })
-    });
-    let read_pc: Vec<(Id, Polarity)> = match presence {
-        Some(g) => w
-            .pc_lits
-            .iter()
-            .copied()
-            .chain(std::iter::once((g, Polarity::Positive)))
-            .collect(),
-        None => w.pc_lits.to_vec(),
-    };
+    // Where the slot is there: `0 < perm`. At a frame check of a wildcard that is
+    // `0 < ite(guard, 1, 0)`, which folds to the gating guard.
+    let perm_id = perm.to_id(ctx);
+    let present = expr!(ctx, (0 / 1) < r { perm_id });
+    // The slot's value matters only where it is present: the member is
+    // `present ? Some(v) : None`, and a later slot whose address goes through the
+    // value is not present elsewhere. So it is read under the pc extended by
+    // presence: a conditional slot (`x != null ==> acc(P(x))`) reached where the
+    // pc leaves `x != null` open is then still read from the chunk that holds it
+    // wherever it is present.
+    let mut read_pc = w.pc_lits.to_vec();
+    if ctx.egraph.truth(present) != Some(true) {
+        read_pc.push((present, Polarity::Positive));
+    }
     let (value, recipe) = match w.source {
         ValueSource::Stands(slots) => (stand_value(ctx, &slots[i], addr), None),
         _ => slot_value(ctx, w, i, elem, |ctx, h| {
@@ -891,9 +886,8 @@ fn walk_single_slot(
             }
         }),
     };
-    let present = if let Some(guard) = presence {
-        // A frame check: no heap effect; presence is the gating guard
-        // `0 < ite(guard, 1, 0)` (folds to `guard`, `true` when unconditional).
+    if wc_slot {
+        // A frame check: no heap effect.
         if !matches!(w.direction, Direction::Build) {
             let access = Access::Single {
                 loc,
@@ -902,7 +896,6 @@ fn walk_single_slot(
             };
             heap.consume(ctx, access, ConsumeMode::Frame, w.pc_lits)?;
         }
-        guard
     } else {
         // A function's precondition is read-only: every amount is a wildcard.
         assert!(
@@ -914,8 +907,8 @@ fn walk_single_slot(
             recipe: recipe.clone(),
         };
         let held = slot_held_recipe(ctx, w, perm_r, recipes);
-        apply_slot_perm(ctx, w, loc, perm, held, value, heap)?
-    };
+        apply_slot_perm(ctx, w, loc, perm, present, held, value, heap)?;
+    }
     let member = ctx.option_member(elem.clone(), present, value);
     Ok(SlotOut {
         value,
@@ -1213,16 +1206,17 @@ fn slot_term_recipe(
 
 /// Apply a single slot `loc ↦ value` to `heap` per `w.direction`: take it
 /// (`Consume`) or add it (`Produce`), with `perm` scaled by `w.scale` when set.
-/// Returns the slot's presence `0 < perm` (unscaled).
+/// `present` is the slot's presence `0 < perm` (unscaled).
 fn apply_slot_perm(
     ctx: &mut VerifyContext<'_>,
     w: &SlotWalk<'_>,
     loc: Loc,
     perm: ChunkPerm,
+    present: Id,
     held: Option<Val>,
     value: Value,
     heap: &mut Heap,
-) -> Result<Id, VerifyError> {
+) -> Result<(), VerifyError> {
     let scaled = match w.scale {
         Some(s) => perm.clone().scaled(ctx, s),
         None => perm.clone(),
@@ -1236,18 +1230,20 @@ fn apply_slot_perm(
         Direction::Consume => {
             let (out, taken) = heap.consume(ctx, access, ConsumeMode::Take, w.pc_lits)?;
             // The slot value was read before (from the walk's source heap) and
-            // the consume read the same location of the same state: they agree.
+            // the consume read the same location of the same state: they agree
+            // where something was taken (see [`Heap::consume`]).
             if ctx.egraph.find(taken.id) != ctx.egraph.find(value.id) {
                 let eq = expr!(ctx, { taken.id } == { value.id });
-                ctx.assume_guarded(eq, w.pc_lits.iter().rev().copied());
+                let guards = w.pc_lits.iter().rev().copied();
+                let something = (present, Polarity::Positive);
+                ctx.assume_guarded(eq, std::iter::once(something).chain(guards));
             }
             out
         }
         Direction::Produce => heap.produce(ctx, access, value, w.pc_lits)?,
         Direction::Build => unreachable!("a built snapshot has no heap effect"),
     };
-    let perm_id = perm.to_id(ctx);
-    Ok(expr!(ctx, (0 / 1) < r { perm_id }))
+    Ok(())
 }
 
 /// The `cons` of a resource's snapshot from its per-slot `members`
