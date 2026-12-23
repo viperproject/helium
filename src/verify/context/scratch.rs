@@ -1,7 +1,7 @@
 //! The per-block scratch e-graph: ground plus the block cube, plus what the rules
 //! derive from the two. Nothing else may enter it, so its graph is private and
 //! the only writes are [`BlockScratch::build`] (clone ground, assume the cube),
-//! the mirrors of a ground `add`/`union`, [`BlockScratch::import`] of a ground
+//! the mirrors of a ground `add`/`state`, [`BlockScratch::import`] of a ground
 //! term, rule runs, and [`BlockScratch::refine`] (hand the scratch to a block
 //! whose cube is stronger, assuming the extra cube literals). There is deliberately no way to assume a fact in the
 //! scratch alone: it would hold on every path of the block
@@ -32,17 +32,18 @@ impl ScratchId {
 
 /// A parallel "scratch" e-graph for one method block: a clone of ground taken at
 /// build time with the block cube assumed, kept in sync with ground through the
-/// `VerifyContext::add`/`VerifyContext::union` hooks. It saturates under the
+/// `VerifyContext::add`/`VerifyContext::state` hooks. It saturates under the
 /// full rule set (independently of ground), so it can discharge every obligation
 /// in the block without re-cloning ground per obligation.
 ///
 /// Id-space handling: ids present at build time are identical in both graphs
 /// (clone preserves them), so a ground id below `watermark` translates to itself.
-/// Ids minted after the build are mirrored through the `add`/`union` hooks into
-/// `map`. A ground id at-or-above `watermark` that is *not* in the map (a
-/// rule-derived operand, or an unmirrored recipe `build`) is imported on demand
-/// from [`Graph::term`] — the term minted at that exact uncanonical id, never a
-/// canonical-class representative.
+/// Ids minted after the build are mirrored through the `add` hook into `map`. A
+/// ground id at-or-above `watermark` that is *not* in the map (a rule-derived
+/// operand, or a term made by a `VerifyContext::state` write, which is repeated
+/// here without recording its ids) is imported on demand from [`Graph::term`] —
+/// the term minted at that exact uncanonical id, never a canonical-class
+/// representative.
 pub(super) struct BlockScratch {
     egraph: Graph,
     /// The cube assumed at build time, as ground literals: everything the scratch
@@ -167,10 +168,9 @@ impl BlockScratch {
         // so canonicalizing first would translate *every* such term to the scratch's
         // `true` — silently turning each mirrored union/assume into `true == true`.
         // The raw id a caller holds is a stable name: an id is never reused, and
-        // `term` returns the term minted at it. Ground does not grow only
-        // through mirrored ops — `prove_under_pc` saturates it in-block, and recipe
-        // builds write to it directly — so ids past the watermark can be
-        // unmirrored; the import below handles those.
+        // `term` returns the term minted at it. Ground also grows without a
+        // mirrored op: `prove_under_pc` saturates it in-block. A mirrored `state`
+        // does not record the ids it makes either. The import below handles both.
         if let Some(&s) = self.map.get(&g) {
             return s;
         }
@@ -202,11 +202,22 @@ impl BlockScratch {
         self.map.entry(ground_id).or_insert(s);
     }
 
-    /// Repeat a ground `union(a, b)`. A conflict under the cube folds to
-    /// `Inconsistent`, which makes the block's goals vacuously provable.
-    pub(super) fn mirror_union(&mut self, ground: &Graph, a: Id, b: Id) {
-        let (ta, tb) = (self.import(ground, a), self.import(ground, b));
-        self.egraph.union(ta.0, tb.0);
+    /// Repeat a ground `write` over the terms `args` and the condition `pc`. A conflict
+    /// under the cube folds to `Inconsistent`, which makes the block's goals vacuously
+    /// provable.
+    pub(super) fn mirror_state<T>(
+        &mut self,
+        ground: &Graph,
+        args: &[Id],
+        pc: &[(Id, Polarity)],
+        write: impl Fn(&mut Graph, &[Id], &[(Id, Polarity)]) -> T,
+    ) {
+        let args: Vec<Id> = args.iter().map(|&a| self.import(ground, a).0).collect();
+        let pc: Vec<_> = pc
+            .iter()
+            .map(|&(c, p)| (self.import(ground, c).0, p))
+            .collect();
+        write(&mut self.egraph, &args, &pc);
     }
 
     /// Run every rule over the scratch, recorded in the stats.

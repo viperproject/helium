@@ -217,15 +217,27 @@ impl<'a> VerifyContext<'a> {
         self.egraph.is_settled(Level::Full)
     }
 
-    /// Union two e-classes in the live graph. Callers still `rebuild()` after a
-    /// batch of unions.
-    /// If a scratch graph exists, then the fact is also added there.
+    /// Union two e-classes. Callers still `rebuild()` after a batch of unions.
     pub(crate) fn union(&mut self, a: Id, b: Id) -> bool {
-        let merged = self.egraph.union(a, b);
+        self.state(&[a, b], &[], |graph, ab, _| graph.union(ab[0], ab[1]))
+    }
+
+    /// State something in the live graph and, if there is a scratch, in the scratch
+    /// too. `write` runs once per graph, and gets `args` and `pc` as ids of that
+    /// graph. It must use no other ids: a captured live id can name another term in
+    /// the scratch. Returns the result from the live graph. Importing a term into the
+    /// scratch later does not bring along what the live graph knows about it.
+    pub(crate) fn state<T>(
+        &mut self,
+        args: &[Id],
+        pc: &[(Id, Polarity)],
+        write: impl Fn(&mut EGraph, &[Id], &[(Id, Polarity)]) -> T,
+    ) -> T {
+        let result = write(&mut self.egraph, args, pc);
         if let Some(sc) = self.scratch.as_mut() {
-            sc.mirror_union(&self.egraph, a, b);
+            sc.mirror_state(&self.egraph, args, pc, write);
         }
-        merged
+        result
     }
 
     /// Whether the e-graph has reached a contradiction. Once inconsistent, every

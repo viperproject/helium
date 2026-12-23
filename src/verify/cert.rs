@@ -6,7 +6,8 @@
 //! precondition equality) never rides along into a caller — the caller re-derives
 //! whatever it needs itself. See the plan's Findings B/C.
 
-use crate::verify::egraph::{EGraph, Id};
+use crate::verify::context::VerifyContext;
+use crate::verify::egraph::Id;
 use crate::verify::error::VerifyError;
 use crate::verify::heap::LocationKind;
 use crate::verify::lang::FuncId;
@@ -154,27 +155,30 @@ pub(crate) struct BodyRecipe {
 }
 
 impl BodyRecipe {
-    /// Rebuild this recipe in `egraph`, resolving each seed slot via `resolve`.
-    /// Add-only (imports no e-classes).
+    /// Rebuild this recipe in `ctx`, resolving each seed slot via `resolve`. It is
+    /// built in every graph of `ctx`: it releases tokens, and its new terms trigger
+    /// rules.
     ///
     /// `pc` is the graft site's path condition (outermost-first), applied to the
     /// [`Self::token_steps`] releases — the built terms themselves need no guard,
     /// being terms rather than facts.
     pub(crate) fn build(
         &self,
-        egraph: &mut EGraph,
+        ctx: &mut VerifyContext<'_>,
         resolve: impl Fn(&SeedRef) -> Id,
         pc: &[(Id, Polarity)],
     ) -> Id {
         let seed: Vec<Id> = self.seed_refs.iter().map(resolve).collect();
-        crate::verify::rewrite::build_instance_releasing_tokens(
-            egraph,
-            &self.steps,
-            &self.res,
-            &seed,
-            &self.token_steps,
-            pc,
-        )
+        ctx.state(&seed, pc, |graph, seed, pc| {
+            crate::verify::rewrite::build_instance_releasing_tokens(
+                graph,
+                &self.steps,
+                &self.res,
+                seed,
+                &self.token_steps,
+                pc,
+            )
+        })
     }
 }
 
