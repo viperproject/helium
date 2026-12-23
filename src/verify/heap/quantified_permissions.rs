@@ -63,7 +63,7 @@ use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::quant::{
     Canonical, QuantRecipe, Resolved, ResolvedCall, ResolvedRead, ResolvedSlot, Stand,
 };
-use crate::verify::rewrite::{AxiomPure, PreparedTrigger};
+use crate::verify::rewrite::{AxiomPure, PreparedTerm, PreparedTrigger};
 use crate::vmir::{BinOp, InstKind, PermInst, PermVal, Polarity, PureInst, QuantChunks, Val};
 
 /// One instance of a quantified permission's body at given binder values: what
@@ -226,9 +226,8 @@ pub(super) fn fresh_binders(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> Vec
 }
 
 /// The inverse functions of an inhaled chunk set, with its inverse axiom
-/// assumed under the inhale's path condition `pc`. Returns the inverses, one
-/// per binder, for the chunk to carry (a lookup at an address applies them to
-/// the captures and it).
+/// assumed. Returns the inverses, one per binder, for the chunk to carry (a
+/// lookup at an address applies them to the captures and it).
 ///
 /// With `cs` the captures and `f(e(cs, xs))` the location's address, the axiom is
 ///
@@ -246,8 +245,11 @@ pub(super) fn fresh_binders(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> Vec
 /// otherwise add its own forall, which keeps firing on every later trigger.
 ///
 /// Its antecedent is the injectivity check's, which is what makes it
-/// consistent; so it must only be assumed once [`check_qp_well_formed`] passed
-/// under the same `pc`. Silicon's second axiom `f(e(inv(r))) = r` is left to the
+/// consistent; so it must only be assumed under the inhale's path condition
+/// `pc`, and once [`check_qp_well_formed`] passed under it. If every binder is
+/// an argument of the address, as in `forall x: Ref :: .. acc(x.f)`, it follows
+/// from the injectivity of addresses alone, and is assumed with neither the
+/// antecedent nor `pc`. Silicon's second axiom `f(e(inv(r))) = r` is left to the
 /// lookup, which conjoins it into the chunk's condition at the address it asks
 /// about.
 ///
@@ -315,6 +317,11 @@ fn mint_and_assume_inverse_axiom(
         .collect();
     let ante = positive(&mut c, &q.body.perm, &perms);
     let loc = c.rename(&q.body.loc);
+    let n = q.bound.len();
+    let binders_are_arguments = matches!(
+        c.pattern_of(&loc, n),
+        Some(PreparedTerm::App { args, .. }) if (0..n).all(|j| args.contains(&PreparedTerm::Bound(j)))
+    );
 
     let shape = InverseShape {
         bound: q.bound.clone(),
@@ -353,7 +360,11 @@ fn mint_and_assume_inverse_axiom(
                 let eq = c.push(AxiomPure::Binary(BinOp::Eq, app, binder));
                 concl = and(&mut c, eq, concl);
             }
-            let res = c.push(AxiomPure::Ternary(ante, concl, crate::vmir::TRUE));
+            let res = if binders_are_arguments {
+                concl
+            } else {
+                c.push(AxiomPure::Ternary(ante, concl, crate::vmir::TRUE))
+            };
             // Ground (a QP cannot be generic) and fresh, so pushed without dedup.
             let mut table = table.write().expect("recipe table lock");
             let rid = table.push_fresh(QuantRecipe {
@@ -380,7 +391,10 @@ fn mint_and_assume_inverse_axiom(
     }
     ctx.assume_calls_checked(rid, &[], &cap_ids, &[pc, &caps.guards].concat());
     let node = ctx.add(Symbolic::Forall(rid, Box::new([]), cap_ids.into()));
-    ctx.assume_guarded(node, pc.iter().rev().copied());
+    // This is about the axiom only: that the calls in the body are allowed was checked
+    // under `pc`.
+    let when: &[_] = if binders_are_arguments { &[] } else { pc };
+    ctx.assume_guarded(node, when.iter().rev().copied());
     Ok(inv)
 }
 
@@ -846,6 +860,35 @@ pub(super) fn qp_perm_at(
     chunk: &QuantChunk,
     addr: Id,
 ) -> Result<ChunkPerm, VerifyError> {
+    let (perm, takes) = qp_perm_and_takes_at(ctx, chunk, addr)?;
+    let left = without_takes(ctx, perm, &takes);
+    Ok(chunk.gate(ctx, left))
+}
+
+/// All of `takes` as one amount, for the other side of a comparison: subtracted from what
+/// came in, each would be a branch on the address, 2^n cases for n of them.
+pub(super) fn in_one_sum(ctx: &mut VerifyContext<'_>, takes: &[ChunkPerm]) -> Id {
+    let nothing = expr!(ctx, 0 / 1);
+    takes.iter().fold(nothing, |taken, take| {
+        let take = take.to_id(ctx);
+        expr!(ctx, { taken } + r { take })
+    })
+}
+
+/// `perm` after `takes`, one after the other.
+fn without_takes(ctx: &mut VerifyContext<'_>, perm: ChunkPerm, takes: &[ChunkPerm]) -> ChunkPerm {
+    takes.iter().fold(perm, |perm, take| {
+        crate::verify::heap::algebra::perm_sub_aligned(ctx, &perm, take)
+    })
+}
+
+/// What [`qp_perm_at`] is made of: the permission that came in, not gated by the presence
+/// of `chunk`, and what was exhaled from it, the oldest first and each gated by its own.
+pub(super) fn qp_perm_and_takes_at(
+    ctx: &mut VerifyContext<'_>,
+    chunk: &QuantChunk,
+    addr: Id,
+) -> Result<(ChunkPerm, Vec<ChunkPerm>), VerifyError> {
     let mut args = chunk.caps.cap_ids();
     args.push(addr);
     let binders: Vec<Id> = chunk
@@ -855,8 +898,9 @@ pub(super) fn qp_perm_at(
         .collect();
     let inst = eval_qp_instance(ctx, &chunk.caps, &chunk.q, &binders, &chunk.eval_pc())?;
 
-    let mut perm = gate_at(ctx, inst.perm, inst.addr, addr);
+    let perm = gate_at(ctx, inst.perm, inst.addr, addr);
     // What was exhaled from this set, each gated by its debit's presence.
+    let mut takes = Vec::new();
     for debit in chunk.taken.iter() {
         let p = match &debit.what {
             // A set, held under the debit's presence: `qp_perm_at` gates it.
@@ -866,8 +910,8 @@ pub(super) fn qp_perm_at(
                     .expect("a whole-set take reads back as a set");
                 let taken = qp_perm_at(ctx, &set, addr)?;
                 if set.caps.wildcard.is_some() {
-                    let before = perm.to_id(ctx);
-                    bound_wildcard_take(ctx, &taken, before, &set.eval_pc());
+                    let (gone, came_in) = (in_one_sum(ctx, &takes), perm.to_id(ctx));
+                    bound_wildcard_take(ctx, &taken, gone, came_in, &set.eval_pc());
                 }
                 taken
             }
@@ -887,30 +931,32 @@ pub(super) fn qp_perm_at(
                 debit.gate(ctx, ChunkPerm::leaf(take))
             }
         };
-        perm = crate::verify::heap::algebra::perm_sub_aligned(ctx, &perm, &p);
+        takes.push(p);
     }
-    Ok(chunk.gate(ctx, perm))
+    Ok((perm, takes))
 }
 
-/// The bound on a wildcard take at one address: where it took something, it
-/// took less than the set held there before it, `0 < taken ==> taken < before`
-/// (the remainder stays positive, Silicon's rule for a wildcard). `taken` is a
-/// fresh `D(addr)`, and the exhale proved `0 < before` wherever it took, so
-/// assuming this at each address read is consistent.
+/// The bound on a wildcard take at one address: where it took something,
+/// something is left (Silicon's rule for a wildcard), `0 < taken ==> gone +
+/// taken < came_in`. `came_in` is what the set, or all holders, had at first, and
+/// `gone` what was exhaled of it before. `taken` is a fresh `D(addr)`, and the
+/// exhale proved `gone < came_in` wherever it took, so assuming this at each
+/// address read is consistent.
 ///
-/// Only under `pc`, the exhale's path condition: `0 < before` was proven only
+/// Only under `pc`, the exhale's path condition: that was proven only
 /// there. `taken` alone does not confine it, since the exhaled set may share
 /// inverses with a set held on every path, so `D(addr)` is the debit there too
 /// (`failing/qp/wildcard_exhale_bound_off_path.vpr`).
 fn bound_wildcard_take(
     ctx: &mut VerifyContext<'_>,
     taken: &ChunkPerm,
-    before: Id,
+    gone: Id,
+    came_in: Id,
     pc: &[(Id, Polarity)],
 ) {
     let t = taken.to_id(ctx);
     let took = expr!(ctx, (0 / 1) < r { t });
-    let below = expr!(ctx, { t } < r { before });
+    let below = expr!(ctx, ({ gone } + r { t }) < r { came_in });
     let guards = std::iter::once((took, Polarity::Positive)).chain(pc.iter().rev().copied());
     ctx.assume_guarded(below, guards);
 }
@@ -1111,7 +1157,7 @@ fn share_at(
     let shares = before.view(guard).all_shares(ctx, &kind, addr)?;
     if demand.caps.wildcard.is_some() {
         let total = shares.total().to_id(ctx);
-        bound_wildcard_take(ctx, &d, total, guard);
+        bound_wildcard_take(ctx, &d, zero, total, guard);
     }
     let d = d.to_id(ctx);
     let takes = shares.greedy_takes(ctx, d);

@@ -2,9 +2,10 @@
 
 use crate::verify::egraph::Id;
 use crate::verify::heap::cond::gate_bool_by_cube;
+use crate::verify::heap::quantified_permissions::{in_one_sum, qp_perm_and_takes_at};
 use crate::verify::{
     context::VerifyContext,
-    heap::{Chunk, ChunkPerm, Heap, LocationKind, Shape},
+    heap::{Chunk, ChunkPerm, Heap, LocationKind, QuantChunk, Shape},
     lang::Symbolic,
 };
 use crate::vmir::{Amounts, Bound, Literal, Polarity};
@@ -85,18 +86,34 @@ pub(super) fn with_room_for(
     chunk: Chunk,
 ) -> Heap {
     let others = h.chunks_of(kind).iter().filter(|c| c.addr != chunk.addr);
-    assume_room_for(ctx, kind, &chunk, others, &h.region);
+    assume_room_for(ctx, kind, &chunk, others, h.qp_chunks_of(kind), &h.region);
     ctx.egraph.rebuild();
     h.with_chunk(kind, chunk)
 }
 
-/// State what a bounded location allows `chunk`, which is beside `others` of its kind in
-/// a heap of `region`: no more than the location has, alone and together with each of
-/// them. An unbounded location (a predicate) allows everything.
+/// [`with_room_for`] a chunk set: it is stated at the address of each single chunk.
+pub(in crate::verify::heap) fn with_room_for_set(
+    ctx: &mut VerifyContext<'_>,
+    h: &Heap,
+    kind: &LocationKind,
+    set: QuantChunk,
+) -> Heap {
+    for chunk in h.chunks_of(kind) {
+        assume_room_for(ctx, kind, chunk, [], std::slice::from_ref(&set), &h.region);
+    }
+    h.with_qp_chunk(kind, set)
+}
+
+/// State what a bounded location allows `chunk`, which is beside `others` and `sets` of
+/// its kind in a heap of `region`: no more than the location has, alone and together with
+/// each of them. An unbounded location (a predicate) allows everything.
 ///
 /// A fact about another chunk is stated for the case that its address is the one of `chunk`.
 /// Then both amounts are at one location, so if they are more than it has, the addresses are
 /// different. Of two that are known to fit nothing is stated.
+///
+/// A set holds its amount for the address of `chunk` there, so `x in s ? 1/1 : 0` beside
+/// `1/1` is `!(x in s)`.
 ///
 /// Every amount counts under the presence of its holder: two chunks from the arms of
 /// one `if` are never held at once (`failing/guarded_nonaliasing_two_arms.vpr`). What
@@ -110,6 +127,7 @@ fn assume_room_for<'c>(
     kind: &LocationKind,
     chunk: &Chunk,
     others: impl IntoIterator<Item = &'c Chunk>,
+    sets: &[QuantChunk],
     region: &[(Id, Polarity)],
 ) {
     let Bound::Bounded(b) = &kind.bound else {
@@ -129,11 +147,11 @@ fn assume_room_for<'c>(
     };
     let under = [region, &when[..]].concat();
     let nothing = expr!(ctx, 0 / 1);
-    let mut facts = vec![fits(ctx, &amount, nothing, b)];
+    let mut facts = vec![fits(ctx, &amount, nothing, (b, None))];
     let given = amount.to_id(ctx);
     // For an amount with branches the fact above is `b ? p <= 1 : q <= 1`, and the e-graph does
     // not get from there to `(b ? p : q) <= 1`.
-    facts.push(fits(ctx, &ChunkPerm::Zero, given, b));
+    facts.push(fits(ctx, &ChunkPerm::Zero, given, (b, None)));
     for other in others {
         // The e-graph gets nothing from `b ==> (b ? p : q)`, only from `b ==> p`.
         let held = other.gated_perm(ctx).under(ctx, &under);
@@ -141,11 +159,24 @@ fn assume_room_for<'c>(
             continue;
         }
         // Such as two halves: their addresses need no comparison.
-        let both_fit = fits(ctx, &held, given, b);
+        let both_fit = fits(ctx, &held, given, (b, None));
         if ctx.egraph.truth(both_fit) != Some(true) {
             let same = expr!(ctx, { other.addr } == { chunk.addr });
             facts.push(expr!(ctx, if {same} then {both_fit} else true));
         }
+    }
+    for set in sets {
+        let (held, takes) = qp_perm_and_takes_at(ctx, set, chunk.addr)
+            .expect("the body of a held set is well-formed (`QpCheck`)");
+        let held = set.gate(ctx, held).under(ctx, &under);
+        if held.is_zero(ctx) {
+            continue;
+        }
+        // What was taken is added to the other side. Subtracted from `held`, each take would
+        // be a branch, and there would be one case for each subset of them.
+        let takes: Vec<_> = takes.iter().map(|take| take.under(ctx, &under)).collect();
+        let taken = (!takes.is_empty()).then(|| in_one_sum(ctx, &takes));
+        facts.push(fits(ctx, &held, given, (b, taken)));
     }
     // One term, which all facts share: in `b1 && acc(x1.f, p1) && b2 && ..` the
     // condition is as long as there are permissions.
@@ -154,12 +185,17 @@ fn assume_room_for<'c>(
     ctx.assume_all_guarded(facts, &[(when, Polarity::Positive)]);
 }
 
-/// `held + given <= limit`. If one of the two is a number, it is subtracted from the limit,
+/// `held + given <= limit + taken`. If one of the two is a number, it is subtracted from the limit,
 /// so that there is no sum to reason about: a whole beside `p` gives `p <= 0`. `held` is
 /// taken branch by branch where that decides something: where a branch is nothing, or
 /// `given` is a number. Otherwise two amounts with many branches are one sum, and not one
 /// for each pair of branches.
-fn fits(ctx: &mut VerifyContext<'_>, held: &ChunkPerm, given: Id, limit: &BigRational) -> Id {
+fn fits(
+    ctx: &mut VerifyContext<'_>,
+    held: &ChunkPerm,
+    given: Id,
+    (limit, taken): (&BigRational, Option<Id>),
+) -> Id {
     let number = |ctx: &VerifyContext<'_>, id| match ctx.egraph.known(id) {
         Some(Literal::Real(n)) => Some(n.clone()),
         _ => None,
@@ -169,8 +205,8 @@ fn fits(ctx: &mut VerifyContext<'_>, held: &ChunkPerm, given: Id, limit: &BigRat
         Shape::Branch { cond, then, els }
             if number(ctx, given).is_some() || then.is_zero(ctx) || els.is_zero(ctx) =>
         {
-            let then = fits(ctx, &then, given, limit);
-            let els = fits(ctx, &els, given, limit);
+            let then = fits(ctx, &then, given, (limit, taken));
+            let els = fits(ctx, &els, given, (limit, taken));
             if ctx.egraph.find(then) == ctx.egraph.find(els) {
                 return then;
             }
@@ -185,7 +221,10 @@ fn fits(ctx: &mut VerifyContext<'_>, held: &ChunkPerm, given: Id, limit: &BigRat
             }
         }
     };
-    let limit = ctx.add(Symbolic::Lit(Literal::Real(limit)));
+    let mut limit = ctx.add(Symbolic::Lit(Literal::Real(limit)));
+    if let Some(taken) = taken {
+        limit = expr!(ctx, { taken } + r { limit });
+    }
     expr!(ctx, not({ limit } < r { sum }))
 }
 

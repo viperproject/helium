@@ -2,9 +2,10 @@
 //! subtract, join and summarize permission at a location, plus the permission
 //! proofs and location axioms they rest on.
 //!
-//! Single chunks only: chunk sets are `quantified_permissions`, and the two are
-//! looked at together in `holders`. Nothing outside the heap module calls this
-//! directly; [`Heap`]'s methods in `interface` do.
+//! What a chunk set holds and how a part of it is taken is in
+//! `quantified_permissions`, and what all holders have at one location in `view`.
+//! Nothing outside the heap module calls this directly; [`Heap`]'s methods in
+//! `interface` do.
 //!
 //! The entry points are [`heap_union`] (produce), [`heap_subtract`] (consume)
 //! and [`merge_heaps`]/[`union_heaps`] (control-flow join and loop frame

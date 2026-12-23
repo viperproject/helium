@@ -45,7 +45,7 @@ use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::algebra::{
     Demand, PermSum, find_chunk_consolidated, heap_union, known_positive, merge_heaps, perm_value,
-    prove_perm_positive, prove_perm_write, subtract_location, union_heaps,
+    prove_perm_positive, prove_perm_write, subtract_location, union_heaps, with_room_for_set,
 };
 use crate::verify::heap::amount;
 use crate::verify::heap::quantified_permissions::{
@@ -408,7 +408,7 @@ impl Heap {
                 }
                 crate::verify::qp_trace::qp_set(ctx, "produce", &spec.q, &spec.caps, spec.check);
                 let set = quant_chunk_from_caps(ctx, &spec.q, spec.caps, pc, value, spec.check)?;
-                let heap = self.with_qp_chunk(&kind, set);
+                let heap = with_room_for_set(ctx, self, &kind, set);
                 crate::verify::qp_trace::note(|| {
                     format!(
                         "produced: now {} set(s) of this kind",
