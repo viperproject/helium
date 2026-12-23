@@ -1,0 +1,67 @@
+// suite: no-z3
+// What a quantifier says of some locations it still says once they are folded, in the body of a
+// function that unfolds them.
+
+field f: Int
+
+predicate Cells(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function nth(s: Set[Ref], k: Int): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+function bound(k: Int): Int
+
+function each_call(s: Set[Ref]): Bool
+  requires acc(Cells(s), wildcard)
+{ unfolding acc(Cells(s), wildcard) in forall k: Int :: { nth(s, k) } nth(s, k) > k }
+
+function one_call(s: Set[Ref]): Bool
+  requires acc(Cells(s), wildcard)
+{ unfolding acc(Cells(s), wildcard) in forall k: Int :: { bound(k) } bound(k) >= nth(s, 0) }
+
+function each_value(s: Set[Ref]): Bool
+  requires acc(Cells(s), wildcard)
+{ unfolding acc(Cells(s), wildcard) in forall r: Ref :: { r in s } r in s ==> r.f > 0 }
+
+method every_call(s: Set[Ref], y: Ref)
+  requires y in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  requires forall k: Int :: { nth(s, k) } nth(s, k) > k
+{
+  fold Cells(s)
+  assert each_call(s)
+}
+
+method a_call_that_is_the_same(s: Set[Ref], y: Ref)
+  requires y in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  requires forall k: Int :: { bound(k) } bound(k) >= nth(s, 0)
+{
+  fold Cells(s)
+  assert one_call(s)
+}
+
+method every_value(s: Set[Ref], y: Ref)
+  requires y in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  requires forall r: Ref :: { r in s } r in s ==> r.f > 0
+{
+  fold Cells(s)
+  assert each_value(s)
+}
+
+// The second read is only made where the first one is positive.
+field g: Int
+
+predicate Both(s: Set[Ref]) {
+  forall r: Ref :: { r in s } r in s ==> acc(r.f) && acc(r.g)
+}
+
+function if_positive(s: Set[Ref]): Bool
+  requires acc(Both(s), wildcard)
+{ unfolding acc(Both(s), wildcard) in forall r: Ref :: { r in s } r in s && r.f > 0 ==> r.g > nth(s, r.f) }
+
+method a_read_behind_a_read(s: Set[Ref])
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f) && acc(r.g)
+  requires forall r: Ref :: { r in s } r in s && r.f > 0 ==> r.g > nth(s, r.f)
+{
+  fold Both(s)
+  assert if_positive(s)
+}

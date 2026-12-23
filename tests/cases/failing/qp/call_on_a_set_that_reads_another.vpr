@@ -1,0 +1,27 @@
+// The other side of `passing/qp/call_on_a_set_that_reads_another.vpr`: a location of one of the
+// two permissions is written.
+
+field f: Int
+field g: Int
+
+function b(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.g, wildcard)
+  requires forall r: Ref :: { r in s } r in s && r.g > 0 ==> acc(r.f, wildcard)
+
+method in_the_first(s: Set[Ref], r: Ref)
+  requires r in s && forall q: Ref :: { q in s } q in s ==> acc(q.g) && acc(q.f)
+{
+  var i: Int := b(s)
+  r.g := r.g + 1
+  assert b(s) == i //~ ERROR: assertion failed
+}
+
+method in_the_second(s: Set[Ref], r: Ref)
+  requires r in s && forall q: Ref :: { q in s } q in s ==> acc(q.g) && acc(q.f)
+{
+  var i: Int
+  r.g := 1
+  i := b(s)
+  r.f := r.f + 1
+  assert b(s) == i //~ ERROR: assertion failed
+}

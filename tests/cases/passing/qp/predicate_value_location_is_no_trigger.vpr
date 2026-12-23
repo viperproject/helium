@@ -1,0 +1,40 @@
+// The value of a predicate over a set whose locations `e[i].f`, `m[k].f` are no triggers.
+
+field f: Int
+field m: Map[Int, Ref]
+
+predicate Elements(e: Seq[Ref]) {
+  (forall i: Int, j: Int :: { e[i], e[j] } 0 <= i && i < j && j < |e| ==> e[i] != e[j]) &&
+  forall i: Int :: { e[i] } 0 <= i && i < |e| ==> acc(e[i].f, 1/2)
+}
+
+predicate Entries(x: Ref) {
+  acc(x.m, 1/2) &&
+  (forall i: Int, j: Int :: { x.m[i], x.m[j] }
+    i in domain(x.m) && j in domain(x.m) && i != j ==> x.m[i] != x.m[j]) &&
+  forall i: Int :: { x.m[i] } i in domain(x.m) ==> acc(x.m[i].f, 1/2)
+}
+
+method elements(e: Seq[Ref], k: Int, y: Ref)
+  requires Elements(e) && acc(y.f) && 0 <= k && k < |e|
+{
+  unfold Elements(e)
+  var v: Int := e[k].f
+  y.f := 3
+  fold Elements(e)
+  unfold Elements(e)
+  assert e[k].f == v
+}
+
+method entries(x: Ref, k: Int, y: Ref)
+  requires Entries(x) && acc(y.f)
+{
+  unfold Entries(x)
+  if (k in domain(x.m)) {
+    var v: Int := x.m[k].f
+    y.f := 3
+    fold acc(Entries(x), 1/2)
+    unfold acc(Entries(x), 1/2)
+    assert x.m[k].f == v
+  }
+}

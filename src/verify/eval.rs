@@ -1099,6 +1099,33 @@ pub(crate) fn eval_pure_inst(
             } else {
                 None
             };
+            if !reads.is_empty() {
+                let mut temps = Vec::with_capacity(free.len());
+                for v in &free {
+                    let Val::Temp(k) = v else {
+                        unreachable!("captured temps")
+                    };
+                    let value = crate::verify::heap::Value {
+                        id: state.get_val(ctx, v),
+                        recipe: state.recipe_of(v),
+                    };
+                    temps.push((value, state.val_types[*k].clone()));
+                }
+                let pc_r = match ctx.recipe {
+                    Some(_) => Some(state.recipe_pc(pc_lits.own)?),
+                    None => None,
+                };
+                let forall = crate::verify::heap::Value {
+                    id,
+                    recipe: recipe.clone(),
+                };
+                let quantifier = (ctx.alloc.quant_table().read().expect("recipe table lock"))
+                    .quantifier(recipe_id);
+                let pc_r = pc_r.as_deref();
+                crate::verify::heap::name_by_reads(
+                    ctx, quantifier, &forall, temps, reads, pc_lits, pc_r,
+                );
+            }
             (id, recipe)
         }
         // `unwrap(v)`: the `Some` payload of an `Option`. The result type IS the

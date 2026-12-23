@@ -395,6 +395,7 @@ fn render_recipe(
         let (token, args) = (func(call.token, &call.type_args), names(&call.args));
         let gate = match call.gate {
             Gate::Checked => "checked",
+            Gate::Shown => "shown",
             Gate::Made => "made",
             Gate::MadeAndTrue => "made and true",
         };

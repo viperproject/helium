@@ -1,0 +1,139 @@
+// suite: no-z3
+// What a predicate says about the locations that it holds: it is the same after a `fold` and an
+// `unfold`, for each share of the predicate, and also when something in the set was written.
+
+field f: Int
+field arr: Ref
+field len: Int
+field set: Set[Ref]
+
+domain Array {
+  function at(a: Ref, i: Int): Ref
+  function array_of(r: Ref): Ref
+  function index_of(r: Ref): Int
+  axiom {
+    forall a: Ref, i: Int :: { at(a, i) } array_of(at(a, i)) == a && index_of(at(a, i)) == i
+  }
+}
+
+predicate Bytes(a: Ref, n: Int) {
+  forall i: Int :: { at(a, i) } 0 <= i && i < n ==> acc(at(a, i).f)
+}
+
+function get(a: Ref, n: Int, i: Int): Int
+  requires Bytes(a, n) && 0 <= i && i < n
+{
+  unfolding Bytes(a, n) in at(a, i).f
+}
+
+function sum(a: Ref, n: Int): Int
+  requires Bytes(a, n)
+
+predicate Readable(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard) }
+
+predicate Slice(v: Ref) {
+  acc(v.arr, 1/2) && acc(v.len, 1/2) &&
+  forall i: Int :: { at(v.arr, i) } 0 <= i && i < v.len ==> acc(at(v.arr, i).f, 1/2)
+}
+
+function size(v: Ref): Int
+  requires acc(v.len, wildcard)
+{
+  v.len
+}
+
+predicate Counted(v: Ref, a: Ref) {
+  acc(v.len, 1/2) && forall i: Int :: { at(a, i) } 0 <= i && i < size(v) ==> acc(at(a, i).f, 1/2)
+}
+
+method write_in_the_set(a: Ref, n: Int, j: Int, k: Int)
+  requires Bytes(a, n) && 0 <= j && j < n && 0 <= k && k < n && j != k
+{
+  var old_j: Int := get(a, n, j)
+  unfold Bytes(a, n)
+  assert at(a, j).f == old_j
+  at(a, k).f := 7
+  fold acc(Bytes(a, n), 1/2)
+  fold acc(Bytes(a, n), 1/2)
+  assert get(a, n, k) == 7 && get(a, n, j) == old_j
+  unfold Bytes(a, n)
+  assert at(a, k).f == 7 && at(a, j).f == old_j
+}
+
+method write_beside_the_set(a: Ref, n: Int, k: Int, y: Ref)
+  requires Bytes(a, n) && 0 <= k && k < n && acc(y.f) && y != at(a, k)
+{
+  unfold Bytes(a, n)
+  var v: Int := at(a, k).f
+  fold acc(Bytes(a, n), 1/2)
+  y.f := v + 1
+  fold acc(Bytes(a, n), 1/2)
+  assert get(a, n, k) == v
+  unfold acc(Bytes(a, n), 1/2)
+  assert at(a, k).f == v
+}
+
+method no_write(a: Ref, n: Int)
+  requires forall i: Int :: { at(a, i) } 0 <= i && i < n ==> acc(at(a, i).f)
+{
+  fold Bytes(a, n)
+  var s: Int := sum(a, n)
+  unfold Bytes(a, n)
+  fold Bytes(a, n)
+  assert sum(a, n) == s
+}
+
+method a_part_stays_folded(a: Ref, n: Int)
+  requires Bytes(a, n)
+{
+  var s: Int := sum(a, n)
+  unfold acc(Bytes(a, n), 1/2)
+  fold acc(Bytes(a, n), 1/2)
+  assert sum(a, n) == s
+}
+
+method some_amount(s: Set[Ref], r: Ref)
+  requires Readable(s) && r in s
+{
+  unfold Readable(s)
+  var v: Int := r.f
+  fold acc(Readable(s), wildcard)
+  assert (unfolding acc(Readable(s), wildcard) in r.f) == v
+}
+
+method set_from_the_heap(v: Ref, k: Int)
+  requires acc(v.arr) && acc(v.len) && 0 <= k && k < v.len
+  requires forall i: Int :: { at(v.arr, i) } 0 <= i && i < v.len ==> acc(at(v.arr, i).f)
+{
+  at(v.arr, k).f := 5
+  fold Slice(v)
+  fold Slice(v)
+  assert unfolding acc(Slice(v), 1/2) in 0 <= k && k < v.len ==> at(v.arr, k).f == 5
+  unfold Slice(v)
+  assert at(v.arr, k).f == 5
+}
+
+predicate Listed(h: Ref) {
+  acc(h.set) && forall r: Ref :: { r.f } r in h.set ==> acc(r.f, 1/2)
+}
+
+method set_in_the_heap(h: Ref, t: Set[Ref], y: Ref)
+  requires acc(h.set) && h.set == Set[Ref]()
+  requires forall r: Ref :: { r.f } r in t ==> acc(r.f)
+  requires y in t
+{
+  y.f := 1
+  fold acc(Listed(h), 1/2)
+  y.f := 2
+  fold acc(Listed(h), 1/2)
+  assert y.f == 2
+}
+
+method set_from_a_call(v: Ref, a: Ref, k: Int)
+  requires Counted(v, a) && (unfolding Counted(v, a) in 0 <= k && k < v.len)
+{
+  unfold Counted(v, a)
+  var w: Int := at(a, k).f
+  fold Counted(v, a)
+  assert (unfolding Counted(v, a) in at(a, k).f) == w
+}

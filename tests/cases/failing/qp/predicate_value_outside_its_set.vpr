@@ -1,0 +1,155 @@
+// The value of a predicate says nothing about locations that the predicate does not hold. Here
+// `y.f` is written between two folds of shares of one predicate, and stays 2 to the end.
+
+field f: Int
+field g: Bool
+field arr: Ref
+field set: Set[Ref]
+
+domain Array {
+  function at(a: Ref, i: Int): Ref
+  function array_of(r: Ref): Ref
+  function index_of(r: Ref): Int
+  axiom {
+    forall a: Ref, i: Int :: { at(a, i) } array_of(at(a, i)) == a && index_of(at(a, i)) == i
+  }
+}
+
+predicate Bytes(a: Ref, n: Int) {
+  forall i: Int :: { at(a, i) } 0 <= i && i < n ==> acc(at(a, i).f)
+}
+
+predicate Cells(s: Set[Ref], k: Int) { forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/2) }
+
+predicate Shares(s: Set[Ref], b: Bool) {
+  forall r: Ref :: { r in s } r in s ==> acc(r.f, b ? 1/2 : none)
+}
+
+predicate Readable(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard) }
+
+// The set depends on a location that the predicate holds.
+predicate Slice(v: Ref, n: Int) {
+  acc(v.arr, 1/2) && forall i: Int :: { at(v.arr, i) } 0 <= i && i < n ==> acc(at(v.arr, i).f, 1/2)
+}
+
+// The predicate holds the set as well.
+predicate Listed(h: Ref) {
+  acc(h.set) && forall r: Ref :: { r.f } r in h.set ==> acc(r.f, 1/2)
+}
+
+// The location `e[i].f` is no trigger.
+predicate Elements(e: Seq[Ref]) {
+  (forall i: Int, j: Int :: { e[i], e[j] } 0 <= i && i < j && j < |e| ==> e[i] != e[j]) &&
+  forall i: Int :: { e[i] } 0 <= i && i < |e| ==> acc(e[i].f, 1/2)
+}
+
+// The set depends on locations that two permissions of the predicate hold together.
+predicate Marked(a: Ref, n: Int) {
+  acc(at(a, n).g, 1/2) &&
+  (forall i: Int :: { at(a, i) } 0 <= i && i < n ==> acc(at(a, i).g, 1/2)) &&
+  (forall i: Int :: { at(a, i) } 0 <= i && i <= n && at(a, i).g ==> acc(at(a, i).f, 1/2))
+}
+
+method other_array(a: Ref, b: Ref, n: Int)
+  requires a != b && 0 < n && acc(Bytes(a, n), 1/2) && Bytes(b, n)
+{
+  unfold Bytes(b, n)
+  unfold acc(Bytes(a, n), 1/4)
+  at(b, 0).f := 1
+  fold acc(Bytes(a, n), 1/4)
+  unfold acc(Bytes(a, n), 1/4)
+  at(b, 0).f := 2
+  fold acc(Bytes(a, n), 1/4)
+  assert false //~ ERROR: assertion failed
+}
+
+method one_of_a_larger_set(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires (forall r: Ref :: { r in t } r in t ==> acc(r.f)) && s subset t && y in t && !(y in s)
+{
+  y.f := 1
+  fold Cells(s, 0)
+  y.f := 2
+  fold Cells(s, 0)
+  assert false //~ ERROR: assertion failed
+}
+
+method by_equal_arguments(s: Set[Ref], t: Set[Ref], y: Ref, i: Int, j: Int, k: Int)
+  requires (forall r: Ref :: { r in t } r in t ==> acc(r.f)) && s subset t && y in t && !(y in s)
+  requires i <= j && j <= i && (k == i || k == j)
+{
+  y.f := 1
+  fold Cells(s, i)
+  y.f := 2
+  fold Cells(s, j)
+  assert unfolding acc(Cells(s, k), 1/8) in true
+  assert false //~ ERROR: assertion failed
+}
+
+method no_amount(s: Set[Ref], y: Ref)
+  requires (forall r: Ref :: { r in s } r in s ==> acc(r.f)) && y in s
+{
+  y.f := 1
+  fold Shares(s, false)
+  y.f := 2
+  fold Shares(s, false)
+  assert false //~ ERROR: assertion failed
+}
+
+method some_amount(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires (forall r: Ref :: { r in t } r in t ==> acc(r.f)) && s subset t && y in t && !(y in s)
+{
+  y.f := 1
+  fold Readable(s)
+  y.f := 2
+  fold Readable(s)
+  assert false //~ ERROR: assertion failed
+}
+
+method set_from_the_heap(v: Ref, n: Int, t: Set[Ref], y: Ref)
+  requires acc(v.arr) && (forall r: Ref :: { r in t } r in t ==> acc(r.f))
+  requires forall i: Int :: { at(v.arr, i) } 0 <= i && i < n ==> at(v.arr, i) in t
+  requires y in t && array_of(y) != v.arr
+{
+  y.f := 1
+  fold Slice(v, n)
+  y.f := 2
+  fold Slice(v, n)
+  assert false //~ ERROR: assertion failed
+}
+
+method set_in_the_heap(h: Ref, t: Set[Ref], y: Ref)
+  requires acc(h.set) && h.set == Set[Ref]()
+  requires forall r: Ref :: { r.f } r in t ==> acc(r.f)
+  requires y in t
+{
+  y.f := 1
+  fold acc(Listed(h), 1/2)
+  y.f := 2
+  fold acc(Listed(h), 1/2)
+  assert false //~ ERROR: assertion failed
+}
+
+method location_is_no_trigger(e: Seq[Ref], t: Set[Ref], y: Ref)
+  requires (forall r: Ref :: { r in t } r in t ==> acc(r.f)) && y in t
+  requires forall i: Int :: { e[i] } 0 <= i && i < |e| ==> e[i] in t && e[i] != y
+  requires forall i: Int, j: Int :: { e[i], e[j] } 0 <= i && i < j && j < |e| ==> e[i] != e[j]
+{
+  y.f := 1
+  fold Elements(e)
+  y.f := 2
+  fold Elements(e)
+  assert false //~ ERROR: assertion failed
+}
+
+method set_from_two_permissions(a: Ref, n: Int, k: Int)
+  requires acc(at(a, n).g)
+  requires forall i: Int :: { at(a, i) } 0 <= i && i < n ==> acc(at(a, i).g)
+  requires forall i: Int :: { at(a, i) } 0 <= i && i <= n ==> acc(at(a, i).f)
+  requires 0 <= k && k <= n && !at(a, k).g
+{
+  at(a, k).f := 1
+  fold Marked(a, n)
+  at(a, k).f := 2
+  fold Marked(a, n)
+  assert false //~ ERROR: assertion failed
+}

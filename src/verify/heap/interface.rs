@@ -49,8 +49,8 @@ use crate::verify::heap::algebra::{
 };
 use crate::verify::heap::amount;
 use crate::verify::heap::quantified_permissions::{
-    covered_by_sum, find_covering_qp, mint_wildcard, quant_chunk_from_caps, take_from_qp,
-    take_spread,
+    covered_by_sum, find_covering_qp, lies_within, mint_wildcard, quant_chunk_from_caps,
+    take_from_qp, take_spread,
 };
 use crate::verify::heap::value::{Map, Scalar};
 use crate::verify::heap::view::{HolderAt, Shares};
@@ -142,6 +142,10 @@ pub(crate) struct Captures {
     /// it: its amount at a binding is `s · p(xs)`. `None` is `1`. A demand at
     /// a `wildcard` scale is a wildcard take ([`Self::wildcard`]).
     pub(crate) scale: Option<Scale>,
+    /// A set that is a slot of a predicate or of a function's precondition: the term that
+    /// names its locations (`heap::restrict`), if it names them wherever the captures have
+    /// their values, and not only under the set's path condition.
+    pub(crate) locs: Option<Value>,
 }
 
 impl FromIterator<(usize, Id)> for Captures {
@@ -154,6 +158,7 @@ impl FromIterator<(usize, Id)> for Captures {
             guards: Rc::default(),
             wildcard: None,
             scale: None,
+            locs: None,
         }
     }
 }
@@ -176,6 +181,7 @@ impl Captures {
 
 /// A quantified permission `forall xs :: c(xs) ==> acc(e(xs).f, p(xs))` ready
 /// to be added or taken: the body plus what it captures.
+#[derive(Clone)]
 pub(crate) struct QuantSpec {
     pub(crate) q: Rc<vmir::QuantChunks>,
     pub(crate) caps: Captures,
@@ -475,6 +481,30 @@ impl Heap {
         Ok((SetCover(d.cover), value))
     }
 
+    /// The locations of the set that `cover` of this heap was produced as
+    /// ([`Captures::locs`]), if those of `spec`, whose calls are checked under `pc`, are
+    /// among them wherever the current block is reached. (The prover always assumes the
+    /// block's cube.) That is a question about two sets of locations. What the heap holds,
+    /// and where, does not matter.
+    pub(crate) fn part_of(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        cover: SetCover,
+        spec: &QuantSpec,
+        pc: &[(Id, Polarity)],
+    ) -> Result<Option<Value>, VerifyError> {
+        let (Some(i), Some(part)) = (cover.0, &spec.caps.locs) else {
+            return Ok(None);
+        };
+        let holder = &self.qp_chunks_of(&spec.kind())[i];
+        let Some(all) = &holder.caps.locs else {
+            return Ok(None);
+        };
+        let known = ctx.egraph.find(part.id) == ctx.egraph.find(all.id)
+            || lies_within(ctx, &spec.q, &spec.caps, pc, holder)?;
+        Ok(known.then(|| all.clone()))
+    }
+
     /// [`Heap::consume`] of a chunk set in [`ConsumeMode::Take`], under the
     /// effective `pc`.
     fn take_set(
@@ -556,7 +586,7 @@ impl Heap {
             Value::plain(placeholder),
             spec.check,
         )?;
-        let cover = find_covering_qp(ctx, self, &kind, &exhaled)?;
+        let mut cover = find_covering_qp(ctx, self, &kind, &exhaled)?;
         if cover.is_none() {
             // No single set covers it: try all holders together.
             let n = self.qp_chunks_of(&kind).len();
@@ -574,6 +604,10 @@ impl Heap {
                     "no single set covers it; covered by all {n} set(s) and {n_points} chunk(s) together (spread)"
                 )
             });
+            // Together is alone if there is only one: `covered_by_sum` tries harder.
+            if (n, n_points) == (1, 0) {
+                cover = Some(0);
+            }
         }
         Ok(SetDemand {
             kind,

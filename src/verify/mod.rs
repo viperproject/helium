@@ -64,16 +64,31 @@ pub fn verify_with_stats(
     let mut results = Vec::new();
     let mut member_times: Vec<(String, std::time::Duration)> = Vec::new();
     // The dependency graph's SCCs in dependency-first order (from `analyze`; may
-    // contain recursive function groups). Refine: all function/resource groups
-    // before any method group (valid — nothing ever depends on a method).
+    // contain recursive function groups), in three stages: functions and predicates, the
+    // contracts of methods, methods. A method's body and contract take what the bodies of
+    // functions and predicates have made, whether they mention it or not: every function's
+    // certificate, and the names of quantifiers (`heap::name_by_reads`).
+    // A group is in no earlier stage than what it depends on, so the order stays valid.
     // Method groups are always singletons, so this never splits a recursive SCC.
-    // Verifying methods last guarantees every function certificate exists by the
-    // time the assertion-bearing methods assume the axioms.
-    let (early, methods): (Vec<_>, Vec<_>) = analyzed.scc_order.iter().cloned().partition(|g| {
-        !g.iter()
-            .any(|&id| matches!(program.decls[id], vmir::Declaration::Method(_)))
-    });
-    let groups = early.into_iter().chain(methods);
+    let mut stage_of: crate::dhash::HashMap<vmir::MemberId, usize> =
+        crate::dhash::HashMap::default();
+    let mut stages = [vec![], vec![], vec![]];
+    for group in analyzed.scc_order.iter().cloned() {
+        let own = group.iter().map(|&id| match &program.decls[id] {
+            vmir::Declaration::Method(_) => 2,
+            vmir::Declaration::Resource(_) if program.amounts(id) == vmir::Amounts::Exact => 1,
+            _ => 0,
+        });
+        let used = (group.iter())
+            .flat_map(|&id| {
+                (analyzed.dep_graph).neighbors_directed(id, petgraph::Direction::Incoming)
+            })
+            .filter_map(|used| stage_of.get(&used).copied());
+        let stage = own.chain(used).max().expect("a group has a member");
+        stage_of.extend(group.iter().map(|&id| (id, stage)));
+        stages[stage].push(group);
+    }
+    let groups = stages.into_iter().flatten();
     // Resources are verified before the methods that use them (dependency
     // order), so each resource's proof certificate is cached and grafted at
     // call sites rather than re-walking the body.

@@ -35,10 +35,13 @@ pub(crate) enum Table {
     Unfold,
     /// `(function, its pre-token) -> definition` whose postcondition to state.
     Post,
-    /// `(function) -> its limited twin`.
-    Twin,
+    /// `(function) -> what holds at every application of it`: it equals its limited
+    /// twin, or the closed quantifier that defines it is true.
+    Everywhere,
     /// `(function) -> 0`: an address function.
     Address,
+    /// `(function) -> 0`: it reads a value map, its first argument, at its second.
+    MapRead,
     /// `(head, types, args..) -> class`, one table per number of arguments.
     App(usize),
     /// `(head, types, args..) -> generation`, for every row of `App`: the
@@ -50,7 +53,7 @@ pub(crate) enum Table {
 }
 
 /// Every table that is not stated per number of arguments.
-const FIXED: [Table; 11] = [
+const FIXED: [Table; 12] = [
     Table::Bin,
     Table::Ite,
     Table::Cast,
@@ -60,8 +63,9 @@ const FIXED: [Table; 11] = [
     Table::Wanted,
     Table::Unfold,
     Table::Post,
-    Table::Twin,
+    Table::Everywhere,
     Table::Address,
+    Table::MapRead,
 ];
 
 impl Table {
@@ -76,8 +80,9 @@ impl Table {
             Table::Wanted => 6,
             Table::Unfold => 7,
             Table::Post => 8,
-            Table::Twin => 9,
+            Table::Everywhere => 9,
             Table::Address => 10,
+            Table::MapRead => 11,
             Table::App(n) => FIXED.len() + 2 * n,
             Table::Depth(n) => FIXED.len() + 2 * n + 1,
         }
@@ -95,7 +100,7 @@ impl Table {
             Table::Field => vec![false, false, true, true],
             Table::Wanted => vec![false, false, true, false],
             Table::Unfold | Table::Post => vec![false; 3],
-            Table::Twin | Table::Address => vec![false; 2],
+            Table::Everywhere | Table::Address | Table::MapRead => vec![false; 2],
             Table::App(n) => {
                 let mut cols = vec![false; 2];
                 cols.resize(n + 3, true);

@@ -73,6 +73,9 @@ pub(crate) struct Call {
 pub(crate) enum Gate {
     /// Where the calls of the quantifier were checked ([`Calls::checked`]).
     Checked,
+    /// As `Checked`. Not the token of a call but a fact that the check has shown, that a call's
+    /// locations are held, which the solver is told as well ([`Calls::shown`]).
+    Shown,
     /// Where the body being verified evaluates the quantifier ([`Calls::made`]). For a
     /// nested quantifier: it is evaluated whether the outer one is true or not, as in an
     /// `exists` that is true.
@@ -104,6 +107,14 @@ pub(crate) struct Calls {
     /// ([`FuncRegistry::made_token`](crate::verify::func_registry::FuncRegistry::made_token)).
     pub(crate) made: Option<FuncId>,
     pub(crate) calls: Vec<Call>,
+}
+
+impl Calls {
+    /// The facts among them that are no token of a callee: the locations that a call
+    /// reads are held (`heap::restrict`). The solver knows their function.
+    pub(crate) fn shown(&self) -> impl Iterator<Item = &Call> {
+        self.calls.iter().filter(|call| call.gate == Gate::Shown)
+    }
 }
 
 /// A value of a body: a temp (an argument of the body, or the value of one of its
@@ -235,7 +246,7 @@ impl CompiledCalls {
     pub(crate) fn compile(symbols: &Symbols, calls: &Calls) -> Self {
         let call = |c: &Call| CompiledCall {
             gate: symbols.func(match c.gate {
-                Gate::Checked => calls.checked,
+                Gate::Checked | Gate::Shown => calls.checked,
                 Gate::Made | Gate::MadeAndTrue => calls.made.expect("minted for these calls"),
             }),
             if_true: c.gate == Gate::MadeAndTrue,

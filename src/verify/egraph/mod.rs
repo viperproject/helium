@@ -342,6 +342,14 @@ impl EGraph {
         }
     }
 
+    /// State that the functions `funcs` read value maps.
+    pub(crate) fn mark_map_reads(&mut self, funcs: impl IntoIterator<Item = FuncId>) {
+        for f in funcs {
+            let head = self.symbols().head(Head::Func(f));
+            self.insert(Table::MapRead, &[Id(head.0), Id(0)]);
+        }
+    }
+
     // ---- Reading ------------------------------------------------------------
 
     pub(crate) fn find(&self, id: Id) -> Id {

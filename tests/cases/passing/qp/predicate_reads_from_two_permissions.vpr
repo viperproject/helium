@@ -1,0 +1,68 @@
+// The set of a predicate depends on locations that no single permission of the predicate holds:
+// a set and a single one hold them together, two sets do, or which one it is depends on a condition.
+
+field f: Int
+field g: Int
+field b: Bool
+
+domain Array {
+  function at(a: Ref, i: Int): Ref
+  function array(r: Ref): Ref
+  function index(r: Ref): Int
+  axiom { forall a: Ref, i: Int :: { at(a, i) } array(at(a, i)) == a && index(at(a, i)) == i }
+}
+
+predicate SingleAndSet(a: Ref, n: Int) {
+  acc(at(a, n).g) &&
+  (forall i: Int :: { at(a, i) } 0 <= i && i < n ==> acc(at(a, i).g)) &&
+  (forall i: Int :: { at(a, i) } 0 <= i && i <= n && at(a, i).g > 0 ==> acc(at(a, i).f))
+}
+
+predicate TwoSets(a: Ref, n: Int, m: Int) {
+  (forall i: Int :: { at(a, i) } 0 <= i && i < n ==> acc(at(a, i).g, 1/2)) &&
+  (forall i: Int :: { at(a, i) } 0 <= i && i < m ==> acc(at(a, i).g, 1/2)) &&
+  (forall i: Int :: { at(a, i) } 0 <= i && (i < n || i < m) && at(a, i).g > 0 ==> acc(at(a, i).f))
+}
+
+predicate Either(x: Ref, y: Ref, a: Ref, n: Int, c: Bool) {
+  (c ==> acc(x.b, 1/2)) && acc(y.b, 1/2) &&
+  (forall i: Int :: { at(a, i) } 0 <= i && i < n && (c ? x.b : y.b) ==> acc(at(a, i).f))
+}
+
+method single_and_set(a: Ref, n: Int, k: Int)
+  requires acc(at(a, n).g)
+  requires forall i: Int :: { at(a, i) } 0 <= i && i < n ==> acc(at(a, i).g)
+  requires forall i: Int :: { at(a, i) } 0 <= i && i <= n ==> acc(at(a, i).f)
+  requires 0 <= k && k <= n && at(a, k).g > 0
+{
+  var v: Int := at(a, k).f
+  fold SingleAndSet(a, n)
+  assert (unfolding SingleAndSet(a, n) in at(a, k).f) == v
+  unfold SingleAndSet(a, n)
+  assert at(a, k).f == v
+}
+
+method two_sets(a: Ref, n: Int, m: Int, k: Int)
+  requires forall i: Int :: { at(a, i) } 0 <= i && i < n ==> acc(at(a, i).g, 1/2)
+  requires forall i: Int :: { at(a, i) } 0 <= i && i < m ==> acc(at(a, i).g, 1/2)
+  requires forall i: Int :: { at(a, i) } 0 <= i && (i < n || i < m) ==> acc(at(a, i).f)
+  requires 0 <= k && k < m && at(a, k).g > 0
+{
+  var v: Int := at(a, k).f
+  fold TwoSets(a, n, m)
+  assert (unfolding TwoSets(a, n, m) in at(a, k).f) == v
+  unfold TwoSets(a, n, m)
+  assert at(a, k).f == v
+}
+
+method either(x: Ref, y: Ref, a: Ref, n: Int, c: Bool, k: Int)
+  requires (c ==> acc(x.b, 1/2)) && acc(y.b, 1/2)
+  requires forall i: Int :: { at(a, i) } 0 <= i && i < n && (c ? x.b : y.b) ==> acc(at(a, i).f)
+  requires 0 <= k && k < n && (c ? x.b : y.b)
+{
+  var v: Int := at(a, k).f
+  fold Either(x, y, a, n, c)
+  assert (unfolding Either(x, y, a, n, c) in at(a, k).f) == v
+  unfold Either(x, y, a, n, c)
+  assert at(a, k).f == v
+}

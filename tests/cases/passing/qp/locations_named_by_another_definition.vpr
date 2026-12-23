@@ -1,0 +1,23 @@
+// The set of `Marked` depends on a call that reads the locations of another set. Its body is
+// about them, and no method names the call.
+
+field f: Int
+field g: Bool
+
+function all(t: Set[Ref]): Bool
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.g, wildcard)
+{ forall r: Ref :: { r in t } r in t ==> r.g }
+
+predicate Marked(s: Set[Ref], t: Set[Ref]) {
+  (forall r: Ref :: { r in t } r in t ==> acc(r.g)) &&
+  (forall r: Ref :: { r in s } r in s && all(t) ==> acc(r.f))
+}
+
+method by_another_definition(s: Set[Ref], y: Ref, z: Ref)
+  requires Marked(s, Set(z)) && y in s
+{
+  unfold Marked(s, Set(z))
+  if (z.g) {
+    y.f := 1
+  }
+}

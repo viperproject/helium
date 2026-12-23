@@ -1,0 +1,123 @@
+// The other side of `passing/qp/predicate_read_behind_a_condition.vpr`: `t` is a part of the
+// predicate only where the condition says so.
+
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+predicate Cells(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function if_a_part(s: Set[Ref], t: Set[Ref]): Int
+  requires acc(Cells(s), wildcard)
+{ unfolding acc(Cells(s), wildcard) in (t subset s ? sum(t) : 0) }
+
+function if_there(s: Set[Ref], t: Set[Ref], c: Bool): Int
+  requires c ==> acc(Cells(s), wildcard) && t subset s
+{ c ? (unfolding acc(Cells(s), wildcard) in sum(t)) : 0 }
+
+// `y` is in `t` and not in `s`, and is written between two folds.
+method not_a_part(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires y in t && !(y in s)
+  requires forall r: Ref :: { r in (s union t) } r in (s union t) ==> acc(r.f)
+{
+  var a: Int
+  var b: Int
+  y.f := 1
+  a := sum(t)
+  fold acc(Cells(s), 1/2)
+  assert if_a_part(s, t) == 0
+  y.f := 2
+  b := sum(t)
+  fold acc(Cells(s), 1/2)
+  assert if_a_part(s, t) == 0
+  assert false //~ ERROR: assertion failed
+}
+
+method not_there(s: Set[Ref], t: Set[Ref], y: Ref, c: Bool)
+  requires y in t && !(y in s) && !c
+  requires forall r: Ref :: { r in (s union t) } r in (s union t) ==> acc(r.f)
+{
+  var a: Int
+  var b: Int
+  y.f := 1
+  a := sum(t)
+  fold acc(Cells(s), 1/2)
+  assert if_there(s, t, c) == 0
+  y.f := 2
+  b := sum(t)
+  fold acc(Cells(s), 1/2)
+  assert if_there(s, t, c) == 0
+  assert false //~ ERROR: assertion failed
+}
+
+// The call in the set's condition is allowed only where `n > 0`.
+function positive(n: Int): Bool
+  requires n > 0
+  ensures n > 0
+{ true }
+
+function some(s: Set[Ref], n: Int): Int
+  requires n > 0 && forall r: Ref :: { r in s } r in s && positive(n) ==> acc(r.f, wildcard)
+
+function if_positive(s: Set[Ref], n: Int): Int
+  requires acc(Cells(s), wildcard)
+{ unfolding acc(Cells(s), wildcard) in (n > 0 ? some(s, n) : 0) }
+
+method not_positive(s: Set[Ref], n: Int)
+  requires n == 0 && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  fold Cells(s)
+  assert if_positive(s, n) == 0
+  assert false //~ ERROR: assertion failed
+}
+
+// `t` is a part of `s` in one branch only. What is found there says nothing about the other.
+method in_the_other_branch(s: Set[Ref], t: Set[Ref], y: Ref, b: Bool, c: Bool)
+  requires Cells(s)
+{
+  var u: Int
+  var v: Int
+  if (b) {
+    assume t subset s
+    unfold Cells(s)
+    u := c ? sum(t) : 0
+  } else {
+    assume y in t && !(y in s)
+    exhale Cells(s)
+    inhale forall r: Ref :: { r in (s union t) } r in (s union t) ==> acc(r.f)
+    y.f := 1
+    u := sum(t)
+    fold acc(Cells(s), 1/2)
+    assert if_a_part(s, t) == 0
+    y.f := 2
+    v := sum(t)
+    fold acc(Cells(s), 1/2)
+    assert if_a_part(s, t) == 0
+    assert u == v //~ ERROR: assertion failed
+  }
+}
+
+// The same after a branch that cannot be taken, where everything holds.
+method in_a_dead_branch(s: Set[Ref], t: Set[Ref], y: Ref, c: Bool)
+  requires y in t && !(y in s) && Cells(s)
+{
+  var u: Int
+  var v: Int
+  if (y in s) {
+    unfold Cells(s)
+    u := c ? sum(t) : 0
+  } else {
+    exhale Cells(s)
+    inhale forall r: Ref :: { r in (s union t) } r in (s union t) ==> acc(r.f)
+    y.f := 1
+    u := sum(t)
+    fold acc(Cells(s), 1/2)
+    assert if_a_part(s, t) == 0
+    y.f := 2
+    v := sum(t)
+    fold acc(Cells(s), 1/2)
+    assert if_a_part(s, t) == 0
+    assert u == v //~ ERROR: assertion failed
+  }
+}

@@ -1,0 +1,75 @@
+// A set in a precondition can name a value that an earlier permission gives only behind a
+// condition. Where the condition does not hold, the value is not part of the call, so
+// writing it changes nothing.
+field f: Int
+field g: Int
+field els: Set[Ref]
+
+function inn(r: Ref): Bool
+
+function sum(x: Ref, s: Set[Ref], c: Bool): Int
+  requires c ==> acc(x.els, wildcard)
+  requires forall r: Ref :: { inn(r) } r in (c ? x.els : s) ==> acc(r.f, wildcard)
+
+method behind_a_location(x: Ref, s: Set[Ref])
+  requires acc(x.els) && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := sum(x, s, false)
+  x.els := Set()
+  assert sum(x, s, false) == v
+}
+
+method behind_an_unknown_condition(x: Ref, s: Set[Ref], c: Bool)
+  requires acc(x.els) && x.els == s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := sum(x, s, c)
+  if (!c) {
+    x.els := Set()
+  }
+  assert sum(x, s, c) == v
+}
+
+// The amount says that it is not there.
+function amount(x: Ref, s: Set[Ref], p: Perm): Int
+  requires p >= none && acc(x.els, p)
+  requires forall r: Ref :: { inn(r) } r in (p > none ? x.els : s) ==> acc(r.f, wildcard)
+
+method behind_an_amount(x: Ref, s: Set[Ref])
+  requires acc(x.els) && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := amount(x, s, none)
+  x.els := Set()
+  assert amount(x, s, none) == v
+}
+
+function two(s: Set[Ref], c: Bool): Int
+  requires c ==> forall r: Ref :: { r in s } r in s ==> acc(r.g, wildcard)
+  requires forall r: Ref :: { r in s } r in s && (c ==> r.g > 0) ==> acc(r.f, wildcard)
+
+method behind_a_set(s: Set[Ref], x: Ref)
+  requires x in s && forall r: Ref :: { r in s } r in s ==> acc(r.g) && acc(r.f)
+{
+  var v: Int := two(s, false)
+  x.g := 0
+  assert two(s, false) == v
+}
+
+predicate Cells(s: Set[Ref], c: Bool) {
+  (c ==> forall r: Ref :: { r in s } r in s ==> acc(r.g)) &&
+  forall r: Ref :: { r in s } r in s && (c ==> r.g > 0) ==> acc(r.f)
+}
+
+function folded(s: Set[Ref], c: Bool): Int
+  requires acc(Cells(s, c), wildcard)
+{
+  unfolding acc(Cells(s, c), wildcard) in two(s, c)
+}
+
+method after_a_fold(s: Set[Ref], x: Ref)
+  requires x in s && forall r: Ref :: { r in s } r in s ==> acc(r.g) && acc(r.f)
+{
+  var v: Int := two(s, false)
+  x.g := 0
+  fold Cells(s, false)
+  assert folded(s, false) == v
+}

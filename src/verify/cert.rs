@@ -11,7 +11,7 @@ use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::error::VerifyError;
 use crate::verify::func_registry::FuncRegistry;
-use crate::verify::heap::LocationKind;
+use crate::verify::heap::{LocationKind, Locations};
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::quant::Resolution;
 use crate::verify::rewrite::{AxiomInst, AxiomPure};
@@ -116,7 +116,7 @@ pub(crate) struct TokenStep {
 
 /// One seed slot of a [`BodyRecipe`]: resolved at graft time to an actual arg or
 /// an earlier footprint slot's (caller-supplied) value.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SeedRef {
     Param(usize),
     /// The value of footprint slot `i` — supplied at graft time (read from the heap
@@ -130,13 +130,13 @@ pub(crate) enum SeedRef {
 }
 
 impl SeedRef {
-    /// The seed's e-class at a graft site: a param resolves to `args`, a slot
+    /// The seed at a graft site: a param resolves to `args`, a slot
     /// value to the values `slots` supplied so far, a step to those `built` so far.
-    pub(crate) fn resolve(&self, args: &[Id], slots: &[Id], built: &[Id]) -> Id {
+    pub(crate) fn resolve<T: Clone>(&self, args: &[T], slots: &[T], built: &[T]) -> T {
         match self {
-            SeedRef::Param(k) => args[*k],
-            SeedRef::SlotValue(j) => slots[*j],
-            SeedRef::Built(i) => built[*i],
+            SeedRef::Param(k) => args[*k].clone(),
+            SeedRef::SlotValue(j) => slots[*j].clone(),
+            SeedRef::Built(i) => built[*i].clone(),
         }
     }
 }
@@ -307,6 +307,9 @@ pub(crate) enum SlotShape<R, P> {
         /// The conditions in front of the set, branches and earlier conjuncts:
         /// the calls of the body were checked under them.
         guards: Vec<(R, Polarity)>,
+        /// Which locations it holds something of, as a snapshot names them. Only for a
+        /// predicate and a function's precondition: no other snapshot is compared.
+        locs: Option<Locations>,
     },
 }
 
@@ -320,6 +323,15 @@ pub(crate) struct ResourceDefinition {
     /// The body boolean over the params and every footprint slot value, with the tokens
     /// of the calls behind the last slot.
     pub(crate) bool: BodyRecipe,
+}
+
+impl ResourceDefinition {
+    /// Whether the locations of a later slot are named by the value of the slot `i`.
+    pub(crate) fn is_named_later(&self, i: usize) -> bool {
+        self.footprint[i + 1..].iter().any(|slot| {
+            matches!(&slot.shape, SlotShape::Quant { locs: Some(locs), .. } if locs.names_slot(i))
+        })
+    }
 }
 
 /// One step of a [`RecipeBuilder`] stream: either a **seed** (a footprint
@@ -425,6 +437,16 @@ impl RecipeBuilder {
             args,
         });
         self.token_steps.push(TokenStep { token, guards });
+    }
+
+    /// Record `fact`, a definition that holds for any arguments (a recipe
+    /// temp of `Bool`), to be released wherever the recipe is instantiated: an
+    /// orphan step like a `g%pre` token, with no guard.
+    pub(crate) fn record_definition(&mut self, fact: Val) {
+        self.token_steps.push(TokenStep {
+            token: fact,
+            guards: Vec::new(),
+        });
     }
 
     fn next_temp(&self) -> Val {
@@ -554,11 +576,8 @@ impl RecipeBuilder {
             RecipeStep::Seed(_) => None,
         });
         for (definition, caps) in steps.flatten().collect::<Vec<_>>() {
-            let token = self.emit_forall(definition, Vec::new(), caps);
-            self.token_steps.push(TokenStep {
-                token,
-                guards: Vec::new(),
-            });
+            let stated = self.emit_forall(definition, Vec::new(), caps);
+            self.record_definition(stated);
         }
         let steps = self
             .steps
@@ -590,6 +609,11 @@ impl RecipeBuilder {
         value
     }
 
+    /// The types of the values of the slots recorded so far.
+    pub(crate) fn slot_types(&self) -> Vec<Type> {
+        self.pending_slots.iter().map(|s| s.elem.clone()).collect()
+    }
+
     /// The definition of the resource whose body was walked, `bool` being its boolean.
     pub(crate) fn into_resource(self, bool: &Val) -> Result<ResourceDefinition, VerifyError> {
         let (mut stated, mut built) = (0, HashMap::default());
@@ -609,6 +633,7 @@ impl RecipeBuilder {
                     caps,
                     reads: (resolution, stands),
                     guards,
+                    locs,
                 } => SlotShape::Quant {
                     q: q.clone(),
                     reads: (
@@ -617,6 +642,7 @@ impl RecipeBuilder {
                             .map(|v| self.slice(v))
                             .collect::<Result<_, _>>()?,
                     ),
+                    locs: locs.clone(),
                     caps: (caps.iter())
                         .map(|(k, v)| Ok((*k, self.slice(v)?)))
                         .collect::<Result<_, VerifyError>>()?,
@@ -642,7 +668,7 @@ impl RecipeBuilder {
 
     /// A standalone recipe for `out`: the steps it is computed from, without the tokens
     /// of its calls.
-    fn slice(&self, out: &Val) -> Result<BodyRecipe, VerifyError> {
+    pub(crate) fn slice(&self, out: &Val) -> Result<BodyRecipe, VerifyError> {
         self.slice_with_tokens(out, &[], &mut HashMap::default())
     }
 
@@ -697,7 +723,7 @@ impl RecipeBuilder {
                 SeedRef::Param(i)
             } else {
                 match &self.steps[i - self.n_params] {
-                    RecipeStep::Seed(s) => s.clone(),
+                    RecipeStep::Seed(s) => *s,
                     RecipeStep::Inst(inst) => {
                         insts.push((i, inst));
                         continue;

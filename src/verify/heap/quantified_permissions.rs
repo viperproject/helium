@@ -47,6 +47,7 @@ use crate::verify::eval::{
 use crate::verify::heap::QpCheck;
 use crate::verify::heap::algebra::{PermSum, WildcardAsks, prove_sufficient_aligned};
 use crate::verify::heap::amount::types_of;
+use crate::verify::heap::cond::Cube;
 use crate::verify::heap::interface::{Captures, Value};
 use crate::verify::heap::spread::spread_value;
 use crate::verify::heap::value::Map;
@@ -586,6 +587,7 @@ where
             Stand::Map(m) => Map(&loc.kind).read_at(ctx, m, loc.addr),
         };
         self.covers.push(ResolvedRead {
+            temp: state.vals.len(),
             heap: *heap,
             addr: addr.clone(),
             kind: loc.kind,
@@ -615,11 +617,6 @@ where
                     self.calls[i].slots = slots.into();
                 }
             }
-        }
-        // A call checked on the scratch graph may have minted a restriction
-        // there (`heap::restrict`), whose definition this graph lacks.
-        if !self.calls.is_empty() {
-            crate::verify::heap::assume_restriction_defs(ctx);
         }
         Ok(Resolved {
             reads: self.covers.into(),
@@ -766,6 +763,7 @@ pub(crate) fn resolve_reads(
         guards: Rc::default(),
         wildcard: None,
         scale: None,
+        locs: None,
     };
     if q.heap_reads().is_empty() && q.heap_calls().is_empty() {
         return Ok(caps);
@@ -1001,6 +999,53 @@ pub(super) fn find_covering_qp(
         }
     }
     Ok(None)
+}
+
+/// Whether every location of which the set `q` at `caps` has a positive amount is one of
+/// which the set that `held` was produced as has one, too. What was taken from it, its scale
+/// and where it is held do not count. The calls of `q` are checked under `pc`.
+///
+/// The graph alone is asked: a caller goes on without the answer.
+pub(super) fn lies_within(
+    ctx: &mut VerifyContext<'_>,
+    q: &QuantChunks,
+    caps: &Captures,
+    pc: &[(Id, Polarity)],
+    held: &QuantChunk,
+) -> Result<bool, VerifyError> {
+    let unscaled = |caps: &Captures| Captures {
+        scale: None,
+        ..caps.clone()
+    };
+    let whole = QuantChunk::unconditional(SetBody {
+        caps: unscaled(&held.caps),
+        pc: Cube::from(&held.eval_pc()[..]),
+        taken: Rc::from([]),
+        ..(**held).clone()
+    });
+    let caps = unscaled(caps);
+    ctx.pause_recipe(|ctx| {
+        ctx.with_scratch_graph(|ctx| {
+            let ys = fresh_binders(ctx, q);
+            let part = eval_qp_instance(ctx, &caps, q, &ys, pc)?;
+            let holds = |ctx: &mut VerifyContext<'_>, there: &ChunkPerm| {
+                let there = PermSum::of(there);
+                let asks = WildcardAsks::AnyShare;
+                prove_sufficient_aligned(ctx, &there, &part.perm, asks, &[], Effort::Probe)
+            };
+            // Mostly the two go over the same things, and the binding is the same.
+            // The inverses are known only where the set is held.
+            if q.bound == whole.q.bound {
+                let at = eval_qp_instance(ctx, &whole.caps, &whole.q, &ys, &whole.pc)?;
+                let there = gate_at(ctx, at.perm, at.addr, part.addr);
+                if holds(ctx, &there) {
+                    return Ok(true);
+                }
+            }
+            let there = qp_perm_at(ctx, &whole, part.addr)?;
+            Ok(holds(ctx, &there))
+        })
+    })
 }
 
 /// Whether `a` and `b` name the same locations with the same amounts, each

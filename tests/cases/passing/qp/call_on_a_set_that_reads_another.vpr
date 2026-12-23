@@ -1,0 +1,45 @@
+// suite: no-z3
+// The second permission of the precondition holds only where the first one reads something
+// positive. A write to a location of neither changes nothing for the function.
+
+field f: Int
+field g: Int
+
+function b(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.g, wildcard)
+  requires forall r: Ref :: { r in s } r in s && r.g > 0 ==> acc(r.f, wildcard)
+
+method what_is_read_is_written(r: Ref)
+  requires acc(r.g) && acc(r.f)
+{
+  var i: Int := b(Set[Ref]())
+  r.g := 1
+  assert b(Set[Ref]()) == i
+}
+
+method the_other_is_written(r: Ref)
+  requires acc(r.g) && acc(r.f)
+{
+  var i: Int := b(Set[Ref]())
+  r.f := 1
+  assert b(Set[Ref]()) == i
+}
+
+method both_are_written(r: Ref)
+  requires acc(r.g) && acc(r.f)
+{
+  var i: Int := b(Set[Ref]())
+  r.g := 1
+  r.f := 1
+  assert b(Set[Ref]()) == i
+}
+
+method beside_a_set(s: Set[Ref], r: Ref)
+  requires !(r in s) && acc(r.g) && acc(r.f)
+  requires forall q: Ref :: { q in s } q in s ==> acc(q.g) && acc(q.f)
+{
+  var i: Int := b(s)
+  r.g := 1
+  r.f := 1
+  assert b(s) == i
+}

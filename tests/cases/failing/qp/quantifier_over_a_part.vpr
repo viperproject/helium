@@ -1,0 +1,34 @@
+// The other side of `passing/qp/quantifier_over_a_part.vpr`: a location is written before the fold.
+
+field f: Int
+
+predicate Cells(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function nth(s: Set[Ref], k: Int): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+function of_part(s: Set[Ref], t: Set[Ref]): Bool
+  requires acc(Cells(s), wildcard)
+{ unfolding acc(Cells(s), wildcard) in forall k: Int :: { nth(t, k) } t subset s && k > 0 ==> nth(t, k) > k }
+
+function of_parts(s: Set[Ref]): Bool
+  requires acc(Cells(s), wildcard)
+{ unfolding acc(Cells(s), wildcard) in forall t: Set[Ref] :: { nth(t, 0) } t subset s ==> nth(t, 0) > 0 }
+
+method one_part(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires y in t && t subset s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  requires forall k: Int :: { nth(t, k) } k > 0 ==> nth(t, k) > k
+{
+  y.f := y.f - 1
+  fold Cells(s)
+  assert of_part(s, t) //~ ERROR: assertion failed
+}
+
+method every_part(s: Set[Ref], n: Int, y: Ref)
+  requires y in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  requires forall t: Set[Ref] :: { nth(t, 0) } t subset s ==> nth(t, 0) > (n > 0 ? 1 : 0)
+{
+  y.f := y.f - 1
+  fold Cells(s)
+  assert of_parts(s) //~ ERROR: assertion failed
+}

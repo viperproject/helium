@@ -2,12 +2,12 @@
 
 use super::classes::class_const;
 use super::expr::Expr;
-use super::quantifiers::forall_to_smt;
+use super::quantifiers::{Says, forall_to_smt};
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::lang::{FuncId, Symbolic};
 use crate::verify::rewrite::{PreparedTerm, TermHead};
-use crate::verify::smt::Term;
+use crate::verify::smt::{Op, Term};
 use crate::vmir::Type;
 
 /// Assert each collection axiom at every type it has not been asserted at yet
@@ -42,11 +42,34 @@ pub(super) fn has_program_foralls(ctxt: &VerifyContext) -> bool {
 pub(super) fn assert_program_foralls(ctxt: &mut VerifyContext) {
     for i in ctxt.smt.program_foralls.clone() {
         for tys in forall_type_args(ctxt, i) {
-            if let Some(fact) = forall_fact(ctxt, i, &tys) {
-                ctxt.smt.assert(&fact);
+            let facts = [forall_fact(ctxt, i, &tys), shown_fact(ctxt, i, &tys)];
+            for fact in facts.iter().flatten() {
+                ctxt.smt.assert(fact);
             }
         }
     }
+}
+
+/// `checked ==> ∀…` for the `Forall` node with index `i`: what the check of its body has
+/// shown about its calls ([`Says::Shown`]), behind the token that says that it was checked.
+/// In the e-graph each instance states it. `None` if there is nothing to say, or the body
+/// was not checked.
+fn shown_fact(ctxt: &mut VerifyContext, i: usize, tys: &[Type]) -> Option<Term> {
+    let Symbolic::Forall(rid, payload, caps) = ctxt.egraph.term(Id::from(i)) else {
+        panic!("node {i} is listed as a quantifier but is not one");
+    };
+    let checked = {
+        let table = ctxt.alloc.quant_table().read().expect("recipe table lock");
+        let calls = table.calls(rid)?;
+        calls.shown().next()?;
+        calls.checked
+    };
+    let checked = Symbolic::FuncApp(checked, payload, caps.clone());
+    let checked = ctxt.egraph.lookup(&checked)?;
+    let shown = forall_to_smt(ctxt, rid, tys, &caps, Says::Shown)?;
+    let class = ctxt.egraph.find(checked);
+    let checked = class_const(ctxt, class)?.term;
+    Some(Term::op(Op::Implies, [checked, shown]))
 }
 
 /// `c == ∀…` for the `Forall` node with index `i` at the ground type
@@ -57,7 +80,7 @@ fn forall_fact(ctxt: &mut VerifyContext, i: usize, tys: &[Type]) -> Option<Term>
     let Symbolic::Forall(rid, _, caps) = ctxt.egraph.term(id) else {
         panic!("node {i} is listed as a quantifier but is not one");
     };
-    let Some(q) = forall_to_smt(ctxt, rid, tys, &caps) else {
+    let Some(q) = forall_to_smt(ctxt, rid, tys, &caps, Says::Body) else {
         eprintln!(
             "[smt] warning: forall#{} does not translate; dropping it",
             rid.0

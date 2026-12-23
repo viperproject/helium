@@ -1,0 +1,71 @@
+// The other side of `passing/qp/locations_are_defined_where_named.vpr`.
+
+field f: Int
+field g: Bool
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+function positive(r: Ref): Bool
+  requires acc(r.f, wildcard) && r.f != 0
+{ r.f > 0 }
+
+predicate Cells(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function cells(s: Set[Ref]): Int
+  requires acc(Cells(s), wildcard)
+{ unfolding acc(Cells(s), wildcard) in sum(s) }
+
+method in_the_other_branch(s: Set[Ref], b: Bool, y: Ref)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  requires y in s
+{
+  var x: Int
+  x := sum(s)
+  if (b) {
+    y.f := y.f + 1
+  }
+  fold Cells(s)
+  assert cells(s) == x //~ ERROR: assertion failed
+}
+
+// The call in the set's condition is allowed only where `n > 0`.
+predicate Behind(s: Set[Ref], v: Ref, n: Int) {
+  acc(v.f) && (n > 0 ==> v.f != 0) &&
+  (n > 0 ==> forall r: Ref :: { r in s } r in s && positive(v) ==> acc(r.g))
+}
+
+method nothing_from_the_call(s: Set[Ref], v: Ref, n: Int)
+  requires acc(v.f) && v.f == 0 && n == 0
+{
+  fold Behind(s, v, n)
+  assert false //~ ERROR: assertion failed
+}
+
+method nothing_from_the_call_on_a_branch(s: Set[Ref], v: Ref, n: Int, b: Bool)
+  requires acc(v.f) && v.f == 0 && n == 0
+{
+  if (b) {
+    fold Behind(s, v, n)
+    unfold Behind(s, v, n)
+  }
+  assert false //~ ERROR: assertion failed
+}
+
+function all(t: Set[Ref]): Bool
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.f, wildcard)
+{ forall r: Ref :: { r in t } r in t ==> r.f > 0 }
+
+predicate Marked(s: Set[Ref], t: Set[Ref]) {
+  (forall r: Ref :: { r in t } r in t ==> acc(r.f)) &&
+  (forall r: Ref :: { r in s } r in s && all(t) ==> acc(r.g))
+}
+
+method not_all(s: Set[Ref], y: Ref, z: Ref)
+  requires Marked(s, Set(z)) && y in s
+{
+  unfold Marked(s, Set(z))
+  if (z.f >= 0) {
+    y.g := true //~ ERROR: insufficient permission
+  }
+}

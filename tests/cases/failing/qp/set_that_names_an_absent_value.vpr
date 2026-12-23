@@ -1,0 +1,49 @@
+// The other side of `passing/qp/set_that_names_an_absent_value.vpr`: what the call holds is
+// written.
+field f: Int
+field g: Int
+field els: Set[Ref]
+
+function inn(r: Ref): Bool
+
+function sum(x: Ref, s: Set[Ref], c: Bool): Int
+  requires c ==> acc(x.els, wildcard)
+  requires forall r: Ref :: { inn(r) } r in (c ? x.els : s) ==> acc(r.f, wildcard)
+
+method the_condition_holds(x: Ref, s: Set[Ref])
+  requires acc(x.els) && x.els == s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := sum(x, s, true)
+  x.els := Set()
+  assert sum(x, s, true) == v //~ ERROR: assertion failed
+}
+
+method a_location_of_the_set(x: Ref, s: Set[Ref], y: Ref)
+  requires y in s && acc(x.els) && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := sum(x, s, false)
+  x.els := Set()
+  y.f := 3
+  assert sum(x, s, false) == v //~ ERROR: assertion failed
+}
+
+method nothing_is_contradictory(x: Ref, s: Set[Ref])
+  requires acc(x.els) && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := sum(x, s, false)
+  x.els := Set()
+  assert sum(x, s, false) == v
+  assert false //~ ERROR: assertion failed
+}
+
+function two(s: Set[Ref], c: Bool): Int
+  requires c ==> forall r: Ref :: { r in s } r in s ==> acc(r.g, wildcard)
+  requires forall r: Ref :: { r in s } r in s && (c ==> r.g > 0) ==> acc(r.f, wildcard)
+
+method a_set_that_is_held(s: Set[Ref], x: Ref)
+  requires x in s && forall r: Ref :: { r in s } r in s ==> acc(r.g) && acc(r.f)
+{
+  var v: Int := two(s, true)
+  x.g := 0
+  assert two(s, true) == v //~ ERROR: assertion failed
+}

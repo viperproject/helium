@@ -69,11 +69,17 @@ pub struct SkolemSig {
 /// [`FuncRegistry::value_map`]): `lookup(m, a)` reads the value at address `a`
 /// of map `m`, `store(m, a, v)` is `m` with `a` set to `v`, and
 /// `join(c, m1, m2)` is `m1` where `c` holds and `m2` elsewhere (a branch join).
+/// `restrict(m, S)` is `m` on the locations `S` only, `covers(m, S)` says that what has the
+/// map `m` holds all of them, and `within(S, T)` that they are among the locations `T` (see
+/// `heap::restrict`).
 #[derive(Debug, Clone, Copy)]
 pub struct ValueFunction {
     pub lookup: FuncId,
     pub store: FuncId,
     pub join: FuncId,
+    pub restrict: FuncId,
+    pub covers: FuncId,
+    pub within: FuncId,
 }
 
 /// A function's precondition token, as [`FuncRegistry::fn_pre_token`] hands it
@@ -158,16 +164,17 @@ pub struct FuncRegistry {
     /// quantifier that reaches it: a recipe is added on the eval walk, never from
     /// inside a rule.
     quant_table: std::sync::Arc<std::sync::RwLock<crate::verify::quant::RecipeTable>>,
+    /// The functions of amounts and spread value maps (`heap::spread`), with their
+    /// definitions. For the whole program: what a function or a predicate says of such a map
+    /// is about the map that its caller names, too.
+    pub(crate) spread_fns: crate::verify::heap::SpreadFns,
+    /// See [`Self::quantifier_name`].
+    quantifier_names: HashMap<QuantifierKey, std::rc::Rc<QuantifierName>>,
     /// The signature of each skolem function, by its [`FuncKind::Skolem`] index.
     skolems: Vec<SkolemSig>,
     /// Each collection kind's axiom skolem functions, minted with its
     /// recipes, by `CollKind` (`CollKind::ALL` order).
     coll_skolems: [Option<crate::verify::builtin_axioms::Skolems>; 4],
-    /// How a snapshot names each quantified footprint slot of a resource,
-    /// keyed `(resource, slot)`, decided the first time the slot is framed
-    /// (see `heap::restrict`). Here, not per unit: a certificate built in one
-    /// unit and a call in another must name the slot with the same function.
-    restrictions: HashMap<(MemberId, usize), Restriction>,
     /// See [`Self::spread_definitions`].
     spread_maps: HashMap<FuncId, Vec<(crate::verify::lang::RecipeId, Vec<usize>)>>,
     /// What every unit's e-graph starts from (`declaration::unit_context`):
@@ -177,18 +184,23 @@ pub struct FuncRegistry {
     pub(crate) program_base: Option<crate::verify::context::ProgramBase>,
 }
 
-/// How a snapshot names a quantified footprint slot's values (see
-/// `heap::restrict`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Restriction {
-    /// By the map that framed it.
-    Bare,
-    /// By `func(cs, m)`, the map `m` on the slot's footprint at the captures
-    /// `cs` only, which the closed quantifier `def` defines.
-    Map {
-        func: FuncId,
-        def: crate::verify::lang::RecipeId,
-    },
+/// The quantifier, the types of its captured temps, and of what stands for each read.
+type QuantifierKey = (
+    crate::verify::lang::RecipeId,
+    Vec<Type>,
+    Vec<(LocationKind, bool)>,
+);
+
+/// The functions that name the value of a quantifier ([`FuncRegistry::quantifier_name`]). What
+/// it has read so far is one term, which grows by one step per read.
+pub(crate) struct QuantifierName {
+    /// Of the captured temps: nothing is read yet.
+    pub(crate) start: FuncId,
+    /// For each read, if a map stands for it the locations that it reads, given what was read
+    /// before; and what is read then.
+    pub(crate) reads: Vec<(Option<FuncId>, FuncId)>,
+    /// The value, given all that is read.
+    pub(crate) value: FuncId,
 }
 
 // Builtin reserved operator ids (starting from the top of the usize space).
@@ -337,9 +349,10 @@ impl FuncRegistry {
             symbols: Default::default(),
             unique_fns: HashSet::default(),
             quant_table: Default::default(),
+            spread_fns: Default::default(),
+            quantifier_names: Default::default(),
             skolems: Vec::new(),
             coll_skolems: [None, None, None, None],
-            restrictions: HashMap::default(),
             spread_maps: HashMap::default(),
             program_base: None,
         }
@@ -479,39 +492,61 @@ impl FuncRegistry {
         self.spread_maps.get(&func).map_or(&[], |of| of)
     }
 
-    /// Mint the restriction function of a quantified footprint slot, over its
-    /// captures and a map (see `heap::restrict`).
-    pub(crate) fn qp_restrict(&mut self, params: Vec<Type>, ret: Type) -> FuncId {
-        let name = format!("qp_restrict#{}", self.skolems.len());
+    /// Mint the function that names the locations of a quantified footprint slot
+    /// (see `heap::restrict`).
+    pub(crate) fn slot_locations(&mut self, params: Vec<Type>, ret: Type) -> FuncId {
+        let name = format!("locs#{}", self.skolems.len());
         self.skolem(&name, SkolemSig { params, ret })
     }
 
-    /// How snapshots name slot `slot` of `resource`, once decided.
-    pub(crate) fn restriction(&self, resource: MemberId, slot: usize) -> Option<Restriction> {
-        self.restrictions.get(&(resource, slot)).copied()
-    }
-
-    /// Decide how snapshots name slot `slot` of `resource`. Decided once.
-    pub(crate) fn set_restriction(&mut self, resource: MemberId, slot: usize, r: Restriction) {
-        let old = self.restrictions.insert((resource, slot), r);
-        assert!(
-            old.is_none(),
-            "a footprint slot's restriction is decided once"
-        );
-    }
-
-    /// The definitions of every restriction function minted so far.
-    pub(crate) fn restriction_defs(&self) -> Vec<crate::verify::lang::RecipeId> {
-        let mut defs: Vec<_> = self
-            .restrictions
-            .values()
-            .filter_map(|r| match r {
-                Restriction::Map { def, .. } => Some(*def),
-                Restriction::Bare => None,
-            })
-            .collect();
-        defs.sort();
-        defs
+    /// The functions that name the value of a quantifier by what it reads (see
+    /// `heap::restrict`). One group per `quantifier` and the types of its captures: `temps`,
+    /// then for each read what stands for it, a map (`true`) or a value. So what a function
+    /// says of its value and what its caller knows is the same.
+    /// Only a certificate mints them (`mint`). To any other walk they are `None` if no
+    /// certificate states this quantifier: then there is no value to compare it with.
+    pub(crate) fn quantifier_name(
+        &mut self,
+        quantifier: crate::verify::lang::RecipeId,
+        temps: Vec<Type>,
+        reads: Vec<(LocationKind, bool)>,
+        mint: bool,
+    ) -> Option<std::rc::Rc<QuantifierName>> {
+        let key = (quantifier, temps, reads);
+        if let Some(found) = self.quantifier_names.get(&key) {
+            return Some(found.clone());
+        }
+        if !mint {
+            return None;
+        }
+        let (_, temps, reads) = &key;
+        let mut func = |name: &str, params: Vec<Type>, ret| {
+            let name = format!("{name}#{}", self.skolems.len());
+            self.skolem(&name, SkolemSig { params, ret })
+        };
+        let start = func("captured", temps.clone(), Type::Reads);
+        let reads = reads.iter().map(|(kind, is_map)| {
+            let addr = Box::new(kind.addr_type());
+            let (locations, read) = match is_map {
+                true => {
+                    let locs = Type::Locations(addr.clone());
+                    let locs = func("read_locs", vec![Type::Reads], locs);
+                    (Some(locs), Type::ValueMap(addr))
+                }
+                false => (None, kind.value.clone()),
+            };
+            let then = func("read", vec![Type::Reads, read], Type::Reads);
+            (locations, then)
+        });
+        let reads = reads.collect();
+        let value = func("forall_value", vec![Type::Reads], Type::Bool);
+        let name = std::rc::Rc::new(QuantifierName {
+            start,
+            reads,
+            value,
+        });
+        self.quantifier_names.insert(key, name.clone());
+        Some(name)
     }
 
     /// Mint the fresh wildcard function of a produced quantified permission,
@@ -543,6 +578,7 @@ impl FuncRegistry {
             bound: kind.bound.clone(),
         };
         let map = Type::ValueMap(Box::new(addr.clone()));
+        let locs = Type::Locations(Box::new(addr.clone()));
         let name = format!("vmap#g{}", lasso::Key::into_usize(kind.group));
         let f = ValueFunction {
             lookup: self.skolem(
@@ -563,7 +599,28 @@ impl FuncRegistry {
                 &format!("{name}.join"),
                 SkolemSig {
                     params: vec![Type::Bool, map.clone(), map.clone()],
-                    ret: map,
+                    ret: map.clone(),
+                },
+            ),
+            restrict: self.skolem(
+                &format!("{name}.restrict"),
+                SkolemSig {
+                    params: vec![map.clone(), locs.clone()],
+                    ret: map.clone(),
+                },
+            ),
+            covers: self.skolem(
+                &format!("{name}.covers"),
+                SkolemSig {
+                    params: vec![map, locs.clone()],
+                    ret: Type::Bool,
+                },
+            ),
+            within: self.skolem(
+                &format!("{name}.within"),
+                SkolemSig {
+                    params: vec![locs.clone(), locs],
+                    ret: Type::Bool,
                 },
             ),
         };
@@ -577,7 +634,7 @@ impl FuncRegistry {
     pub(crate) fn value_map_axioms(
         &mut self,
         kind: &LocationKind,
-    ) -> Vec<crate::verify::lang::RecipeId> {
+    ) -> Vec<(FuncId, crate::verify::lang::RecipeId)> {
         let f = self.value_map(kind);
         self.quant_table
             .write()

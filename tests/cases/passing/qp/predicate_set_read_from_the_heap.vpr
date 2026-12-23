@@ -1,0 +1,101 @@
+// The other side of `failing/qp/predicate_set_read_from_the_heap.vpr`.
+
+field f: Int
+field b: Bool
+field a: Ref
+field set: Set[Ref]
+field more: Set[Ref]
+field seq: Seq[Ref]
+
+predicate In(h: Ref) { acc(h.set) }
+
+function in_it(h: Ref): Set[Ref]
+  requires acc(In(h), wildcard)
+{
+  unfolding acc(In(h), wildcard) in h.set
+}
+
+predicate ByTwoFields(h: Ref) {
+  acc(h.a) && acc(h.a.set) &&
+  forall r: Ref :: { r.f } r in h.a.set ==> acc(r.f, 1/2)
+}
+
+predicate ByCondition(h: Ref) {
+  acc(h.b) && acc(h.set) && acc(h.more) &&
+  forall r: Ref :: { r.f } r in (h.b ? h.set : h.more) ==> acc(r.f, 1/2)
+}
+
+predicate ByUnion(h: Ref) {
+  acc(h.set) && acc(h.more) &&
+  forall r: Ref :: { r.f } r in (h.set union h.more) ==> acc(r.f, 1/2)
+}
+
+predicate BySequence(h: Ref) {
+  acc(h.seq) &&
+  forall r: Ref :: { r.f } r in h.seq ==> acc(r.f, 1/2)
+}
+
+predicate ByFunction(h: Ref) {
+  In(h) &&
+  forall r: Ref :: { r.f } r in in_it(h) ==> acc(r.f, 1/2)
+}
+
+method by_two_fields(h: Ref, t: Set[Ref], y: Ref, z: Ref)
+  requires acc(h.a) && acc(h.a.set) && h.a.set == Set(z)
+  requires forall r: Ref :: { r.f } r in t ==> acc(r.f)
+  requires y in t && z in t && y != z
+{
+  y.f := 1
+  fold acc(ByTwoFields(h), 1/2)
+  y.f := 2
+  fold acc(ByTwoFields(h), 1/2)
+  assert y.f == 2
+}
+
+method by_condition(h: Ref, t: Set[Ref], y: Ref, z: Ref)
+  requires acc(h.b) && acc(h.set) && acc(h.more) && h.b && h.set == Set(z)
+  requires forall r: Ref :: { r.f } r in t ==> acc(r.f)
+  requires y in t && z in t && y != z
+{
+  y.f := 1
+  fold acc(ByCondition(h), 1/2)
+  y.f := 2
+  fold acc(ByCondition(h), 1/2)
+  assert y.f == 2
+}
+
+method by_union(h: Ref, t: Set[Ref], y: Ref, z: Ref)
+  requires acc(h.set) && acc(h.more) && h.set == Set(z) && h.more == Set[Ref]()
+  requires forall r: Ref :: { r.f } r in t ==> acc(r.f)
+  requires y in t && z in t && y != z
+{
+  y.f := 1
+  fold acc(ByUnion(h), 1/2)
+  y.f := 2
+  fold acc(ByUnion(h), 1/2)
+  assert y.f == 2
+}
+
+method by_sequence(h: Ref, t: Set[Ref], y: Ref, z: Ref)
+  requires acc(h.seq) && h.seq == Seq(z)
+  requires forall r: Ref :: { r.f } r in t ==> acc(r.f)
+  requires y in t && z in t && y != z
+{
+  y.f := 1
+  fold acc(BySequence(h), 1/2)
+  y.f := 2
+  fold acc(BySequence(h), 1/2)
+  assert y.f == 2
+}
+
+method by_function(h: Ref, t: Set[Ref], y: Ref, z: Ref)
+  requires In(h) && in_it(h) == Set(z)
+  requires forall r: Ref :: { r.f } r in t ==> acc(r.f)
+  requires y in t && z in t && y != z
+{
+  y.f := 1
+  fold acc(ByFunction(h), 1/2)
+  y.f := 2
+  fold acc(ByFunction(h), 1/2)
+  assert y.f == 2
+}
