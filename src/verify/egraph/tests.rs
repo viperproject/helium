@@ -48,7 +48,7 @@ fn fresh<const N: usize>(g: &mut EGraph) -> [Id; N] {
 }
 
 fn saturate(g: &mut EGraph) {
-    g.saturate(Level::Full, None);
+    g.saturate(Level::Full);
 }
 
 /// Adds `node` as if an instance `depth` deep built it, of a quantifier that is
@@ -216,11 +216,11 @@ fn saturation_is_remembered_until_the_graph_changes() {
     let [a, b] = fresh(&mut g);
     g.add(bin(BinOp::Eq, a, b));
     assert!(!g.is_settled(Level::Reduced));
-    g.saturate(Level::Reduced, None);
+    g.saturate(Level::Reduced);
     assert!(g.is_settled(Level::Reduced) && !g.is_settled(Level::Full));
     saturate(&mut g);
     assert!(g.is_settled(Level::Full));
-    assert!(g.saturate(Level::Full, None).iterations.is_empty());
+    assert!(g.saturate(Level::Full).iterations.is_empty());
 
     // Through `rebuild`, which leaves nothing pending.
     g.union(a, b);
@@ -228,8 +228,6 @@ fn saturation_is_remembered_until_the_graph_changes() {
     assert!(!g.is_settled(Level::Reduced));
     saturate(&mut g);
     g.add(app(0, &[a]));
-    assert!(!g.is_settled(Level::Full));
-    assert!(g.saturate(Level::Full, Some(TRUE)).stopped_early);
     assert!(!g.is_settled(Level::Full));
 }
 
@@ -487,7 +485,7 @@ fn projection_goes_through_conditionals() {
     let [sx, sy] = [x, y].map(|v| g.add(app(0, &[v])));
     let tower = g.add(Symbolic::Ite([c, sx, sy]));
     let field = g.add(app(4, &[tower]));
-    g.saturate(Level::Reduced, None);
+    g.saturate(Level::Reduced);
     let expected = g.add(Symbolic::Ite([c, x, y]));
     assert_eq!(g.find(field), g.find(expected));
 }

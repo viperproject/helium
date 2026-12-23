@@ -105,7 +105,7 @@ pub(crate) struct Iteration {
 pub(crate) struct Saturation {
     pub(crate) first_rebuild: Duration,
     pub(crate) iterations: Vec<Iteration>,
-    /// It was cut short because its answer was known.
+    /// The facts contradicted each other before the fixpoint.
     pub(crate) stopped_early: bool,
 }
 
@@ -644,17 +644,13 @@ impl EGraph {
         (changed, took)
     }
 
-    /// Run the rules up to `level` until nothing changes, `goal` is known to be
-    /// true, or the facts contradict each other.
+    /// Run the rules up to `level` until nothing changes or the facts contradict each
+    /// other, from which everything follows.
     ///
     /// There is no limit on iterations or terms: a finite propagation, however
     /// long, is run to its end, so a graph recorded as settled is at a fixpoint.
     /// Matching loops end at one too, by [`rewrite::MAX_GENERATION`].
-    ///
-    /// A graph stopped at its `goal` is not saturated: pass one only for a graph
-    /// that is thrown away after the question. Stopping at a contradiction needs
-    /// no such care, since everything follows from it.
-    pub(crate) fn saturate(&mut self, level: Level, goal: Option<Id>) -> Saturation {
+    pub(crate) fn saturate(&mut self, level: Level) -> Saturation {
         let mut log = Saturation::default();
         if self.is_settled(level) {
             return log;
@@ -662,11 +658,8 @@ impl EGraph {
         let start = Instant::now();
         self.rebuild();
         log.first_rebuild = start.elapsed();
-        self.run_phases(level, goal, &mut log);
-        // A run that stopped at its goal is not at a fixpoint.
-        if self.is_inconsistent() || !log.stopped_early {
-            self.settled = Some(level);
-        }
+        self.run_phases(level, &mut log);
+        self.settled = Some(level);
         log
     }
 
@@ -675,9 +668,9 @@ impl EGraph {
         self.host.pending().is_empty() && self.settled.is_some_and(|l| l >= level)
     }
 
-    fn run_phases(&mut self, level: Level, goal: Option<Id>, log: &mut Saturation) {
+    fn run_phases(&mut self, level: Level, log: &mut Saturation) {
         loop {
-            if self.is_inconsistent() || goal.is_some_and(|g| self.truth(g) == Some(true)) {
+            if self.is_inconsistent() {
                 log.stopped_early = true;
                 return;
             }

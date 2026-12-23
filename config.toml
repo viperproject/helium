@@ -34,8 +34,6 @@ antecedent_triggers = true
 # guarantees this. A false assumption can make later proofs vacuous.
 # Exhaling a quantified permission still requires a proof of injectivity.
 assume_injectivity_on_inhale = false
-# Whether a goal `c ==> e` may be proved by assuming `c` and proving `e`.
-ite_decompose = true
 
 # The e-graph's rewrite rules.
 [rewrite]

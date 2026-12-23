@@ -58,7 +58,12 @@ const VERSION: &str = concat!(
 /// 2: matching and applying a rule are one pass. `stats.timing.rules` replaces
 /// `search` and `apply`, and an entry of `stats.rule_timing` is the rule's
 /// seconds, no longer an object of the two. `stats.sat_bound_stops` is gone.
-const JSON_SCHEMA: u64 = 2;
+/// 3: `stats.prove_contradiction` replaces `stats.prove_ite_decompose` and also counts
+/// goals that were closed right after the path condition was assumed. `stats.prove_probe`
+/// also counts goals whose path condition was known already. `stats.block_scratch_freehits`
+/// counts only obligations that are true in the shared scratch, and `stats.probe_reduces`
+/// is gone.
+const JSON_SCHEMA: u64 = 3;
 
 /// What [`pipeline::run_file_timed`] returns.
 type Outcome = Result<

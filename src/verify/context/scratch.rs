@@ -225,7 +225,7 @@ impl BlockScratch {
         let t = std::time::Instant::now();
         let before = stats::with_stats(|s| s.sat_iterations);
         let (n0, c0) = (self.egraph.len(), self.egraph.number_of_classes());
-        graph_utils::run(&mut self.egraph, Level::Full, None);
+        graph_utils::run(&mut self.egraph, Level::Full);
         if std::env::var_os("HELIUM_TRACE_SCRATCH").is_some() {
             let (n1, c1, t1) = self.sizes();
             eprintln!(
@@ -242,7 +242,7 @@ impl BlockScratch {
     pub(super) fn reduce(&mut self) {
         let t = std::time::Instant::now();
         let (n0, c0) = (self.egraph.len(), self.egraph.number_of_classes());
-        graph_utils::run(&mut self.egraph, Level::Reduced, None);
+        graph_utils::run(&mut self.egraph, Level::Reduced);
         if std::env::var_os("HELIUM_TRACE_SCRATCH").is_some() {
             let (n1, c1, _) = self.sizes();
             eprintln!("[scratch-red] {n0}n/{c0}c -> {n1}n/{c1}c");
