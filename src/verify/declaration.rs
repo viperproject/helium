@@ -2193,7 +2193,7 @@ fn grow_base<'a>(
         // [`post_fact`] and never through a call — so its token is released by
         // the export instead ([`PostRecipe::token`]).
         //
-        // A cert exists only for a function with a body or a postcondition
+        // A cert exists only for a function with a body or a contract
         // (`verify_function`, `contract_post_definition`), so none is opaque.
         let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(id, &name) else {
             unreachable!("function `{name}` has a cert, so it is not opaque")
@@ -2853,7 +2853,8 @@ pub(crate) fn verify_resource(
 
 /// Verify a non-recursive function and capture its body as a **pure term
 /// recipe** ([`FunctionDefinition`]) for other units to unfold lazily at call
-/// sites (`rewrite::function`).
+/// sites (`rewrite::function`). Abstract functions (no body) have nothing
+/// to verify.
 ///
 /// The walk runs the ordinary live eval (obligations, a bound `inhale`/`Unfold` heap
 /// reconstruction, `Deref` values), logging each heap-reconstruction event into
@@ -2875,7 +2876,6 @@ pub(crate) fn verify_function(
     function_name: &str,
     self_id: MemberId,
     function: &Function,
-    body: &vmir::FunctionBody,
     certs: &HashMap<MemberId, ResourceDefinition>,
     fn_certs: &HashMap<MemberId, PublishedDef>,
     // `self_id`'s SCC iff it is a genuine recursion cycle. In-SCC callees are
@@ -2884,7 +2884,20 @@ pub(crate) fn verify_function(
     recursive_scc: Option<&RecursiveScc>,
     base: &mut Option<ProgramBase>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-) -> Result<PublishedDef, VerifyError> {
+) -> Result<Option<PublishedDef>, VerifyError> {
+    let Some(body) = function.body.as_ref() else {
+        // Abstract/uninterpreted function: no body to verify. Its contract
+        // decls are verified as ordinary Functions (spec WF); synthesize the
+        // guarded post axiom from the contract links, if any.
+        return Ok(contract_post_definition(
+            alloc,
+            program,
+            self_id,
+            function,
+            recursive_scc.is_some(),
+        ));
+    };
+
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Function, function_name);
     let mut ctx = unit_context(
@@ -2989,7 +3002,7 @@ pub(crate) fn verify_function(
         token_steps,
         post,
     };
-    Ok(PublishedDef::publish(&ctx.alloc.symbols(), def))
+    Ok(Some(PublishedDef::publish(&ctx.alloc.symbols(), def)))
 }
 
 /// A recursion cycle of functions, which are verified as one batch.
@@ -3126,8 +3139,10 @@ fn post_fact(
 /// f#ensures(params, f(params))` built from the contract links. (Silicon's
 /// phase 1 emits `post`/`postProp` for abstract functions once the spec is
 /// well-defined; our contract decls get that WF check as ordinary `Function`
-/// verification, scheduled first by the link edges in `analyze`.) `None` when
-/// there is nothing to export: no ensures.
+/// verification, scheduled first by the link edges in `analyze`.) In a recursion cycle
+/// it also links the function to its limited twin, because the bodies of the other
+/// members call the twin. `None` for a function outside of a cycle without a
+/// postcondition: it has nothing to export.
 pub(crate) fn contract_post_definition(
     alloc: &mut crate::verify::func_registry::FuncRegistry,
     program: &vmir::Program,
@@ -3135,7 +3150,10 @@ pub(crate) fn contract_post_definition(
     function: &Function,
     recursive: bool,
 ) -> Option<PublishedDef> {
-    let post = post_fact(alloc, program, self_id, function, recursive)?;
+    let post = post_fact(alloc, program, self_id, function, recursive);
+    if post.is_none() && !recursive {
+        return None;
+    }
     let def = FunctionDefinition {
         n_params: function.params.len(),
         steps: Vec::new(),
@@ -3143,7 +3161,7 @@ pub(crate) fn contract_post_definition(
         limited: recursive.then(|| alloc.limited(self_id, program.name(self_id))),
         // No body, hence no propagated callee tokens.
         token_steps: Vec::new(),
-        post: Some(post),
+        post,
     };
     Some(PublishedDef::publish(&alloc.symbols(), def))
 }

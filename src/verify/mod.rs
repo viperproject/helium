@@ -95,11 +95,12 @@ pub fn verify_with_stats(
     let mut certs: crate::dhash::HashMap<vmir::MemberId, cert::ResourceDefinition> =
         crate::dhash::HashMap::default();
     // What each function exports (its contract, and its definition if the body
-    // verified), cached in dependency order (callees before callers). `declaration::grow_base` installs one lazy unfold rule per entry
-    // here, in the graph that every later unit starts from (see
-    // `rewrite::function_rule`). The rule installs the definitional equality
-    // `f(args) == body` (behind the call's `f%pre(args)` token) once a called
-    // `FuncApp(f, ..)` occurrence is seen during that unit's own saturation.
+    // verified), cached in dependency order (callees before callers).
+    // `declaration::grow_base` installs one lazy unfold rule per entry here, in the
+    // graph that every later unit starts from (see `rewrite::install_unfold`). The
+    // rule installs the definitional equality `f(args) == body` (behind the call's
+    // `f%pre(args)` token) once a called `FuncApp(f, ..)` occurrence is seen during
+    // that unit's own saturation.
     let mut fn_certs: crate::dhash::HashMap<vmir::MemberId, rewrite::PublishedDef> =
         crate::dhash::HashMap::default();
     // Shared function-id registry: one per run so ADT/builtin ids stay
@@ -108,11 +109,24 @@ pub fn verify_with_stats(
     // What every unit starts from (`declaration::unit_context`): made by the first unit,
     // extended before each later one, and lent to it.
     let mut base: Option<context::ProgramBase> = None;
-    // Members without a usable contract, each mapped to the member to blame: a
-    // resource or contract that failed (see `failure_blocks_dependents`), and
-    // everything skipped for depending on one.
-    let mut unproven: crate::dhash::HashMap<vmir::MemberId, String> =
+    // Members whose dependents are skipped, each mapped to the member to blame: a
+    // resource or contract that failed, the rest of its recursion cycle, and everything
+    // that depends on one of these. A function whose body failed is not here: its
+    // callers are verified against its contract.
+    let mut unusable: crate::dhash::HashMap<vmir::MemberId, String> =
         crate::dhash::HashMap::default();
+    // The functions that hold a contract, `f#requires` and `f#ensures`.
+    let contracts: crate::dhash::HashSet<vmir::MemberId> = (program.decls.iter())
+        .filter_map(|decl| match decl {
+            vmir::Declaration::Function(f) => Some(f),
+            _ => None,
+        })
+        .flat_map(|f| {
+            f.requires
+                .into_iter()
+                .chain(f.ensures.as_ref().map(|e| e.member))
+        })
+        .collect();
     let is_cycle = |group: &[vmir::MemberId]| {
         group.len() > 1 || analyzed.dep_graph.contains_edge(group[0], group[0])
     };
@@ -126,14 +140,14 @@ pub fn verify_with_stats(
         }
     }
     for group in groups {
-        if let Some(on) = failed_dependency(analyzed, &group, &unproven) {
+        if let Some(on) = failed_dependency(analyzed, &group, &unusable) {
             for &id in &group {
                 if reports_a_row(&program.decls[id]) {
                     let name = program.name(id).to_string();
                     member_times.push((name.clone(), std::time::Duration::ZERO));
                     results.push((name, Err(VerifyError::DependsOnFailed { on: on.clone() })));
                 }
-                unproven.insert(id, on.clone());
+                unusable.insert(id, on.clone());
             }
             continue;
         }
@@ -147,6 +161,8 @@ pub fn verify_with_stats(
         let scc =
             recursive.then(|| declaration::RecursiveScc::publish(program, &group, &mut alloc));
         let mut group_certs = Vec::new();
+        // The resource or contract of this group that failed, if any.
+        let mut failed = None;
         for &id in &group {
             let name = program.name(id).to_string();
             let start = std::time::Instant::now();
@@ -160,31 +176,28 @@ pub fn verify_with_stats(
                     }),
                 ),
                 vmir::Declaration::Function(f) => {
-                    let verified = f.body.as_ref().map(|body| {
-                        declaration::verify_function(
-                            program,
-                            config,
-                            &name,
-                            id,
-                            f,
-                            body,
-                            &certs,
-                            &fn_certs,
-                            scc.as_ref(),
-                            &mut base,
-                            &mut alloc,
-                        )
-                    });
-                    // Verification is modular: without a verified body, callers
-                    // still get the contract, but never the definition.
+                    let verified = declaration::verify_function(
+                        program,
+                        config,
+                        &name,
+                        id,
+                        f,
+                        &certs,
+                        &fn_certs,
+                        scc.as_ref(),
+                        &mut base,
+                        &mut alloc,
+                    );
                     let cert = match &verified {
-                        Some(Ok(cert)) => Some(cert.clone()),
-                        None | Some(Err(_)) => declaration::contract_post_definition(
+                        Ok(cert) => *cert,
+                        // Callers still get the contract, but not the definition.
+                        Err(_) => declaration::contract_post_definition(
                             &mut alloc, program, id, f, recursive,
                         ),
                     };
                     group_certs.extend(cert.map(|cert| (id, cert)));
-                    verified.map(|r| r.map(drop))
+                    // An abstract function has nothing to verify: no result row.
+                    f.body.is_some().then_some(verified.map(drop))
                 }
                 vmir::Declaration::Method(m) => Some(declaration::verify_method(
                     program, config, &name, m, &certs, &fn_certs, &mut base, &mut alloc,
@@ -193,45 +206,40 @@ pub fn verify_with_stats(
             };
             let elapsed = start.elapsed();
             if let Some(outcome) = outcome {
-                if outcome.is_err() && failure_blocks_dependents(program, id) {
-                    unproven.extend(group.iter().map(|&m| (m, name.clone())));
+                let is_source_function =
+                    matches!(program.decls[id], vmir::Declaration::Function(_))
+                        && !contracts.contains(&id);
+                if outcome.is_err() && !is_source_function {
+                    failed = Some(name.clone());
                 }
                 member_times.push((name.clone(), elapsed));
                 results.push((name, outcome));
             }
         }
-        fn_certs.extend(group_certs);
+        match failed {
+            // The other functions of a cycle may rely on the failed contract.
+            Some(on) => unusable.extend(group.iter().map(|&id| (id, on.clone()))),
+            None => fn_certs.extend(group_certs),
+        }
     }
     let stats = stats::take_stats();
     (results, member_times, stats)
 }
 
-/// Whether dependents of `id` must be skipped when it fails. Not for a source
-/// function: its callers are verified against its contract, which does not rest on
-/// its body. A failed resource or contract function leaves them nothing to use.
-fn failure_blocks_dependents(program: &vmir::Program, id: vmir::MemberId) -> bool {
-    !matches!(program.decls[id], vmir::Declaration::Function(_))
-        || program.decls.iter().any(|d| {
-            matches!(d, vmir::Declaration::Function(f)
-                if f.requires == Some(id)
-                    || f.ensures.as_ref().is_some_and(|e| e.member == id))
-        })
-}
-
 /// The member to blame if `group` depends, from outside the group, on a member
-/// in `unproven` (see [`verify_with_stats`]). In-group edges are recursion,
+/// in `unusable` (see [`verify_with_stats`]). In-group edges are recursion,
 /// verified as one batch against limited twins, so they do not count.
 fn failed_dependency(
     analyzed: &vmir::AnalyzedProgram,
     group: &[vmir::MemberId],
-    unproven: &crate::dhash::HashMap<vmir::MemberId, String>,
+    unusable: &crate::dhash::HashMap<vmir::MemberId, String>,
 ) -> Option<String> {
     group.iter().find_map(|&id| {
         analyzed
             .dep_graph
             .neighbors_directed(id, petgraph::Direction::Incoming)
             .filter(|dep| !group.contains(dep))
-            .find_map(|dep| unproven.get(&dep).cloned())
+            .find_map(|dep| unusable.get(&dep).cloned())
     })
 }
 

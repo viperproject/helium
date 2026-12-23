@@ -31,8 +31,8 @@ use std::rc::Rc;
 pub(crate) struct FunctionDefinition {
     pub(crate) n_params: usize,
     pub(crate) steps: Vec<AxiomInst>,
-    /// The body's result value — `None` for a function that is **abstract** or
-    /// whose body failed: its definition carries only `post` and installs no
+    /// The body's result value — `None` for a function that is **abstract** or whose
+    /// body failed: its definition carries only `post` and `limited`, and installs no
     /// definitional union.
     pub(crate) res: Option<Val>,
     /// The function's limited-twin id `f'`, `Some` iff the function is
