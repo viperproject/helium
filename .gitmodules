@@ -1,4 +1,4 @@
 [submodule "vendor/egglog"]
 	path = vendor/egglog
-	url = https://github.com/The-Ray-Man/egglog.git
+	url = https://github.com/viperproject/helium-egglog.git
 	branch = main
