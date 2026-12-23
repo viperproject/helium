@@ -1183,3 +1183,115 @@ fn a_branch_wakes_a_waiting_guard_for_itself_only() {
     saturate(&mut parent);
     assert!(marked(&parent, a), "the match still waited here");
 }
+
+// ---- Which rule triggered which (`provenance`) ----------------------------------------
+
+/// Saturates a traced graph under `roles` that `state` states facts in, and returns
+/// for every match which rules triggered which, and what the match did.
+fn triggers(
+    roles: HashMap<FuncId, Role>,
+    state: impl FnOnce(&mut EGraph),
+) -> Vec<(Vec<String>, String, provenance::Effect)> {
+    let symbols = Symbols::new(roles, Arc::new(RwLock::new(RecipeTable::default())));
+    let mut g = EGraph::with_provenance(Arc::new(symbols), &[], true);
+    state(&mut g);
+    g.rebuild();
+    let mut seen = Vec::new();
+    // As `EGraph::run_phases`, but keeping what is logged of each pass.
+    let mut phase = Phase::Reduce;
+    while !g.is_inconsistent() {
+        let (changed, _) = g.run_rules(phase);
+        let matches = g.host.provenance.as_mut().expect("it is traced").end_pass();
+        for m in matches {
+            let mut from: Vec<_> = (m.triggers.iter())
+                .map(|(rule, _)| rule.to_string())
+                .collect();
+            // It is listed once for each table it wrote.
+            from.dedup();
+            seen.push((from, m.rule.to_string(), m.effect));
+        }
+        phase = match phase {
+            _ if changed => Phase::Reduce,
+            Phase::Reduce => Phase::Simplify,
+            Phase::Simplify => Phase::Instantiate,
+            Phase::Instantiate => break,
+        };
+    }
+    seen
+}
+
+fn combo(
+    from: &[&str],
+    rule: &str,
+    effect: provenance::Effect,
+) -> (Vec<String>, String, provenance::Effect) {
+    let from = from.iter().map(|r| r.to_string()).collect();
+    (from, rule.to_string(), effect)
+}
+
+/// `accessor` builds the field of a construction and says what it is, so `proj`
+/// finds nothing new at it.
+#[test]
+fn a_match_on_an_inserted_row_is_triggered_by_the_rule_that_inserted_it() {
+    use provenance::Effect;
+    let seen = triggers(option_roles(), |g| {
+        let [x] = fresh(g);
+        g.add(app(0, &[x]));
+    });
+    assert!(
+        seen.contains(&combo(&["input"], "accessor", Effect::Facts)),
+        "{seen:?}"
+    );
+    assert!(
+        seen.contains(&combo(&["accessor"], "proj", Effect::Nothing)),
+        "{seen:?}"
+    );
+    assert!(
+        seen.contains(&combo(&["accessor"], "proj-ite-demand", Effect::Rows)),
+        "{seen:?}"
+    );
+}
+
+/// `(c ? 1 : (d ? 2 : 3)) == 3`: refuting the outer arm merges the `ite` below
+/// with `3`, which is what decides `d`.
+#[test]
+fn a_match_on_a_folded_term_is_triggered_by_the_rule_that_decided_its_operand() {
+    use provenance::Effect;
+    let rule = "ite-arm-excluded-then";
+    let seen = triggers(HashMap::default(), |g| {
+        let [c, d] = fresh(g);
+        let [one, two, three] = [1, 2, 3].map(|n| g.add(int(n)));
+        let inner = g.add(Symbolic::Ite([d, two, three]));
+        let outer = g.add(Symbolic::Ite([c, one, inner]));
+        g.union(outer, three);
+    });
+    assert!(
+        seen.contains(&combo(&["input"], rule, Effect::Facts)),
+        "{seen:?}"
+    );
+    assert!(
+        seen.contains(&combo(&[rule], rule, Effect::Facts)),
+        "{seen:?}"
+    );
+}
+
+/// `(a == b) == true` merges `a` and `b`, so `f(a)` and `f(b)` are congruent, and
+/// that merges the constructions they equal: what follows is still the doing of the
+/// rule that merged `a` and `b`.
+#[test]
+fn a_match_after_congruence_is_triggered_by_the_rule_whose_merge_caused_it() {
+    use provenance::Effect;
+    let seen = triggers(option_roles(), |g| {
+        let [a, b, x] = fresh(g);
+        let [fa, fb] = [a, b].map(|arg| g.add(app(9, &[arg])));
+        let some = g.add(app(0, &[x]));
+        g.union(fa, some);
+        g.add(app(2, &[fb]));
+        let eq = g.add(bin(BinOp::Eq, a, b));
+        g.union(eq, TRUE);
+    });
+    assert!(
+        seen.contains(&combo(&["eq-true-union"], "is", Effect::Facts)),
+        "{seen:?}"
+    );
+}

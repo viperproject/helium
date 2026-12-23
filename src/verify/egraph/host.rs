@@ -25,6 +25,7 @@ use indexmap::{IndexMap, IndexSet};
 use rustc_hash::{FxBuildHasher, FxHasher};
 
 use super::generation::GenerationId;
+use super::provenance::Provenance;
 use super::symbols::{Head, HeadId, LitId, Symbols, TysId, ValueId, builtin_literals};
 use super::{Id, Table};
 use crate::dhash::{HashMap, HashSet};
@@ -287,12 +288,15 @@ pub(crate) struct Host {
     pub(crate) waiting: Waiting,
     /// Whether this graph dies with the question it was made for.
     pub(crate) scratch: bool,
+    /// Who changed what, if rules are logged.
+    pub(super) provenance: Option<Box<Provenance>>,
 }
 
 impl Host {
     /// A graph of the builtin literals.
-    pub(super) fn new(symbols: Arc<Symbols>) -> Self {
+    pub(super) fn new(symbols: Arc<Symbols>, provenance: Option<Box<Provenance>>) -> Self {
         let mut host = Self::vacant(symbols);
+        host.provenance = provenance;
         host.starts.push(0);
         for lit in builtin_literals() {
             let lit = host.symbols.lit(&lit);
@@ -324,6 +328,7 @@ impl Host {
             done_at: Vec::new(),
             waiting: Waiting::default(),
             scratch: false,
+            provenance: None,
         }
     }
 
@@ -490,6 +495,7 @@ impl Host {
         let merged = self.merge(a, b);
         if merged {
             self.pending.unions.push([a, b]);
+            self.trace(|p| p.union(a, b));
         }
         merged
     }
@@ -505,7 +511,7 @@ impl Host {
         let mut at = gone;
         loop {
             self.class[at.index()] = keep;
-            self.pending.changed.insert(at);
+            self.class_changed(at);
             at = self.next[at.index()];
             if at == gone {
                 break;
@@ -533,7 +539,7 @@ impl Host {
         self.value[root.index()] = value;
         let mut at = root;
         loop {
-            self.pending.changed.insert(at);
+            self.class_changed(at);
             at = self.next[at.index()];
             if at == root {
                 break;
@@ -544,12 +550,25 @@ impl Host {
         }
     }
 
+    fn class_changed(&mut self, id: Id) {
+        self.pending.changed.insert(id);
+        self.trace(|p| p.class_changed(id));
+    }
+
+    /// Tell the log of the rules, if there is one.
+    pub(super) fn trace(&mut self, tell: impl FnOnce(&mut Provenance)) {
+        if let Some(provenance) = &mut self.provenance {
+            tell(provenance);
+        }
+    }
+
     /// Learn that the value of `id` is also described by `value`.
     pub(crate) fn refine(&mut self, id: Id, value: ValueId) {
         let root = self.find(id);
         let merged = self.symbols.merge(self.value[root.index()], value);
         if merged != self.value[root.index()] {
             self.pending.values.push((root, merged));
+            self.trace(|p| p.refined());
             self.set_value(root, merged);
         }
     }
@@ -560,15 +579,18 @@ impl Host {
     /// instance is not handed a shallower binding than the term it comes from.
     pub(super) fn fold(&mut self, rows: &impl Rows) {
         while let Some(changed) = self.pending.changed.pop() {
+            self.trace(|p| p.because_changed(changed));
             let users: Vec<_> = self.uses.of(changed).collect();
             for user in users {
                 if self.is_inconsistent() {
                     self.pending.changed.clear();
+                    self.trace(|p| p.because_stated());
                     return;
                 }
                 self.fold_again(rows, user);
             }
         }
+        self.trace(|p| p.because_stated());
     }
 
     fn fold_again(&mut self, rows: &impl Rows, id: Id) {
@@ -643,6 +665,7 @@ impl Host {
             .or_else(|| self.pending_generation(words));
         if own.is_none_or(|own| self.symbols.generation_shallower(now, own)) {
             self.pending.shallower.insert(key.into(), now);
+            self.trace(|p| p.built_again(key));
         }
     }
 
@@ -674,6 +697,7 @@ impl Host {
         }
         self.generation.push(depth);
         self.pending.nodes.push((id, depth));
+        self.trace(|p| p.built());
         if value != ValueId::UNKNOWN {
             self.pending.values.push((id, value));
         }

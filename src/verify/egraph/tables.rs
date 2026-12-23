@@ -10,11 +10,12 @@ use egglog_numeric_id::NumericId as _;
 
 use super::Id;
 use super::host::Rows;
+use super::provenance::Provenance;
 
 /// A table, by role. Every key column and value is an e-class unless noted;
 /// heads, type lists and literals are interned
 /// ([`Symbols`](super::symbols::Symbols)).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum Table {
     /// `(op, l, r) -> class`.
     Bin,
@@ -83,9 +84,18 @@ impl Table {
         }
     }
 
+    /// Its name, the same for every number of arguments.
+    pub(super) fn name(self) -> String {
+        match self {
+            Table::App(_) => "App".into(),
+            Table::Depth(_) => "Depth".into(),
+            _ => format!("{self:?}"),
+        }
+    }
+
     /// Which columns are e-classes, the output column last; the others are
     /// interned symbols.
-    fn columns(self) -> Vec<bool> {
+    pub(super) fn columns(self) -> Vec<bool> {
         match self {
             Table::Bin => vec![false, true, true, true],
             Table::Ite => vec![true; 4],
@@ -240,13 +250,38 @@ pub(crate) type Term = QueryEntry;
 pub(crate) struct Rule<'a> {
     builder: RuleBuilder<'a>,
     tables: &'a Tables,
+    /// Added to the rule in the end, so that the action that traces it comes first.
+    actions: Vec<RuleAction>,
+    trace: Option<Trace<'a>>,
+}
+
+enum RuleAction {
+    Union(Term, Term),
+    Insert(Table, Vec<Term>),
+    Run(ExternalFunctionId, Vec<Term>),
+}
+
+/// What it takes to trace a rule ([`provenance`](super::provenance)).
+pub(super) struct Trace<'a> {
+    pub(super) provenance: &'a mut Provenance,
+    /// `(rule, rows.., merged pairs.., inserted rows..) -> match`.
+    pub(super) matched: ExternalFunctionId,
+    pub(super) name: &'a str,
+    pub(super) atoms: Vec<(Table, Vec<Term>)>,
 }
 
 impl<'a> Rule<'a> {
-    pub(super) fn new(db: &'a mut Db, tables: &'a Tables, name: &str) -> Self {
+    pub(super) fn new(
+        db: &'a mut Db,
+        tables: &'a Tables,
+        name: &str,
+        trace: Option<Trace<'a>>,
+    ) -> Self {
         Self {
             builder: db.new_rule(name, true),
             tables,
+            actions: Vec::new(),
+            trace,
         }
     }
 
@@ -288,6 +323,9 @@ impl<'a> Rule<'a> {
 
     /// Match a row of `table`: the key columns, then the output.
     pub(crate) fn row(&mut self, table: Table, row: &[Term]) {
+        if let Some(trace) = &mut self.trace {
+            trace.atoms.push((table, row.to_vec()));
+        }
         self.builder
             .query_table(self.tables.expect(table).0, row, None)
             .unwrap_or_else(|e| panic!("ill-typed atom over {table:?}: {e:?}"));
@@ -310,23 +348,65 @@ impl<'a> Rule<'a> {
 
     /// Action: merge two classes.
     pub(crate) fn union(&mut self, a: &Term, b: &Term) {
-        self.builder.union(a.clone(), b.clone());
+        self.actions.push(RuleAction::Union(a.clone(), b.clone()));
     }
 
     /// Action: add a row.
     pub(crate) fn insert(&mut self, table: Table, row: &[Term]) {
-        self.builder.set(self.tables.expect(table).0, row);
+        self.actions.push(RuleAction::Insert(table, row.to_vec()));
     }
 
     /// Action: run `action`.
     pub(crate) fn run(&mut self, action: ExternalFunctionId, args: &[Term]) {
+        self.actions.push(RuleAction::Run(action, args.to_vec()));
+    }
+
+    fn call(&mut self, action: ExternalFunctionId, args: &[Term]) -> Term {
         self.builder
             .call_external_func(action, args, ColumnTy::Id, || {
                 "a rule's action failed".to_string()
-            });
+            })
+            .into()
     }
 
-    pub(super) fn build(self) -> RuleId {
+    pub(super) fn build(mut self) -> RuleId {
+        let this_match = self.trace.take().map(|trace| self.trace_match(trace));
+        for action in std::mem::take(&mut self.actions) {
+            match action {
+                RuleAction::Union(a, b) => self.builder.union(a, b),
+                RuleAction::Insert(table, row) => {
+                    self.builder.set(self.tables.expect(table).0, &row);
+                }
+                RuleAction::Run(action, mut args) => {
+                    args.extend(this_match.clone());
+                    self.call(action, &args);
+                }
+            }
+        }
         self.builder.build()
+    }
+
+    /// Action: tell the log of the match. Returns its number.
+    fn trace_match(&mut self, trace: Trace<'_>) -> Term {
+        let (mut unions, mut inserts) = (Vec::new(), Vec::new());
+        for action in &self.actions {
+            match action {
+                RuleAction::Union(a, b) => unions.push([a.clone(), b.clone()]),
+                RuleAction::Insert(table, row) => inserts.push((*table, row.clone())),
+                RuleAction::Run(..) => {}
+            }
+        }
+        let tables = |rows: &[(Table, Vec<Term>)]| rows.iter().map(|(table, _)| *table).collect();
+        let rule = trace.provenance.add_rule(
+            trace.name,
+            tables(&trace.atoms),
+            unions.len(),
+            tables(&inserts),
+        );
+        let mut args = vec![self.sym(rule)];
+        args.extend(trace.atoms.into_iter().flat_map(|(_, row)| row));
+        args.extend(unions.into_iter().flatten());
+        args.extend(inserts.into_iter().flat_map(|(_, row)| row));
+        self.call(trace.matched, &args)
     }
 }

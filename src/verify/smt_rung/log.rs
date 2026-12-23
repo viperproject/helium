@@ -51,18 +51,18 @@ const L4_DEPTH: usize = 3;
 
 fn sink() -> Option<&'static Mutex<File>> {
     static SINK: OnceLock<Option<Mutex<File>>> = OnceLock::new();
-    SINK.get_or_init(|| {
-        let path = std::env::var_os("HELIUM_Z3_LOG")?;
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .unwrap_or_else(|e| {
-                panic!("HELIUM_Z3_LOG: cannot open {}: {e}", path.to_string_lossy())
-            });
-        Some(Mutex::new(file))
-    })
-    .as_ref()
+    SINK.get_or_init(|| open("HELIUM_Z3_LOG")).as_ref()
+}
+
+/// The log at the path in the environment variable `var`, to append to.
+pub(crate) fn open(var: &str) -> Option<Mutex<File>> {
+    let path = std::env::var_os(var)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .unwrap_or_else(|e| panic!("{var}: cannot open {}: {e}", path.to_string_lossy()));
+    Some(Mutex::new(file))
 }
 
 /// Whether the query log is on.
@@ -83,6 +83,11 @@ impl Drop for FileScope {
         let prev = self.0.take();
         FILE.with(|f| *f.borrow_mut() = prev);
     }
+}
+
+/// The file being verified.
+pub(crate) fn current_file() -> Option<String> {
+    FILE.with(|f| f.borrow().clone())
 }
 
 /// Attribute the queries logged until the scope drops to `path`.

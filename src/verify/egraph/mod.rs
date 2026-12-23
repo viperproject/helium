@@ -15,6 +15,7 @@
 
 pub(crate) mod generation;
 mod host;
+mod provenance;
 pub(crate) mod symbols;
 mod tables;
 #[cfg(test)]
@@ -36,9 +37,10 @@ use crate::verify::{rewrite, stats};
 use crate::vmir::{Literal, Type};
 
 pub(crate) use host::{FALSE, Host, Node, Rows, TRUE, op_code, op_of};
+use provenance::Provenance;
 use symbols::{Head, Symbols};
-use tables::Tables;
 pub(crate) use tables::{DbRows, Rule, StateRows, Table, Term};
+use tables::{Tables, Trace};
 
 /// An e-class, by any of the terms in it: the `n`-th term built has id `n`. Two
 /// ids are equal when [`EGraph::find`] maps them to the same root.
@@ -153,6 +155,7 @@ impl<'b> Action<'_, 'b> {
     /// Add a row to a table that holds no terms.
     pub(crate) fn insert(&mut self, table: Table, row: &[Id]) {
         self.tables.insert(self.state, table, row);
+        self.host.trace(|p| p.inserted(table, row));
     }
 }
 
@@ -253,14 +256,35 @@ pub(crate) fn action(
                 .and_then(|c| (c as &dyn Any).downcast_ref())
                 .expect("rules with actions run through `EGraph::run_once`");
             let mut host = lent.host.lock().expect("an earlier action panicked");
-            let args: smallvec::SmallVec<[Id; 16]> = args.iter().map(|&v| v.into()).collect();
+            let mut args: smallvec::SmallVec<[Id; 16]> = args.iter().map(|&v| v.into()).collect();
+            host.trace(|p| {
+                let this_match = args.pop().expect("a traced action is given its match");
+                p.because_matched(this_match.index());
+            });
             let mut action = Action {
                 host: &mut host,
                 tables: &lent.tables,
                 state,
             };
             f(&mut action, &args);
+            host.trace(|p| p.because_stated());
             Some(Value::new(0))
+        },
+    )))
+}
+
+/// Register the action that tells the log of a match ([`Trace::matched`]).
+pub(crate) fn trace_action(db: &mut Db) -> ExternalFunctionId {
+    db.register_external_func(Box::new(make_external_func(
+        |state: &mut ExecutionState, args: &[Value]| {
+            let lent: &Lent = state
+                .external_context()
+                .and_then(|c| (c as &dyn Any).downcast_ref())
+                .expect("rules with actions run through `EGraph::run_once`");
+            let mut host = lent.host.lock().expect("an earlier action panicked");
+            let args: Vec<Id> = args.iter().map(|&v| v.into()).collect();
+            let provenance = host.provenance.as_mut().expect("the graph is traced");
+            Some(Id::from(provenance.matched(&args)).into())
         },
     )))
 }
@@ -269,6 +293,11 @@ impl EGraph {
     /// A graph of nothing but the builtin literals, under the structural rules
     /// except those in `dropped`.
     pub(crate) fn new(symbols: Arc<Symbols>, dropped: &[String]) -> Self {
+        Self::with_provenance(symbols, dropped, provenance::enabled())
+    }
+
+    /// [`Self::new`], recording which rule triggered which if `traced`.
+    fn with_provenance(symbols: Arc<Symbols>, dropped: &[String], traced: bool) -> Self {
         // One thread: the order of matches, and so every id, is a function of
         // the input.
         let mut db = Db::new(1);
@@ -276,7 +305,7 @@ impl EGraph {
         let tables = Arc::new(Tables::new(&mut db, prims.merge_values, prims.min));
         let mut graph = Self {
             db,
-            host: Host::new(symbols),
+            host: Host::new(symbols, traced.then(|| Box::new(Provenance::new()))),
             tables,
             rules: Default::default(),
             prims,
@@ -302,7 +331,13 @@ impl EGraph {
         if self.dropped.iter().any(|d| d == name) {
             return;
         }
-        let mut rule = Rule::new(&mut self.db, &self.tables, name);
+        let trace = self.host.provenance.as_mut().map(|provenance| Trace {
+            provenance,
+            matched: self.prims.matched,
+            name,
+            atoms: Vec::new(),
+        });
+        let mut rule = Rule::new(&mut self.db, &self.tables, name, trace);
         body(&mut rule);
         let id = rule.build();
         self.rules[phase as usize].push(id);
@@ -327,6 +362,7 @@ impl EGraph {
 
     /// Add a row to a table that holds no terms.
     pub(crate) fn insert(&mut self, table: Table, row: &[Id]) {
+        self.host.trace(|p| p.inserted(table, row));
         let tables = &self.tables;
         self.db
             .with_execution_state(None, |state| tables.insert(state, table, row));
@@ -527,6 +563,8 @@ impl EGraph {
             let Builder { host, rows } = self.builder();
             host.fold(&rows);
             self.stage_pending();
+            let symbols = Arc::clone(self.symbols());
+            self.host.trace(|p| p.apply(&symbols));
             let in_step = self.sync_unions();
             if in_step && self.host.pending().is_empty() {
                 break;
@@ -553,24 +591,25 @@ impl EGraph {
                     }
                     let mut depth = row.clone();
                     depth.push(Id(generation.0));
-                    rows.push((Table::Depth(n), depth));
+                    rows.push((Table::Depth(n), depth, Some(id)));
                 }
                 row.push(self.host.find(id));
-                rows.push((table, row));
+                rows.push((table, row, Some(id)));
             }
         }
         for (key, &generation) in &self.host.pending().shallower {
             let mut row = key.to_vec();
             row.push(Id(generation.0));
-            rows.push((Table::Depth(key.len() - 2), row));
+            rows.push((Table::Depth(key.len() - 2), row, None));
         }
         for n in arities {
             self.ensure_arity(n);
         }
+        self.trace_pending(&rows);
         let (host, tables) = (&self.host, &self.tables);
         let union = UnionAction::new(&self.db);
         self.db.with_execution_state(None, |state| {
-            for (table, row) in &rows {
+            for (table, row, _) in &rows {
                 tables.insert(state, *table, row);
             }
             for &[a, b] in &host.pending().unions {
@@ -582,6 +621,24 @@ impl EGraph {
         });
         self.host.clear_pending();
         self.db.flush_updates_no_rebuild();
+    }
+
+    /// Tell the log of the pending values and of `rows`, each with the new term it
+    /// is of, or none if the term is only shallower.
+    fn trace_pending(&mut self, rows: &[(Table, Vec<Id>, Option<Id>)]) {
+        let Some(mut provenance) = self.host.provenance.take() else {
+            return;
+        };
+        for (table, row, id) in rows {
+            match id {
+                Some(id) => provenance.term_row(*table, row, *id),
+                None => provenance.shallower_row(*table, row),
+            }
+        }
+        for &(id, value) in &self.host.pending().values {
+            provenance.value_row(&[id, Id(value.0)]);
+        }
+        self.host.provenance = Some(provenance);
     }
 
     /// Rebuild egglog's tables if it has unions the host has not seen, and repeat
@@ -611,8 +668,10 @@ impl EGraph {
             }
         });
         for [a, b] in absorbed {
+            self.host.trace(|p| p.because_absorbed(a));
             self.host.merge(a, b);
         }
+        self.host.trace(|p| p.because_stated());
         self.settled = None;
         false
     }
@@ -622,11 +681,21 @@ impl EGraph {
             .with_execution_state(None, |state| state.get_table(union_find()).len())
     }
 
+    /// [`Self::run_rules`], logged if the graph is traced.
+    fn run_once(&mut self, phase: Phase) -> (bool, Duration) {
+        let (changed, took) = self.run_rules(phase);
+        let scratch = self.is_scratch();
+        self.host
+            .trace(|p| provenance::log_pass(phase, scratch, changed, &p.end_pass()));
+        (changed, took)
+    }
+
     /// Run the rules of `phase` once, at every match new since their last run,
     /// and take the results in. Whether anything changed, and the time spent
     /// running.
-    fn run_once(&mut self, phase: Phase) -> (bool, Duration) {
+    fn run_rules(&mut self, phase: Phase) -> (bool, Duration) {
         let start = Instant::now();
+        self.host.trace(|p| p.begin_pass());
         let vacant = Host::vacant(Arc::clone(self.symbols()));
         let lent = Lent {
             host: Mutex::new(std::mem::replace(&mut self.host, vacant)),
@@ -694,7 +763,9 @@ impl EGraph {
         let (mut changed, mut took) = self.run_once(phase);
         if phase == Phase::Instantiate {
             let retry = Instant::now();
+            self.host.trace(|p| p.because_retried());
             rewrite::retry_waiting(&mut self.builder());
+            self.host.trace(|p| p.because_stated());
             changed |= !self.host.pending().is_empty();
             took += retry.elapsed();
             self.rebuild();
