@@ -21,6 +21,17 @@
 //! Incomplete by design. A comparison of three unknowns, or of two different ones with
 //! different factors, is not used. A goal `x < 2 * y` is not tried even if a known equality
 //! says that `y` is a number: goals are filtered before the facts are read ([`prove`]).
+//!
+//! Everything starts at the goal, which has two more consequences:
+//!
+//! - Only a goal is ever proved. From `i < j` and `j < n`, nobody learns `i < n` where it
+//!   is the condition of a quantifier, of a quantified permission or of a `? :`.
+//! - Known comparisons that contradict each other prove a goal only if the search from it
+//!   reaches the contradiction, or if the goal is `false`.
+//!
+//! Rules that derive every comparison in the e-graph would find both, but derive all pairs
+//! of a chain, which few goals need.
+//!
 //! The other tiers and Z3 get what is left.
 
 use std::collections::{BTreeMap, VecDeque};
