@@ -161,8 +161,10 @@ impl<'i, 'g> AstWalkerMut<'_> for Disambiguator<'i, 'g> {
             .interner
             .resolve(&id)
             .strip_prefix("is")
-            .and_then(|c| self.globals.ctor_by_name.get(c))
-            .copied()
+            .and_then(|c| self.interner.get(c))
+            .filter(|&c| {
+                self.globals.resolve(c).map(|sym| sym.kind()) == Some(GlobalKind::AdtConstructor)
+            })
         {
             // `e.is<Ctor>` → discriminator on `Ctor`.
             let placeholder = Exp {

@@ -72,14 +72,13 @@ fn check_type(
             if args.is_empty() && is_param(name) {
                 return Ok(());
             }
-            let expected = match globals.resolve(name).map(|s| s.signature()) {
-                Some(GlobalSignature::Domain(d)) => d.type_arity,
-                Some(GlobalSignature::Adt(a)) => a.type_arity,
+            let expected = match globals.type_params(name) {
+                Some(params) => params.len(),
                 // The collection types. A well-formed `Seq[T]`/`Set[T]`/
                 // `Multiset[T]`/`Map[K, V]` is `P::Seq`/`P::Set`/
                 // `P::Multiset`/`P::Map`; they only land here with the wrong
                 // number of type arguments.
-                _ => match interner.resolve(&name) {
+                None => match interner.resolve(&name) {
                     "Seq" | "Set" | "Multiset" => 1,
                     "Map" => 2,
                     other => return Err(TypeError::UndeclaredType(other.to_string())),
@@ -837,12 +836,8 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                         })?
                         .adt
                 };
-                let arity = self
-                    .env
-                    .globals
-                    .resolve(adt)
-                    .and_then(|s| s.as_adt())
-                    .map_or(0, |s| s.type_arity);
+                let params = self.env.globals.type_params(adt);
+                let arity = params.expect("a declared ADT").len();
                 let base_key = self.constrain_pure(base)?;
                 self.tc.impose(
                     base_key.concretizes_explicit(ViperTcType::Domain(Ident(adt), arity)),
@@ -967,20 +962,17 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         base_key: TcKey,
         key: TcKey,
     ) -> Result<(), TypeError> {
-        let (arity, adt_params) = match self.env.globals.resolve(info.adt).and_then(|s| s.as_adt())
-        {
-            Some(s) => (s.type_arity, s.params.clone()),
-            None => (0, Vec::new()),
-        };
-        self.tc
-            .impose(base_key.concretizes_explicit(ViperTcType::Domain(Ident(info.adt), arity)))?;
+        let params = self.env.globals.type_params(info.adt);
+        let params = params.expect("a declared ADT");
+        let adt = ViperTcType::Domain(Ident(info.adt), params.len());
+        self.tc.impose(base_key.concretizes_explicit(adt))?;
         // Map each of the ADT's type parameters to the scrutinee's
         // corresponding type argument (its `i`-th child), so a generic
         // field type `T` resolves to the concrete instantiation.
         let mut subst = HashMap::default();
-        for (i, pname) in adt_params.iter().enumerate() {
+        for (i, &param) in params.iter().enumerate() {
             let child = self.tc.get_child_key(base_key, i)?;
-            subst.insert(*pname, child);
+            subst.insert(param, child);
         }
         self.impose_type(key, &info.ty, &subst)
     }
@@ -1403,7 +1395,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 self.env.interner.resolve(&call_name).to_string(),
             )),
             ExpCallKind::Function | ExpCallKind::DomainFunction | ExpCallKind::AdtConstructor => {
-                let (params, ret_ty) = match sym.signature() {
+                let (params, ret_ty) = match sym {
                     GlobalSignature::Function(s) | GlobalSignature::DomainFunction(s) => {
                         (s.params.clone(), s.ret.clone())
                     }
@@ -2426,9 +2418,7 @@ fn lower_rhs_against_lhs(
             }
             // `new(*)` is write access to every field the program declares.
             let fields = match fields {
-                viper::StarOrNames::Star => {
-                    ctx.globals.field_names().into_iter().map(Ident).collect()
-                }
+                viper::StarOrNames::Star => ctx.globals.field_names().map(Ident).collect(),
                 viper::StarOrNames::Names(names) => names.iter().map(|n| Ident(n.id())).collect(),
             };
             Ok(typed::AssignRhs::New(fields))
@@ -2575,7 +2565,8 @@ fn typecheck_adt(
     globals: &Globals,
     interner: &Interner,
 ) -> Result<typed::Declaration, TypeError> {
-    let type_params: Vec<lasso::Spur> = adt.params.iter().map(|p| p.0.id()).collect();
+    let type_params = globals.type_params(adt.name.0.id());
+    let type_params = type_params.expect("a declared ADT");
     let mut variants = Vec::with_capacity(adt.variants.len());
     for v in &adt.variants {
         let mut params = Vec::with_capacity(v.fields.len());
@@ -2586,7 +2577,7 @@ fn typecheck_adt(
             check_type(field.ty(), globals, interner, &|p| type_params.contains(&p))?;
             params.push(TypedIdent {
                 name: Ident(idn.0.id()),
-                ty: type_with_generics(field.ty(), &type_params),
+                ty: type_with_generics(field.ty(), type_params),
             });
         }
         variants.push(typed::AdtVariant {
@@ -3124,23 +3115,12 @@ pub fn typecheck_program_reporting(
     // functions and axioms per owning domain so each `Domain` can carry them.
     let mut domain_fns: crate::dhash::HashMap<lasso::Spur, Vec<typed::DomainFunction>> =
         crate::dhash::HashMap::default();
-    // Each domain's type parameters, so a function signature that mentions one
-    // (`f1(x: T): Int`) lowers it to `Generic(T)` rather than an opaque domain.
-    let domain_params: crate::dhash::HashMap<lasso::Spur, Vec<lasso::Spur>> = program
-        .0
-        .iter()
-        .filter_map(|decl| match decl {
-            viper::Declaration::Domain(d) => {
-                Some((d.name.0.id(), d.params.iter().map(|p| p.0.id()).collect()))
-            }
-            _ => None,
-        })
-        .collect();
     for decl in &program.0 {
         if let viper::Declaration::DomainElement(de) = decl
             && let viper::DomainElementKind::Function(df) = &de.kind
         {
-            let params = domain_params.get(&de.domain.id()).map_or(&[][..], |v| v);
+            let params = globals.type_params(de.domain.id());
+            let params = params.expect("a declared domain");
             if let Err(e) = check_domain_function(df, params, globals, &interner) {
                 errors.push((interner.resolve(&de.domain.id()).to_string(), e));
                 continue;
@@ -3174,12 +3154,10 @@ pub fn typecheck_program_reporting(
             && let viper::DomainElementKind::Axiom(ax) = &mut de.kind
             && !misplaced.contains(&i)
         {
-            let params = domain_params
-                .get(&de.domain.id())
-                .cloned()
-                .unwrap_or_default();
+            let params = globals.type_params(de.domain.id());
+            let params = params.expect("a declared domain");
             let env = LocalEnv::new(globals, &interner);
-            let result = env.typecheck_axiom(&mut ax.exp.0, &params).and_then(|exp| {
+            let result = env.typecheck_axiom(&mut ax.exp.0, params).and_then(|exp| {
                 check_axiom_function_calls(&exp, &fns_with_precond, &interner)?;
                 Ok(typed::Axiom {
                     name: ax.name.as_ref().map(|n| Ident(n.0.id())),

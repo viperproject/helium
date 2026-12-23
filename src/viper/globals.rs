@@ -2,9 +2,9 @@ use std::fmt;
 
 use crate::dhash::{HashMap, HashSet};
 
+use indexmap::IndexMap;
 use lasso::Spur;
-use nonmax::NonMaxU32;
-use typed_index_collections::TiVec;
+use rustc_hash::FxBuildHasher;
 
 use crate::viper::{
     IdnDecl,
@@ -59,22 +59,6 @@ pub struct PredicateSig {
     /// `unfolding`, and lowers to a `function` + `domain` pair rather than a
     /// `vmir::Resource`.
     pub has_body: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct DomainSig {
-    pub type_arity: usize,
-    /// Type-parameter names, in declaration order (length == `type_arity`).
-    pub params: Vec<Spur>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AdtSig {
-    pub type_arity: usize,
-    /// Type-parameter names, in declaration order (length == `type_arity`).
-    /// Lets a destructor's `Generic` field type be mapped to the scrutinee's
-    /// corresponding type argument.
-    pub params: Vec<Spur>,
 }
 
 #[derive(Debug, Clone)]
@@ -139,8 +123,10 @@ pub enum GlobalSignature {
     Function(FunctionSig),
     DomainFunction(FunctionSig),
     Method(MethodSig),
-    Domain(DomainSig),
-    Adt(AdtSig),
+    /// A domain, with its type parameters in declaration order.
+    Domain(Vec<Spur>),
+    /// An ADT, with its type parameters in declaration order.
+    Adt(Vec<Spur>),
     AdtConstructor(AdtConstructorSig),
     Macro,
 }
@@ -159,15 +145,7 @@ impl GlobalSignature {
             Self::Macro => GlobalKind::Macro,
         }
     }
-}
 
-impl From<GlobalSignature> for GlobalKind {
-    fn from(sig: GlobalSignature) -> Self {
-        sig.kind()
-    }
-}
-
-impl GlobalSignature {
     pub fn as_function(&self) -> Option<&FunctionSig> {
         match self {
             Self::Function(sig) => Some(sig),
@@ -192,20 +170,6 @@ impl GlobalSignature {
     pub fn as_field(&self) -> Option<&Type> {
         match self {
             Self::Field(ty) => Some(ty),
-            _ => None,
-        }
-    }
-
-    pub fn as_domain(&self) -> Option<&DomainSig> {
-        match self {
-            Self::Domain(sig) => Some(sig),
-            _ => None,
-        }
-    }
-
-    pub fn as_adt(&self) -> Option<&AdtSig> {
-        match self {
-            Self::Adt(sig) => Some(sig),
             _ => None,
         }
     }
@@ -237,104 +201,53 @@ impl fmt::Display for DuplicateGlobalError {
 
 impl std::error::Error for DuplicateGlobalError {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MemberId(NonMaxU32);
-
-impl From<MemberId> for usize {
-    fn from(val: MemberId) -> Self {
-        val.0.get() as usize
-    }
-}
-
-impl From<usize> for MemberId {
-    fn from(value: usize) -> Self {
-        Self(NonMaxU32::new(value as u32).expect("MemberId overflow"))
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct Globals {
-    pub signatures: TiVec<MemberId, GlobalSignature>,
-    pub symbol_table: HashMap<Spur, MemberId>,
-    /// ADT constructor name (resolved string) → its name `Spur`. Lets passes
-    /// that only hold a `RodeoResolver` (no string lookup) resolve a
-    /// discriminator `is<Ctor>` back to the constructor.
-    pub ctor_by_name: HashMap<String, Spur>,
+    /// Every global that has a [`GlobalSignature`], by name, in declaration order.
+    signatures: IndexMap<Spur, GlobalSignature, FxBuildHasher>,
     /// Destructor (constructor field) name `Spur` → one entry per ADT
     /// declaring it. Lets `e.f` be classified as an ADT destructor. Different
     /// ADTs may share a field name; the receiver's type picks the entry.
     pub dtor_by_name: HashMap<Spur, Vec<DtorInfo>>,
 }
 
-/// A lightweight view into a successfully resolved global symbol.
-pub struct ResolvedSymbol<'a> {
-    globals: &'a Globals,
-    mid: MemberId,
-}
-
-// A throwaway view: the `as_*` accessors consume it and borrow from `globals`.
-#[allow(clippy::wrong_self_convention)]
-impl<'a> ResolvedSymbol<'a> {
-    pub fn signature(self) -> &'a GlobalSignature {
-        &self.globals.signatures[self.mid]
-    }
-
-    pub fn kind(self) -> GlobalKind {
-        self.signature().kind()
-    }
-
-    // These now naturally return Option<&T>
-    // because they delegate to the updated GlobalSignature methods.
-    pub fn as_function(self) -> Option<&'a FunctionSig> {
-        self.signature().as_function()
-    }
-    pub fn as_method(self) -> Option<&'a MethodSig> {
-        self.signature().as_method()
-    }
-    pub fn as_predicate(self) -> Option<&'a PredicateSig> {
-        self.signature().as_predicate()
-    }
-    pub fn as_field(self) -> Option<&'a Type> {
-        self.signature().as_field()
-    }
-    pub fn as_adt(self) -> Option<&'a AdtSig> {
-        self.signature().as_adt()
-    }
-    pub fn as_adt_constructor(self) -> Option<&'a AdtConstructorSig> {
-        self.signature().as_adt_constructor()
-    }
-}
-
 impl Globals {
-    pub fn resolve(&self, id: Spur) -> Option<ResolvedSymbol<'_>> {
-        self.symbol_table
-            .get(&id)
-            .map(|&mid| ResolvedSymbol { globals: self, mid })
+    pub fn resolve(&self, id: Spur) -> Option<&GlobalSignature> {
+        self.signatures.get(&id)
     }
 
-    /// Every declared field name, in declaration order (`MemberId`s are
-    /// handed out in registration order; `symbol_table` iteration is not).
-    pub fn field_names(&self) -> Vec<Spur> {
-        let mut fields: Vec<(MemberId, Spur)> = self
-            .symbol_table
+    /// The type parameters of the domain or ADT `id`, in declaration order.
+    pub fn type_params(&self, id: Spur) -> Option<&[Spur]> {
+        match self.resolve(id)? {
+            GlobalSignature::Domain(params) | GlobalSignature::Adt(params) => Some(params),
+            _ => None,
+        }
+    }
+
+    /// As [`Self::type_params`], for the owner of a declaration that is being
+    /// collected. An owner that is not there has a name that is declared twice,
+    /// which is already reported.
+    fn owner_params(&self, id: Spur) -> HashSet<Spur> {
+        self.type_params(id)
+            .unwrap_or_default()
             .iter()
-            .filter(|&(_, &mid)| self.signatures[mid].as_field().is_some())
-            .map(|(&name, &mid)| (mid, name))
-            .collect();
-        fields.sort_by_key(|&(mid, _)| usize::from(mid));
-        fields.into_iter().map(|(_, name)| name).collect()
+            .copied()
+            .collect()
+    }
+
+    /// Every declared field name, in declaration order.
+    pub fn field_names(&self) -> impl Iterator<Item = Spur> {
+        self.signatures
+            .iter()
+            .filter(|(_, sig)| sig.as_field().is_some())
+            .map(|(&name, _)| name)
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct GlobalsCollector<'i> {
     interner: &'i Interner,
-    signatures: TiVec<MemberId, GlobalSignature>,
-    symbol_table: HashMap<Spur, MemberId>,
-    ctor_by_name: HashMap<String, Spur>,
-    /// ADT field names are global identifiers in Viper, with one exception:
-    /// different ADTs may share one (resolved through the receiver's type).
-    dtor_by_name: HashMap<Spur, Vec<DtorInfo>>,
+    globals: Globals,
     /// Named domain axioms. Global identifiers in Viper, unique program-wide.
     axiom_names: HashSet<Spur>,
     /// Every ADT's type parameters. Scoped to their ADT, but like a local they
@@ -347,10 +260,7 @@ impl<'i> GlobalsCollector<'i> {
     pub fn new(interner: &'i Interner) -> Self {
         Self {
             interner,
-            signatures: TiVec::new(),
-            symbol_table: HashMap::default(),
-            ctor_by_name: HashMap::default(),
-            dtor_by_name: HashMap::default(),
+            globals: Globals::default(),
             axiom_names: HashSet::default(),
             adt_type_params: Vec::new(),
             errors: Vec::new(),
@@ -358,10 +268,15 @@ impl<'i> GlobalsCollector<'i> {
     }
 
     pub fn finalize(mut self) -> Result<Globals, Vec<DuplicateGlobalError>> {
-        // The names outside `symbol_table` clash with any global declared
+        // The names outside `Globals::signatures` clash with any global declared
         // anywhere in the file, so they can only be checked once all are in.
         let mut late: Vec<(Spur, GlobalKind)> = Vec::new();
-        late.extend(self.dtor_by_name.keys().map(|&f| (f, GlobalKind::AdtField)));
+        late.extend(
+            self.globals
+                .dtor_by_name
+                .keys()
+                .map(|&f| (f, GlobalKind::AdtField)),
+        );
         late.extend(self.axiom_names.iter().map(|&a| (a, GlobalKind::Axiom)));
         late.extend(
             self.adt_type_params
@@ -369,9 +284,11 @@ impl<'i> GlobalsCollector<'i> {
                 .map(|&t| (t, GlobalKind::TypeParam)),
         );
         for (id, this) in late {
-            let other = match self.symbol_table.get(&id) {
-                Some(&mid) => self.signatures[mid].kind(),
-                None if this == GlobalKind::Axiom && self.dtor_by_name.contains_key(&id) => {
+            let other = match self.globals.resolve(id) {
+                Some(sig) => sig.kind(),
+                None if this == GlobalKind::Axiom
+                    && self.globals.dtor_by_name.contains_key(&id) =>
+                {
                     GlobalKind::AdtField
                 }
                 None => continue,
@@ -379,12 +296,7 @@ impl<'i> GlobalsCollector<'i> {
             self.duplicate(id, this, other);
         }
         if self.errors.is_empty() {
-            Ok(Globals {
-                signatures: self.signatures,
-                symbol_table: self.symbol_table,
-                ctor_by_name: self.ctor_by_name,
-                dtor_by_name: self.dtor_by_name,
-            })
+            Ok(self.globals)
         } else {
             Err(self.errors)
         }
@@ -398,16 +310,12 @@ impl<'i> GlobalsCollector<'i> {
         });
     }
 
-    fn register(&mut self, name: &IdnDecl, sig: GlobalSignature) -> Option<MemberId> {
+    fn register(&mut self, name: &IdnDecl, sig: GlobalSignature) {
         let id = name.0.id();
-        if let Some(&mid) = self.symbol_table.get(&id) {
-            let other = self.signatures[mid].kind();
-            self.duplicate(id, sig.kind(), other);
-            None
+        if let Some(other) = self.globals.resolve(id) {
+            self.duplicate(id, sig.kind(), other.kind());
         } else {
-            let mid = self.signatures.push_and_get_key(sig);
-            self.symbol_table.insert(id, mid);
-            Some(mid)
+            self.globals.signatures.insert(id, sig);
         }
     }
 }
@@ -465,11 +373,8 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
     }
 
     fn walk_domain(&mut self, domain: &'ast super::Domain) {
-        let sig = DomainSig {
-            type_arity: domain.params.len(),
-            params: domain.params.iter().map(|p| p.0.id()).collect(),
-        };
-        self.register(&domain.name, GlobalSignature::Domain(sig));
+        let params = domain.params.iter().map(|p| p.0.id()).collect();
+        self.register(&domain.name, GlobalSignature::Domain(params));
     }
 
     fn walk_adt(&mut self, adt: &'ast super::Adt) {
@@ -481,23 +386,15 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
             }
             self.adt_type_params.push(id);
         }
-        let sig = AdtSig {
-            type_arity: adt.params.len(),
-            params: adt.params.iter().map(|p| p.0.id()).collect(),
-        };
-        self.register(&adt.name, GlobalSignature::Adt(sig));
+        let params = adt.params.iter().map(|p| p.0.id()).collect();
+        self.register(&adt.name, GlobalSignature::Adt(params));
     }
 
     fn walk_adt_constructor(&mut self, adt_cons: &'ast super::AdtConstructor) {
         let adt = adt_cons.adt().id();
         // The ADT (registered before its constructors) supplies the set of bound
         // type parameters, so generic field/return types lower to `Generic`.
-        let type_params: HashSet<Spur> = self
-            .symbol_table
-            .get(&adt)
-            .and_then(|mid| self.signatures[*mid].as_adt())
-            .map(|s| s.params.iter().copied().collect())
-            .unwrap_or_default();
+        let type_params = self.globals.owner_params(adt);
         let sig = AdtConstructorSig {
             params: adt_cons
                 .signature
@@ -508,14 +405,11 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
             ret: genericize(Type::from(adt_cons.signature.ret[0].ty()), &type_params),
             adt,
         };
-        let name_spur = adt_cons.signature.name.0.id();
-        self.ctor_by_name
-            .insert(self.interner.resolve(&name_spur).to_string(), name_spur);
         // Register each field as a destructor. A name repeated within one ADT
         // is a duplicate; one shared with another ADT is legal Viper.
         for field in adt_cons.destructors() {
             let field_spur = field.idn.0.id();
-            let owners = self.dtor_by_name.entry(field_spur).or_default();
+            let owners = self.globals.dtor_by_name.entry(field_spur).or_default();
             if owners.iter().any(|d| d.adt == adt) {
                 self.duplicate(field_spur, GlobalKind::AdtField, GlobalKind::AdtField);
                 continue;
@@ -547,12 +441,7 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
         };
         // The owning domain (registered before its elements) supplies the bound
         // type parameters, so generic arg/return types lower to `Generic`.
-        let type_params: HashSet<Spur> = self
-            .symbol_table
-            .get(&elem.domain.id())
-            .and_then(|mid| self.signatures[*mid].as_domain())
-            .map(|s| s.params.iter().copied().collect())
-            .unwrap_or_default();
+        let type_params = self.globals.owner_params(elem.domain.id());
         let sig = FunctionSig {
             params: func
                 .signature
