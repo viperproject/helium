@@ -6,38 +6,7 @@ use indexmap::IndexMap;
 use lasso::Spur;
 use rustc_hash::FxBuildHasher;
 
-use crate::viper::{
-    IdnDecl,
-    interner::Interner,
-    typed::{BuiltinCollection, Type},
-    walk::AstWalker,
-};
-
-/// Rewrite references to a bound type parameter into `Type::Generic`. The parser
-/// emits every named type as `Type::Domain(name, args)`, so a type-parameter use
-/// like `T` arrives as `Domain(T, [])`. Within a generic domain/ADT, such a
-/// nullary domain whose name is one of the declared parameters is actually a
-/// type variable; this turns it into `Generic(T)` so type inference can
-/// instantiate it. Recurses into type arguments (e.g. `List[T]`).
-fn genericize(ty: Type, params: &HashSet<Spur>) -> Type {
-    match ty {
-        Type::Domain(id, args) if args.is_empty() && params.contains(&id.0) => Type::Generic(id),
-        Type::Domain(id, args) => Type::Domain(
-            id,
-            args.into_iter().map(|a| genericize(a, params)).collect(),
-        ),
-        Type::Collection(c) => {
-            let g = |t: Box<Type>| Box::new(genericize(*t, params));
-            Type::Collection(match c {
-                BuiltinCollection::Seq(t) => BuiltinCollection::Seq(g(t)),
-                BuiltinCollection::Set(t) => BuiltinCollection::Set(g(t)),
-                BuiltinCollection::MultiSet(t) => BuiltinCollection::MultiSet(g(t)),
-                BuiltinCollection::Map(k, v) => BuiltinCollection::Map(g(k), g(v)),
-            })
-        }
-        other => other,
-    }
-}
+use crate::viper::{IdnDecl, interner::Interner, typed::Type, walk::AstWalker};
 
 #[derive(Debug, Clone)]
 pub struct FunctionSig {
@@ -146,13 +115,6 @@ impl GlobalSignature {
         }
     }
 
-    pub fn as_function(&self) -> Option<&FunctionSig> {
-        match self {
-            Self::Function(sig) => Some(sig),
-            _ => None,
-        }
-    }
-
     pub fn as_method(&self) -> Option<&MethodSig> {
         match self {
             Self::Method(sig) => Some(sig),
@@ -227,12 +189,8 @@ impl Globals {
     /// As [`Self::type_params`], for the owner of a declaration that is being
     /// collected. An owner that is not there has a name that is declared twice,
     /// which is already reported.
-    fn owner_params(&self, id: Spur) -> HashSet<Spur> {
-        self.type_params(id)
-            .unwrap_or_default()
-            .iter()
-            .copied()
-            .collect()
+    fn owner_params(&self, id: Spur) -> Vec<Spur> {
+        self.type_params(id).unwrap_or_default().to_vec()
     }
 
     /// Every declared field name, in declaration order.
@@ -324,7 +282,7 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
     fn walk_field(&mut self, field: &'ast super::Field) {
         self.register(
             &field.0.idn,
-            GlobalSignature::Field(Type::from(&field.0.ty)),
+            GlobalSignature::Field(Type::lower(&field.0.ty, &[])),
         );
     }
 
@@ -334,7 +292,7 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
                 .signature
                 .args
                 .iter()
-                .map(|p| Type::from(p.ty()))
+                .map(|p| Type::lower(p.ty(), &[]))
                 .collect(),
             has_body: pred.body.is_some(),
         };
@@ -347,9 +305,9 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
                 .signature
                 .args
                 .iter()
-                .map(|p| Type::from(p.ty()))
+                .map(|p| Type::lower(p.ty(), &[]))
                 .collect(),
-            ret: Type::from(func.signature.ret[0].ty()),
+            ret: Type::lower(func.signature.ret[0].ty(), &[]),
         };
         self.register(&func.signature.name, GlobalSignature::Function(sig));
     }
@@ -360,13 +318,13 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
                 .signature
                 .args
                 .iter()
-                .map(|p| Type::from(p.ty()))
+                .map(|p| Type::lower(p.ty(), &[]))
                 .collect(),
             rets: method
                 .signature
                 .ret
                 .iter()
-                .map(|r| Type::from(r.ty()))
+                .map(|r| Type::lower(r.ty(), &[]))
                 .collect(),
         };
         self.register(&method.signature.name, GlobalSignature::Method(sig));
@@ -400,9 +358,9 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
                 .signature
                 .args
                 .iter()
-                .map(|p| genericize(Type::from(p.ty()), &type_params))
+                .map(|p| Type::lower(p.ty(), &type_params))
                 .collect(),
-            ret: genericize(Type::from(adt_cons.signature.ret[0].ty()), &type_params),
+            ret: Type::lower(adt_cons.signature.ret[0].ty(), &type_params),
             adt,
         };
         // Register each field as a destructor. A name repeated within one ADT
@@ -416,7 +374,7 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
             }
             owners.push(DtorInfo {
                 adt,
-                ty: genericize(Type::from(&field.ty), &type_params),
+                ty: Type::lower(&field.ty, &type_params),
             });
         }
         self.register(
@@ -447,9 +405,9 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
                 .signature
                 .args
                 .iter()
-                .map(|p| genericize(Type::from(p.ty()), &type_params))
+                .map(|p| Type::lower(p.ty(), &type_params))
                 .collect(),
-            ret: genericize(Type::from(func.signature.ret[0].ty()), &type_params),
+            ret: Type::lower(func.signature.ret[0].ty(), &type_params),
         };
         self.register(&func.signature.name, GlobalSignature::DomainFunction(sig));
     }

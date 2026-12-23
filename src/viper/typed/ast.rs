@@ -39,26 +39,27 @@ pub enum Type {
     Domain(Ident, Vec<Type>),
 }
 
-impl From<&crate::viper::parsed::ast::Type> for Type {
-    fn from(t: &crate::viper::parsed::ast::Type) -> Self {
+impl Type {
+    /// Lower a parsed type. The parser emits every named type as a `Domain`, so
+    /// a type parameter in scope (`type_params`) arrives as `Domain(T, [])` and
+    /// becomes `Generic(T)` here.
+    pub fn lower(ty: &crate::viper::parsed::ast::Type, type_params: &[Spur]) -> Self {
         use crate::viper::parsed::ast::Type as A;
-        match t {
+        let lower = |ty| Self::lower(ty, type_params);
+        let boxed = |ty| Box::new(lower(ty));
+        match ty {
             A::Bool => Type::Bool,
             A::Int => Type::Int,
             A::Real => Type::Real,
             A::Ref => Type::Ref,
-            A::Domain(id, args) => {
-                Type::Domain(Ident(id.id()), args.iter().map(Self::from).collect())
+            A::Domain(id, args) if args.is_empty() && type_params.contains(&id.id()) => {
+                Type::Generic(Ident(id.id()))
             }
-            A::Seq(ty) => Type::Collection(BuiltinCollection::Seq(Box::new(Self::from(&**ty)))),
-            A::Set(ty) => Type::Collection(BuiltinCollection::Set(Box::new(Self::from(&**ty)))),
-            A::Map(k, v) => Type::Collection(BuiltinCollection::Map(
-                Box::new(Self::from(&**k)),
-                Box::new(Self::from(&**v)),
-            )),
-            A::Multiset(ty) => {
-                Type::Collection(BuiltinCollection::MultiSet(Box::new(Self::from(&**ty))))
-            }
+            A::Domain(id, args) => Type::Domain(Ident(id.id()), args.iter().map(lower).collect()),
+            A::Seq(ty) => Type::Collection(BuiltinCollection::Seq(boxed(ty))),
+            A::Set(ty) => Type::Collection(BuiltinCollection::Set(boxed(ty))),
+            A::Map(k, v) => Type::Collection(BuiltinCollection::Map(boxed(k), boxed(v))),
+            A::Multiset(ty) => Type::Collection(BuiltinCollection::MultiSet(boxed(ty))),
         }
     }
 }

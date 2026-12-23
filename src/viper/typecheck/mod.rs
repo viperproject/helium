@@ -56,20 +56,21 @@ fn check_predicate_foldable(
 
 /// Viper's well-formedness of a written type: every named type is a declared
 /// domain or ADT applied to as many type arguments as it declares, or a type
-/// parameter in scope (`is_param`). Nothing else checks this — `Type::from`
+/// parameter in scope (`type_params`). Nothing else checks this — `Type::lower`
 /// turns any name into an opaque domain type.
 fn check_type(
     ty: &viper::Type,
     globals: &Globals,
     interner: &Interner,
-    is_param: &dyn Fn(Spur) -> bool,
+    type_params: &[Spur],
 ) -> Result<(), TypeError> {
     use crate::viper::parsed::ast::Type as P;
+    let check = |ty| check_type(ty, globals, interner, type_params);
     match ty {
         P::Bool | P::Int | P::Real | P::Ref => Ok(()),
         P::Domain(id, args) => {
             let name = id.id();
-            if args.is_empty() && is_param(name) {
+            if args.is_empty() && type_params.contains(&name) {
                 return Ok(());
             }
             let expected = match globals.type_params(name) {
@@ -91,15 +92,25 @@ fn check_type(
                     found: args.len(),
                 });
             }
-            args.iter()
-                .try_for_each(|a| check_type(a, globals, interner, is_param))
+            args.iter().try_for_each(check)
         }
-        P::Seq(ty) | P::Set(ty) | P::Multiset(ty) => check_type(ty, globals, interner, is_param),
+        P::Seq(ty) | P::Set(ty) | P::Multiset(ty) => check(ty),
         P::Map(k, v) => {
-            check_type(k, globals, interner, is_param)?;
-            check_type(v, globals, interner, is_param)
+            check(k)?;
+            check(v)
         }
     }
+}
+
+/// Lower a written type, checking it with [`check_type`].
+fn lower_type(
+    ty: &viper::Type,
+    globals: &Globals,
+    interner: &Interner,
+    type_params: &[Spur],
+) -> Result<Type, TypeError> {
+    check_type(ty, globals, interner, type_params)?;
+    Ok(Type::lower(ty, type_params))
 }
 
 /// Persistent lexical environment for a declaration (function, method, or predicate).
@@ -110,6 +121,10 @@ fn check_type(
 struct LocalEnv<'g> {
     globals: &'g Globals,
     interner: &'g Interner,
+    /// The type parameters in scope: those of the owning domain while its
+    /// axioms are typechecked, none anywhere else. They are **rigid**: such a
+    /// `Generic` is legal without a `subst` entry and unifies only with itself.
+    type_params: &'g [Spur],
     locals: HashMap<Spur, TypedIdent>,
     names: MethodNames,
     /// The method's parameters: in scope like any local, but not assignable.
@@ -129,6 +144,7 @@ impl<'g> LocalEnv<'g> {
         Self {
             globals,
             interner,
+            type_params: &[],
             locals: HashMap::default(),
             names: MethodNames::default(),
             params: HashSet::default(),
@@ -177,8 +193,8 @@ impl<'g> LocalEnv<'g> {
             .map_or(Ident(name), |local| local.name)
     }
 
-    fn check_type(&self, ty: &viper::Type) -> Result<(), TypeError> {
-        check_type(ty, self.globals, self.interner, &|_| false)
+    fn lower_type(&self, ty: &viper::Type) -> Result<Type, TypeError> {
+        lower_type(ty, self.globals, self.interner, self.type_params)
     }
 
     /// Typecheck a pure expression and lower it to `typed`.
@@ -203,7 +219,7 @@ impl<'g> LocalEnv<'g> {
     }
 
     /// Typecheck a domain axiom body: a closed boolean expression with the
-    /// owning domain's type parameters (`rigid`) in scope as rigid types.
+    /// owning domain's `type_params` in scope.
     /// Applies Silver's `ground()` rule: a generic-instantiation variable no
     /// argument pinned defaults to the enclosing domain's parameter itself
     /// (making the axiom implicitly generic over it); one from a foreign
@@ -211,10 +227,8 @@ impl<'g> LocalEnv<'g> {
     fn typecheck_axiom(
         &self,
         exp: &mut viper::Exp,
-        rigid: &[Spur],
     ) -> Result<TypedPureExp<typed::AxiomExt>, TypeError> {
         let mut c = ConstraintCtx::new(self, None);
-        c.rigid_generics = rigid.iter().copied().collect();
         let root = c.constrain_pure(exp)?;
         c.impose_type(root, &Type::Bool, &HashMap::default())?;
         c.resolve_shared_destructors()?;
@@ -233,7 +247,7 @@ impl<'g> LocalEnv<'g> {
             if !unconstrained {
                 continue;
             }
-            if c.rigid_generics.contains(&name) {
+            if self.type_params.contains(&name) {
                 c.tc.impose(key.concretizes_explicit(ViperTcType::Generic(Ident(name))))?;
             } else {
                 return Err(TypeError::UnconstrainedTypeParamInAxiom(
@@ -242,9 +256,7 @@ impl<'g> LocalEnv<'g> {
             }
         }
         let table = c.tc.type_check().map_err(TypeError::from)?;
-        LoweringCtx::new(self, &table)
-            .with_rigid(rigid)
-            .lower_pure::<typed::AxiomExt>(exp)
+        LoweringCtx::new(self, &table).lower_pure::<typed::AxiomExt>(exp)
     }
 
     /// Typecheck a spatial (assertion) expression and lower it to `typed`.
@@ -340,10 +352,6 @@ struct ConstraintCtx<'a, 'g> {
     let_bindings: HashMap<Spur, TcKey>,
     /// Return type for the enclosing function, enabling `result`; None otherwise.
     result_ty: Option<Type>,
-    /// Type parameters in scope as **rigid** types (a domain's params while
-    /// typechecking its axioms): a `Generic` mentioning one is legal without a
-    /// `subst` entry and unifies only with itself. Empty everywhere else.
-    rigid_generics: HashSet<Spur>,
     /// Every generic-instantiation variable minted by `instantiate_generics`,
     /// with the type-parameter name it instantiates. Lets the axiom path apply
     /// Silver's `ground()` defaulting to the ones no argument pinned.
@@ -370,7 +378,6 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             tc: TypeChecker::without_vars(),
             let_bindings: HashMap::default(),
             result_ty,
-            rigid_generics: HashSet::default(),
             generic_insts: Vec::new(),
             shared_dtors: Vec::new(),
             arith: Vec::new(),
@@ -384,23 +391,11 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
 struct LoweringCtx<'a, 'g> {
     env: &'a LocalEnv<'g>,
     table: &'a TypeTable,
-    /// Type parameters in scope as rigid types (a domain's, while lowering its
-    /// axioms): a bare binder type naming one lowers to `Generic`.
-    rigid: Vec<Spur>,
 }
 
 impl<'a, 'g> LoweringCtx<'a, 'g> {
     fn new(env: &'a LocalEnv<'g>, table: &'a TypeTable) -> Self {
-        Self {
-            env,
-            table,
-            rigid: Vec::new(),
-        }
-    }
-
-    fn with_rigid(mut self, rigid: &[Spur]) -> Self {
-        self.rigid = rigid.to_vec();
-        self
+        Self { env, table }
     }
 
     fn resolved_ty(&self, exp: &viper::Exp) -> Result<Type, TypeError> {
@@ -671,9 +666,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                     self.env.interner.resolve(&spur).to_string(),
                 ));
             }
-            self.check_binder_type(&bv.ty)?;
-            let rigid: Vec<Spur> = self.rigid_generics.iter().copied().collect();
-            let ty = type_with_generics(&bv.ty, &rigid);
+            let ty = self.env.lower_type(&bv.ty)?;
             let bk = self.tc.new_term_key();
             self.impose_type(bk, &ty, &HashMap::default())?;
             let prev = self.let_bindings.insert(bv.idn.0.id(), bk);
@@ -759,11 +752,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             }
 
             ExpKind::Ascribe(inner, ascribed_ty) => {
-                self.check_binder_type(ascribed_ty)?;
-                // As for a binder: a type parameter in scope (a domain axiom's
-                // `T`) is that parameter, not a type of the same name.
-                let rigid: Vec<Spur> = self.rigid_generics.iter().copied().collect();
-                let target = type_with_generics(ascribed_ty, &rigid);
+                let target = self.env.lower_type(ascribed_ty)?;
                 let inner_key = self.constrain_pure(inner)?;
                 self.impose_type(inner_key, &target, &HashMap::default())?;
                 self.impose_type(key, &target, &HashMap::default())?;
@@ -860,9 +849,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             | ExpKind::MultisetLit(ty, elems) => {
                 let elem = literal_key(self, key)?;
                 if let Some(t) = ty {
-                    self.check_binder_type(t)?;
-                    let rigid: Vec<Spur> = self.rigid_generics.iter().copied().collect();
-                    let written = type_with_generics(t, &rigid);
+                    let written = self.env.lower_type(t)?;
                     self.impose_type(elem, &written, &HashMap::default())?;
                 }
                 for e in elems {
@@ -914,9 +901,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             ExpKind::MapLit(ty, entries) => {
                 let (k, v) = self.map_key(key)?;
                 if let Some(t) = ty {
-                    self.check_binder_type(t)?;
-                    let rigid: Vec<Spur> = self.rigid_generics.iter().copied().collect();
-                    let written = type_with_generics(t, &rigid);
+                    let written = self.env.lower_type(t)?;
                     self.impose_type(key, &written, &HashMap::default())?;
                 }
                 for entry in entries {
@@ -1063,8 +1048,6 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         Ok(())
     }
 
-    /// [`check_type`] for a type written inside an expression; in an axiom
-    /// the owning domain's parameters are in scope.
     /// Make `key` a `Seq`, its children `[E, Bool, Int, E]` (see
     /// `lattice::MEMBER`), and return its element key `E`. Every key made a
     /// `Seq` goes through here, so whatever is later equated with it shares
@@ -1135,12 +1118,6 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         let index = self.tc.get_child_key(key, INDEX)?;
         let elem = self.tc.get_child_key(key, ELEMENT)?;
         Ok((index, elem))
-    }
-
-    fn check_binder_type(&self, ty: &viper::Type) -> Result<(), TypeError> {
-        check_type(ty, self.env.globals, self.env.interner, &|p| {
-            self.rigid_generics.contains(&p)
-        })
     }
 
     fn constrain_unop(
@@ -1324,7 +1301,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                     if var != key {
                         self.tc.impose(key.equate_with(var))?;
                     }
-                } else if self.rigid_generics.contains(&id.0) {
+                } else if self.env.type_params.contains(&id.0) {
                     self.tc
                         .impose(key.concretizes_explicit(ViperTcType::Generic(*id)))?;
                 } else {
@@ -1714,13 +1691,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                     ty: Type::Bool,
                     exp: Box::new(kind),
                 };
-                let bound: Vec<TypedIdent> = bound_vars
-                    .iter()
-                    .map(|bv| TypedIdent {
-                        name: Ident(bv.idn.0.id()),
-                        ty: type_with_generics(&bv.ty, &self.rigid),
-                    })
-                    .collect();
+                let bound = self.lower_binders(bound_vars);
                 let lowered_triggers = self.lower_triggers::<Ext>(triggers)?;
                 let mut body = self.lower_pure::<Ext>(body)?;
                 check_triggers(&bound, &lowered_triggers, self.env.interner)?;
@@ -1876,6 +1847,15 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         }
     }
 
+    /// The bound variables of a quantifier, whose types are already checked.
+    fn lower_binders(&self, bound_vars: &[IdnDeclTyped]) -> Vec<TypedIdent> {
+        let lower = |bv: &IdnDeclTyped| TypedIdent {
+            name: Ident(bv.idn.0.id()),
+            ty: Type::lower(&bv.ty, self.env.type_params),
+        };
+        bound_vars.iter().map(lower).collect()
+    }
+
     /// Lower a quantifier's trigger groups (shared by the pure quantifiers and the
     /// quantified permission). Their shape is checked by [`check_triggers`].
     fn lower_triggers<Ext: PureExt>(
@@ -2011,13 +1991,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
             ExpKind::Quantifier(QuantifierKind::Forall, bound_vars, triggers, body)
                 if mentions_acc(body) =>
             {
-                let bound: Vec<TypedIdent> = bound_vars
-                    .iter()
-                    .map(|bv| TypedIdent {
-                        name: Ident(bv.idn.0.id()),
-                        ty: type_with_generics(&bv.ty, &self.rigid),
-                    })
-                    .collect();
+                let bound = self.lower_binders(bound_vars);
                 let lowered_triggers = self.lower_triggers::<Ext>(triggers)?;
                 if !lowered_triggers.is_empty() {
                     check_triggers(&bound, &lowered_triggers, self.env.interner)?;
@@ -2279,8 +2253,8 @@ fn lower_statement(
         S::Var(decls, init) => {
             let mut typed_decls = Vec::with_capacity(decls.len());
             for d in decls.iter() {
-                ctx.check_type(&d.ty)?;
-                typed_decls.push(ctx.add_local(d.idn.0.id(), Type::from(&d.ty))?.clone());
+                let ty = ctx.lower_type(&d.ty)?;
+                typed_decls.push(ctx.add_local(d.idn.0.id(), ty)?.clone());
             }
             let lhs_types: Vec<Type> = typed_decls.iter().map(|d| d.ty.clone()).collect();
             let lowered_rhs = init
@@ -2512,49 +2486,10 @@ fn typecheck_field(
     globals: &Globals,
     interner: &Interner,
 ) -> Result<typed::Declaration, TypeError> {
-    check_type(&field.0.ty, globals, interner, &|_| false)?;
     Ok(typed::Declaration::Field(typed::Field(TypedIdent {
         name: Ident(field.0.idn.0.id()),
-        ty: Type::from(&field.0.ty),
+        ty: lower_type(&field.0.ty, globals, interner, &[])?,
     })))
-}
-
-/// Lower a parsed type, resolving a bare `Domain(p, [])` whose head is one of
-/// `type_params` to `Generic(p)` (the parser emits every named type as a
-/// `Domain`, so a type-parameter use arrives erased). Used for ADT variant field
-/// types, which may mention the owning ADT's parameters.
-fn type_with_generics(ty: &viper::Type, type_params: &[lasso::Spur]) -> Type {
-    use crate::viper::parsed::ast::Type as P;
-    match ty {
-        P::Bool => Type::Bool,
-        P::Int => Type::Int,
-        P::Real => Type::Real,
-        P::Ref => Type::Ref,
-        P::Domain(id, args) if args.is_empty() && type_params.contains(&id.id()) => {
-            Type::Generic(Ident(id.id()))
-        }
-        P::Domain(id, args) => Type::Domain(
-            Ident(id.id()),
-            args.iter()
-                .map(|a| type_with_generics(a, type_params))
-                .collect(),
-        ),
-        P::Seq(t) => Type::Collection(BuiltinCollection::Seq(Box::new(type_with_generics(
-            t,
-            type_params,
-        )))),
-        P::Set(t) => Type::Collection(BuiltinCollection::Set(Box::new(type_with_generics(
-            t,
-            type_params,
-        )))),
-        P::Map(k, v) => Type::Collection(BuiltinCollection::Map(
-            Box::new(type_with_generics(k, type_params)),
-            Box::new(type_with_generics(v, type_params)),
-        )),
-        P::Multiset(t) => Type::Collection(BuiltinCollection::MultiSet(Box::new(
-            type_with_generics(t, type_params),
-        ))),
-    }
 }
 
 /// Convert a parsed ADT into its typed declaration. Variant field types are
@@ -2574,10 +2509,9 @@ fn typecheck_adt(
             let idn = field.idn().ok_or_else(|| {
                 TypeError::Other("anonymous ADT variant field is unsupported".to_string())
             })?;
-            check_type(field.ty(), globals, interner, &|p| type_params.contains(&p))?;
             params.push(TypedIdent {
                 name: Ident(idn.0.id()),
-                ty: type_with_generics(field.ty(), type_params),
+                ty: lower_type(field.ty(), globals, interner, type_params)?,
             });
         }
         variants.push(typed::AdtVariant {
@@ -2592,72 +2526,52 @@ fn typecheck_adt(
     }))
 }
 
-/// A domain function's typed signature. Argument and result types are lowered
-/// with the owning domain's `type_params` in scope, so a type-parameter use
-/// (`f1(x: T): Int`) becomes `Generic(T)` rather than an opaque `Domain(T, [])`.
-fn domain_function_to_typed(
-    df: &viper::DomainFunction,
-    type_params: &[lasso::Spur],
-) -> typed::DomainFunction {
-    let lower = |arg: &viper::ArgOrType| type_with_generics(arg.ty(), type_params);
-    typed::DomainFunction {
-        unique: df.unique,
-        name: Ident(df.signature.name.0.id()),
-        params: df.signature.args.iter().map(lower).collect(),
-        ret: lower(&df.signature.ret[0]),
-    }
-}
-
-/// A domain function's signature: well-formed types (the domain's parameters
-/// in scope) and distinct parameter names.
-fn check_domain_function(
+/// Typecheck a domain function: well-formed types, with the type parameters of
+/// its domain in scope, and distinct parameter names.
+fn typecheck_domain_function(
     df: &viper::DomainFunction,
     type_params: &[Spur],
     globals: &Globals,
     interner: &Interner,
-) -> Result<(), TypeError> {
-    let is_param = |p| type_params.contains(&p);
+) -> Result<typed::DomainFunction, TypeError> {
+    let name = df.signature.name.0.id();
     if df.unique && !df.signature.args.is_empty() {
         return Err(TypeError::UniqueFunctionWithParams(
-            interner.resolve(&df.signature.name.0.id()).to_string(),
+            interner.resolve(&name).to_string(),
         ));
     }
     let mut names = HashSet::default();
-    for arg in df.signature.args.iter().chain(&df.signature.ret) {
-        check_type(arg.ty(), globals, interner, &is_param)?;
-        if let Some(idn) = arg.idn()
-            && !names.insert(idn.0.id())
-        {
-            return Err(TypeError::ShadowedName(
+    let mut lower = |arg: &viper::ArgOrType| {
+        let ty = lower_type(arg.ty(), globals, interner, type_params)?;
+        match arg.idn() {
+            Some(idn) if !names.insert(idn.0.id()) => Err(TypeError::ShadowedName(
                 interner.resolve(&idn.0.id()).to_string(),
-            ));
+            )),
+            _ => Ok(ty),
         }
-    }
-    Ok(())
+    };
+    let params = df.signature.args.iter().map(&mut lower);
+    Ok(typed::DomainFunction {
+        unique: df.unique,
+        name: Ident(name),
+        params: params.collect::<Result<_, _>>()?,
+        ret: lower(&df.signature.ret[0])?,
+    })
 }
 
-fn collect_params(args: &[viper::ArgOrType]) -> Vec<TypedIdent> {
-    args.iter()
-        .map(|p| {
-            let idn = p
-                .idn()
-                .expect("only a domain function has unnamed parameters");
-            TypedIdent {
-                name: Ident(idn.0.id()),
-                ty: Type::from(p.ty()),
-            }
-        })
-        .collect()
-}
-
-fn add_arg_locals(ctx: &mut LocalEnv, args: &[viper::ArgOrType]) -> Result<(), TypeError> {
-    for arg in args {
-        ctx.check_type(arg.ty())?;
-        if let viper::ArgOrType::Arg(decl) = arg {
-            ctx.add_local(decl.idn.0.id(), Type::from(&decl.ty))?;
-        }
-    }
-    Ok(())
+/// Bring the parameters or results of a signature into scope.
+fn declare_args(
+    ctx: &mut LocalEnv,
+    args: &[viper::ArgOrType],
+) -> Result<Vec<TypedIdent>, TypeError> {
+    let declare = |arg: &viper::ArgOrType| {
+        let ty = ctx.lower_type(arg.ty())?;
+        let idn = arg
+            .idn()
+            .expect("only a domain function has parameters without a name");
+        Ok(ctx.add_local(idn.0.id(), ty)?.clone())
+    };
+    args.iter().map(declare).collect()
 }
 
 fn typecheck_predicate(
@@ -2666,10 +2580,9 @@ fn typecheck_predicate(
     interner: &Interner,
 ) -> Result<typed::Declaration, TypeError> {
     let name = Ident(pred.signature.name.0.id());
-    let params = collect_params(&pred.signature.args);
 
     let mut ctx = LocalEnv::new(globals, interner);
-    add_arg_locals(&mut ctx, &pred.signature.args)?;
+    let params = declare_args(&mut ctx, &pred.signature.args)?;
 
     // `fold` and `unfold` share one snapshot, so the two sides of a pair could
     // not be told apart by it (Silicon issue #271).
@@ -2697,23 +2610,11 @@ fn typecheck_function(
     globals: &Globals,
     interner: &Interner,
 ) -> Result<typed::Declaration, TypeError> {
-    let func_spur = func.signature.name.0.id();
-    let name = Ident(func_spur);
-    let params = collect_params(&func.signature.args);
-    let ret_ty = globals
-        .resolve(func_spur)
-        .and_then(|s| s.as_function())
-        .map(|sig| sig.ret.clone())
-        .ok_or_else(|| {
-            TypeError::Other(format!(
-                "internal: function `{}` not in globals",
-                interner.resolve(&func_spur)
-            ))
-        })?;
+    let name = Ident(func.signature.name.0.id());
 
     let mut ctx = LocalEnv::new(globals, interner);
-    add_arg_locals(&mut ctx, &func.signature.args)?;
-    ctx.check_type(func.signature.ret[0].ty())?;
+    let params = declare_args(&mut ctx, &func.signature.args)?;
+    let ret_ty = ctx.lower_type(func.signature.ret[0].ty())?;
 
     // The caller fills the precondition's snapshot and the unfolded body reads
     // it, so both sides of a pair must hold the same permissions: none (Silicon
@@ -2769,8 +2670,6 @@ fn typecheck_method(
     interner: &mut Interner,
 ) -> Result<typed::Declaration, TypeError> {
     let name = Ident(method.signature.name.0.id());
-    let params = collect_params(&method.signature.args);
-    let rets = collect_params(&method.signature.ret);
 
     let mut names = MethodNames::default();
     if let Some(body) = &method.body {
@@ -2779,17 +2678,12 @@ fn typecheck_method(
     let mut ctx = LocalEnv::new(globals, interner);
     ctx.names = names;
 
-    add_arg_locals(&mut ctx, &method.signature.args)?;
-    ctx.params = method
-        .signature
-        .args
-        .iter()
-        .filter_map(|a| a.idn().map(|idn| idn.0.id()))
-        .collect();
+    let params = declare_args(&mut ctx, &method.signature.args)?;
+    ctx.params = params.iter().map(|p| p.name.0).collect();
 
     let requires = combine_spatial::<typed::HeapExt>(&mut method.contract.precondition, &ctx)?;
 
-    add_arg_locals(&mut ctx, &method.signature.ret)?;
+    let rets = declare_args(&mut ctx, &method.signature.ret)?;
 
     let ensures = combine_spatial::<MethodEnsuresExt>(&mut method.contract.postcondition, &ctx)?;
 
@@ -3121,14 +3015,10 @@ pub fn typecheck_program_reporting(
         {
             let params = globals.type_params(de.domain.id());
             let params = params.expect("a declared domain");
-            if let Err(e) = check_domain_function(df, params, globals, &interner) {
-                errors.push((interner.resolve(&de.domain.id()).to_string(), e));
-                continue;
+            match typecheck_domain_function(df, params, globals, &interner) {
+                Ok(f) => domain_fns.entry(de.domain.id()).or_default().push(f),
+                Err(e) => errors.push((interner.resolve(&de.domain.id()).to_string(), e)),
             }
-            domain_fns
-                .entry(de.domain.id())
-                .or_default()
-                .push(domain_function_to_typed(df, params));
         }
     }
 
@@ -3155,9 +3045,9 @@ pub fn typecheck_program_reporting(
             && !misplaced.contains(&i)
         {
             let params = globals.type_params(de.domain.id());
-            let params = params.expect("a declared domain");
-            let env = LocalEnv::new(globals, &interner);
-            let result = env.typecheck_axiom(&mut ax.exp.0, params).and_then(|exp| {
+            let mut env = LocalEnv::new(globals, &interner);
+            env.type_params = params.expect("a declared domain");
+            let result = env.typecheck_axiom(&mut ax.exp.0).and_then(|exp| {
                 check_axiom_function_calls(&exp, &fns_with_precond, &interner)?;
                 Ok(typed::Axiom {
                     name: ax.name.as_ref().map(|n| Ident(n.0.id())),
@@ -3827,7 +3717,7 @@ function f(): Pair[Int, Bool] { mk(1, true) }
     }
 
     #[test]
-    fn domain_generic_signatures_are_genericized_and_calls_infer() {
+    fn domain_signatures_mention_type_params_and_calls_infer() {
         // A generic domain's function signatures must carry `Generic(T)` for a
         // type-parameter use (not an opaque `Domain(T, [])`), and calls in a
         // method body must infer the instantiation: `f2(2): U => Bool`,
@@ -3851,7 +3741,7 @@ method client() {
         )
         .expect("expected Ok");
 
-        // The two-parameter domain's functions carry genericized signatures.
+        // The two-parameter domain's signatures mention its type parameters.
         let generic = program
             .decls
             .iter()
