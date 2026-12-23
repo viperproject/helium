@@ -170,7 +170,13 @@ fn location_chunks(ctx: &VerifyContext<'_>, h: &Heap) -> Vec<LocationChunk> {
 /// the collapse mechanics both axioms rely on — is unchanged, and no
 /// [`VerifyContext::assume_guarded`] implication chain is built. With empty guards this is byte-identical to the pre-gating
 /// encoding, so the unconditional hot path pays nothing.
+///
+/// Neither is stated in a unit whose amounts are per share
+/// ([`Amounts::PerShare`](crate::vmir::Amounts::PerShare)).
 pub(super) fn assume_location_axioms(ctx: &mut VerifyContext<'_>, h: &Heap) {
+    if ctx.amounts == crate::vmir::Amounts::PerShare {
+        return;
+    }
     let chunks = location_chunks(ctx, h);
     if chunks.is_empty() {
         return;

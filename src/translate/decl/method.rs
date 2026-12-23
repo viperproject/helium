@@ -167,6 +167,7 @@ impl MethodTranslator<'_, Metaed> {
                     name,
                     params,
                     precond: vmir::Precond::SelfFramed,
+                    amounts: vmir::Amounts::Exact,
                     body,
                 },
             );
@@ -240,6 +241,7 @@ impl MethodTranslator<'_, Metaed> {
                     name,
                     params,
                     precond,
+                    amounts: vmir::Amounts::Exact,
                     body,
                 },
             );

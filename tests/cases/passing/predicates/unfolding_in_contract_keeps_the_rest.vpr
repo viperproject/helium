@@ -1,0 +1,90 @@
+// suite: no-z3
+// An `unfolding` in a contract opens the share that it names beside what is held
+// already, as it does in a statement.
+
+field f: Int
+
+function body(b: Bool): Bool
+  requires b
+  ensures b
+{ true }
+
+function read(x: Ref): Int
+  requires acc(x.f, wildcard)
+{ x.f }
+
+predicate Field(x: Ref) { acc(x.f) }
+predicate Half(x: Ref) { acc(x.f, 1/2) }
+
+predicate Two(x: Ref, y: Ref) { acc(x.f) && acc(y.f) }
+
+predicate Nested(x: Ref) { Field(x) && x != null }
+
+method two_thirds(x: Ref, y: Ref)
+  requires acc(Two(x, y), 2/3) && (unfolding acc(Two(x, y), 2/3) in body(x != y))
+{
+  assert x != y
+}
+
+method beside_a_field(x: Ref, y: Ref)
+  requires acc(x.f) && Field(y) && (unfolding Field(y) in x.f == y.f && body(x != y))
+{
+  assert x != y
+}
+
+method after_the_unfolding(x: Ref, y: Ref)
+  requires acc(x.f) && Field(y) && (unfolding Field(y) in y.f == 0) && body(x != y)
+{ }
+
+method two_unfoldings(x: Ref, y: Ref)
+  requires Field(x) && Field(y) && (unfolding Field(x) in (unfolding Field(y) in body(x != y)))
+{
+  assert x != y
+}
+
+method half_by_half(x: Ref)
+  requires Field(x) &&
+    (unfolding acc(Field(x), 1/2) in (unfolding acc(Field(x), 1/2) in x.f == 0))
+{ }
+
+method variable_share(x: Ref, q: Perm)
+  requires q > none && acc(Two(x, x), q) && (unfolding acc(Two(x, x), q) in x.f == 0)
+{
+  assert unfolding acc(Two(x, x), q) in x.f == 0
+}
+
+method variable_share_beside_a_field(x: Ref, q: Perm)
+  requires q > none && acc(Field(x), q) && acc(x.f, 1/4)
+  requires unfolding acc(Field(x), q) in x.f == 0
+{
+  assert x.f == 0
+}
+
+// In a function `q` stands for `0 < q ? wildcard : none`.
+function variable_share_in_function(x: Ref, q: Perm): Bool
+  requires q > none && acc(Half(x), q)
+  requires unfolding acc(Half(x), q) in x.f == 0
+{ true }
+
+function share_on_the_other_arm(x: Ref, b: Bool, q: Perm): Bool
+  requires q > none && (b ? true : acc(Half(x), q))
+  requires b ? true : (unfolding acc(Half(x), q) in x.f == 0)
+{ true }
+
+method in_old(x: Ref, y: Ref)
+  requires acc(x.f) && Field(y)
+  ensures acc(x.f) && Field(y) && old(unfolding Field(y) in body(x != y))
+{ }
+
+method under_condition(x: Ref, b: Bool)
+  requires acc(x.f) && (b ==> Field(x)) && (b ==> (unfolding Field(x) in body(false)))
+{
+  assert !b
+}
+
+// Under the condition, another `unfolding` and a call use the opened heap.
+method nested_under_condition(x: Ref, b: Bool)
+  requires Nested(x) && (b ==> (unfolding Nested(x) in (unfolding Field(x) in read(x) == 0)))
+{
+  assert b ==> (unfolding Nested(x) in (unfolding Field(x) in read(x) == 0))
+}

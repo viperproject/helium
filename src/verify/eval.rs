@@ -266,9 +266,10 @@ impl EvalState {
         self.heaps.push(heap);
     }
 
-    /// The region of a heap built here: the current block's cube, lowered.
-    /// Never the instruction's own pc, whose suffix beyond the cube gates that
-    /// one instruction only, not the heap the walk goes on with.
+    /// The region of a heap that the walk goes on with: the current block's cube,
+    /// lowered. Never the instruction's own pc, whose suffix beyond the cube gates
+    /// that one instruction only. (A heap that is used only under the same suffix,
+    /// as what an `unfolding` opens, does have the instruction's pc as its region.)
     ///
     /// In a join phase the cube is resolvable only once the join's reach
     /// values are defined. The lowering emits the `Merge` and everything after
@@ -354,10 +355,12 @@ pub(crate) fn format_inst(
 ///
 /// The heap is used under `pc` (see [`Heap::at`]), which must establish the
 /// region it was built in: an `old[L]` read fails where `L` may not have been
-/// reached. A read passes its effective pc; an instruction that builds a new
-/// heap passes [`EvalState::region`], so the result's region is the block's
-/// cube. That holds for the empty heap too: a heap built on it in a block (a
-/// loop head's invariant inhale) exists only where that block is reached.
+/// reached. A read passes its effective pc, and so do a resource inhale or exhale
+/// and the `Sub` that yields a value. For a statement that is the block's cube, for
+/// an `unfolding` also the condition under which it is reached. Any other
+/// instruction that builds a new heap passes [`EvalState::region`], the block's
+/// cube. That holds for the empty heap too: a heap built on it in a block (a loop
+/// head's invariant inhale) exists only where that block is reached.
 pub(crate) fn get_heap(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,

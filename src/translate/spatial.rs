@@ -164,10 +164,8 @@ pub(crate) fn lower_spatial_ensures(
                 base: HeapVal::Empty,
                 bind: vmir::Bind::Bound(snap),
                 call: vmir::ResourceCall { resource, args },
-                // `1/1`, NOT `wildcard`: the scale multiplies each footprint
-                // slot's own permission, so `1/1` reproduces the amounts the
-                // dedicated instruction used (`1 * p` folds away). A wildcard
-                // scale would silently rewrite every slot to `w * p`.
+                // `1/1`, NOT `wildcard`: at a whole the slots keep their own
+                // amounts. A wildcard scale would rewrite every slot to `w * p`.
                 perm: vmir::PermVal::write(),
             })
         },
@@ -532,7 +530,7 @@ pub(crate) fn lower_assertion_bool<Ext: PureExt>(
         S::Acc(res, perm) => {
             let p = pure_exp::lower_perm(b, env, sink, hctx, perm)?;
             let addr = lower_resource_addr(b, env, sink, hctx, res)?;
-            let held = sink.emit_pure(Type::Real, PureInst::Perm(heap, addr));
+            let held = sink.emit_pure_under_pc(Type::Real, PureInst::Perm(heap, addr));
             let lt = sink.emit_pure(Type::Bool, PureInst::Binary(vmir::BinOp::LtR, held, p));
             Ok(Some(
                 sink.emit_pure(Type::Bool, PureInst::Ternary(lt, FALSE, TRUE)),

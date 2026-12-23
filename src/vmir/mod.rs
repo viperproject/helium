@@ -33,7 +33,7 @@ pub use quant::{
     Forall, HeapCall, HeapRead, InstDepth, QuantBody, QuantChunks, QuantTrigger, TrigHead,
     TrigTerm, TriggerTerm,
 };
-pub use resource::{Precond, Resource, ResourceBody, ResourceCall};
+pub use resource::{Amounts, Precond, Resource, ResourceBody, ResourceCall};
 pub use ty::Bound;
 
 use derive_more::{From, Into};
@@ -70,6 +70,25 @@ impl Program {
             .iter_enumerated()
             .find(|(_, d)| d.name() == s)
             .map(|(id, _)| id)
+    }
+
+    /// What the amounts in the heaps of `id`'s body mean. A function and a postcondition
+    /// open the precondition that they belong to as a whole, and are used by callers that
+    /// hold a share of it. So where that is per share, they are as well.
+    pub fn amounts(&self, id: MemberId) -> Amounts {
+        match &self.decls[id] {
+            Declaration::Resource(Resource {
+                amounts: Amounts::Exact,
+                precond: Precond::Ctx(requires, _),
+                ..
+            }) => self.amounts(*requires),
+            Declaration::Resource(r) => r.amounts,
+            Declaration::Function(Function {
+                requires: Some(requires),
+                ..
+            }) => self.amounts(requires.member()),
+            _ => Amounts::Exact,
+        }
     }
 }
 

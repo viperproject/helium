@@ -152,8 +152,9 @@ pub(crate) fn emit_fold_pair(
 /// Lower a predicate-with-perm (`P(args)` + permission) into a self-framed
 /// `ResourceCall` plus the permission (a source `wildcard` → [`PermVal::Wildcard`],
 /// otherwise the amount through the read-only policy — see [`Sink::perm_amount`];
-/// **not** pc-gated — the caller gates). Shared by `unfolding` expressions and
-/// method-body `fold`/`unfold` statements.
+/// **not** pc-gated: a `fold` or `unfold` statement gates it, and an `unfolding`
+/// need not, since the heap that it opens is read only under its path condition).
+/// Shared by `unfolding` expressions and method-body `fold`/`unfold` statements.
 pub(crate) fn lower_pred_call<Ext: PureExt>(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
@@ -847,7 +848,7 @@ fn lower_func_app<Ext: PureExt>(
     // No use-site `assume f#ensures(..)`: the postcondition is delivered by the
     // verifier as a guarded rewrite keyed on `f` (the pre-token is the passed
     // `assert f#requires(args)` above), so transitive call sites get it too.
-    // `emit_call`, not `emit_pure`: the inst must carry its lowering pc so the
+    // `emit_pure_under_pc`, not `emit_pure`: the inst must carry its lowering pc so the
     // verifier can assume the callee's `f%pre` token under it (the token's truth
     // is what releases the callee's body equality and postcondition facts).
     // The one call in this file that exports: a genuine value-position use whose
@@ -860,7 +861,7 @@ fn lower_func_app<Ext: PureExt>(
     //
     // A **method body** is the one place the mark is meaningless: nothing ever
     // replays it, so there is no later site for the token to be re-released at.
-    let ret = sink.emit_call(
+    let ret = sink.emit_pure_under_pc(
         ty,
         PureInst::FunctionCall(vmir::FunctionCall {
             function: func,
@@ -1601,7 +1602,7 @@ impl PureExt for typed::MethodBodyExt {
                 }
                 let addr =
                     crate::translate::resource::lower_resource_addr(b, env, sink, hctx, res)?;
-                Ok(sink.emit_pure(ty, PureInst::Perm(hctx.perm, addr)))
+                Ok(sink.emit_pure_under_pc(ty, PureInst::Perm(hctx.perm, addr)))
             }
             typed::MethodBodyExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
         }
@@ -1661,13 +1662,13 @@ pub(crate) struct SnapEntry {
 
 /// Emit a heap-free boolean contract call `func(args)` and return its `Val`.
 ///
-/// `emit_call`, not `emit_pure`: a contract function is an ordinary function, so
+/// `emit_pure_under_pc`, not `emit_pure`: a contract function is an ordinary function, so
 /// the verifier assumes its `%pre` token here, and that token's truth is what
 /// releases the callees the contract names. A `g#requires(1)` check under `b`
 /// must therefore carry `b` — otherwise the release is unconditional and `g`'s
 /// own postcondition leaks onto sibling paths.
 fn call_contract(sink: &mut Sink, func: vmir::MemberId, args: Vec<Val>) -> Val {
-    sink.emit_call(
+    sink.emit_pure_under_pc(
         vmir::Type::Bool,
         PureInst::FunctionCall(vmir::FunctionCall {
             function: func,
@@ -1715,10 +1716,8 @@ pub(crate) fn lower_function_body(
             base: HeapVal::Empty,
             bind: vmir::Bind::Bound(snap),
             call: vmir::ResourceCall { resource, args },
-            // `1/1`, NOT `wildcard`: the scale multiplies each footprint
-            // slot's own permission, so `1/1` reproduces the amounts the
-            // dedicated instruction used (`1 * p` folds away). A wildcard
-            // scale would silently rewrite every slot to `w * p`.
+            // `1/1`, NOT `wildcard`: at a whole the slots keep their own
+            // amounts. A wildcard scale would rewrite every slot to `w * p`.
             perm: vmir::PermVal::write(),
         }),
         None => heap,

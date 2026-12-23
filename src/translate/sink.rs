@@ -90,7 +90,7 @@ pub(crate) struct Sink {
     /// once per block. `Fresh` (nondeterministic) and the guarded emitters
     /// (pc-dependent obligations) are never memoized.
     ///
-    /// The `pc` component exists for [`Sink::emit_call`]: a call inst carries its
+    /// The `pc` component exists for [`Sink::emit_pure_under_pc`]: a call inst carries its
     /// lowering pc (the verifier assumes the callee's `f%pre` token under it), so
     /// two occurrences of the same call under *different* pcs must not collide —
     /// see that method for what a collision would cost. It is the **full** pc
@@ -418,7 +418,7 @@ impl Sink {
     }
 
     /// The **whole** path-condition stack, ambient included. The only consumer is
-    /// [`Sink::emit_call`]'s memo key: the memo is shared across all blocks of a
+    /// [`Sink::emit_pure_under_pc`]'s memo key: the memo is shared across all blocks of a
     /// method, so two calls distinguished only by their block cubes must not
     /// collide — with deltas both would key the empty pc.
     fn full_guard(&self) -> PathConds {
@@ -427,16 +427,22 @@ impl Sink {
         }
     }
 
-    /// Emit a **total** pure instruction (no side condition) — flat, no pc.
+    /// Emit a **total** pure instruction (no side condition) — flat, no pc. Not for a
+    /// heap read, since a heap may exist only under a condition.
     /// Deterministic insts are value-numbered (see [`Sink::memo`]): a repeat
     /// `(ty, inst)` returns the earlier temp without emitting.
     pub fn emit_pure(&mut self, ty: vmir::Type, inst: PureInst) -> Val {
+        assert!(
+            !matches!(inst, PureInst::Deref(..) | PureInst::Perm(..)),
+            "a heap read must carry its path condition, use `emit_pure_under_pc` or `emit_pure_guarded`: {inst:?}"
+        );
         let pc = PathConds::default();
         self.emit_pure_gated(ty, inst, pc.clone(), pc)
     }
 
-    /// Emit a **function call** carrying the running path condition. Unlike every
-    /// other total pure inst, a call's `pc` is load-bearing: the verifier assumes
+    /// Emit a **function call** or a `perm` carrying the running path condition, which
+    /// both need, unlike every other total pure inst. A `perm` reads a heap that may
+    /// exist only there. For a call the verifier assumes
     /// the callee's `f%pre` token under it, and that token's *truth* is what
     /// releases the callee's definitional equality and exported facts. A call
     /// under a ternary or an implication must therefore not claim an
@@ -451,7 +457,7 @@ impl Sink {
     /// scopes the token to the branch and the unconditional occurrence loses its
     /// unfold; unconditional-then-conditional makes the token unconditionally
     /// true and lets the callee's facts leak to sibling paths.
-    pub fn emit_call(&mut self, ty: vmir::Type, inst: PureInst) -> Val {
+    pub fn emit_pure_under_pc(&mut self, ty: vmir::Type, inst: PureInst) -> Val {
         // Emit the delta, but key the memo on the **full** pc. The memo is shared
         // across every block of a method, so `f(x)` in `bb1 <e1>` and `f(x)` in
         // `bb2 <!e1>` have equal deltas (both empty) and would collide on the
@@ -459,9 +465,9 @@ impl Sink {
         self.emit_pure_gated(ty, inst, self.guard(), self.full_guard())
     }
 
-    /// Shared body of [`Sink::emit_pure`] and [`Sink::emit_call`]: emit `inst`
+    /// Shared body of [`Sink::emit_pure`] and [`Sink::emit_pure_under_pc`]: emit `inst`
     /// gated by `pc`, value-numbering on `(ty, inst, key_pc)`. The two pcs differ
-    /// only for [`Sink::emit_call`], where `pc` is the delta written onto the
+    /// only for [`Sink::emit_pure_under_pc`], where `pc` is the delta written onto the
     /// `Inst` and `key_pc` is the full path condition the memo must distinguish on.
     fn emit_pure_gated(
         &mut self,
@@ -513,7 +519,7 @@ impl Sink {
     /// `Div`/`Mod` divisor, sequence index bound) must hold under the running
     /// path condition. A `Div`/`Mod` or side-conditioned collection op (a `Seq`
     /// index, a `Map` lookup) has no embedded heap, so it snapshots the current check-in heap (see [`Sink::heap`]); a
-    /// `Deref`/`Perm` embeds its own heap, so it does not.
+    /// `Deref` embeds its own heap, so it does not.
     pub fn emit_pure_guarded(&mut self, ty: vmir::Type, inst: PureInst) -> Val {
         let v = self.next_val_temp();
         let pc = self.guard();

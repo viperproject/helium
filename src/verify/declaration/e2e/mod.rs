@@ -397,15 +397,14 @@ fn verify_named_resource(program: &vmir::Program, name: &str) -> Result<(), Veri
             continue;
         }
         if let vmir::Declaration::Resource(cr) = decl {
-            let cname = program.name(cid).to_string();
             if let Ok(cert) =
-                verify_resource(program, config, &cname, cr, &certs, &fn_certs, &mut alloc)
+                verify_resource(program, config, cid, cr, &certs, &fn_certs, &mut alloc)
             {
                 certs.insert(cid, cert);
             }
         }
     }
-    verify_resource(program, config, name, r, &certs, &fn_certs, &mut alloc).map(|_| ())
+    verify_resource(program, config, id, r, &certs, &fn_certs, &mut alloc).map(|_| ())
 }
 
 /// Verify every function in `program` except `skip` (test helper), caching
@@ -521,9 +520,8 @@ fn build_all_certs(
         for (id, decl) in program.decls.iter_enumerated() {
             match decl {
                 vmir::Declaration::Resource(r) if !certs.contains_key(&id) => {
-                    let name = program.name(id).to_string();
                     if let Ok(cert) =
-                        verify_resource(program, config, &name, r, &certs, &fn_certs, alloc)
+                        verify_resource(program, config, id, r, &certs, &fn_certs, alloc)
                     {
                         certs.insert(id, cert);
                         progress = true;

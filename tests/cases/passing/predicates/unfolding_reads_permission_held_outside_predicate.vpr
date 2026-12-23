@@ -1,0 +1,10 @@
+// The read `x.f` sits under `unfolding acc(P(x)) in ..`, but its permission
+// comes from the conjunct `acc(x.f)` next to it, not from `P`'s body.
+field f: Int
+
+predicate P(x: Ref) {
+  true
+}
+
+method m(x: Ref)
+  requires acc(x.f) && acc(P(x)) && (unfolding acc(P(x)) in x.f == 1)
