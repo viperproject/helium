@@ -1,4 +1,4 @@
-// `ite-arm-excluded`'s pinning at ADT constructors, not just literals.
+// `Host::exclude_arms`'s pinning at ADT constructors, not just literals.
 //
 // The class's value is pinned to one constructor; an arm pinned to a *different*
 // constructor of the same ADT cannot be the one taken, so the condition is

@@ -4,8 +4,7 @@
 //
 //   * `distinguishing-observation` pins each `snap == cons(k)` guard, since two
 //     `cons` applications have no free-constructor distinctness of their own;
-//   * `ite-arm-excluded`'s constructor pinning then telescopes the tower,
-//     one arm per saturation iteration.
+//   * `Host::exclude_arms`'s constructor pinning then telescopes the tower.
 //
 // The companion `ctor_tower_inversion_after_snapshot_roundtrip.vpr` is the same
 // shape with an ADT discriminant, which needs only the second half.

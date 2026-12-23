@@ -226,6 +226,44 @@ fn an_ite_learns_the_variants_of_its_arms() {
     assert_eq!(g.truth(test), Some(true));
 }
 
+/// A tower of `ite`s of `none` that is `some(_)` is taken apart at once: no `none` is
+/// it, so every condition is false.
+#[test]
+fn a_tower_is_inverted_at_once() {
+    let mut g = graph_of(option_roles(), RecipeTable::default());
+    let [x, y] = fresh(&mut g);
+    let [sx, sy] = [x, y].map(|v| g.add(app(0, &[v])));
+    let none = g.add(app(1, &[]));
+    let conditions: [Id; 100] = fresh(&mut g);
+    let tower = (conditions.iter()).fold(sx, |rest, &c| g.add(Symbolic::Ite([c, none, rest])));
+    g.rebuild();
+    g.union(tower, sy);
+    fold(&mut g);
+    for c in conditions {
+        assert_eq!(g.truth(c), Some(false));
+    }
+    assert_eq!(g.find(tower), g.find(sx));
+}
+
+/// An `ite` that equals neither arm is a contradiction, one that may equal both says
+/// nothing about its condition.
+#[test]
+fn excluded_arms_decide_the_condition() {
+    let mut g = graph();
+    let [c, x] = fresh(&mut g);
+    let [zero, one, two] = [0, 1, 2].map(|n| g.add(int(n)));
+    let open = g.add(Symbolic::Ite([c, one, x]));
+    let neither = g.add(Symbolic::Ite([c, one, two]));
+    g.rebuild();
+    let mut other = g.scratch_clone();
+    g.union(open, one);
+    fold(&mut g);
+    assert_eq!(g.truth(c), None);
+    other.union(neither, zero);
+    fold(&mut other);
+    assert!(other.is_inconsistent());
+}
+
 /// The numbers of a fixed random sequence, each below the bound it is asked with.
 fn random_numbers() -> impl FnMut(usize) -> usize {
     let mut state = 1u64;
@@ -503,8 +541,8 @@ fn saturation_is_remembered_until_the_graph_changes() {
     assert!(!g.is_settled(Level::Full));
 }
 
-/// There is no limit on iterations: a chain of 2048 conjunctions, each the first
-/// operand of the next, is taken apart to its seed, one level per iteration.
+/// There is no limit on the depth of a reduction: a chain of 2048 conjunctions, each
+/// the first operand of the next, is taken apart to its seed.
 #[test]
 fn a_long_reduction_runs_to_its_end() {
     let mut g = graph();
@@ -518,7 +556,7 @@ fn a_long_reduction_runs_to_its_end() {
     assert_eq!(g.truth(seed), Some(true));
 }
 
-/// Nor on rounds of instantiation: `forall x, y :: {e(x, y), true: m(x)} m(y)`
+/// Nor is there one on rounds of instantiation: `forall x, y :: {e(x, y), true: m(x)} m(y)`
 /// walks a path of 128 edges that are all there from the start.
 #[test]
 fn a_long_propagation_runs_to_its_end() {

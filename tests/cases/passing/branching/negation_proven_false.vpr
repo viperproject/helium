@@ -1,13 +1,13 @@
 // A negation proven FALSE must yield its operand: `!x ≡ false ⟹ x ≡ true`.
 //
-// `ite-arm-excluded` already had the `Some(true)` half (`!x` proven true ⟹ x false) and not
-// its mirror. That mirror is not a corner case: it is how Prusti spells *every* taken
+// `Host::exclude_arms` does this and its mirror (`!x` proven true ⟹ x false). The half
+// here is not a corner case: it is how Prusti spells *every* taken
 // branch. `switchInt` lowers to
 //
 //     if (s_Bool_value(_t) == false) { else-arm } else { then-arm }
 //
 // so the arm where the guard *holds* sits under the negation of `value(_t) == false` --
-// a negation proven false. Without the mirror, no Prusti-generated guard ever produced
+// a negation proven false. Without it, no Prusti-generated guard ever produced
 // its positive fact, and a contradiction between two guards was unreachable.
 //
 // Depends on `g == false` being built as `ite(g, false, true)` in the first place

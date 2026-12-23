@@ -16,8 +16,9 @@
 //! operands is the host's part: the constructors fold a term as it is built, and
 //! [`Host::fold`] folds it again when an operand changes. So a sum whose parts
 //! become numbers folds at once, however long it is, with one rebuild of egglog's
-//! tables after it. The other direction is there for `==`: one that becomes `true`
-//! merges its operands.
+//! tables after it. The other direction is there for two operators: an `==` that
+//! becomes `true` merges its operands, and an `ite` that cannot equal one of its
+//! arms decides its condition.
 //!
 //! The host also answers questions by folding alone ([`Host::decide`]): it assumes
 //! something, folds what follows, and takes everything back.
@@ -646,7 +647,8 @@ impl Host {
 
     /// Fold the terms whose operands have changed since they were built or last
     /// folded, until none is left: they equal what they would be built as now. And
-    /// merge the operands of each `==` that became `true`.
+    /// merge the operands of each `==` that became `true`, and decide the condition of
+    /// each `ite` one arm of which is excluded.
     /// A literal is as deep as the class that folds to it, so that the next
     /// instance is not handed a shallower binding than the term it comes from.
     ///
@@ -710,12 +712,16 @@ impl Host {
     }
 
     /// What is known of term `id` says something about its parts: the sides of an
-    /// equality that holds are one class.
+    /// equality that holds are one class, and an arm whose value excludes the value of
+    /// the `ite` is not the one taken, so the condition is decided. Over booleans this
+    /// is how `a && b`, `a || b` and `!a` decompose (they are `ite`s): a false
+    /// `c ==> e` makes `c` true and `e` false, however many of them are nested. When
+    /// both arms are excluded the condition is decided both ways, which is the
+    /// contradiction: `ite(c, 1, 2) == 0` is refuted without a split on `c`.
     ///
-    /// In a question, also an arm whose value excludes the value of the `ite` is not
-    /// the one taken, so the condition is decided. So a false `c ==> e` makes `c` true
-    /// and `e` false, however many of them are nested. In a graph that is kept, this
-    /// follows by rules (`ite-arm-excluded`), one step per round.
+    /// On constructors this inverts a tower of `ite`s (an enum snapshot) equated with
+    /// one construction: each arm of another variant decides its guard, and folding
+    /// exposes the next level.
     ///
     /// Merging at once hides the terms in between from the rules: with `a == 3` known,
     /// `a == b + 1` makes the sum one class with `3`, and `a - 1` is `2` before a rule
@@ -725,7 +731,7 @@ impl Host {
             Node::Bin(BinOp::Eq, [l, r]) if self.find(id) == TRUE => {
                 self.union(l, r);
             }
-            Node::Ite([c, t, e]) if self.question.is_some() => {
+            Node::Ite([c, t, e]) => {
                 for (arm, taken) in [(t, FALSE), (e, TRUE)] {
                     if self.symbols.differ(self.value(arm), self.value(id)) {
                         self.union(c, taken);
