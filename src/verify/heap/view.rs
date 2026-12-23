@@ -17,9 +17,9 @@
 //! # A value only comes out of shares
 //!
 //! A holder's value is the location's only where the holder holds a positive
-//! share of it: a chunk drained to zero on some path (a pc-gated debit leaves
-//! `1 - (b ? 1 : 0)`, which does not fold away) stays in the heap with the value
-//! it had. So no value is read off a holder directly. [`Shares::value`]
+//! share of it: a chunk drained to zero on some of its paths (a debit gated by
+//! where it sits leaves `1 - (b ? 1 : 0)`) stays in the heap with the value it
+//! had. So no value is read off a holder directly. [`Shares::value`]
 //! resolves the location's value from the shares it was asked of, each value
 //! counting only where its share is positive, and [`Shares::take`] hands back
 //! the value of what it took, resolved the same way; a consume is never handed a
@@ -36,7 +36,7 @@ use crate::verify::heap::algebra::{
     demands_nothing, gate_amount_by_pc, known_positive as amount_known_positive, perm_sub,
     perm_sub_aligned, prove_perm_positive, prove_sufficient, prove_sufficient_aligned,
 };
-use crate::verify::heap::cond::{Cube, Lit};
+use crate::verify::heap::cond::{Cube, Lit, meet};
 use crate::verify::heap::interface::{ReadRecipe, Value};
 use crate::verify::heap::quantified_permissions::qp_perm_at;
 use crate::verify::heap::value::Map;
@@ -73,10 +73,6 @@ pub(super) struct Share {
     /// Its amount at the address, gated by everything that conditions it: what
     /// it contributes to the location's total.
     pub(super) perm: ChunkPerm,
-    /// What it can give up where it sits at the address: its amount as it
-    /// counts under the pc, without the address gate (`when` gates the debit
-    /// instead).
-    hold: ChunkPerm,
     /// The condition under which this holder sits at the address: empty when it
     /// does outright, else an address equality, its presence, or the pc it
     /// aliases under. A debit from it and an agreement with it hold only there.
@@ -146,7 +142,7 @@ impl<'a> View<'a> {
     /// Who may hold `addr` (of `kind`) here.
     ///
     /// When the kind has no chunk sets and one single chunk sits at the address
-    /// under the pc ([`chunk_under_pc`]: on ground, else in a probe that assumes
+    /// under the pc ([`chunk_under_pc`]: on ground, else in a graph that assumes
     /// the pc) **and holds a positive share there**, that chunk alone: it is the
     /// location. Otherwise every single chunk that may sit there
     /// ([`chunk_share_at`], its aliasing gate folded in) and every chunk set that
@@ -184,8 +180,7 @@ impl<'a> View<'a> {
                 Effort::Probe,
                 crate::verify::origin::Obligation::PermPositive,
             ) {
-                let hold = c.perm_under(ctx, self.pc);
-                let mut share = chunk_share(c, perm, hold, when);
+                let mut share = chunk_share(c, perm, when);
                 share.positivity = Positivity::Proven;
                 return Ok(Shares {
                     kind: kind.clone(),
@@ -267,8 +262,7 @@ impl<'a> View<'a> {
         let mut shares = Vec::new();
         for c in self.heap.chunks_of(kind) {
             if let Some((perm, when)) = chunk_share_at(ctx, c, addr, self.pc) {
-                let hold = c.perm_under(ctx, self.pc);
-                shares.push(chunk_share(c, perm, hold, when));
+                shares.push(chunk_share(c, perm, when));
             }
         }
         Shares {
@@ -312,10 +306,9 @@ impl<'a> View<'a> {
     }
 }
 
-fn chunk_share(c: &Chunk, perm: ChunkPerm, hold: ChunkPerm, when: Cube) -> Share {
+fn chunk_share(c: &Chunk, perm: ChunkPerm, when: Cube) -> Share {
     Share {
         perm,
-        hold,
         when,
         value: c.stored_value(),
         positivity: Positivity::Open,
@@ -340,7 +333,6 @@ fn set_amount(
     let p = perm.to_id(ctx);
     crate::verify::heap::amount::check(ctx, kind, set, addr, p);
     Ok(Share {
-        hold: perm.clone(),
         perm,
         when: Cube::empty(),
         value,
@@ -362,7 +354,7 @@ impl Shares {
         let perm = c.perm_under(ctx, pc);
         Shares {
             kind: kind.clone(),
-            shares: vec![chunk_share(c, perm.clone(), perm, Cube::empty())],
+            shares: vec![chunk_share(c, perm, Cube::empty())],
             pc: pc.to_vec(),
             sole: false,
         }
@@ -382,7 +374,7 @@ impl Shares {
             .iter()
             .map(|c| {
                 let perm = c.perm_under(ctx, pc);
-                chunk_share(c, perm.clone(), perm, when.clone())
+                chunk_share(c, perm, when.clone())
             })
             .collect();
         Shares {
@@ -422,10 +414,12 @@ impl Shares {
     ///   present on one arm only contributes a branch on its literal, and each leaf
     ///   is discharged with it in the pc: flattening to one goal was the whole of
     ///   the `&mut`-reborrow incompleteness). The debit is then **distributed**
-    ///   greedily, in order: each holder gives `min(it holds, still needed)` gated
-    ///   by its `when`, and the demand is retired by that gated amount, so a
-    ///   holder that does not sit at the address gives up nothing and retires
-    ///   nothing. No holder is merged — where `when` fails the locations are
+    ///   greedily, in order: each holder gives `min(it holds, still asked of it)`
+    ///   where it is held and sits at the address (its `when`), nothing elsewhere. A
+    ///   later holder is asked for less only by what earlier ones give on a path they
+    ///   share (their conditions have no literal with opposite signs). So of two
+    ///   chunks from the arms of one `if`, each is asked the whole demand and can be
+    ///   emptied. No holder is merged — where `when` fails the locations are
     ///   distinct. Distributing (rather than parking the debit on one holder)
     ///   drives every holder to its true remainder, so a later consume needs no
     ///   second alias probe.
@@ -433,7 +427,7 @@ impl Shares {
     /// The value is [`Shares::value`] of these holders, resolved *before* the
     /// debit: each holder's value counts only where its share is positive, under
     /// the pc. A holder that sits at the address but is empty on this path (a
-    /// pc-gated debit's residue) contributes nothing, so its stale value never
+    /// gated debit's residue) contributes nothing, so its stale value never
     /// becomes the location's. When the one outright holder covers a demand
     /// known positive, its share is known positive too and no proof is spent.
     ///
@@ -466,9 +460,13 @@ impl Shares {
         if let [s] = &self.shares[..]
             && s.when.is_empty()
         {
+            let hold = match &s.source {
+                ShareSource::Chunk(c) => c.perm_under(ctx, pc),
+                ShareSource::Set(_) => s.perm.clone(),
+            };
             if !prove_sufficient_aligned(
                 ctx,
-                &PermSum::of(&s.hold),
+                &PermSum::of(&hold),
                 needed,
                 WildcardAsks::ItsAmount,
                 pc,
@@ -515,26 +513,58 @@ impl Shares {
             return Err(VerifyError::InsufficientPermission);
         }
         let value = self.resolve(ctx, None);
+        let region = out.region.clone();
+        let everywhere = Cube::empty();
+        // The holders that give, each with where: where it is held and sits at the
+        // address. The region holds wherever `out` is read, so its literals are left
+        // out. One that is held only where it does not sit at the address gives nothing.
+        let givers: Vec<_> = self
+            .shares
+            .iter()
+            .filter_map(|s| {
+                let (hold, presence) = match &s.source {
+                    ShareSource::Chunk(c) => c.amount_and_presence(),
+                    // Everything that conditions a set is inside its amount.
+                    ShareSource::Set(_) => (&s.perm, &everywhere),
+                };
+                let at = Cube::from(s.when.within(ctx, presence)?).without(ctx, &region);
+                Some((s, hold, presence, at))
+            })
+            .collect();
+        // What is still asked of each of them.
+        let mut asked = vec![needed; givers.len()];
         let mut out = out;
-        let mut remaining = needed;
-        for s in &self.shares {
-            let hold = s.hold.to_id(ctx);
-            // `min(hold, remaining)` — a symbolic hold needs the `ite`; concrete
-            // fractions fold it away.
-            let take = expr!(ctx, if ({hold} <r {remaining}) then {hold} else {remaining});
-            let gated = gate_amount_by_pc(ctx, take, &s.when);
-            // Retired by what was actually taken, the **gated** amount: a holder
-            // whose `when` fails gives up nothing, and must retire nothing.
-            remaining = ctx.add(Symbolic::Binary(BinOp::SubR, [remaining, gated]));
+        for (i, (s, hold, presence, at)) in givers.iter().enumerate() {
+            let hold = hold.to_id(ctx);
+            let ask = asked[i];
+            // `min(hold, ask)` — a symbolic hold needs the `ite`; concrete fractions
+            // fold it away.
+            let give = expr!(ctx, if ({hold} <r {ask}) then {hold} else {ask});
+            // The debit counts only where this holder is held, and leaves that
+            // condition out: a chunk emptied there is left with `0`, not with
+            // `1 - (b ? 1 : 0)`, and is dropped.
+            let debit = gate_amount_by_pc(ctx, give, &at.without(ctx, presence));
+            // Other holders read the amount on other paths too, so for them it keeps
+            // the condition.
+            let amount = gate_amount_by_pc(ctx, debit, &presence.without(ctx, &region));
+            // Less is asked of every holder that shares a path with this one. This one
+            // is among them: nobody reads what is open after the last holder, but with
+            // that term Z3 proves the next take in fewer steps. Without it, two takes in
+            // a row from 28 chunks that may alias fail.
+            for (ask, (.., other)) in asked.iter_mut().zip(&givers).skip(i) {
+                if meet(ctx, at, other).is_some() {
+                    *ask = ctx.add(Symbolic::Binary(BinOp::SubR, [*ask, amount]));
+                }
+            }
             out = match &s.source {
                 ShareSource::Chunk(c) => {
-                    let rest = c.map_perm(|held| perm_sub(ctx, held, gated));
+                    let rest = c.map_perm(|held| perm_sub(ctx, held, debit));
                     with_remainder(ctx, out, kind, rest)
                 }
                 ShareSource::Set(_) => {
                     let what = Taken::Single {
                         addr,
-                        perm: ChunkPerm::leaf(gated),
+                        perm: ChunkPerm::leaf(debit),
                     };
                     take_from_set(ctx, out, kind, s.at, what)
                 }
@@ -603,7 +633,7 @@ impl Shares {
             unreachable!("a set is never held conditionally")
         }
         let mut pc = self.pc.clone();
-        let debit = wildcard_debit(ctx, &PermSum::of(&s.hold), needed, &mut pc)?;
+        let debit = wildcard_debit(ctx, &PermSum::of(&s.perm), needed, &mut pc)?;
         if matches!(debit, ChunkPerm::Zero) {
             return Ok((out, self.resolve(ctx, None)));
         }
