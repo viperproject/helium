@@ -1,0 +1,38 @@
+// KNOWN LIMITATION: "side condition may not hold: one `wildcard` is below what every
+// location has".
+//
+// Infinitely many locations hold different amounts, and still one amount is below all of
+// them. `one_amount_is_enough` sees that only where finitely many amounts are held and
+// asked for, or where what is held comes from an `unfold` of the same predicate.
+//
+// Should VERIFY.
+predicate R(i: Int)
+
+domain D {
+  function own(i: Int): Perm
+  axiom { forall i: Int :: { own(i) } none < own(i) }
+}
+
+predicate All() {
+  forall i: Int :: { R(i) } acc(R(i))
+}
+
+predicate Own() {
+  forall i: Int :: { R(i) } acc(R(i), own(i))
+}
+
+// `c` is a lower limit: how an amount is computed is not looked at.
+method common(c: Perm)
+  requires none < c
+  requires forall i: Int :: { R(i) } acc(R(i), c + own(i))
+{
+  fold acc(All(), wildcard) //~ ERROR: side condition may not hold
+}
+
+// Each location holds what is asked for. After `unfold acc(Own())` it verifies: a set is
+// known by its predicate (`is_multiple`), and the bodies are not compared.
+method held()
+  requires forall i: Int :: { R(i) } acc(R(i), own(i))
+{
+  fold acc(Own(), wildcard) //~ ERROR: side condition may not hold
+}

@@ -1,0 +1,162 @@
+// A `wildcard` can be taken from locations that hold different amounts, as long
+// as these are finitely many: one amount is below all of them.
+field f: Int
+
+predicate S(s: Set[Ref]) {
+  forall x: Ref :: { x in s } x in s ==> acc(x.f)
+}
+
+predicate R(i: Int)
+
+method two_kinds(s: Set[Ref], c: Set[Ref], p: Perm)
+  requires none < p
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, x in c ? 1/2 : p)
+{
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+}
+
+method after_takes(s: Set[Ref], t: Set[Ref], a: Ref)
+  requires a in s
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale acc(a.f, 1/3)
+  exhale forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f, 1/2)
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  fold acc(S(s), wildcard)
+}
+
+method from_two_sets(s: Set[Ref], t: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  requires forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/3)
+{
+  exhale forall x: Ref :: { x in s union t } x in s union t ==> acc(x.f, wildcard)
+  exhale forall x: Ref :: { x in s union t } x in s union t ==> acc(x.f, wildcard)
+}
+
+// A set and a sequence are finite, so whatever their locations hold, these are
+// finitely many amounts.
+function part(x: Ref): Perm
+  ensures none < result && result < write
+
+method each_its_own(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, part(x))
+{
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  fold acc(S(s), wildcard)
+}
+
+method each_its_own_is_taken(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, part(x))
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+}
+
+method of_a_sequence(amounts: Seq[Perm])
+  requires forall i: Int :: { amounts[i] } 0 <= i && i < |amounts| ==> none < amounts[i]
+  requires forall i: Int :: { R(i) } 0 <= i && i < |amounts| ==> acc(R(i), amounts[i])
+{
+  exhale forall i: Int :: { R(i) } 0 <= i && i < |amounts| ==> acc(R(i), wildcard)
+}
+
+domain D {
+  function own(i: Int): Perm
+  axiom { forall i: Int :: { own(i) } none < own(i) }
+}
+
+method limits_by_case(b: Bool, n: Int, s: Seq[Int])
+  requires forall i: Int :: { R(i) } (b ? 0 <= i && i <= n : i in s) ==> acc(R(i), own(i))
+{
+  exhale forall i: Int :: { R(i) } (b ? 0 <= i && i <= n : i in s) ==> acc(R(i), wildcard)
+}
+
+method limit_of_a_sum(n: Int)
+  requires forall i: Int :: { R(i) } 0 <= i - 1 && i + 1 < n ==> acc(R(i), own(i))
+{
+  exhale forall i: Int :: { R(i) } 0 <= i - 1 && i + 1 < n ==> acc(R(i), wildcard)
+}
+
+// Finitely many locations have an amount of their own, all others have the same.
+method few_have_their_own(s: Set[Int])
+  requires forall i: Int :: { R(i) } acc(R(i), i in s ? own(i) : 1/2)
+{
+  exhale forall i: Int :: { R(i) } acc(R(i), wildcard)
+}
+
+// Or only finitely many locations are asked for.
+method some_locations(n: Int)
+  requires forall i: Int :: { R(i) } 0 < i ==> acc(R(i), 1/i)
+{
+  exhale forall i: Int :: { R(i) } 0 < i && !(n < i) ==> acc(R(i), wildcard)
+}
+
+predicate Q(p: Perm)
+
+method take_from_the_other_set()
+  requires forall p: Perm :: { Q(p) } none < p ==> acc(Q(p), p)
+  requires forall p: Perm :: { Q(p) } none < p ==> acc(Q(p), 1/2)
+{
+  exhale forall p: Perm :: { Q(p) } none < p ==> acc(Q(p), wildcard)
+}
+
+method not_reached(b: Bool)
+  requires !b
+  requires forall p: Perm :: { Q(p) } none < p ==> acc(Q(p), p)
+{
+  exhale b ==> (forall p: Perm :: { Q(p) } none < p ==> acc(Q(p), wildcard))
+}
+
+predicate Some(s: Set[Int]) {
+  forall i: Int :: { R(i) } acc(R(i), i in s ? 1/2 : none)
+}
+
+method by_the_amount(s: Set[Int])
+  requires forall i: Int :: { R(i) } acc(R(i), own(i))
+{
+  fold acc(Some(s), wildcard)
+}
+
+// What is known where the permission is taken counts, too.
+method reads(b: Bool)
+  requires b ==> (forall i: Int :: { R(i) } acc(R(i), wildcard))
+
+predicate All(b: Bool, n: Int) {
+  forall i: Int :: { R(i) } (b ? true : 0 <= i && i < n) ==> acc(R(i))
+}
+
+method nothing_is_asked_for()
+  requires forall i: Int :: { R(i) } acc(R(i), own(i))
+{
+  reads(false)
+}
+
+method the_finite_case(b: Bool, n: Int)
+  requires !b
+  requires forall i: Int :: { R(i) } acc(R(i), own(i))
+{
+  fold acc(All(b, n), wildcard)
+}
+
+// Every location has a multiple of what is asked for.
+predicate Own() {
+  forall i: Int :: { R(i) } acc(R(i), own(i))
+}
+
+method open_and_close()
+  requires acc(Own(), 1/2)
+{
+  unfold acc(Own(), 1/2)
+  exhale acc(R(3), own(3) * 1/4)
+  fold acc(Own(), wildcard)
+  fold acc(Own(), wildcard)
+}
+
+// One location always has an amount below its own.
+method at_one_location(amounts: Seq[Perm], j: Int)
+  requires forall i: Int :: { amounts[i] } 0 <= i && i < |amounts| ==> none < amounts[i]
+  requires forall i: Int :: { R(i) } 0 <= i && i < |amounts| ==> acc(R(i), amounts[i])
+  requires 0 <= j && j < |amounts|
+{
+  exhale acc(R(j), wildcard)
+  exhale acc(R(j), wildcard)
+}

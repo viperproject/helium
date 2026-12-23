@@ -1,0 +1,21 @@
+// Two written wildcards are two amounts, each unknown.
+field f: Int
+
+method two_wildcards(s: Set[Ref], t: Set[Ref], a: Ref, b: Ref)
+  requires a in s && !(a in t) && b in t && !(b in s)
+{
+  inhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  inhale forall x: Ref :: { x in t } x in t ==> acc(x.f, wildcard)
+  assert perm(a.f) == perm(b.f) //~ ERROR: assertion failed
+}
+
+// One statement that is reached twice takes twice, and need not take the same.
+method two_takes(s: Set[Ref], a: Ref)
+  requires a in s
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  var once: Perm := write - perm(a.f)
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  assert perm(a.f) == write - once - once //~ ERROR: assertion failed
+}

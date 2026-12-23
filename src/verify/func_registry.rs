@@ -562,15 +562,15 @@ impl FuncRegistry {
         Some(name)
     }
 
-    /// Mint the fresh wildcard function of a produced quantified permission,
-    /// from its location's address type to a permission (see
+    /// Mint the amount of a `wildcard` in a quantified permission: a function
+    /// without parameters, so that a certificate can name it (see
     /// `heap::Captures::wildcard`).
-    pub(crate) fn qp_wildcard(&mut self, loc_ty: Type) -> FuncId {
+    pub(crate) fn qp_wildcard(&mut self) -> FuncId {
         let name = format!("qp_wc#{}", self.skolems.len());
         self.skolem(
             &name,
             SkolemSig {
-                params: vec![loc_ty],
+                params: vec![],
                 ret: Type::Real,
             },
         )

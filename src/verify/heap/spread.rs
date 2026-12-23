@@ -46,7 +46,7 @@ use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
 use crate::vmir::{BinOp, Type, Val};
 
 /// The functions and quantifiers minted for amounts and spread maps: one
-/// amount function per set body (keyed by its inverses and wildcard function,
+/// amount function per set body (keyed by its inverses and `wildcard`,
 /// which fix it), one map function per holder layout, one recipe per fact
 /// shape ([`Builder::assume_forall`]).
 #[derive(Default)]

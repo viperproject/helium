@@ -716,7 +716,7 @@ fn walk_footprint(
                 // an `unfolding` at `wildcard`) or demands (consume:
                 // `fold acc(P(..), s)`) per binding is scaled by `qp_scale`:
                 // `None` where the walk's scale is provably `1`. A wildcard
-                // body's `W(l)` is scaled like a fixed amount: `s · W(l)` is
+                // body's `W()` is scaled like a fixed amount: `s · W()` is
                 // again an unknown positive amount. A consume at a `wildcard`
                 // scale demands a positive share (`Heap::consume`).
                 let qp_scale = walk.scale.filter(|s| {

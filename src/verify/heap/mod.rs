@@ -687,11 +687,18 @@ enum Taken {
     ///
     /// `pc` is the exhale's path condition, under which (with the debit's
     /// presence) the split is recomputed.
+    ///
+    /// `finitely_many_amounts` is whether this debit has only that many, over all
+    /// locations, and `multiples` whether each set of `before` had a multiple of `demand`
+    /// (`quantified_permissions::is_multiple`), so that this debit is one, too. Both are
+    /// kept, since the sets of `before` have shares themselves.
     Share {
         demand: QuantChunk,
         before: Heap,
         holder: usize,
         pc: Cube,
+        finitely_many_amounts: bool,
+        multiples: bool,
     },
 }
 

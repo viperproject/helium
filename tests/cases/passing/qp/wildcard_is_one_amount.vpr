@@ -1,0 +1,31 @@
+// suite: no-z3
+// One written `wildcard` is one unknown amount, the same at every location of a
+// quantified permission.
+field f: Int
+
+predicate S(s: Set[Ref]) {
+  forall x: Ref :: { x in s } x in s ==> acc(x.f)
+}
+
+method inhaled(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s
+{
+  inhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  assert perm(a.f) == perm(b.f)
+}
+
+method exhaled(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  assert perm(a.f) == perm(b.f)
+}
+
+method folded(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  fold acc(S(s), wildcard)
+  assert perm(a.f) == perm(b.f)
+}

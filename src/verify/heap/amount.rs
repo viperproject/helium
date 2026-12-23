@@ -14,7 +14,7 @@
 //!                   rem_k+1 = rem_k − take_k
 //! ```
 //!
-//! `A` is minted once per set body (its inverses and wildcard function, which
+//! `A` is minted once per set body (its inverses and `wildcard`, which
 //! fix the body; [`amount_fn`]) with its definition, a quantifier over its
 //! captures `cs`. Every other part is spelled out over ground arguments (the
 //! captures, presence literals, debited addresses and amounts, the single
@@ -523,15 +523,15 @@ fn emit_term(e: &E, n: usize, steps: &mut Steps, memo: &mut HashMap<*const Term,
 /// The amount function of `set`'s body and its definition,
 ///
 /// ```text
-/// forall at :: {A(cs, at)}  A(cs, at) == ite(e(xs) == at, p(xs), 0) [∧ 0 < W(e(xs))]
+/// forall at :: {A(cs, at)}  A(cs, at) == ite(e(xs) == at, p(xs), 0) [∧ 0 < W()]
 ///     where xs = inv(cs, at)
 /// ```
 ///
 /// over its captures `cs`: what one binding of the body holds at `at`, the
 /// body as [`qp_perm_at`] evaluates it (the binding's condition is folded into
-/// `p`). A wildcard body's amount is its set's fresh `W(l)`, positive as
+/// `p`). A `wildcard` in the body is its set's fresh `W()`, positive as
 /// wherever the body is evaluated. Minted once per body: its inverses and
-/// wildcard function fix it.
+/// `wildcard` fix it.
 pub(super) fn amount_fn(
     ctx: &mut VerifyContext<'_>,
     set: &QuantChunk,
@@ -597,8 +597,8 @@ fn mint_amount(
         })
         .collect();
     let loc = c.rename(&q.body.loc);
-    let p = amount_of(&mut c, &q.body.perm, &perms, caps.wildcard, &loc);
-    let is_at = c.push(AxiomPure::Binary(BinOp::Eq, loc.clone(), at.clone()));
+    let p = amount_of(&mut c, &q.body.perm, &perms, caps.wildcard);
+    let is_at = c.push(AxiomPure::Binary(BinOp::Eq, loc, at.clone()));
     let held = c.push(AxiomPure::Ternary(is_at, p, vmir::none()));
     let mut args: Vec<Val> = (0..n_caps).map(Val::Temp).collect();
     args.push(at);
@@ -609,12 +609,8 @@ fn mint_amount(
     });
     let mut res = c.push(AxiomPure::Binary(BinOp::Eq, app, held));
     if let Some(w) = caps.wildcard {
-        let wl = c.push(AxiomPure::App {
-            func: w,
-            type_args: Vec::new(),
-            args: vec![loc],
-        });
-        let pos = c.push(AxiomPure::Binary(BinOp::LtR, vmir::none(), wl));
+        let w = c.push(constant(w));
+        let pos = c.push(AxiomPure::Binary(BinOp::LtR, vmir::none(), w));
         res = and(&mut c, res, pos);
     }
     let args = (0..n_caps).map(PreparedTerm::Capture);
@@ -623,29 +619,28 @@ fn mint_amount(
     Ok((func, def))
 }
 
-/// The body's amount `p` as a value, through the permission's `ite`s: `W(loc)`
-/// for a `wildcard` of a set that minted `W`.
-fn amount_of(
-    c: &mut Canonical,
-    p: &PermVal,
-    perms: &[&PermInst],
-    wildcard: Option<FuncId>,
-    loc: &Val,
-) -> Val {
+/// The minted constant `func`.
+fn constant(func: FuncId) -> AxiomPure {
+    AxiomPure::App {
+        func,
+        type_args: Vec::new(),
+        args: Vec::new(),
+    }
+}
+
+/// The body's amount `p` as a value, through the permission's `ite`s: `W()`
+/// for a `wildcard`.
+fn amount_of(c: &mut Canonical, p: &PermVal, perms: &[&PermInst], wildcard: Option<FuncId>) -> Val {
     match p {
         PermVal::Amount(v) => c.rename(v),
         PermVal::Wildcard => {
-            let w = wildcard.expect("a held set with a wildcard body has its wildcard function");
-            c.push(AxiomPure::App {
-                func: w,
-                type_args: Vec::new(),
-                args: vec![loc.clone()],
-            })
+            let w = wildcard.expect("a held set with a wildcard body has its amount");
+            c.push(constant(w))
         }
         PermVal::Temp(i) => {
             let PermInst::Ite(cond, t, e) = perms[*i];
-            let t = amount_of(c, t, perms, wildcard, loc);
-            let e = amount_of(c, e, perms, wildcard, loc);
+            let t = amount_of(c, t, perms, wildcard);
+            let e = amount_of(c, e, perms, wildcard);
             let cond = c.rename(cond);
             c.push(AxiomPure::Ternary(cond, t, e))
         }

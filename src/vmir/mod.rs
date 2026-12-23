@@ -4,6 +4,7 @@ mod domain;
 mod function;
 mod heap;
 mod inst;
+mod limits;
 mod method;
 mod pure;
 mod quant;
@@ -26,6 +27,7 @@ pub use analyze::{AnalysisError, AnalyzedProgram, Cycle, DepGraph, analyze};
 pub use domain::{Axiom, Domain};
 pub use function::{Args, ContractArg, ContractCall, Function, FunctionBody, FunctionCall, Params};
 pub use inst::{Inst, InstKind, Origin, PathConds, Polarity};
+pub use limits::Finite;
 pub use method::{Block, BlockId, Method, Preds};
 pub use quant::{
     Forall, HeapCall, HeapRead, InstDepth, QuantBody, QuantChunks, QuantTrigger, TrigHead,

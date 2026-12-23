@@ -36,6 +36,7 @@
 //! the prover gets the arguments' equality (`e(xs)`, the receiver of a field,
 //! the argument tuple of a predicate) from it.
 
+use crate::dhash::HashMap;
 use crate::verify::egraph::Id;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -60,6 +61,7 @@ use crate::verify::declaration::{SlotFrame, SnapshotFrom, frame_snapshot};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::ChunkPerm;
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
+use crate::verify::origin::Obligation;
 use crate::verify::quant::{
     Canonical, QuantRecipe, Resolved, ResolvedCall, ResolvedRead, ResolvedSlot, Stand,
 };
@@ -123,12 +125,7 @@ fn check_well_formed_in_scratch(
             let lits: Vec<_> = pc.iter().chain(&path).copied().collect();
             let zero = expr!(ctx, 0 / 1);
             let goal = expr!(ctx, not({ p } < r { zero }));
-            if !ctx.prove_under_pc(
-                goal,
-                &lits,
-                Effort::Obligation,
-                crate::verify::origin::Obligation::QpNonNegative,
-            ) {
+            if !ctx.prove_under_pc(goal, &lits, Effort::Obligation, Obligation::QpNonNegative) {
                 return Err(VerifyError::SideCondition("permission may be negative"));
             }
         }
@@ -162,12 +159,7 @@ fn check_well_formed_in_scratch(
             // One goal per binder: `xs1 = xs2` component-wise.
             for (&b1, &b2) in x1.iter().zip(&x2) {
                 let goal = expr!(ctx, { b1 } == { b2 });
-                if !ctx.prove_under_pc(
-                    goal,
-                    &lits,
-                    Effort::Obligation,
-                    crate::verify::origin::Obligation::QpInjective,
-                ) {
+                if !ctx.prove_under_pc(goal, &lits, Effort::Obligation, Obligation::QpInjective) {
                     return Err(VerifyError::SideCondition(
                         "quantified permission might not be injective",
                     ));
@@ -384,12 +376,6 @@ fn mint_and_assume_inverse_axiom(
     Ok(inv)
 }
 
-/// The fresh wildcard function of a produced set of `q`, over its locations
-/// (see [`Captures::wildcard`]).
-pub(super) fn mint_wildcard(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> FuncId {
-    ctx.alloc.qp_wildcard(q.loc_ty.clone())
-}
-
 /// One fresh inverse per binder of `q`, over captures of the types `params`
 /// and its location's address type.
 fn mint_inverses(
@@ -421,8 +407,7 @@ pub(crate) struct InverseShape {
 /// The inverse axiom of each [`InverseShape`] over captures of the given
 /// types, with its inverses `inv_j(cs, r)`: shared by every chunk set of that
 /// shape, in every member (see [`mint_and_assume_inverse_axiom`]).
-pub(crate) type InverseAxioms =
-    crate::dhash::HashMap<(InverseShape, Vec<vmir::Type>), (RecipeId, Box<[FuncId]>)>;
+pub(crate) type InverseAxioms = HashMap<(InverseShape, Vec<vmir::Type>), (RecipeId, Box<[FuncId]>)>;
 
 /// `a ∧ b`, as `a ? b : false` (the shape the e-graph's `ite` rule splits).
 pub(super) fn and(c: &mut Canonical, a: Val, b: Val) -> Val {
@@ -805,7 +790,7 @@ fn instance_frame(caps: &Captures, q: &vmir::QuantChunks, binders: &[Id]) -> Eva
     debug_assert_eq!(binders.len(), q.bound.len());
     let mut state = EvalState::frame_from_caps(q.binder_base, &caps.temps);
     state.read_maps = caps.reads.clone();
-    state.wildcard = caps.wildcard.map(|w| (w, q.body.loc.clone()));
+    state.wildcard = caps.wildcard;
     for (&id, ty) in binders.iter().zip(q.bound.iter()) {
         state.push_val(id, ty.clone(), None);
     }
@@ -865,7 +850,7 @@ pub(super) fn qp_perm_at(
                     .as_set()
                     .expect("a whole-set take reads back as a set");
                 let taken = qp_perm_at(ctx, &set, addr)?;
-                if set.caps.wildcard.is_some() {
+                if set.caps.is_wildcard() {
                     let before = perm.to_id(ctx);
                     bound_wildcard_take(ctx, &taken, before, &set.eval_pc());
                 }
@@ -881,6 +866,7 @@ pub(super) fn qp_perm_at(
                 before,
                 holder,
                 pc,
+                ..
             } => {
                 let at_pc: Vec<_> = pc.iter().chain(debit.presence().iter()).copied().collect();
                 let take = share_at(ctx, demand, before, HolderAt::Set(*holder), addr, &at_pc)?;
@@ -894,13 +880,14 @@ pub(super) fn qp_perm_at(
 
 /// The bound on a wildcard take at one address: where it took something, it
 /// took less than the set held there before it, `0 < taken ==> taken < before`
-/// (the remainder stays positive, Silicon's rule for a wildcard). `taken` is a
-/// fresh `D(addr)`, and the exhale proved `0 < before` wherever it took, so
-/// assuming this at each address read is consistent.
+/// (the remainder stays positive, Silicon's rule for a wildcard). `taken` is
+/// `w · p(addr)` for one unknown `w`, and the exhale proved `0 < before` wherever
+/// it took. So assuming this at each address read is consistent if one `w` is
+/// small enough for all addresses: [`one_amount_is_enough`].
 ///
 /// Only under `pc`, the exhale's path condition: `0 < before` was proven only
 /// there. `taken` alone does not confine it, since the exhaled set may share
-/// inverses with a set held on every path, so `D(addr)` is the debit there too
+/// inverses with a set held on every path, so it is the debit there too
 /// (`failing/qp/wildcard_exhale_bound_off_path.vpr`).
 fn bound_wildcard_take(
     ctx: &mut VerifyContext<'_>,
@@ -913,6 +900,134 @@ fn bound_wildcard_take(
     let below = expr!(ctx, { t } < r { before });
     let guards = std::iter::once((took, Polarity::Positive)).chain(pc.iter().rev().copied());
     ctx.assume_guarded(below, guards);
+}
+
+/// Whether one `wildcard` can be small enough for every location of `demand`, given that
+/// each has something to give, and `givers` are all sets that give. It can where finitely
+/// many amounts are given and asked for: among the positive ones there is a smallest. It
+/// also can where a multiple of what is asked for is held at every location, as after
+/// `unfold acc(P())` for `fold acc(P(), wildcard)` ([`is_multiple`]).
+/// From `acc(Q(p), p)` at every `p > 0` no one amount can be taken
+/// (`failing/qp/wildcard_is_one_amount.vpr`).
+pub(super) fn one_amount_is_enough(
+    ctx: &mut VerifyContext<'_>,
+    demand: &QuantChunk,
+    givers: &[QuantChunk],
+    pc: &[(Id, Polarity)],
+) -> bool {
+    takes_finitely_many_amounts(ctx, demand, givers, pc) || are_multiples(ctx, givers, demand, pc)
+}
+
+/// Whether all that is given of `demand` is finitely many different amounts.
+fn takes_finitely_many_amounts(
+    ctx: &mut VerifyContext<'_>,
+    demand: &QuantChunk,
+    givers: &[QuantChunk],
+    pc: &[(Id, Polarity)],
+) -> bool {
+    is_finite(ctx, demand, pc, |finite| finite.locations)
+        || (is_finite(ctx, demand, pc, |finite| finite.amounts)
+            && finitely_many_amounts(ctx, givers, pc))
+}
+
+fn are_multiples(
+    ctx: &mut VerifyContext<'_>,
+    sets: &[QuantChunk],
+    demand: &QuantChunk,
+    pc: &[(Id, Polarity)],
+) -> bool {
+    sets.iter().all(|set| is_multiple(ctx, set, demand, pc))
+}
+
+/// Whether `set` has the same multiple of the amount of `demand` at every location, with the
+/// exception of finitely many: it is the same quantified permission at another scale, from
+/// the same predicate, and so is what was taken from it.
+fn is_multiple(
+    ctx: &mut VerifyContext<'_>,
+    set: &QuantChunk,
+    demand: &QuantChunk,
+    pc: &[(Id, Polarity)],
+) -> bool {
+    let same_captures = |ctx: &VerifyContext<'_>| {
+        let (a, b) = (set.caps.cap_ids(), demand.caps.cap_ids());
+        a.len() == b.len()
+            && a.iter()
+                .zip(&b)
+                .all(|(a, b)| ctx.egraph.find(*a) == ctx.egraph.find(*b))
+    };
+    Rc::ptr_eq(&set.q, &demand.q)
+        && !set.q.body.contains_wc_permission()
+        && same_captures(ctx)
+        && set.taken.iter().all(|debit| match &debit.what {
+            Taken::Set(_) => {
+                let taken = debit
+                    .as_set()
+                    .expect("a whole-set take reads back as a set");
+                is_finite(ctx, &taken, pc, |finite| finite.locations)
+                    || is_multiple(ctx, &taken, demand, pc)
+            }
+            Taken::Single { .. } => true,
+            Taken::Share {
+                demand: taken,
+                multiples,
+                ..
+            } => {
+                is_finite(ctx, taken, pc, |finite| finite.locations)
+                    || (*multiples && is_multiple(ctx, taken, demand, pc))
+            }
+        })
+}
+
+/// Whether `what` of `set` is finite. If its body alone does not say so, because it has a
+/// condition `b` from around the quantifier (`b ==> forall ..`), `b` is asked for under `pc`.
+fn is_finite(
+    ctx: &mut VerifyContext<'_>,
+    set: &QuantChunk,
+    pc: &[(Id, Polarity)],
+    what: impl Fn(vmir::Finite) -> bool,
+) -> bool {
+    if what(set.q.finite(&|_| None)) {
+        return true;
+    }
+    let conditions = set.q.captured_conditions();
+    let mut known = HashMap::default();
+    for &(temp, value) in set.caps.temps.iter() {
+        if !conditions.contains(&temp) {
+            continue;
+        }
+        for (truth, goal) in [(true, value), (false, expr!(ctx, not({ value })))] {
+            if ctx.prove_under_pc(goal, pc, Effort::Probe, Obligation::PcLiteral) {
+                known.insert(temp, truth);
+                break;
+            }
+        }
+    }
+    !known.is_empty() && what(set.q.finite(&|temp| known.get(&temp).copied()))
+}
+
+/// Whether each of `sets` has only finitely many different amounts, over all of
+/// its locations. Then so have their sums and differences.
+fn finitely_many_amounts(
+    ctx: &mut VerifyContext<'_>,
+    sets: &[QuantChunk],
+    pc: &[(Id, Polarity)],
+) -> bool {
+    sets.iter().all(|set| {
+        is_finite(ctx, set, pc, |finite| finite.amounts)
+            && set.taken.iter().all(|debit| match &debit.what {
+                Taken::Set(_) => {
+                    let taken = debit
+                        .as_set()
+                        .expect("a whole-set take reads back as a set");
+                    finitely_many_amounts(ctx, &[taken], pc)
+                }
+                Taken::Single { .. } => true,
+                Taken::Share {
+                    finitely_many_amounts,
+                    ..
+                } => *finitely_many_amounts,
+            })
+    })
 }
 
 /// `perm` where the address `at` is `addr`, `0` elsewhere; no gate when they are
@@ -979,14 +1094,22 @@ fn set_within_set(
 /// Index of the first held set of `kind` that covers `exhaled` by itself.
 ///
 /// Each set is asked as an [`Effort::Probe`]: all but the covering one are
-/// expected to fail, and with none [`covered_by_sum`] decides.
+/// expected to fail, and with none [`covered_by_sum`] decides. If one amount is to be taken
+/// from all locations (`one_amount`, with the path condition of the take), a set for which
+/// [there may be none](one_amount_is_enough) is passed over.
 pub(super) fn find_covering_qp(
     ctx: &mut VerifyContext<'_>,
     heap: &Heap,
     kind: &LocationKind,
     exhaled: &QuantChunk,
+    one_amount: Option<&[(Id, Polarity)]>,
 ) -> Result<Option<usize>, VerifyError> {
     for (i, held) in heap.qp_chunks_of(kind).iter().enumerate() {
+        if let Some(pc) = one_amount
+            && !one_amount_is_enough(ctx, exhaled, std::slice::from_ref(held), pc)
+        {
+            continue;
+        }
         if set_within_set(
             ctx,
             exhaled,
@@ -1092,10 +1215,10 @@ pub(super) fn covered_by_sum(
 /// not name `addr` or `at` does not hold it. Evaluated under `guard`, the
 /// exhale's path condition.
 ///
-/// A wildcard demand's amount is a fresh `D(addr)`: it is bounded here by
+/// A wildcard demand's amount is unknown: it is bounded here by
 /// what all holders held together ([`bound_wildcard_take`]), so the greedy
 /// split covers it and the location keeps a positive remainder. Consistent
-/// because [`covered_by_sum`] proved that total positive wherever `D` is
+/// because [`covered_by_sum`] proved that total positive wherever something is
 /// demanded, under the exhale's path condition, which `guard` extends.
 fn share_at(
     ctx: &mut VerifyContext<'_>,
@@ -1109,7 +1232,7 @@ fn share_at(
     let d = qp_perm_at(ctx, demand, addr)?;
     let kind = LocationKind::from_addr_type(&demand.q.loc_ty).expect("QP loc_ty must be Addr");
     let shares = before.view(guard).all_shares(ctx, &kind, addr)?;
-    if demand.caps.wildcard.is_some() {
+    if demand.caps.is_wildcard() {
         let total = shares.total().to_id(ctx);
         bound_wildcard_take(ctx, &d, total, guard);
     }
@@ -1141,7 +1264,10 @@ pub(super) fn take_spread(
             c.map_perm(|held| crate::verify::heap::algebra::perm_sub_aligned(ctx, held, &take));
         out = out.with_chunk(kind, rest);
     }
-    for (i, set) in heap.qp_chunks_of(kind).iter().enumerate() {
+    let sets = heap.qp_chunks_of(kind);
+    let finitely_many_amounts = takes_finitely_many_amounts(ctx, &exhaled, sets, pc.as_slice());
+    let multiples = are_multiples(ctx, sets, &exhaled, pc.as_slice());
+    for (i, set) in sets.iter().enumerate() {
         let set = set.with_taken_by(
             ctx,
             &exhaled,
@@ -1150,6 +1276,8 @@ pub(super) fn take_spread(
                 before: heap.clone(),
                 holder: i,
                 pc: pc.as_slice().into(),
+                finitely_many_amounts,
+                multiples,
             },
         );
         out = out.with_qp_chunk_replaced(kind, i, set);

@@ -73,11 +73,10 @@ pub(crate) struct EvalState {
     /// evaluated, set by the body walk from its [`check_forall_wd`] right
     /// before it: what the `Forall` step captures besides its temps.
     pub(crate) forall_reads: Resolved,
-    /// In the quantified-permission instance being evaluated: the held set's
-    /// wildcard function `W` and the body's location temp. A `wildcard` leaf
-    /// is then `W(loc)` (see `heap::Captures::wildcard`). `None` mints a fresh
+    /// In the quantified-permission instance being evaluated: what a
+    /// `wildcard` leaf is (`heap::Captures::wildcard`). `None` mints a fresh
     /// wildcard, as everywhere else.
-    pub(crate) wildcard: Option<(crate::verify::lang::FuncId, vmir::Val)>,
+    pub(crate) wildcard: Option<crate::verify::lang::FuncId>,
     /// The holders the framing obligation of the `Deref` being evaluated
     /// decided (see `inst_obligations`), keyed by its heap and address
     /// operands: its read takes the value from them instead of deciding the
@@ -1324,13 +1323,11 @@ pub(crate) fn eval_perm_structural(
 ) -> ChunkPerm {
     match perm {
         vmir::PermVal::Amount(v) => ChunkPerm::leaf(state.get_val(ctx, v)),
-        // `W(loc)`, positive: a fact about a fresh function at one argument,
-        // so assuming it wherever an instance is evaluated is consistent. The
-        // location precedes the amount in the body (`lower_quant_chunks`).
-        vmir::PermVal::Wildcard => match &state.wildcard {
-            Some((w, loc)) => {
-                let addr = state.get_val(ctx, loc);
-                let amount = ctx.add(Symbolic::FuncApp(*w, Box::new([]), Box::new([addr])));
+        // `W()`, positive: a fact about a fresh constant, so assuming it
+        // wherever an instance is evaluated is consistent.
+        vmir::PermVal::Wildcard => match state.wildcard {
+            Some(w) => {
+                let amount = ctx.add(Symbolic::FuncApp(w, Box::new([]), Box::new([])));
                 let pos = expr!(ctx, (0 / 1) < r { amount });
                 let true_ = expr!(ctx, true);
                 ctx.union(pos, true_);

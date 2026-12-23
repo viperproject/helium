@@ -49,7 +49,7 @@ use crate::verify::heap::algebra::{
 };
 use crate::verify::heap::amount;
 use crate::verify::heap::quantified_permissions::{
-    covered_by_sum, find_covering_qp, lies_within, mint_wildcard, quant_chunk_from_caps,
+    covered_by_sum, find_covering_qp, lies_within, one_amount_is_enough, quant_chunk_from_caps,
     take_from_qp, take_spread,
 };
 use crate::verify::heap::value::{Map, Scalar};
@@ -131,16 +131,15 @@ pub(crate) struct Captures {
     /// stated directly in the body being verified: its conditions are in the path
     /// condition.
     pub(crate) guards: Rc<[(Id, Polarity)]>,
-    /// A held set whose amount is a `wildcard`: the fresh function `W` over
-    /// its locations, minted when it is produced. Its amount at location `l`
-    /// is `W(l)`, positive, and the same at every lookup: one unknown amount
-    /// per location, not one shared by all. `None` for a set without a
-    /// wildcard, and for a demand.
+    /// What the `wildcard` in the body of a held or taken set is: a fresh
+    /// constant `W()`, positive, minted when the set is produced or taken. One
+    /// written `wildcard` is one unknown amount, the same at every location.
+    /// `None` for a set without a `wildcard`, and for a demand.
     pub(crate) wildcard: Option<FuncId>,
     /// A set produced by an `unfold` (or an `unfolding`), or demanded by a
     /// `fold`, at an amount `s` other than `1` of a predicate whose body holds
     /// it: its amount at a binding is `s · p(xs)`. `None` is `1`. A demand at
-    /// a `wildcard` scale is a wildcard take ([`Self::wildcard`]).
+    /// a `wildcard` scale is a wildcard take ([`Self::is_wildcard`]).
     pub(crate) scale: Option<Scale>,
     /// A set that is a slot of a predicate or of a function's precondition: the term that
     /// names its locations (`heap::restrict`), if it names them wherever the captures have
@@ -164,6 +163,12 @@ impl FromIterator<(usize, Id)> for Captures {
 }
 
 impl Captures {
+    /// Whether the amount is an unknown one that was chosen for this set: a
+    /// `wildcard` in its body, or in front of it (`fold acc(P(..), wildcard)`).
+    pub(crate) fn is_wildcard(&self) -> bool {
+        self.wildcard.is_some() || self.scale.is_some_and(Scale::is_wildcard)
+    }
+
     /// Every captured e-class, in [`crate::verify::quant::Canonical`]'s slot
     /// order: the temps, then the read and call stand-ins.
     pub(crate) fn cap_ids(&self) -> Vec<Id> {
@@ -242,7 +247,6 @@ pub(crate) struct SetCover(pub(super) Option<usize>);
 struct SetDemand {
     kind: LocationKind,
     exhaled: super::QuantChunk,
-    wild: bool,
     cover: Option<usize>,
 }
 
@@ -401,7 +405,7 @@ impl Heap {
             Access::Set(mut spec) => {
                 let kind = spec.kind();
                 if spec.q.body.contains_wc_permission() {
-                    spec.caps.wildcard = Some(mint_wildcard(ctx, &spec.q));
+                    spec.caps.wildcard = Some(ctx.alloc.qp_wildcard());
                 }
                 if spec.check == QpCheck::Body && ctx.config.prover.assume_injectivity_on_inhale {
                     spec.check = QpCheck::InhaleAssumingInjectivity;
@@ -516,14 +520,23 @@ impl Heap {
         let SetDemand {
             kind,
             mut exhaled,
-            wild,
             cover,
         } = self.demand(ctx, spec, ConsumeMode::Take, pc)?;
-        if wild {
-            // What leaves: `D(l)`, fresh and positive, bounded by what the
-            // covering set (`qp_perm_at`) or all holders together (`share_at`)
-            // held where it is read.
-            exhaled.caps.wildcard = Some(mint_wildcard(ctx, &exhaled.q));
+        // What leaves is one amount, positive, and bounded by what the covering set
+        // (`qp_perm_at`) or all holders together (`share_at`) held where it is read.
+        if exhaled.q.body.contains_wc_permission() {
+            exhaled.caps.wildcard = Some(ctx.alloc.qp_wildcard());
+        }
+        let sets = self.qp_chunks_of(&kind);
+        let givers = cover.map_or(sets, |i| &sets[i..=i]);
+        if exhaled.caps.is_wildcard() && !one_amount_is_enough(ctx, &exhaled, givers, pc) {
+            // As every obligation, it holds where nothing gets to.
+            let never = expr!(ctx, false);
+            if !ctx.prove_under_pc(never, pc, Effort::Obligation, Obligation::DeadPath) {
+                return Err(VerifyError::SideCondition(
+                    "one `wildcard` is below what every location has",
+                ));
+            }
         }
         let Some(i) = cover else {
             let value = self.spread_map(ctx, &kind, pc)?;
@@ -556,13 +569,6 @@ impl Heap {
             matches!(spec.check, QpCheck::Body | QpCheck::Injectivity),
             "a consumed chunk set must have its injectivity checked"
         );
-        // A wildcard demand asks for a positive share
-        // (`WildcardAsks::AnyShare`); a take then debits a fresh amount below
-        // what the covering set held (`Captures::wildcard`). A body at a
-        // `wildcard` scale (`fold acc(P(..), wildcard)`) is one too: `scaled`
-        // marks its every leaf wild, and the take is bounded the same way.
-        let wild =
-            spec.q.body.contains_wc_permission() || spec.caps.scale.is_some_and(Scale::is_wildcard);
         let kind = spec.kind();
         // The exhaled set's values are the covering set's (an exhale changes
         // no value), known only once one is found below; until then it
@@ -586,7 +592,9 @@ impl Heap {
             Value::plain(placeholder),
             spec.check,
         )?;
-        let mut cover = find_covering_qp(ctx, self, &kind, &exhaled)?;
+        let one_amount = mode == ConsumeMode::Take
+            && (exhaled.q.body.contains_wc_permission() || exhaled.caps.is_wildcard());
+        let mut cover = find_covering_qp(ctx, self, &kind, &exhaled, one_amount.then_some(pc))?;
         if cover.is_none() {
             // No single set covers it: try all holders together.
             let n = self.qp_chunks_of(&kind).len();
@@ -612,7 +620,6 @@ impl Heap {
         Ok(SetDemand {
             kind,
             exhaled,
-            wild,
             cover,
         })
     }
