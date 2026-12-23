@@ -4,7 +4,7 @@
 // Even with `a == b` given outright this used to fail: `a ≡ b` merges the two
 // `@addr` classes only once the `eq-true-union` rewrite fires during saturation,
 // and the old `perm_held_at` read `egraph.find` at walk time, before that. (The
-// consume path never showed the bug because `heap_subtract_inner` retries after a
+// consume path never showed the bug because a miss there is looked up again after a
 // `reduce()`.) Leaving the address gate in the term as `ite(b@addr == a@addr, ..)`
 // lets the engine settle it instead.
 //

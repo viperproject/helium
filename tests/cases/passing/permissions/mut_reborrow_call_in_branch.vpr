@@ -16,7 +16,7 @@
 //   - the summarized total stays a `ChunkPerm` tree, so `prove_sufficient` splits
 //     it per leaf with the guard literal in the pc — the split set is the guards
 //     the chunks already carry, not a searched one;
-//   - the guard survives a consume (`heap_subtract_inner` skips the gating
+//   - the guard survives a consume (`heap_subtract` skips the gating
 //     entirely when the pc already entails it; `Shares::take` carries
 //     it onto the remainder), so it is still there for the join-level consume;
 //   - the `SlotPerm::Presence` framing check falls back to the same summary,

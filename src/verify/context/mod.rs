@@ -223,13 +223,6 @@ impl<'a> VerifyContext<'a> {
         }
     }
 
-    /// Whether a `saturate()` right now would be a no-op. Callers that re-ask a
-    /// question after saturating use this to tell "the graph changed, ask again"
-    /// from "nothing moved, the answer cannot differ".
-    pub(crate) fn is_saturated(&self) -> bool {
-        self.egraph.is_settled(Level::Full)
-    }
-
     /// Union two e-classes. Callers still `rebuild()` after a batch of unions.
     pub(crate) fn union(&mut self, a: Id, b: Id) -> bool {
         self.state(&[a, b], &[], |graph, ab, _| graph.union(ab[0], ab[1]))
@@ -470,7 +463,7 @@ impl<'a> VerifyContext<'a> {
 
     /// Run every rule over the live graph, to a fixpoint.
     pub(crate) fn saturate(&mut self) {
-        if self.is_saturated() {
+        if self.egraph.is_settled(Level::Full) {
             return;
         }
         let t = std::time::Instant::now();

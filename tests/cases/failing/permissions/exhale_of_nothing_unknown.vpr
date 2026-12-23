@@ -1,0 +1,86 @@
+// As in `passing/permissions/exhale_of_nothing.vpr` and `exhale_of_nothing_by_arithmetic.vpr`,
+// but the amount may be positive. The `consistent` methods demand nothing that is not held:
+// they show that what is accepted does not make the state contradictory.
+
+field f: Int
+
+method zero_by_contract(x: Ref, p: Perm, b: Bool)
+  requires none <= p
+  requires b ==> p == none
+{
+  if (!b) {
+    exhale acc(x.f, p) //~ ERROR: insufficient permission
+  }
+}
+
+method zero_by_branch(x: Ref, p: Perm)
+  requires none <= p
+{
+  if (p != none) {
+    exhale acc(x.f, p) //~ ERROR: insufficient permission
+  }
+}
+
+method zero_by_gate(x: Ref, p: Perm, b: Bool)
+  requires none < p
+{
+  if (b) {
+    exhale acc(x.f, b ? p : none) //~ ERROR: insufficient permission
+  }
+}
+
+method needs_if(x: Ref, p: Perm, b: Bool)
+  requires none <= p
+  requires b ==> acc(x.f, p)
+
+method zero_on_one_arm(x: Ref, p: Perm, b: Bool)
+  requires none <= p
+  requires !b ==> p == none
+{
+  needs_if(x, p, b) //~ ERROR: insufficient permission
+}
+
+method zero_by_arithmetic(x: Ref, p: Perm)
+  requires none <= p
+  requires p + p <= 1/2
+{
+  exhale acc(x.f, p) //~ ERROR: insufficient permission
+}
+
+predicate small(x: Ref, n: Int) {
+  acc(x.f, n < 2 ? write : none)
+}
+
+method wildcard_next_to_a_set(xs: Set[Ref], x: Ref, n: Int)
+  requires forall y: Ref :: { y.f } y in xs ==> acc(y.f)
+{
+  fold acc(small(x, n), wildcard) //~ ERROR: insufficient permission
+}
+
+predicate part(x: Ref, p: Perm) {
+  none <= p && acc(x.f, p)
+}
+
+method wildcard_of_an_unknown_amount(x: Ref, p: Perm)
+  requires none <= p
+{
+  fold acc(part(x, p), wildcard) //~ ERROR: insufficient permission
+}
+
+method consistent_wildcard(x: Ref, n: Int)
+  requires n > 3
+{
+  fold acc(small(x, n), wildcard)
+  assert false //~ ERROR: assertion failed
+}
+
+// Nothing contradicts in the branch where the amount is zero.
+method consistent(x: Ref, p: Perm, b: Bool)
+  requires none <= p
+  requires b ==> p == none
+{
+  if (b) {
+    exhale acc(x.f, p)
+    assert false //~ ERROR: assertion failed
+  }
+}

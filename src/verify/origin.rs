@@ -58,7 +58,7 @@ pub(crate) enum Obligation {
     PermPositive,
     /// A held permission is a full (write) share.
     PermWrite,
-    /// A chunk's share is non-positive here, so nothing is taken from it.
+    /// The demanded amount is zero here, so nothing need be held.
     PermEmpty,
     /// A chunk holds a positive share before it is consumed from.
     PermHeld,

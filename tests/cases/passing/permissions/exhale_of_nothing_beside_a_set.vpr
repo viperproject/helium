@@ -1,0 +1,25 @@
+// suite: no-z3
+// Neither condition holds, so the `exhale` takes nothing, neither from the set nor from `y.f`.
+
+field f: Int
+
+method still_held(s: Set[Ref], y: Ref, b: Bool, c: Bool)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  requires y in s && !b && !c
+{
+  exhale (c ==> (forall x: Ref :: { x in s } x in s ==> acc(x.f))) && (b ==> acc(y.f, 1/2))
+  y.f := 1
+}
+
+method still_held_after_a_loop(s: Set[Ref], y: Ref, b: Bool, c: Bool)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  requires y in s && !b && !c
+{
+  var q: Bool
+  while (q)
+    invariant (c ==> (forall x: Ref :: { x in s } x in s ==> acc(x.f))) && (b ==> acc(y.f, 1/2))
+  {
+    q := false
+  }
+  y.f := 1
+}

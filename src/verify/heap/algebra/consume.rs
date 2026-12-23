@@ -20,57 +20,9 @@ use crate::verify::{
 };
 use crate::vmir::Polarity;
 
-/// Take `needed` at `addr` (of kind `kind`) from the single chunks of `h1`: the
-/// heap after, and the value of what was taken.
-pub(in crate::verify::heap) fn heap_subtract(
-    ctx: &mut VerifyContext<'_>,
-    h1: &Heap,
-    kind: &LocationKind,
-    addr: Id,
-    needed: ChunkPerm,
-    pc_lits: &[(Id, Polarity)],
-    demand: Demand,
-) -> Result<(Heap, Value), VerifyError> {
-    heap_subtract_inner(
-        ctx,
-        h1,
-        kind,
-        addr,
-        needed,
-        pc_lits,
-        demand,
-        ConsumePass::First,
-    )
-}
-
 /// The value of a consume that took nothing: it states nothing.
 fn nothing_taken(ctx: &mut VerifyContext<'_>, kind: &LocationKind) -> Value {
     Value::plain(ctx.fresh_symbolic_value(kind.value.clone()))
-}
-
-/// Where a [`heap_subtract_inner`] call sits in the ground-miss retry cycle.
-///
-/// A miss first asks whether the demand is provably zero, then saturates and tries
-/// the whole lookup once more. The second pass is what makes a recipe-rebuilt
-/// address meet its chunk — but the *saturation* it depends on is the one
-/// [`VerifyContext::prove_under_pc`] runs while failing that zero-demand probe, not
-/// the explicit call on the retry line, which is normally a no-op against an
-/// already-clean graph.
-///
-/// So the retry must still happen, while the zero-demand probe must not be re-asked
-/// for nothing: an unchanged graph cannot give a different verdict, and a failed
-/// probe is **not** memoized ([`VerifyContext::prove_under_pc`] records only
-/// successes), so re-asking pays the full ladder — clone and all — a second time.
-#[derive(Clone, Copy)]
-enum ConsumePass {
-    /// First attempt; the saturate-and-retry rung is still available.
-    First,
-    /// The retry. `zero_demand_settled` says the explicit saturate found the graph
-    /// already at a fixpoint, so nothing moved since the first pass asked, and its
-    /// `false` still stands. When the saturate *did* work the question is genuinely
-    /// open again — a gate collapsing to `0` is exactly what the probe looks for —
-    /// and it is re-asked.
-    Retry { zero_demand_settled: bool },
 }
 
 /// What kind of permission a consume demands, which selects the rule
@@ -94,15 +46,15 @@ pub(in crate::verify::heap) enum Demand {
     Wildcard,
 }
 
-/// Consume `chunk2` from `h1`. The body is a **ladder, cheapest rung first**, and the
-/// order is load-bearing for cost rather than for correctness — every rung below the
-/// first is reached only by an obligation that would otherwise fail, so a consume
-/// that succeeds outright never pays for the ones under it.
+/// Take `needed` at `addr` (of kind `kind`) from the single chunks of `h1`: the
+/// heap after, and the value of what was taken.
 ///
-/// 1. `find_chunk_consolidated` — ground e-class match on the address.
-/// 2. **no chunk**: a provably-zero demand is a no-op (a conditional footprint slot
-///    whose guard is false); else one `saturate` retry; else the summarized
-///    fallbacks.
+/// The body is a **ladder, cheapest rung first**:
+///
+/// 1. `find_chunk_consolidated` — ground e-class match on the address, and once more
+///    after a full saturation.
+/// 2. **no chunk**: a zero demand takes nothing (a conditional footprint slot whose
+///    guard is false); any other goes to the summarized fallbacks.
 /// 3. **wildcard** demand — [`debit_wildcard`], a different rule entirely (hold
 ///    *some* share rather than `held ≥ needed`).
 /// 4. **the chunk alone** — [`Shares::exact`], the hot path.
@@ -112,16 +64,10 @@ pub(in crate::verify::heap) enum Demand {
 /// Every rung that takes goes through [`Shares::take`]; the rungs only differ in
 /// which holders they take from.
 ///
-/// `sat_retry` gates rung 2's re-try under a **full saturation**
-/// ([`VerifyContext::saturate`]): the address of a `&mut` reborrow passed to a call
-/// meets the held chunk's address only after the full rule set runs, and
-/// `find_chunk_consolidated`'s own retry runs the terminating reductions only, which
-/// is not enough for it. It sits *after* the provably-zero check, not inside the
-/// lookup — retrying at every miss cost **36x** on `structs_enums` (1.48s → 53.5s),
-/// since a legitimately absent chunk is common and the zero check closes it without
-/// saturation.
-#[allow(clippy::too_many_arguments)]
-fn heap_subtract_inner(
+/// The saturation in rung 1 is there for the address of a `&mut` reborrow passed to a
+/// call: it meets the held chunk's address only after the full rule set runs, and
+/// `find_chunk_consolidated`'s own retry runs the terminating reductions only.
+pub(in crate::verify::heap) fn heap_subtract(
     ctx: &mut VerifyContext<'_>,
     h1: &Heap,
     kind: &LocationKind,
@@ -129,100 +75,39 @@ fn heap_subtract_inner(
     needed: ChunkPerm,
     pc_lits: &[(Id, Polarity)],
     demand: Demand,
-    pass: ConsumePass,
 ) -> Result<(Heap, Value), VerifyError> {
-    let (out, existing) = find_chunk_consolidated(ctx, h1, kind, addr, true);
+    // Built first, so that the saturation below simplifies it too.
+    let chunk2_perm = needed.to_id(ctx);
+    let (mut out, mut existing) = find_chunk_consolidated(ctx, h1, kind, addr, true);
+    if existing.is_none() {
+        ctx.saturate();
+        (out, existing) = find_chunk_consolidated(ctx, h1, kind, addr, true);
+    }
     // Every rung below pairs `addr` with the group's chunks by class, so it reads
     // the group as consolidated (one chunk per class), not as it came in.
     let held = &out.clone();
     // In the form the consume works on: presence kept flat when the pc entails it,
     // folded into the amount otherwise (see `Chunk::normalized_for`).
     let existing = existing.map(|c| c.normalized_for(ctx, pc_lits));
-    let chunk2_perm = needed.to_id(ctx);
     let Some(existing) = existing else {
-        // No chunk at `addr`. Subtracting a provably-zero permission (e.g. a
-        // conditional footprint slot whose guard is false — a nested predicate
-        // `b ==> P(..)` with `b` false) is a no-op, so it need not be held. A
-        // wildcard is provably positive, so this (correctly) fails — a wildcard
-        // cannot be exhaled from an empty location.
-        // Ask the pc-alias sum *before* the zero-demand probe. Both rungs answer a
-        // ground miss, but their costs have inverted: the partner lookup now reads
-        // the block scratch (a `find` per chunk) while the probe assumes the pc on
-        // a clone and saturates it — 1.8s of `enum_v8_p1` over 16 calls. A census
-        // of every cold consume event in the corpus found the probe closing **0 of
-        // 261**, and the alias leg resolving all 398, so this is the likely answer
-        // first rather than a new one.
-        //
-        // Gated on the demand being a **known positive literal**, which is exactly
-        // when the zero-demand probe below cannot succeed. Without that guard this
-        // reorder is wrong rather than merely eager: for a provably-zero demand the
-        // summarized path still rewrites the group, and `borrow_fields`'s
-        // `m_pair_guarded_here` then failed a later consume for want of the
-        // permission that rewrite had restructured.
-        //
-        // Only on the **retry** pass. On the first pass the saturate-and-retry
-        // below is what finds the chunk for 6 of every 21 misses, and consuming
-        // from an alias set before that has run took `m_pair_guarded_here` out.
-        //
-        // Both rungs stay: an `Err` falls through to the probe below.
-        let demand_positive = !matches!(pass, ConsumePass::First)
-            && known_real(ctx, chunk2_perm)
-                .is_some_and(|r| r > num::BigRational::from(num::BigInt::from(0)));
-        if demand_positive
-            && let Ok(h) = heap_subtract_summarized_fallbacks(
-                ctx,
-                held,
-                out.clone(),
-                kind,
-                None,
-                addr,
-                &needed,
-                pc_lits,
-            )
+        // Taking nothing is fine where nothing is held, for example the slot of a nested
+        // predicate `b ==> P(..)` with `b` false. Asked before the fallbacks: they
+        // restructure the group even for a zero amount, and a later consume can then fail
+        // (`m_pair_guarded_here` in `benchmarks/rust/vpr/borrow_fields.vpr`).
+        if demands_nothing(ctx, chunk2_perm, pc_lits, Effort::Probe)
+            // Each arm may be zero for a reason of its own: `b ==> acc(x.f, p)` where
+            // `b ==> p == none`.
+            || matches!(needed.shape(), Shape::Branch { .. })
+                && prove_sufficient_aligned(
+                    ctx,
+                    &PermSum(Vec::new()),
+                    &needed,
+                    WildcardAsks::ItsAmount,
+                    pc_lits,
+                    Effort::Probe,
+                )
         {
-            return Ok(h);
-        }
-        // Nothing demanded: not (0 < needed). Skipped on a retry whose saturate
-        // was a no-op — see [`ConsumePass::Retry`].
-        // Never on the first pass: the saturate-and-retry below is cheap (its
-        // `saturate` was measured a no-op in 49 of 49 miss events) and can find the
-        // chunk outright, and the alias sum above gets its turn before this probe
-        // on the way back — so asking here only pays for an answer the retry
-        // usually makes irrelevant. This probe closed 0 of 261 calls corpus-wide.
-        if !matches!(pass, ConsumePass::First)
-            && !matches!(
-                pass,
-                ConsumePass::Retry {
-                    zero_demand_settled: true
-                }
-            )
-        {
-            let nonpos = expr!(ctx, not((0 / 1) < r { chunk2_perm }));
-            // A probe: on `false` the summarized fallbacks below still run.
-            if ctx.prove_under_pc(
-                nonpos,
-                pc_lits,
-                Effort::Probe,
-                crate::verify::origin::Obligation::PermEmpty,
-            ) {
-                return Ok((out, nothing_taken(ctx, kind)));
-            }
-        }
-        if matches!(pass, ConsumePass::First) {
-            let settled = ctx.is_saturated();
-            ctx.saturate();
-            return heap_subtract_inner(
-                ctx,
-                h1,
-                kind,
-                addr,
-                needed,
-                pc_lits,
-                demand,
-                ConsumePass::Retry {
-                    zero_demand_settled: settled,
-                },
-            );
+            return Ok((out, nothing_taken(ctx, kind)));
         }
         // Nothing on ground: the demanded address may still match a held chunk under
         // the pc (a `&mut` reborrow inside a branch arm, whose address equality is a
@@ -364,22 +249,9 @@ fn debit_wildcard_walk(
         Shape::Leaf { id, .. } => {
             // A demand that is provably not positive on this arm is nothing
             // demanded: no obligation, no fact, no debit.
-            // A probe: on `false` the arm is treated as demanded, which only
-            // costs the `held > 0` obligation below.
-            // Skipped when `0 < id` is already a ground fact (a minted wildcard is
-            // asserted positive at birth): the probe cannot succeed then.
-            let pos = expr!(ctx, (0 / 1) < r { id });
-            let true_ = expr!(ctx, true);
-            let known_pos = ctx.egraph.find(pos) == ctx.egraph.find(true_);
-            let nonpos = expr!(ctx, not({ pos }));
-            if !known_pos
-                && ctx.prove_under_pc(
-                    nonpos,
-                    pc_lits,
-                    Effort::Probe,
-                    crate::verify::origin::Obligation::PermEmpty,
-                )
-            {
+            // A probe: on `false` the arm is treated as demanded, so something must be
+            // held there.
+            if demands_nothing(ctx, id, pc_lits, Effort::Probe) {
                 return (held.clone(), None);
             }
             // `0 < held`, split over `held`'s own branch structure: an arm the pc
@@ -414,7 +286,7 @@ fn debit_wildcard_walk(
 }
 
 /// The two **summarized** resolutions of a consume that the direct path could not
-/// settle, tried in order. Shared by both callers in [`heap_subtract_inner`] — the
+/// settle, tried in order. Shared by both callers in [`heap_subtract`] — the
 /// no-chunk-at-all case and the chunk-found-but-insufficient case — which ran two
 /// near-copies of this ladder before.
 ///
@@ -549,7 +421,29 @@ fn pc_alias_members(
 ///
 /// A wildcard demand takes a fresh smaller share from one chunk set that holds
 /// a positive amount by itself ([`Shares::take_wildcard`]).
+///
+/// Where nobody holds enough, the demand may still be for nothing. That is asked last,
+/// with everything the prover has: to fail here rejects the program.
 pub(in crate::verify::heap) fn subtract_location(
+    ctx: &mut VerifyContext<'_>,
+    heap: &Heap,
+    kind: &LocationKind,
+    addr: Id,
+    needed: ChunkPerm,
+    pc_lits: &[(Id, Polarity)],
+    demand: Demand,
+) -> Result<(Heap, Value), VerifyError> {
+    let taken = subtract_from_holders(ctx, heap, kind, addr, needed.clone(), pc_lits, demand);
+    if let Err(VerifyError::InsufficientPermission) = taken {
+        let amount = needed.to_id(ctx);
+        if demands_nothing(ctx, amount, pc_lits, Effort::Obligation) {
+            return Ok((heap.clone(), nothing_taken(ctx, kind)));
+        }
+    }
+    taken
+}
+
+fn subtract_from_holders(
     ctx: &mut VerifyContext<'_>,
     heap: &Heap,
     kind: &LocationKind,

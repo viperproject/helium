@@ -32,8 +32,8 @@ use crate::verify::egraph::Id;
 use crate::verify::error::VerifyError;
 use crate::verify::heap::agree::assume_agree;
 use crate::verify::heap::algebra::{
-    PermSum, WildcardAsks, chunk_share_at, chunk_under_pc, gate_amount_by_pc, perm_sub,
-    perm_sub_aligned, prove_perm_positive, prove_sufficient, prove_sufficient_aligned,
+    PermSum, WildcardAsks, chunk_share_at, chunk_under_pc, demands_nothing, gate_amount_by_pc,
+    perm_sub, perm_sub_aligned, prove_perm_positive, prove_sufficient, prove_sufficient_aligned,
 };
 use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::interface::{ReadRecipe, Value};
@@ -743,15 +743,9 @@ fn wildcard_debit(
     match needed.shape() {
         Shape::Zero => Ok(ChunkPerm::Zero),
         Shape::Leaf { id, .. } => {
-            // A probe: on `false` the arm is treated as demanded, which only
-            // costs the `held > 0` obligation below.
-            let nonpos = expr!(ctx, not((0 / 1) < r { id }));
-            if ctx.prove_under_pc(
-                nonpos,
-                pc,
-                Effort::Probe,
-                crate::verify::origin::Obligation::PermEmpty,
-            ) {
+            // A probe: on `false` the arm is treated as demanded, so something must be
+            // held there.
+            if demands_nothing(ctx, id, pc, Effort::Probe) {
                 return Ok(ChunkPerm::Zero);
             }
             if !prove_perm_positive(

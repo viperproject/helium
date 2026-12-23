@@ -1,0 +1,32 @@
+// The other side of `passing/permissions/nothing_more_is_taken.vpr`: the second permission is
+// taken, or may be.
+
+field f: Int
+
+function half(): Perm
+  ensures result == 1/2
+
+method condition_holds(x: Ref)
+  requires acc(x.f, half())
+{
+  exhale acc(x.f, 1/2) && (true ==> acc(x.f, 1/2)) //~ ERROR: insufficient permission
+}
+
+method condition_is_open(x: Ref, c: Bool)
+  requires acc(x.f, half())
+{
+  exhale acc(x.f, 1/2) && (c ==> acc(x.f, 1/2)) //~ ERROR: insufficient permission
+}
+
+method a_wildcard_is_something(x: Ref, c: Bool)
+  requires acc(x.f, half())
+{
+  exhale acc(x.f, 1/2) && (c ==> acc(x.f, wildcard)) //~ ERROR: insufficient permission
+}
+
+method nothing_is_left(x: Ref)
+  requires acc(x.f, half())
+{
+  exhale acc(x.f, 1/2) && (false ==> acc(x.f, 1/2))
+  assert perm(x.f) > none //~ ERROR: assertion failed
+}
