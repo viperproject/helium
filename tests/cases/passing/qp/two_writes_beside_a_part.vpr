@@ -1,0 +1,46 @@
+// suite: no-z3
+// What was written is not in `u`, so every element of `u` keeps its value. After two writes a
+// read is `x == b ? 2 : (x == a ? 1 : old)`: that `x` is neither of them follows from `x in u`.
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/16)
+
+method onePlaceTwice(s: Set[Ref], u: Set[Ref], b: Ref)
+  requires u subset s && b in s && !(b in u)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var v: Int := sum(u)
+  b.f := 1
+  b.f := 2
+  assert sum(u) == v
+}
+
+method threePlaces(s: Set[Ref], u: Set[Ref], a: Ref, b: Ref, c: Ref)
+  requires u subset s && a in s && b in s && c in s && !(a in u) && !(b in u) && !(c in u)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var v: Int := sum(u)
+  a.f := 1
+  b.f := 2
+  c.f := 3
+  assert sum(u) == v
+}
+
+method oneElement(s: Set[Ref], u: Set[Ref], a: Ref, b: Ref, k: Ref)
+  requires u subset s && a in s && b in s && !(a in u) && !(b in u) && k in u
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var v: Int := k.f
+  a.f := 1
+  b.f := 2
+  assert k.f == v
+}
+
+method noHeap(u: Set[Int], q: Seq[Int], a: Int, b: Int, k: Int, v: Int)
+  requires !(a in u) && !(b in u) && k in u
+  requires !(a in q) && !(b in q)
+{
+  assert (k == a ? 1 : (k == b ? 2 : v)) == v
+  assert k in q ==> (k == b ? 1 : (k == a ? 2 : v)) == v
+}
