@@ -16,7 +16,8 @@
 //! operands is the host's part: the constructors fold a term as it is built, and
 //! [`Host::fold`] folds it again when an operand changes. So a sum whose parts
 //! become numbers folds at once, however long it is, with one rebuild of egglog's
-//! tables after it.
+//! tables after it. The other direction is there for `==`: one that becomes `true`
+//! merges its operands.
 //!
 //! The host also answers questions by folding alone ([`Host::decide`]): it assumes
 //! something, folds what follows, and takes everything back.
@@ -644,7 +645,8 @@ impl Host {
     }
 
     /// Fold the terms whose operands have changed since they were built or last
-    /// folded, until none is left: they equal what they would be built as now.
+    /// folded, until none is left: they equal what they would be built as now. And
+    /// merge the operands of each `==` that became `true`.
     /// A literal is as deep as the class that folds to it, so that the next
     /// instance is not handed a shallower binding than the term it comes from.
     ///
@@ -655,9 +657,7 @@ impl Host {
             self.take_apart();
         }
         while let Some(changed) = self.pending.changed.pop() {
-            if self.question.is_some() {
-                self.decide_parts(changed);
-            }
+            self.decide_parts(changed);
             let users: Vec<_> = self.uses.of(changed).collect();
             for user in users {
                 if self.is_inconsistent() {
@@ -696,9 +696,7 @@ impl Host {
         if let Some(folded) = folded {
             self.union(id, folded);
         }
-        if self.question.is_some() {
-            self.decide_parts(id);
-        }
+        self.decide_parts(id);
     }
 
     /// What the changed terms say of their parts ([`Self::decide_parts`]), and what
@@ -711,21 +709,23 @@ impl Host {
         }
     }
 
-    /// What is assumed of term `id` says something about its parts: the sides of an
-    /// equality that holds are one class, and an arm whose value excludes the value
-    /// of the `ite` is not the one taken, so the condition is decided. So a false
-    /// `c ==> e` makes `c` true and `e` false, however many of them are nested.
+    /// What is known of term `id` says something about its parts: the sides of an
+    /// equality that holds are one class.
     ///
-    /// Only in a question. What a graph keeps follows by rules (`eq-true-union`,
-    /// `ite-arm-excluded`), one step per round, because others match on the terms in
-    /// between: from `a == b + 1` and `a == 3` they find `b`, which nobody computes
-    /// once the sum is one class with `3`.
+    /// In a question, also an arm whose value excludes the value of the `ite` is not
+    /// the one taken, so the condition is decided. So a false `c ==> e` makes `c` true
+    /// and `e` false, however many of them are nested. In a graph that is kept, this
+    /// follows by rules (`ite-arm-excluded`), one step per round.
+    ///
+    /// Merging at once hides the terms in between from the rules: with `a == 3` known,
+    /// `a == b + 1` makes the sum one class with `3`, and `a - 1` is `2` before a rule
+    /// sees that it is `b`. That is left to the SMT rung.
     fn decide_parts(&mut self, id: Id) {
         match self.node(id) {
             Node::Bin(BinOp::Eq, [l, r]) if self.find(id) == TRUE => {
                 self.union(l, r);
             }
-            Node::Ite([c, t, e]) => {
+            Node::Ite([c, t, e]) if self.question.is_some() => {
                 for (arm, taken) in [(t, FALSE), (e, TRUE)] {
                     if self.symbols.differ(self.value(arm), self.value(id)) {
                         self.union(c, taken);

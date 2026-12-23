@@ -2,7 +2,7 @@
 // address already sits in the demanded address's e-class at walk time.
 //
 // Even with `a == b` given outright this used to fail: `a ≡ b` merges the two
-// `@addr` classes only once the `eq-true-union` rewrite fires during saturation,
+// `@addr` classes only once the graph is rebuilt,
 // and the old `perm_held_at` read `egraph.find` at walk time, before that. (The
 // consume path never showed the bug because a miss there is looked up again after a
 // `reduce()`.) Leaving the address gate in the term as `ite(b@addr == a@addr, ..)`

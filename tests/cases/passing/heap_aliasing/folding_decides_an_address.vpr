@@ -14,6 +14,15 @@ method at_an_exhale(x: Ref, y: Ref, u: Ref, v: Ref, p: Bool)
   exhale acc(u.b)
 }
 
+// Nothing between the `inhale` and the `exhale` saturates the graph.
+method at_once(x: Ref, y: Ref, u: Ref, v: Ref, p: Bool)
+  requires acc(x.b, 1/2) && x.b && acc(y.b, 1/2) && y.b == p
+  requires acc(u.b, 1/2) && acc((p ? u : v).b, 1/2)
+{
+  inhale x == y
+  exhale acc(u.b)
+}
+
 method at_a_join(x: Ref, y: Ref, u: Ref, v: Ref, p: Bool, t: Bool)
   requires acc(x.b, 1/2) && x.b && acc(y.b, 1/2) && y.b == p
   requires acc(u.f, 1/2) && acc((p ? u : v).f, 1/2)

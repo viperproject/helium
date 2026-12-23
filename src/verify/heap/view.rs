@@ -219,7 +219,7 @@ impl<'a> View<'a> {
     ///
     /// The address gate is resolved by the engine, not by Rust-side `find` at walk
     /// time. That distinction is the point: an inhaled `a == b` merges the two address
-    /// classes only once the `eq-true-union` rewrite fires during saturation, so a
+    /// classes only once the graph is rebuilt, so a
     /// walk-time `find` reads the pre-merge graph and silently drops the aliasing chunk.
     /// Leaving the condition in the term lets whatever saturation the obligation runs
     /// settle it.

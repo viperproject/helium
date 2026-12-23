@@ -1036,7 +1036,7 @@ fn predicate_body_derefs_aliased_location_under_branch() {
     // `acc(x.f)` chunk, reachable because the preceding `x == y` conjunct puts
     // the deref on a branch where `x` and `y` alias. The frame lookup must
     // resolve the address *under that path condition* — assuming `x == y` merges
-    // `x`/`y` (via `eq-true-union`) and, by congruence, `f(x)`/`f(y)`. Without
+    // `x`/`y` (`Host::fold`) and, by congruence, `f(x)`/`f(y)`. Without
     // it the `y.f` deref reports insufficient permission. (cases/pred_merge.vpr)
     let input = r#"
 field f: Int
@@ -1547,9 +1547,8 @@ fn conditional_inhale_true_branch_verifies() {
 
 #[test]
 fn conditional_inhale_false_branch_verifies() {
-    // `b == false` (not `!b`): the e-graph propagates equality with a literal
-    // via `eq-true-union`, whereas a `!b` ternary's negation isn't pushed
-    // back onto `b` — a separate backend gap, not the branch lowering.
+    // `b == false` is built as `!b`, an `ite`, and the `ite` being true makes `b`
+    // false.
     let input = format!(
         "{COND_INHALE}    assume b == false\n    assert perm(x.f) == 1/1\n    assert x.f == 1\n}}"
     );
