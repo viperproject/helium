@@ -198,8 +198,8 @@ pub(crate) enum QpCheck {
     /// program here (an inhale, an exhale, a contract or resource body walked
     /// as code).
     Body,
-    /// Check definedness and non-negativity. The encoding guarantees
-    /// injectivity on this inhale, even when there is no inverse trigger.
+    /// Definedness and non-negativity. The instruction says that injectivity is
+    /// assumed.
     InhaleAssumingInjectivity,
     /// Injectivity only: a footprint slot *consumed* at a call site. Its
     /// well-definedness and amount were proven for arbitrary arguments when
@@ -209,8 +209,8 @@ pub(crate) enum QpCheck {
     /// vacuous.
     Injectivity,
     /// A slot produced from a resource inherits its certificate under the
-    /// body's earlier conjuncts. The certificate can rely on the encoding's
-    /// injectivity premise. Never valid for a consume (see [`QpCheck::Injectivity`]).
+    /// body's earlier conjuncts. The certificate can rely on injectivity
+    /// that the instruction assumes. Never valid for a consume (see [`QpCheck::Injectivity`]).
     Established,
 }
 
@@ -396,9 +396,6 @@ impl Heap {
                 let kind = spec.kind();
                 if spec.q.body.contains_wc_permission() {
                     spec.caps.wildcard = Some(mint_wildcard(ctx, &spec.q));
-                }
-                if spec.check == QpCheck::Body && ctx.config.prover.assume_injectivity_on_inhale {
-                    spec.check = QpCheck::InhaleAssumingInjectivity;
                 }
                 crate::verify::qp_trace::qp_set(ctx, "produce", &spec.q, &spec.caps, spec.check);
                 let set = quant_chunk_from_caps(ctx, &spec.q, spec.caps, pc, value, spec.check)?;

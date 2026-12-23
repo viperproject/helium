@@ -296,9 +296,17 @@ fn eval_heap_inst(
             }
             base_h.produce(ctx, access, value, &pc_lits)
         }
-        HeapInst::AddForall { base, q, bind } => {
+        HeapInst::AddForall {
+            base,
+            q,
+            bind,
+            assume_injective,
+        } => {
             let map_ty = Type::ValueMap(Box::new(q.loc_ty.clone()));
-            let spec = quant_spec_of(ctx, state, q, pc)?;
+            let mut spec = quant_spec_of(ctx, state, q, pc)?;
+            if *assume_injective {
+                spec.check = QpCheck::InhaleAssumingInjectivity;
+            }
             let value = match bind {
                 Bind::Fresh => {
                     debug_assert!(ctx.recipe.is_none(), "`with fresh` inside a resource body");
@@ -2358,7 +2366,7 @@ pub(crate) fn prepare_body(
 /// The chunk set a quantified permission denotes at this program point: its
 /// body plus the values its captured temps have in the live state and its heap
 /// reads resolved against the live heaps (`heap::resolve_reads`). It starts
-/// with [`QpCheck::Body`]. Only production can opt into assuming injectivity.
+/// with [`QpCheck::Body`].
 fn quant_spec_of(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,

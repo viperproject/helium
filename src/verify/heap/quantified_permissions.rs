@@ -23,8 +23,8 @@
 //! assume `false`. Well-definedness is what lets every later instance of the
 //! body (`eval_qp_instance`) skip its side conditions.
 //!
-//! With `assume_injectivity_on_inhale`, the encoding supplies (3) as a
-//! premise on inhale. A consume always requires a proof of (3).
+//! An inhale can say that (3) is assumed ([`HeapInst::AddForall`](vmir::HeapInst::AddForall)).
+//! A consume always requires a proof of (3).
 //!
 //! The required checks use **skolemization** in one scratch graph
 //! ([`check_qp_well_formed`]): the binder tuples are fresh constants, the

@@ -26,6 +26,10 @@ use crate::viper::{
 };
 
 fn lower(input: &str) -> vmir::Program {
+    lower_with(input, &crate::Config::default())
+}
+
+fn lower_with(input: &str, config: &crate::Config) -> vmir::Program {
     let mut program = viper_parser::vpr_program(input).expect("parse");
     let mut ic = IdentCollector::default();
     program.walk_mut(&mut ic);
@@ -38,7 +42,7 @@ fn lower(input: &str) -> vmir::Program {
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck");
     // `Option` is a verifier builtin (the mono allocator registers it), not a
     // program declaration — nothing to inject here.
-    translate::translate(&typed, &crate::Config::default()).expect("translate")
+    translate::translate(&typed, config).expect("translate")
 }
 
 #[test]

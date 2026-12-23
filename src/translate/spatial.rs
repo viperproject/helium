@@ -251,6 +251,7 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
                     base: acc_heap,
                     q,
                     bind: sink.acc_bind(),
+                    assume_injective: b.assume_injectivity_on_inhale,
                 },
                 SpatialMode::Exhale { .. } => HeapInst::SubForall { base: acc_heap, q },
             };

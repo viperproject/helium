@@ -7,7 +7,7 @@
 //! take `&TranslationContext` and `&mut impl Definer` in one call without an
 //! aliasing conflict.
 
-use crate::config::TriggerConfig;
+use crate::config::{Config, TriggerConfig};
 use crate::dhash::HashMap;
 
 use lasso::{Rodeo, Spur};
@@ -76,6 +76,9 @@ pub(crate) struct TranslationContext<'a> {
     pub interner: &'a Interner,
     /// How quantifier triggers are lowered.
     pub(crate) triggers: &'a TriggerConfig,
+    /// Whether an inhaled quantified permission says that it is taken to be injective
+    /// (`prover.assume_injectivity_on_inhale`).
+    pub(crate) assume_injectivity_on_inhale: bool,
     /// Viper `Spur` names to VMIR `MemberId`s.
     pub name_map: HashMap<Spur, vmir::MemberId>,
     /// A location's `Spur` (field **or** predicate name) to the complete
@@ -108,10 +111,11 @@ pub(crate) struct TranslationContext<'a> {
 }
 
 impl<'a> TranslationContext<'a> {
-    pub(crate) fn new(interner: &'a Interner, triggers: &'a TriggerConfig) -> Self {
+    pub(crate) fn new(interner: &'a Interner, config: &'a Config) -> Self {
         Self {
             interner,
-            triggers,
+            triggers: &config.triggers,
+            assume_injectivity_on_inhale: config.prover.assume_injectivity_on_inhale,
             name_map: HashMap::default(),
             addr_types: HashMap::default(),
             pred_resources: HashMap::default(),
