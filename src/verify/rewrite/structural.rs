@@ -24,9 +24,7 @@ use crate::verify::egraph::{
 use crate::vmir::BinOp;
 
 /// Every rule `rewrite.drop_rules` can name.
-const RULES: [&str; 21] = [
-    "ite-arm-excluded-then",
-    "ite-arm-excluded-else",
+const RULES: [&str; 19] = [
     "is",
     "variant-narrow-true",
     "variant-narrow-false",
@@ -235,33 +233,6 @@ fn eq_row(r: &mut Rule<'_>, flip: bool, l: &Term, rhs: &Term, class: &Term) {
 pub(crate) fn install_structural(g: &mut EGraph) {
     let prims = g.prims();
     let p = &prims.structural;
-
-    // ---- Conditionals ----------------------------------------------------------
-
-    // An arm whose value excludes the value of the `ite` is not the one taken,
-    // so the condition is decided. Over booleans this is how `a && b`, `a || b`
-    // and `!a` decompose (they are `ite`s). When both arms are excluded the
-    // condition is decided both ways, which is the contradiction: `ite(c, 1, 2)
-    // == 0` is refuted without a split on `c`.
-    //
-    // On constructors this inverts a tower of `ite`s (an enum snapshot) equated
-    // with one construction: each arm of another variant decides its guard, and
-    // folding exposes the next level.
-    for (name, then) in [
-        ("ite-arm-excluded-then", true),
-        ("ite-arm-excluded-else", false),
-    ] {
-        g.rule(Phase::Reduce, name, |r| {
-            let [c, t, e, x] = r.classes();
-            let [va, vx] = r.symbols();
-            r.row(Table::Ite, &[c.clone(), t.clone(), e.clone(), x.clone()]);
-            r.row(Table::Value, &[if then { t } else { e }, va.clone()]);
-            r.row(Table::Value, &[x, vx.clone()]);
-            r.check(p.differ, &[va, vx]);
-            let taken = r.the(if then { FALSE } else { TRUE });
-            r.union(&c, &taken);
-        });
-    }
 
     // ---- Algebraic data types ----------------------------------------------------
 

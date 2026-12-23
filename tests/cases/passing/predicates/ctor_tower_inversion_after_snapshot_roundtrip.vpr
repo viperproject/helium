@@ -1,5 +1,5 @@
 // Inverting a Prusti-shaped enum *snapshot tower* after a snapshot round-trip.
-// This is the end-to-end shape the constructor half of `ite-arm-excluded`'s
+// This is the end-to-end shape the constructor half of `Host::exclude_arms`'s
 // pinning exists for (see ctor_arm_pins_ite_condition.vpr).
 //
 // `make_generic` / `make_concrete` destroy the `Outer` chunk and re-inhale a
@@ -9,7 +9,7 @@
 // ternary of distinct constructors. Under the branch's path condition the old
 // side folds to `c1()`, leaving `tower(discr_new) == c1()`; each non-matching
 // arm then pins its guard false and `ite(false, _, e) => e` exposes the next
-// level, one per saturation iteration, until the bottom arm's ground
+// level, until the bottom arm's ground
 // constructor pins the *matching* guard true. That recovers `discr_new == k1()`
 // — which is the permission gate on the variant's footprint.
 //

@@ -1,6 +1,6 @@
 // Enum snapshot tower inversion at the tower's *outermost* arm.
 //
-// `ite-arm-excluded`'s pinning telescopes a tower from the outside in: each
+// `Host::exclude_arms`'s pinning telescopes a tower from the outside in: each
 // non-matching arm is a ground constructor whose fingerprint separates it from
 // the class, so its guard pins false and `ite(false, _, e) => e` exposes the next
 // level. That never reaches the outermost arm's own condition:

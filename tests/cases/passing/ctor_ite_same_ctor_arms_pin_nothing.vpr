@@ -1,6 +1,6 @@
 // Same-constructor arms of an ite (see ctor_arm_pins_ite_condition.vpr).
 //
-// `ite-arm-excluded`'s pinning fingerprints the constructor's *identity*,
+// `Host::exclude_arms`'s pinning fingerprints the constructor's *identity*,
 // not the whole term, so two applications of one constructor never separate it,
 // even though the payloads here are known to differ. The e-graph tiers
 // therefore cannot pin `b`.

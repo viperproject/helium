@@ -1,4 +1,4 @@
-// Soundness canary for the constructor half of `ite-arm-excluded`'s
+// Soundness canary for the constructor half of `Host::exclude_arms`'s
 // pinning (see passing/ctor_arm_pins_ite_condition.vpr).
 //
 // The class is pinned to the *then* arm, which pins the condition **true**.
