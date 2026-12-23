@@ -94,9 +94,9 @@ pub(super) fn with_room_for(
 /// a heap of `region`: no more than the location has, alone and together with each of
 /// them. An unbounded location (a predicate) allows everything.
 ///
-/// Each fact is about the address of `chunk`: another chunk holds its amount there if the
-/// addresses are equal, and nothing otherwise. So if the two are more than the location
-/// has, the addresses are different.
+/// A fact about another chunk is stated for the case that its address is the one of `chunk`.
+/// Then both amounts are at one location, so if they are more than it has, the addresses are
+/// different. Of two that are known to fit nothing is stated.
 ///
 /// Every amount counts under the presence of its holder: two chunks from the arms of
 /// one `if` are never held at once (`failing/guarded_nonaliasing_two_arms.vpr`). What
@@ -131,15 +131,21 @@ fn assume_room_for<'c>(
     let nothing = expr!(ctx, 0 / 1);
     let mut facts = vec![fits(ctx, &amount, nothing, b)];
     let given = amount.to_id(ctx);
+    // For an amount with branches the fact above is `b ? p <= 1 : q <= 1`, and the e-graph does
+    // not get from there to `(b ? p : q) <= 1`.
+    facts.push(fits(ctx, &ChunkPerm::Zero, given, b));
     for other in others {
         // The e-graph gets nothing from `b ==> (b ? p : q)`, only from `b ==> p`.
         let held = other.gated_perm(ctx).under(ctx, &under);
         if held.is_zero(ctx) {
             continue;
         }
-        let same = expr!(ctx, { other.addr } == { chunk.addr });
-        let held = ChunkPerm::select(ctx, same, held, ChunkPerm::Zero);
-        facts.push(fits(ctx, &held, given, b));
+        // Such as two halves: their addresses need no comparison.
+        let both_fit = fits(ctx, &held, given, b);
+        if ctx.egraph.truth(both_fit) != Some(true) {
+            let same = expr!(ctx, { other.addr } == { chunk.addr });
+            facts.push(expr!(ctx, if {same} then {both_fit} else true));
+        }
     }
     // One term, which all facts share: in `b1 && acc(x1.f, p1) && b2 && ..` the
     // condition is as long as there are permissions.
