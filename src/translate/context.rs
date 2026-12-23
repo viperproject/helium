@@ -63,9 +63,10 @@ pub(crate) struct MethodContracts<'a> {
     /// in a pair, asks about everything the user holds, while a resource knows
     /// only its own permissions.
     pub in_place: Option<&'a typed::Method>,
-    /// A method's result types, in declaration order: a call `x := m(..)`
-    /// havocs its targets at these types. Empty for a function.
-    pub rets: Vec<vmir::Type>,
+    /// A method's results. A call `x := m(..)` havocs its targets at their types, which
+    /// are lowered at the call: a type may be declared below the method, and is not
+    /// registered yet when this is built. Empty for a function.
+    pub rets: &'a [typed::TypedIdent],
 }
 
 /// Read-only mid-translation state, owned and progressively folded by the
