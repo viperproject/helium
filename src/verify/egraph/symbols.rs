@@ -559,6 +559,7 @@ impl Symbols {
             Arc::new(CompiledRecipe::compile(
                 self,
                 table.get(rid),
+                table.calls(rid),
                 table.limits(rid),
                 table.quantifier(rid),
             ))

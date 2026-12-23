@@ -119,6 +119,11 @@ pub(crate) struct Captures {
     /// certificate walk and when a temp has none.
     pub(crate) temp_recipes: Option<Rc<[Val]>>,
     pub(crate) reads: Resolved,
+    /// What the calls of the body were checked under besides the path condition
+    /// of the set: the conditions in front of it in its contract. Empty for a set
+    /// stated directly in the body being verified: its conditions are in the path
+    /// condition.
+    pub(crate) guards: Rc<[(Id, Polarity)]>,
     /// A held set whose amount is a `wildcard`: the fresh function `W` over
     /// its locations, minted when it is produced. Its amount at location `l`
     /// is `W(l)`, positive, and the same at every lookup: one unknown amount
@@ -139,6 +144,7 @@ impl FromIterator<(usize, Id)> for Captures {
             temps: temps.into_iter().collect(),
             temp_recipes: None,
             reads: Resolved::default(),
+            guards: Rc::default(),
             wildcard: None,
             scale: None,
         }

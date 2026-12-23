@@ -1,0 +1,127 @@
+// suite: no-z3
+// The calls in a quantified permission of a contract are known where the
+// conditions in front of it hold.
+
+field f: Int
+field g: Int
+
+domain Location {
+  function loc(i: Int): Ref
+  function c(i: Int): Bool
+  function index(r: Ref): Int
+  axiom { forall i: Int :: { loc(i) } index(loc(i)) == i }
+}
+
+function half(b: Bool): Perm
+  requires b
+  ensures result == 1/2
+
+function in_set(i: Int, b: Bool): Bool
+  requires b
+  ensures result == c(i)
+
+function half_of_either(b: Bool, d: Bool): Perm
+  requires b || d
+  ensures result == 1/2
+
+predicate Either(b: Bool, d: Bool) {
+  (b || d) && (forall i: Int :: { loc(i) } i > 0 ==> acc(loc(i).f, half_of_either(b, d)))
+}
+
+predicate P(b: Bool) {
+  b && (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f))
+}
+
+function read(b: Bool): Int
+  requires b ==> c(5) && (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f, half(b)))
+{ b ? loc(5).f : 0 }
+
+method takes(b: Bool)
+  requires b && (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f))
+  ensures b ==> (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f))
+
+method branch(b: Bool)
+  requires b ==> c(5) && (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f))
+{
+  if (b) {
+    loc(5).f := 1
+    var x: Int := read(b)
+    assert x == 1
+  }
+}
+
+method amount(b: Bool)
+  requires b ==> c(5) && (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f, half(b)))
+{
+  if (b) { assert perm(loc(5).f) == 1/2 }
+}
+
+method call_and_fold(b: Bool)
+  requires b && c(5) && (forall i: Int :: { loc(i) } c(i) ==> acc(loc(i).f))
+  ensures P(b)
+{
+  takes(b)
+  loc(5).f := 2
+  fold P(b)
+  unfold P(b)
+  loc(5).f := 3
+  fold P(b)
+}
+
+// The condition in front of the set follows from what is known, in another form.
+method fold_in_another_form(b: Bool, d: Bool)
+  requires !b ==> d
+  requires forall i: Int :: { loc(i) } i > 0 ==> acc(loc(i).f)
+{
+  fold Either(b, d)
+}
+
+// The set reads `x.g`, which is held only under the condition.
+method reads_behind_the_condition(x: Ref, b: Bool)
+  requires b ==> acc(x.g) && x.g == 0
+  requires b ==> (forall i: Int :: { loc(i) } c(i) && x.g == 0 ==> acc(loc(i).f))
+{
+  assume c(5)
+  if (b) { loc(5).f := 1 }
+}
+
+predicate Behind(x: Ref, b: Bool) {
+  b ==> acc(x.g) && (forall i: Int :: { loc(i) } 0 <= i && i < x.g ==> acc(loc(i).f))
+}
+
+method refold(x: Ref, b: Bool)
+  requires Behind(x, b)
+{
+  unfold Behind(x, b)
+  fold Behind(x, b)
+}
+
+// The condition in front of the set is a call itself.
+
+function positive(n: Int): Bool
+{ n > 0 }
+
+function half_if_positive(n: Int): Perm
+  requires positive(n)
+{ 1/2 }
+
+method takes_if_positive(n: Int)
+  requires positive(n)
+  requires forall i: Int :: { loc(i) } i > 0 ==> acc(loc(i).f, half_if_positive(n))
+
+method call_in_front(n: Int)
+  requires n > 0
+  requires forall i: Int :: { loc(i) } i > 0 ==> acc(loc(i).f)
+{
+  takes_if_positive(n)
+}
+
+method gives_if_positive(n: Int)
+  ensures positive(n) ==> (forall i: Int :: { loc(i) } i > 0 ==> acc(loc(i).f, half_if_positive(n)))
+
+method call_as_branch(n: Int)
+  requires n > 0
+{
+  gives_if_positive(n)
+  var v: Int := loc(1).f
+}

@@ -1,0 +1,52 @@
+// A function is called in the condition of a set, and its precondition was checked
+// only where the set is used. The definitions that the verifier states for the set hold
+// on every path, so they must not release the postcondition of the call.
+
+field f: Int
+
+function positive(n: Int): Bool
+  requires n > 0
+  ensures n > 0
+
+function below(n: Int): Int
+  requires n > 0
+  ensures 0 <= result && result < n
+
+function from_a_set(s: Set[Ref], n: Int, r: Ref): Int
+  requires n > 0 && r in s
+  requires forall q: Ref :: { q in s } q in s && positive(n) ==> acc(q.f, wildcard)
+{ positive(n) ? r.f : 0 }
+
+predicate Elements(s: Set[Ref], n: Int) {
+  n > 0 && (forall q: Ref :: { q in s } q in s && positive(n) ==> acc(q.f))
+}
+
+function from_a_predicate(s: Set[Ref], n: Int, r: Ref): Int
+  requires acc(Elements(s, n), wildcard) && r in s
+{ unfolding acc(Elements(s, n), wildcard) in (positive(n) ? r.f : 0) }
+
+method function_with_a_set(s: Set[Ref], n: Int, r: Ref)
+  requires r in s && (forall q: Ref :: { q in s } q in s ==> acc(q.f))
+{
+  var x: Int
+  if (n > 0) { x := from_a_set(s, n, r) }
+  assert n > 0 //~ ERROR: assertion failed
+}
+
+method function_with_a_predicate(s: Set[Ref], n: Int, r: Ref)
+  requires r in s && (forall q: Ref :: { q in s } q in s ==> acc(q.f))
+{
+  var x: Int
+  if (n > 0) {
+    fold Elements(s, n)
+    x := from_a_predicate(s, n, r)
+  }
+  assert n > 0 //~ ERROR: assertion failed
+}
+
+method inhaled_under_a_condition(s: Set[Ref], n: Int, r: Ref)
+  requires r in s && n == 0
+{
+  inhale n > 0 ==> (forall q: Ref :: { q in s } q in s && below(n) == 0 ==> acc(q.f))
+  assert false //~ ERROR: assertion failed
+}

@@ -1,0 +1,49 @@
+// The calls in a permission say nothing before the condition in front of them is proven.
+// Otherwise the permission would prove its own condition.
+
+field f: Int
+
+function half_if(b: Bool): Perm
+  requires b
+  ensures b && result == 1/2
+
+function same_if(x: Ref, b: Bool): Ref
+  requires b
+  ensures b && result == x
+
+predicate All(xs: Set[Ref], b: Bool) {
+  b && (let p == (half_if(b)) in (forall x: Ref :: { x in xs } x in xs ==> acc(x.f, p)))
+}
+
+method amount(x: Ref, b: Bool)
+  requires b && acc(x.f, half_if(b))
+
+method location(x: Ref, b: Bool)
+  requires b && acc(same_if(x, b).f)
+
+method in_a_branch(x: Ref, b: Bool, c: Bool)
+  requires c ==> b && acc(x.f, half_if(b))
+
+method calls_amount(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  amount(x, b) //~ ERROR: insufficient permission
+}
+
+method calls_location(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  location(x, b) //~ ERROR: insufficient permission
+}
+
+method calls_in_a_branch(x: Ref, b: Bool, c: Bool)
+  requires (c ==> b) && acc(x.f)
+{
+  in_a_branch(x, b, c)
+  assert b //~ ERROR: assertion failed
+}
+
+method folds_all_of_nothing(b: Bool)
+{
+  fold All(Set[Ref](), b) //~ ERROR: assertion failed
+}

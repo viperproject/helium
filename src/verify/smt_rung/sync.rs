@@ -6,6 +6,7 @@ use super::nodes::symbol_to_smt;
 use super::unique::{assert_global_unique_sorts, assert_unique_sort, unique_ret_type};
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
+use crate::verify::func_registry::FuncKind;
 use crate::verify::lang::Symbolic;
 
 /// One equation `c_{class} == ⟦node⟧` per e-node (translation.typ, "The e-graph").
@@ -40,6 +41,13 @@ pub(super) fn sync_facts(ctxt: &mut VerifyContext) {
             } else {
                 tr.program_foralls.push(i);
             }
+            continue;
+        }
+        // A quantifier's token is the constant of its class: its captures have
+        // no recorded types to declare it over.
+        if let Symbolic::FuncApp(f, ..) = node
+            && matches!(ctxt.alloc.kind(&f), FuncKind::ForallToken)
+        {
             continue;
         }
         let Some(expr) = symbol_to_smt(ctxt, &node) else {

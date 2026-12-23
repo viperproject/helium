@@ -1,0 +1,38 @@
+// suite: no-z3
+// A contract or predicate that states nothing but permissions still says what the calls
+// in it return.
+
+field f: Int
+
+function half(n: Int): Perm
+  requires n > 0
+  ensures result == 1/2
+
+function half_if(b: Bool): Perm
+  requires b
+  ensures b && result == 1/2
+
+predicate Half(x: Ref) { acc(x.f, half(3)) }
+
+function read(x: Ref, b: Bool): Int
+  requires b ==> acc(x.f, half_if(b))
+{ b ? x.f : 0 }
+
+method in_a_contract(x: Ref)
+  requires acc(x.f, half(3))
+{
+  assert perm(x.f) == 1/2
+}
+
+method in_a_predicate(x: Ref)
+  requires Half(x)
+{
+  unfold Half(x)
+  assert perm(x.f) == 1/2
+}
+
+method in_a_branch(x: Ref, b: Bool)
+  requires b ==> acc(x.f, half_if(b))
+{
+  if (b) { assert perm(x.f) == 1/2 }
+}

@@ -11,7 +11,7 @@ use crate::verify::egraph::Id;
 use crate::verify::lang::RecipeId;
 use crate::verify::quant::RecipeTable;
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
-use crate::verify::smt::{Binder, Op, Quantifier, Sort, Symbol, Term};
+use crate::verify::smt::{Binder, Quantifier, Sort, Symbol, Term};
 use crate::vmir::{BinOp, Type, Val};
 
 /// The weight of a collection axiom's Z3 quantifier: an instance costs this
@@ -48,24 +48,20 @@ pub(super) fn forall_to_smt(
 }
 
 /// Recipe `rid` at type arguments `tys` (ground) with its captures bound to
-/// `caps`, as `∀ b. {triggers} assumes ==> res`.
+/// `caps`, as `∀ b. {triggers} res`.
 ///
-/// The body is walked like `build_instance_vals_impl` walks it into the
+/// The body is walked like `Body::build` walks it into the
 /// e-graph, over the same canonical space: `caps ++ binders ++ one slot per
-/// value step`, so the environment grows exactly as its temps do. The recipe's
+/// step`, so the environment grows exactly as its temps do. The recipe's
 /// guard is left out: it only decides when the e-graph builds an instance and
 /// is no part of what the quantifier says.
 ///
-/// * An `Assume` (a callee's `#ensures` stitched into the body) is a
-///   hypothesis of the body: the e-graph assumes it wherever it builds the
-///   body, and as a hypothesis it is sound whether the quantifier is assumed
-///   or proved.
-/// * A nested `Forall` is translated in place, its captures resolved in this
-///   environment (they may be this quantifier's binders).
-/// * A `Token` only gates the e-graph's unfolding of a callee. The solver has
-///   no function definitions to gate, so it is left out.
+/// A nested `Forall` is translated in place, its captures resolved in this
+/// environment (they may be this quantifier's binders). The recipe's calls are
+/// no part of what the quantifier says: they are stated behind its token, which
+/// the solver sees as an unexplained boolean constant.
 ///
-/// Each value step is a `let` around the body, since a later step may use it
+/// Each step is a `let` around the body, since a later step may use it
 /// several times (see [`Term`]).
 ///
 /// Binder names carry the recipe id, which keeps a nested quantifier's apart
@@ -96,7 +92,6 @@ fn translate_for_all(
         .collect();
     let bound_terms: Vec<Expr> = bounds.iter().map(|(x, s)| app(x, &[], s)).collect();
     let mut lookup: Vec<Expr> = caps.iter().chain(&bound_terms).cloned().collect();
-    let mut assumes: Vec<Term> = Vec::new();
     let mut steps: Vec<(Symbol, Term)> = Vec::new();
     let mut step = |value: Expr| {
         let name = Symbol::from(format!("q{}@t{}", rid.0, steps.len()));
@@ -108,9 +103,6 @@ fn translate_for_all(
             AxiomInst::Val(pure) => {
                 let value = translate_axiom_pure(ctxt, &lookup, tys, pure)?;
                 lookup.push(step(value));
-            }
-            AxiomInst::Assume(v) => {
-                assumes.push(translate_val(ctxt, &lookup, v).of_sort(&Sort::Bool)?);
             }
             AxiomInst::Forall {
                 recipe,
@@ -126,15 +118,9 @@ fn translate_for_all(
                 let inner = translate_for_all(ctxt, table, *recipe, &inner_tys, &inner_caps)?;
                 lookup.push(step(Expr::bool(inner)));
             }
-            AxiomInst::Token { .. } => {}
         }
     }
-    let res = translate_val(ctxt, &lookup, &recipe.res).of_sort(&Sort::Bool)?;
-    let body = if assumes.is_empty() {
-        res
-    } else {
-        Term::op(Op::Implies, [Term::and(assumes), res])
-    };
+    let body = translate_val(ctxt, &lookup, &recipe.res).of_sort(&Sort::Bool)?;
     let body = steps
         .into_iter()
         .rev()

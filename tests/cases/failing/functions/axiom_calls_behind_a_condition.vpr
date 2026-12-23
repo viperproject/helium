@@ -1,0 +1,15 @@
+// An axiom is trusted, but it calls `positive` only where `b()` is true, so the
+// postcondition is not known elsewhere.
+
+function positive(n: Int): Bool
+  ensures n > 0
+
+domain D {
+  function b(): Bool
+  axiom { b() ==> positive(-1) }
+}
+
+method wrong()
+{
+  assert false //~ ERROR: assertion failed
+}

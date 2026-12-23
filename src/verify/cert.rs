@@ -6,6 +6,7 @@
 //! precondition equality) never rides along into a caller — the caller re-derives
 //! whatever it needs itself. See the plan's Findings B/C.
 
+use crate::dhash::HashMap;
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::error::VerifyError;
@@ -14,6 +15,7 @@ use crate::verify::lang::FuncId;
 use crate::verify::rewrite::{AxiomInst, AxiomPure};
 use crate::vmir;
 use crate::vmir::{MemberId, PermInst, PermVal, Polarity, Type, Val};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// A (non-recursive) function's verified body as a **pure term recipe** — the
@@ -89,8 +91,9 @@ pub(crate) struct PostRecipe {
     pub(crate) token: Option<Val>,
 }
 
-/// One propagated precondition token: a nested callee's `g%pre(gargs)` step plus
-/// the **callee-internal** path condition guarding the call that produced it.
+/// One propagated token: a nested callee's `g%pre(gargs)`, or the token of a
+/// quantifier that makes calls ([`Calls`](crate::verify::rewrite::Calls)), plus
+/// the **callee-internal** path condition guarding what produced it.
 /// Released as `guards ==> token` (and, in a function definition, additionally
 /// under the enclosing `f%pre` — see `rewrite::function`), giving
 /// `f_pre(a) ==> (b[x:=a] ==> g_pre(gargs[x:=a]))` for a body
@@ -119,15 +122,19 @@ pub(crate) enum SeedRef {
     /// value-dependent inner address (`list(this.next)`) references an earlier
     /// slot's value this way.
     SlotValue(usize),
+    /// Step `i` of those that this walk of the resource built for tokens already. Only in
+    /// [`SlotRecipe::tokens`] and [`ResourceDefinition::bool`].
+    Built(usize),
 }
 
 impl SeedRef {
     /// The seed's e-class at a graft site: a param resolves to `args`, a slot
-    /// value to the values `slots` supplied so far.
-    pub(crate) fn resolve(&self, args: &[Id], slots: &[Id]) -> Id {
+    /// value to the values `slots` supplied so far, a step to those `built` so far.
+    pub(crate) fn resolve(&self, args: &[Id], slots: &[Id], built: &[Id]) -> Id {
         match self {
             SeedRef::Param(k) => args[*k],
             SeedRef::SlotValue(j) => slots[*j],
+            SeedRef::Built(i) => built[*i],
         }
     }
 }
@@ -141,7 +148,7 @@ pub(crate) struct BodyRecipe {
     pub(crate) seed_refs: Vec<SeedRef>,
     pub(crate) steps: Vec<AxiomInst>,
     pub(crate) res: Val,
-    /// Temps holding an orphan `g%pre(gargs)` token kept by
+    /// Temps holding the token of a call or a quantifier, kept by
     /// [`RecipeBuilder::slice_with_tokens`] (their values are never read, so the
     /// backward closure would otherwise prune them). Rebuilding a step only *adds*
     /// the node; [`Self::build`] additionally releases each token's truth, which is
@@ -168,6 +175,16 @@ impl BodyRecipe {
         resolve: impl Fn(&SeedRef) -> Id,
         pc: &[(Id, Polarity)],
     ) -> Id {
+        self.build_steps(ctx, resolve, pc).1
+    }
+
+    /// [`Self::build`], with the classes of the steps.
+    pub(crate) fn build_steps(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        resolve: impl Fn(&SeedRef) -> Id,
+        pc: &[(Id, Polarity)],
+    ) -> (Vec<Id>, Id) {
         let seed: Vec<Id> = self.seed_refs.iter().map(resolve).collect();
         ctx.state(&seed, pc, |graph, seed, pc| {
             crate::verify::rewrite::build_instance_releasing_tokens(
@@ -235,6 +252,10 @@ pub(crate) struct SlotRecipe {
     /// slot, `ValueMap(loc_ty)` for a quantified one.
     pub(crate) elem: Type,
     pub(crate) shape: SlotShape<BodyRecipe, PermRecipe>,
+    /// The tokens of the calls between the slot before this one and this one, those in
+    /// this slot included. A walk states them before it builds the slot, so it states
+    /// each token of the resource once.
+    pub(crate) tokens: BodyRecipe,
 }
 
 /// What distinguishes a single `acc(e.f, p)` from a quantified
@@ -250,6 +271,9 @@ pub(crate) enum SlotShape<R, P> {
     Quant {
         q: Rc<vmir::QuantChunks>,
         caps: Vec<(usize, R)>,
+        /// The conditions in front of the set, branches and earlier conjuncts:
+        /// the calls of the body were checked under them.
+        guards: Vec<(R, Polarity)>,
     },
 }
 
@@ -260,7 +284,8 @@ pub(crate) enum SlotShape<R, P> {
 #[derive(Clone)]
 pub(crate) struct ResourceDefinition {
     pub(crate) footprint: Vec<SlotRecipe>,
-    /// The body boolean over the params and every footprint slot value.
+    /// The body boolean over the params and every footprint slot value, with the tokens
+    /// of the calls behind the last slot.
     pub(crate) bool: BodyRecipe,
 }
 
@@ -271,6 +296,15 @@ pub(crate) struct ResourceDefinition {
 enum RecipeStep {
     Seed(SeedRef),
     Inst(AxiomInst),
+}
+
+/// A footprint slot in the temps of a [`RecipeBuilder`], and how many tokens were
+/// emitted before it.
+struct PendingSlot {
+    kind: LocationKind,
+    elem: Type,
+    shape: SlotShape<Val, PermRecipe<Val>>,
+    tokens_before: usize,
 }
 
 /// The recipe under construction during a function's or resource's **single**
@@ -292,15 +326,14 @@ pub(crate) struct RecipeBuilder {
     /// the slot's location kind, element type, and the recipe temps of its
     /// address and permission (sliced into standalone [`SlotRecipe`]s at the
     /// end of the walk).
-    pub(crate) pending_slots: Vec<(LocationKind, Type, SlotShape<Val, PermRecipe<Val>>)>,
-    /// Orphan steps that must survive [`Self::slice`]'s backward closure: the
-    /// `g%pre` precondition tokens emitted alongside a callee application. Their
-    /// value is never consumed, so reachability-from-the-result would prune them
-    /// -- and then a resource recipe replayed at a client mints the callee
-    /// application without its token, leaving the callee's body permanently
-    /// un-unfolded at that occurrence (function bodies are unaffected: they keep
-    /// every step via `into_function_parts`). Each carries the callee-internal pc
-    /// of the call it accompanies (see [`TokenStep`]).
+    pending_slots: Vec<PendingSlot>,
+    /// Steps that no result is computed from: the tokens of the calls and
+    /// quantifiers. [`Self::slice_with_tokens`] keeps them. Without them a resource
+    /// recipe replayed at a client mints the callee application without its token,
+    /// leaving the callee's body permanently un-unfolded at that occurrence
+    /// (function bodies are unaffected: they keep every step via
+    /// `into_function_parts`). Each carries the callee-internal pc of the call it
+    /// accompanies (see [`TokenStep`]).
     token_steps: Vec<TokenStep>,
 }
 
@@ -325,11 +358,21 @@ impl RecipeBuilder {
         self
     }
 
-    /// Record an orphan `g%pre` token step so [`Self::slice`] keeps it (see
-    /// [`Self::token_steps`]), together with the callee-internal path condition of
-    /// the call it accompanies — empty when the walk has no recipe-space pc to
-    /// offer, which reproduces the pre-guard behavior (see [`TokenStep`]).
-    pub(crate) fn record_token_step(&mut self, token: Val, guards: Vec<(Val, Polarity)>) {
+    /// Emit the token `func(args)` of a call or a quantifier (see
+    /// [`Self::token_steps`]), together with the callee-internal path condition it
+    /// holds under (see [`TokenStep`]).
+    pub(crate) fn emit_token(
+        &mut self,
+        func: FuncId,
+        type_args: Vec<Type>,
+        args: Vec<Val>,
+        guards: Vec<(Val, Polarity)>,
+    ) {
+        let token = self.emit(AxiomPure::App {
+            func,
+            type_args,
+            args,
+        });
         self.token_steps.push(TokenStep { token, guards });
     }
 
@@ -337,7 +380,10 @@ impl RecipeBuilder {
     /// temp of `Bool`), to be released wherever the recipe is instantiated: an
     /// orphan step like a `g%pre` token, with no guard.
     pub(crate) fn record_definition(&mut self, fact: Val) {
-        self.record_token_step(fact, Vec::new());
+        self.token_steps.push(TokenStep {
+            token: fact,
+            guards: Vec::new(),
+        });
     }
 
     fn next_temp(&self) -> Val {
@@ -443,122 +489,159 @@ impl RecipeBuilder {
         Ok((steps, self.token_steps))
     }
 
+    /// Record a slot of the footprint, after the ones before it; its value.
+    pub(crate) fn push_slot(
+        &mut self,
+        kind: LocationKind,
+        elem: Type,
+        shape: SlotShape<Val, PermRecipe<Val>>,
+    ) -> Val {
+        let value = self.emit_seed(SeedRef::SlotValue(self.pending_slots.len()));
+        self.pending_slots.push(PendingSlot {
+            kind,
+            elem,
+            shape,
+            tokens_before: self.token_steps.len(),
+        });
+        value
+    }
+
+    /// The definition of the resource whose body was walked, `bool` being its boolean.
+    pub(crate) fn into_resource(self, bool: &Val) -> Result<ResourceDefinition, VerifyError> {
+        let (mut stated, mut built) = (0, HashMap::default());
+        let mut footprint = Vec::with_capacity(self.pending_slots.len());
+        for slot in &self.pending_slots {
+            let shape = match &slot.shape {
+                SlotShape::Single { addr, perm } => SlotShape::Single {
+                    addr: self.slice(addr)?,
+                    // One `slice` per operand, shape preserved. Permission step
+                    // lists are short (a `PermInst::Ite` only arises from a
+                    // branch gate or a read-only weakening — see
+                    // `Sink::gate_perm`).
+                    perm: perm.try_map(&mut |v: &Val| self.slice(v))?,
+                },
+                SlotShape::Quant { q, caps, guards } => SlotShape::Quant {
+                    q: q.clone(),
+                    caps: (caps.iter())
+                        .map(|(k, v)| Ok((*k, self.slice(v)?)))
+                        .collect::<Result<_, VerifyError>>()?,
+                    guards: (guards.iter())
+                        .map(|(v, p)| Ok((self.slice(v)?, *p)))
+                        .collect::<Result<_, VerifyError>>()?,
+                },
+            };
+            let tokens = &self.token_steps[stated..slot.tokens_before];
+            stated = slot.tokens_before;
+            footprint.push(SlotRecipe {
+                kind: slot.kind.clone(),
+                elem: slot.elem.clone(),
+                shape,
+                tokens: self.slice_with_tokens(&vmir::TRUE, tokens, &mut built)?,
+            });
+        }
+        Ok(ResourceDefinition {
+            footprint,
+            bool: self.slice_with_tokens(bool, &self.token_steps[stated..], &mut built)?,
+        })
+    }
+
+    /// A standalone recipe for `out`: the steps it is computed from, without the tokens
+    /// of its calls.
+    fn slice(&self, out: &Val) -> Result<BodyRecipe, VerifyError> {
+        self.slice_with_tokens(out, &[], &mut HashMap::default())
+    }
+
     /// Slice the self-contained [`BodyRecipe`] computing `out` from the shared
     /// stream: backward closure over the step DAG, reached params/seeds become
     /// `seed_refs`, reached steps re-emit densely in original (topological)
-    /// order. Unlike the old `RTree` flatten, shared subterms stay shared.
-    pub(crate) fn slice(&self, out: &Val) -> Result<BodyRecipe, VerifyError> {
-        self.slice_impl(out, false)
-    }
-
-    /// [`Self::slice`], additionally keeping the orphan `g%pre` token steps (see
-    /// [`Self::token_steps`]). Only for a resource's **body boolean**: a footprint
-    /// slot's recipe resolves `SeedRef::SlotValue(j)` against the slot values built
-    /// so far, so pulling a token that mentions a later slot into a slot recipe
-    /// would index past the end.
-    pub(crate) fn slice_with_tokens(&self, out: &Val) -> Result<BodyRecipe, VerifyError> {
-        self.slice_impl(out, true)
-    }
-
-    fn slice_impl(&self, out: &Val, keep_tokens: bool) -> Result<BodyRecipe, VerifyError> {
-        let Val::Temp(root) = out else {
-            return Ok(BodyRecipe {
-                seed_refs: Vec::new(),
-                steps: Vec::new(),
-                res: out.clone(),
-                token_steps: Vec::new(),
-            });
-        };
-        let n = self.n_params + self.steps.len();
-        let mut reach = vec![false; n];
-        let mut stack = vec![*root];
-        if keep_tokens {
-            // Token steps are roots in their own right (see `token_steps`), and so
-            // is each token's guard: a guard's *defining* steps are not reachable
-            // from the result either, so without seeding them the backward closure
-            // prunes them and the remap below finds no translation.
-            for t in &self.token_steps {
-                if let Val::Temp(i) = t.token {
-                    stack.push(i);
-                }
-                for (g, _) in &t.guards {
-                    if let Val::Temp(i) = g {
-                        stack.push(*i);
-                    }
-                }
+    /// order. Shared subterms stay shared.
+    ///
+    /// `tokens` are kept as well, and stated where the recipe is built. `built` has the
+    /// steps of the recipes that are built before this one, numbered in that order. They
+    /// become seeds, and the steps of this one are added.
+    fn slice_with_tokens(
+        &self,
+        out: &Val,
+        tokens: &[TokenStep],
+        built: &mut HashMap<usize, usize>,
+    ) -> Result<BodyRecipe, VerifyError> {
+        // Token steps are roots in their own right (see `token_steps`), and so
+        // is each token's guard: a guard's *defining* steps are not reachable
+        // from the result either, so without seeding them the backward closure
+        // prunes them and the remap below finds no translation.
+        fn temp(v: &Val) -> Option<usize> {
+            match v {
+                Val::Temp(i) => Some(*i),
+                Val::Literal(_) => None,
             }
         }
+        let mut stack: Vec<usize> = Vec::new();
+        let mut visit = |v: &Val| stack.extend(temp(v));
+        visit(out);
+        for t in tokens {
+            visit(&t.token);
+            t.guards.iter().for_each(|(g, _)| visit(g));
+        }
+        let mut reached = BTreeSet::new();
         while let Some(i) = stack.pop() {
-            if reach[i] {
-                continue;
-            }
-            reach[i] = true;
-            if i < self.n_params {
+            if !reached.insert(i) || i < self.n_params || built.contains_key(&i) {
                 continue;
             }
             if let RecipeStep::Inst(inst) = &self.steps[i - self.n_params] {
-                for_each_operand(inst, |v| {
-                    if let Val::Temp(j) = v {
-                        stack.push(*j);
-                    }
-                });
+                for_each_operand(inst, |v| stack.extend(temp(v)));
             }
         }
         // Seeds first (ascending stream order), then reached steps.
         let mut seed_refs: Vec<SeedRef> = Vec::new();
-        let mut new_val: Vec<Option<Val>> = vec![None; n];
-        for i in 0..n {
-            if !reach[i] {
-                continue;
-            }
-            let seed = if i < self.n_params {
-                Some(SeedRef::Param(i))
-            } else if let RecipeStep::Seed(s) = &self.steps[i - self.n_params] {
-                Some(s.clone())
+        let mut new_val: HashMap<usize, Val> = HashMap::default();
+        let mut insts: Vec<(usize, &AxiomInst)> = Vec::new();
+        for &i in &reached {
+            let seed = if let Some(&k) = built.get(&i) {
+                SeedRef::Built(k)
+            } else if i < self.n_params {
+                SeedRef::Param(i)
             } else {
-                None
+                match &self.steps[i - self.n_params] {
+                    RecipeStep::Seed(s) => s.clone(),
+                    RecipeStep::Inst(inst) => {
+                        insts.push((i, inst));
+                        continue;
+                    }
+                }
             };
-            if let Some(s) = seed {
-                new_val[i] = Some(Val::Temp(seed_refs.len()));
-                seed_refs.push(s);
-            }
+            new_val.insert(i, Val::Temp(seed_refs.len()));
+            seed_refs.push(seed);
         }
-        let base = seed_refs.len();
-        let mut steps: Vec<AxiomInst> = Vec::new();
-        for i in self.n_params..n {
-            if !reach[i] {
-                continue;
-            }
-            let RecipeStep::Inst(inst) = &self.steps[i - self.n_params] else {
-                continue;
-            };
+        let mut steps: Vec<AxiomInst> = Vec::with_capacity(insts.len());
+        for (i, inst) in insts {
             // Operands precede their use (the stream is topologically sorted),
             // so they are translated before this step's slot is assigned.
             let translated = map_operands(inst, |v| match v {
-                Val::Temp(j) => new_val[*j].clone().expect("operand precedes its use"),
+                Val::Temp(j) => new_val[j].clone(),
                 Val::Literal(l) => Val::Literal(l.clone()),
             });
-            new_val[i] = Some(Val::Temp(base + steps.len()));
+            new_val.insert(i, Val::Temp(seed_refs.len() + steps.len()));
+            built.insert(i, built.len());
             steps.push(translated);
         }
-        let res = new_val[*root].clone().expect("root is reached");
-        // Token steps are reached only when `keep_tokens`; remap them into the
-        // sliced temp space so `BodyRecipe::build` can release each one's truth.
-        // A token that does not remap is dropped (it was never reached, so nothing
-        // will mint it); a *guard* that does not remap must never be dropped — that
-        // would strengthen the release, which is the unsound direction — so it is an
-        // error instead, since the root seeding above is what makes it impossible.
-        let mut token_steps: Vec<TokenStep> = Vec::new();
-        for t in &self.token_steps {
+        let res = match out {
+            Val::Temp(root) => new_val[root].clone(),
+            Val::Literal(_) => out.clone(),
+        };
+        // Remap the tokens into the sliced temp space so `BodyRecipe::build` can
+        // release each one's truth. A *guard* that does not remap must never be
+        // dropped — that would strengthen the release, which is the unsound
+        // direction — so it is an error instead, since the root seeding above is what
+        // makes it impossible.
+        let mut token_steps: Vec<TokenStep> = Vec::with_capacity(tokens.len());
+        for t in tokens {
             let Val::Temp(i) = t.token else { continue };
-            let Some(token) = new_val[i].clone() else {
-                continue;
-            };
+            let token = new_val[&i].clone();
             let guards =
                 t.guards
                     .iter()
                     .map(|(g, pol)| match g {
-                        Val::Temp(j) => new_val[*j].clone().map(|v| (v, *pol)).ok_or(
+                        Val::Temp(j) => new_val.get(j).map(|v| (v.clone(), *pol)).ok_or(
                             VerifyError::Unimplemented("purify: token guard pruned by slice"),
                         ),
                         Val::Literal(l) => Ok((Val::Literal(l.clone()), *pol)),
@@ -601,12 +684,6 @@ fn for_each_operand_mut(inst: &mut AxiomInst, mut f: impl FnMut(&mut Val)) {
             AxiomPure::CollLit { elem, .. } => f(elem),
         },
         AxiomInst::Forall { caps, .. } => caps.iter_mut().for_each(f),
-        AxiomInst::Assume(v) => f(v),
-        AxiomInst::Token { args, guards, .. } => {
-            for v in args.iter_mut().chain(guards.iter_mut().map(|(g, _)| g)) {
-                f(v);
-            }
-        }
     }
 }
 
@@ -634,12 +711,6 @@ fn for_each_operand(inst: &AxiomInst, mut f: impl FnMut(&Val)) {
             AxiomPure::CollLit { elem, .. } => f(elem),
         },
         AxiomInst::Forall { caps, .. } => caps.iter().for_each(f),
-        AxiomInst::Assume(v) => f(v),
-        AxiomInst::Token { args, guards, .. } => {
-            for v in args.iter().chain(guards.iter().map(|(g, _)| g)) {
-                f(v);
-            }
-        }
     }
 }
 

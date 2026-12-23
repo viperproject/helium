@@ -99,3 +99,41 @@ method client()
     let result = verify_named_method(&program, "client");
     assert!(result.is_ok(), "expected Ok, got {result:?}");
 }
+
+#[test]
+fn a_definition_grows_with_its_arms() {
+    // The arms of an enum, each with a call in front of its permission and all of them
+    // behind the same long condition. A walk states the token of each call once, and
+    // shares the steps of the condition: one more arm costs the same whatever their number.
+    let steps = |arms: usize| {
+        let any: Vec<String> = (0..arms).map(|i| format!("tag(x.f) == {i}")).collect();
+        let arm = |i| format!("(tag(x.f) == {i} ==> acc(arm(x, {i})))");
+        let slots: Vec<String> = (0..arms).map(arm).collect();
+        let program = lower(&format!(
+            r#"
+field f: Int
+function tag(n: Int): Int requires 0 <= n
+predicate arm(x: Ref, i: Int)
+predicate enumeration(x: Ref) {{ acc(x.f) && 0 <= x.f && ({}) && {} }}
+"#,
+            any.join(" || "),
+            slots.join(" && ")
+        ));
+        let mut alloc = crate::verify::func_registry::FuncRegistry::new(&program);
+        let (certs, _) = build_all_certs(&program, &crate::Config::default(), &mut alloc);
+        let definition = &certs[&program.id("enumeration").expect("the predicate")];
+        assert_eq!(definition.footprint.len(), arms + 1);
+        let tokens = definition
+            .footprint
+            .iter()
+            .map(|slot| slot.tokens.steps.len());
+        tokens.sum::<usize>() + definition.bool.steps.len()
+    };
+    let (four, eight, twelve) = (steps(4), steps(8), steps(12));
+    assert!(four < eight, "the arms have steps: {four}, {eight}");
+    assert_eq!(
+        twelve - eight,
+        eight - four,
+        "{four}, {eight}, {twelve} steps"
+    );
+}

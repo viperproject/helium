@@ -1,0 +1,34 @@
+// Where the branch in front of a set is not taken, nothing of the set is given away. The
+// branch is a condition of what the calls in the set say, not of the heap without the set.
+field f: Int
+
+predicate P(s: Set[Ref], b: Bool) {
+  b ==> (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/2))
+}
+
+method takes(s: Set[Ref], b: Bool)
+  requires b ==> (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/2))
+
+method by_a_call(s: Set[Ref], y: Ref, b: Bool)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/2)
+  requires y in s && !b
+{
+  takes(s, b)
+  assert perm(y.f) == none //~ ERROR: assertion failed
+}
+
+method by_a_fold(s: Set[Ref], y: Ref, b: Bool)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  requires y in s && !b
+{
+  fold P(s, b)
+  assert perm(y.f) < write //~ ERROR: assertion failed
+}
+
+method not_known(s: Set[Ref], y: Ref, b: Bool)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/2)
+  requires y in s
+{
+  takes(s, b)
+  assert !b ==> perm(y.f) == none //~ ERROR: assertion failed
+}

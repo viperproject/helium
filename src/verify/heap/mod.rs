@@ -11,6 +11,7 @@ mod spread;
 mod value;
 mod view;
 
+pub(crate) use cond::lit_holds_under;
 pub(crate) use interface::{
     Access, Captures, ConsumeMode, Framing, Loc, QpCheck, QuantSpec, ReadRecipe, SetCover, Value,
 };

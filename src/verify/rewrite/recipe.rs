@@ -38,16 +38,14 @@ pub(crate) enum AxiomPure {
     },
 }
 
-/// One instruction of a prepared body: a value-producing pure step, an
-/// assumption (stitched from a callee's `#ensures`) merged with `true`, or a
-/// nested `forall` — materialized as a [`Symbolic::Forall`] node whose capture
+/// One step of a prepared body, which has a value: a pure step, or a nested
+/// `forall` — materialized as a [`Symbolic::Forall`] node whose capture
 /// children are resolved through the *enclosing* instance's temps, so an outer
 /// instantiation bakes its σ into the inner quantifier and the generic rule picks
 /// the new node up on the next iteration.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum AxiomInst {
     Val(AxiomPure),
-    Assume(Val),
     Forall {
         recipe: RecipeId,
         /// The inner node's type payload (see [`Symbolic::Forall`]), in the
@@ -56,25 +54,30 @@ pub(crate) enum AxiomInst {
         type_args: Vec<Type>,
         caps: Vec<Val>,
     },
-    /// A callee's `f%pre(args)` presence token, materialized alongside the
-    /// application it accompanies (the eval walk's `declaration.rs` counterpart
-    /// adds both at a value-position call). Like [`Self::Assume`] it occupies **no**
-    /// temp slot: its value is never read, so temp numbering stays the inst
-    /// numbering of the body it was prepared from.
-    ///
-    /// `guards` is the **body-internal** path condition of the call that produced
-    /// the token (a `forall` body's `i > 0 ==> g(i) == ..` puts `i > 0` here), in
-    /// body-temp space, outermost-first. Released as `guards ==> token` inside the
-    /// enclosing gate, so instantiating the quantifier at a σ where the condition
-    /// fails does not fire the callee's own axioms.
-    Token {
-        func: FuncId,
-        /// The call's type arguments: the token is per instantiation, like the
-        /// application it accompanies.
-        type_args: Vec<Type>,
-        args: Vec<Val>,
-        guards: Vec<(Val, Polarity)>,
-    },
+}
+
+/// A token that a quantifier's body needs: the `f%pre` of a call, or the token
+/// of a nested quantifier that makes calls ([`Calls`]). `guards` is the path
+/// condition inside the body, outermost first.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Call {
+    pub(crate) token: FuncId,
+    pub(crate) type_args: Vec<Type>,
+    pub(crate) args: Vec<Val>,
+    pub(crate) guards: Vec<(Val, Polarity)>,
+}
+
+/// The calls of a quantifier's body, behind the quantifier's own token:
+/// `checked<types>(caps) ==> forall binders :: guards ==> token(args)` for each. The
+/// token is assumed where the body was shown to be well-defined, or belongs to an
+/// axiom, which is trusted to be
+/// ([`VerifyContext::assume_calls_checked`](crate::verify::context::VerifyContext::assume_calls_checked)).
+///
+/// The quantifier's truth is no substitute: `forall i :: f(i) == f(i)` is true
+/// where nothing shows the precondition of `f`.
+pub(crate) struct Calls {
+    pub(crate) checked: FuncId,
+    pub(crate) calls: Vec<Call>,
 }
 
 /// A value of a body: a temp (an argument of the body, or the value of one of its
@@ -102,15 +105,6 @@ pub(crate) enum Step {
         head: HeadId,
         tys: TysId,
         args: [Operand; 2],
-    },
-    /// Has no value.
-    Assume(Operand),
-    /// Has no value.
-    Token {
-        head: HeadId,
-        tys: TysId,
-        args: Box<[Operand]>,
-        guards: Guards,
     },
 }
 
@@ -194,18 +188,51 @@ impl Step {
                 tys: symbols.tys(type_args),
                 args: operands(symbols, caps),
             },
-            AxiomInst::Assume(v) => Step::Assume(op(v)),
-            AxiomInst::Token {
-                func,
-                type_args,
+        }
+    }
+}
+
+/// [`Calls`], compiled.
+pub(crate) struct CompiledCalls {
+    checked: HeadId,
+    calls: Box<[(HeadId, TysId, Box<[Operand]>, Guards)]>,
+}
+
+impl CompiledCalls {
+    pub(crate) fn compile(symbols: &Symbols, calls: &Calls) -> Self {
+        let call = |c: &Call| {
+            let (args, guards) = (operands(symbols, &c.args), guards(symbols, &c.guards));
+            (
+                symbols.func(c.token),
+                symbols.tys(&c.type_args),
                 args,
-                guards: g,
-            } => Step::Token {
-                head: symbols.func(*func),
-                tys: symbols.tys(type_args),
-                args: operands(symbols, args),
-                guards: guards(symbols, g),
-            },
+                guards,
+            )
+        };
+        Self {
+            checked: symbols.func(calls.checked),
+            calls: calls.calls.iter().map(call).collect(),
+        }
+    }
+
+    /// State the calls of the instance whose temps are `vals`, the first
+    /// `n_caps` of them the captures.
+    pub(crate) fn state<R: Rows>(
+        &self,
+        b: &mut Builder<'_, R>,
+        payload: TysId,
+        tys: TysId,
+        vals: &[Id],
+        n_caps: usize,
+    ) {
+        let checked = (b.host).app(&b.rows, self.checked, payload, &vals[..n_caps]);
+        for (token, pattern, args, guards) in &self.calls {
+            let at = b.host.symbols().subst(*pattern, tys);
+            let args = b.args(vals, args);
+            let token = b.host.app(&b.rows, *token, at, &args);
+            let fact = b.guarded_by(vals, guards, token);
+            let fact = b.implies(checked, fact);
+            b.assume(fact);
         }
     }
 }
@@ -267,23 +294,11 @@ impl Body {
         }
     }
 
-    /// Build the body's terms. `vals` holds its leading temps (the captures and
-    /// binders of a quantifier, the arguments of a function) and receives the
-    /// value of every step. `tys` replaces the type parameters of a generic
-    /// body.
-    ///
-    /// A callee's `g%pre(..)` token in the body is assumed under the guards of
-    /// the call inside the body and under `gate`: what the caller itself only
-    /// knows conditionally (a quantifier's truth, a function's own token). The
-    /// token's *presence* lets `g` unfold here; its truth releases what
-    /// unfolding says.
-    pub(crate) fn build<R: Rows>(
-        &self,
-        b: &mut Builder<'_, R>,
-        tys: TysId,
-        vals: &mut Vec<Id>,
-        gate: Option<Id>,
-    ) {
+    /// Build the body's terms, and state nothing about them. `vals` holds its
+    /// leading temps (the captures and binders of a quantifier, the arguments
+    /// of a function) and receives the value of every step. `tys` replaces the
+    /// type parameters of a generic body.
+    pub(crate) fn build<R: Rows>(&self, b: &mut Builder<'_, R>, tys: TysId, vals: &mut Vec<Id>) {
         let at = |b: &Builder<'_, R>, pattern: TysId| b.host.symbols().subst(pattern, tys);
         for step in &self.steps {
             let value = match step {
@@ -312,35 +327,14 @@ impl Body {
                     b.host.union(typed, eq);
                     typed
                 }
-                Step::Assume(x) => {
-                    let x = b.operand(vals, *x);
-                    b.assume(x);
-                    continue;
-                }
-                Step::Token {
-                    head,
-                    tys,
-                    args,
-                    guards,
-                } => {
-                    let args = b.args(vals, args);
-                    let tys = at(b, *tys);
-                    let token = b.host.app(&b.rows, *head, tys, &args);
-                    let mut fact = b.guarded_by(vals, guards, token);
-                    if let Some(gate) = gate {
-                        fact = b.implies(gate, fact);
-                    }
-                    b.assume(fact);
-                    continue;
-                }
             };
             vals.push(value);
         }
     }
 }
 
-/// Build a body at the arguments `seed` and return the class of its result
-/// `res`, assuming the orphan `g%pre(gargs)` tokens in `token_steps` that a
+/// Build a body at the arguments `seed` and return the classes of its steps and of its
+/// result `res`, assuming the orphan `g%pre(gargs)` tokens in `token_steps` that a
 /// resource recipe carries (see
 /// [`BodyRecipe::token_steps`](crate::verify::cert::BodyRecipe::token_steps)).
 /// Building a token makes `g` unfold here; assuming it is what activates `g`'s
@@ -365,12 +359,12 @@ pub(crate) fn build_instance_releasing_tokens(
     seed: &[Id],
     token_steps: &[crate::verify::cert::TokenStep],
     outer: &[(Id, Polarity)],
-) -> Id {
+) -> (Vec<Id>, Id) {
     let symbols = std::sync::Arc::clone(egraph.symbols());
     let body = Body::compile(&symbols, insts);
     let mut b = egraph.builder();
     let mut vals = seed.to_vec();
-    body.build(&mut b, TysId::NONE, &mut vals, None);
+    body.build(&mut b, TysId::NONE, &mut vals);
     if !token_steps.is_empty() {
         // One cube for the whole graft, not one spine of guards per token.
         let cube = b.cube(outer);
@@ -381,5 +375,6 @@ pub(crate) fn build_instance_releasing_tokens(
             b.assume(fact);
         }
     }
-    b.operand(&vals, operand(&symbols, res))
+    let res = b.operand(&vals, operand(&symbols, res));
+    (vals.split_off(seed.len()), res)
 }

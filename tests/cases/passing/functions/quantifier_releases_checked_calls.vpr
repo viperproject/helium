@@ -1,0 +1,53 @@
+// suite: no-z3
+// The calls of a quantifier unfold in its instances wherever the quantifier was
+// checked: in a function's body, a contract, a predicate or another quantifier.
+// Where they mention `n`, it is a captured value, which the token depends on.
+
+function id(n: Int): Int
+  requires n != 0
+  ensures result == n
+{ n }
+
+function h(n: Int): Int
+function h2(n: Int, z: Int): Int
+
+function in_body(n: Int): Bool
+{ forall i: Int :: { h(i) } i != n && i != 0 ==> h(i) == id(i) }
+
+function in_ensures(n: Int): Bool
+  ensures forall i: Int :: { h(i) } i != n && i != 0 ==> h(i) == id(i)
+
+predicate P(n: Int) {
+  forall i: Int :: { h(i) } i != n && i != 0 ==> h(i) == id(i)
+}
+
+method from_precondition()
+  requires forall i: Int :: { h(i) } i != 0 ==> h(i) == id(i)
+{ assert h(3) == 3 }
+
+method from_function_body()
+{
+  inhale in_body(1)
+  assert h(3) == 3
+}
+
+method from_function_postcondition()
+{
+  var p: Bool := in_ensures(1)
+  assert h(3) == 3
+}
+
+method from_predicate()
+  requires P(1)
+{
+  unfold P(1)
+  assert h(3) == 3
+}
+
+// `h(3)` triggers the outer quantifier.
+method nested()
+  requires forall i: Int :: { h(i) } i != 0 ==>
+    (forall j: Int :: { h2(i, j) } j != 0 ==> h2(i, j) == id(j))
+{
+  assert h(3) == h(3) ==> h2(3, 4) == 4
+}

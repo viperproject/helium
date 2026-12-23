@@ -30,9 +30,7 @@
 //!
 //! A slot is left **bare** when the definition cannot be stated: its body reads
 //! the heap or calls a heap-dependent function (its captures would include
-//! stand-ins that differ per heap), a capture's recipe releases a token (it
-//! could not be spliced into a quantifier's snapshot, `quant::snapshot_steps`),
-//! or its location is no trigger pattern.
+//! stand-ins that differ per heap), or its location is no trigger pattern.
 //!
 //! [`FuncRegistry`]: crate::verify::func_registry::FuncRegistry
 //!
@@ -131,10 +129,7 @@ fn mint(
     caps_r: &[(usize, BodyRecipe)],
     cap_ids: &[Id],
 ) -> Result<Restriction, VerifyError> {
-    let restrictable = q.heap_reads().is_empty()
-        && q.heap_calls().is_empty()
-        && caps_r.iter().all(|(_, r)| r.token_steps.is_empty());
-    if !restrictable {
+    if !(q.heap_reads().is_empty() && q.heap_calls().is_empty()) {
         return Ok(Restriction::Bare);
     }
     assert_eq!(

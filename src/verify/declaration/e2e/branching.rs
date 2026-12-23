@@ -230,7 +230,7 @@ method client(v: Int)
 //
 // A body that calls `g` under a condition propagates `g%pre(gargs)` so `g` can
 // unfold at a client. That token's release carries two guards: the enclosing
-// gate (the call's own `f%pre`, or the quantifier's e-class) and the
+// gate (the call's own `f%pre`, or the quantifier's own token) and the
 // body-internal condition guarding the nested call —
 // `f_pre(a) ==> (b[x:=a] ==> g_pre(..))`. Without the inner guard, `g`'s own
 // axioms fire at args the body never calls it at.

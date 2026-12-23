@@ -325,7 +325,9 @@ impl<'a> VerifyContext<'a> {
         use crate::verify::func_registry::FuncKind;
         match self.alloc.kind(&f) {
             FuncKind::Decl(m) | FuncKind::Limited(m) => self.function_signature(m, tys).1,
-            FuncKind::PreToken(_) | FuncKind::IsVariant { .. } => Type::Bool,
+            FuncKind::PreToken(_) | FuncKind::ForallToken | FuncKind::IsVariant { .. } => {
+                Type::Bool
+            }
             FuncKind::Cons { head, .. } => self.adt_type(head, tys),
             FuncKind::Proj {
                 head,
@@ -653,6 +655,24 @@ impl<'a> VerifyContext<'a> {
         let true_ = expr!(self, true);
         self.union(imp, true_);
         self.egraph.rebuild();
+    }
+
+    /// Assume that the body of the quantifier `rid` at the captures `caps` was
+    /// shown to be well-defined for every binding under `pc` (outermost
+    /// first), which lets its instances use the calls it makes. Returns the
+    /// token, `None` if it makes no calls.
+    pub(crate) fn assume_calls_checked(
+        &mut self,
+        rid: crate::verify::lang::RecipeId,
+        type_args: &[Type],
+        caps: &[Id],
+        pc: &[(Id, Polarity)],
+    ) -> Option<FuncId> {
+        let table = self.alloc.quant_table().read();
+        let checked = table.expect("recipe table lock").calls(rid)?.checked;
+        let token = self.add(Symbolic::FuncApp(checked, type_args.into(), caps.into()));
+        self.assume_token_guarded(token, pc.iter().rev().copied());
+        Some(checked)
     }
 
     /// [`Self::assume_guarded`] for several facts sharing one `guards`, with a

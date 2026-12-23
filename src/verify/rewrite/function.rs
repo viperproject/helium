@@ -81,7 +81,7 @@ impl CompiledDef {
     /// true, merges its operands.
     fn unfold<R: Rows>(&self, b: &mut Builder<'_, R>, call: Id, token: Id, args: &[Id]) {
         let mut vals = args.to_vec();
-        self.body.build(b, TysId::NONE, &mut vals, Some(token));
+        self.body.build(b, TysId::NONE, &mut vals);
         if let Some(res) = self.res {
             let res = b.operand(&vals, res);
             let eq = b.host.bin(&b.rows, BinOp::Eq, call, res);
@@ -103,7 +103,7 @@ impl CompiledDef {
     fn state_post<R: Rows>(&self, b: &mut Builder<'_, R>, token: Id, args: &[Id]) {
         let Some(post) = &self.post else { return };
         let mut vals = args.to_vec();
-        post.body.build(b, TysId::NONE, &mut vals, None);
+        post.body.build(b, TysId::NONE, &mut vals);
         for &fact in &post.facts {
             let fact = b.operand(&vals, fact);
             let fact = b.implies(token, fact);

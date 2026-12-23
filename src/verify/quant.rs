@@ -29,7 +29,7 @@ use crate::verify::declaration::{prepare_body, prepare_trig_term};
 use crate::verify::error::VerifyError;
 use crate::verify::func_registry::FuncRegistry;
 use crate::verify::lang::RecipeId;
-use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, PreparedTrigger};
+use crate::verify::rewrite::{AxiomInst, AxiomPure, Call, Calls, PreparedTerm, PreparedTrigger};
 use crate::vmir::{self, InstKind, PureInst, Type, Val};
 
 /// A compiled `forall` body: the pure steps, the boolean result, the binder arity,
@@ -83,8 +83,8 @@ pub(crate) struct QuantRecipe {
 /// class.
 pub(crate) struct Guard {
     /// The steps that compute the conjuncts, in their own temp space: the seed
-    /// (captures ++ binders, as for the body), then one temp per value-producing
-    /// step. Shares no steps with the body.
+    /// (captures ++ binders, as for the body), then one temp per step.
+    /// Shares no steps with the body.
     pub(crate) insts: Vec<AxiomInst>,
     /// The conjuncts, in that temp space.
     pub(crate) conds: Vec<Val>,
@@ -118,6 +118,7 @@ struct RecipeKey {
     own_tys: Vec<usize>,
     groups: Vec<Vec<PreparedTrigger>>,
     insts: Vec<AxiomInst>,
+    calls: Vec<Call>,
     res: Val,
 }
 
@@ -143,6 +144,8 @@ pub(crate) struct RecipeTable {
     limits: TiVec<RecipeId, Box<[SetLimit]>>,
     /// [`Self::quantifier`], for every recipe.
     quantifier: TiVec<RecipeId, RecipeId>,
+    /// [`Self::calls`], by [`Self::quantifier`].
+    calls: HashMap<RecipeId, Calls>,
     /// Dedup index: canonicalized recipe ⟹ its ids, one per choice of limits,
     /// the first first.
     by_key: HashMap<RecipeKey, Vec<RecipeId>>,
@@ -199,6 +202,24 @@ impl RecipeTable {
     /// with two limits, a trigger set has the larger.
     pub(crate) fn quantifier(&self, id: RecipeId) -> RecipeId {
         self.quantifier[id]
+    }
+
+    /// The calls of the quantifier `id`, `None` if it makes none. A recipe
+    /// built from a body with calls states nothing about them unless
+    /// [`Self::set_calls`] says so.
+    pub(crate) fn calls(&self, id: RecipeId) -> Option<&Calls> {
+        self.calls.get(&self.quantifier(id))
+    }
+
+    /// State `calls` wherever the quantifier `id` is instantiated, behind a
+    /// token of its own. Every recipe of a quantifier makes the same calls, so
+    /// only the first sets them.
+    pub(crate) fn set_calls(&mut self, alloc: &mut FuncRegistry, id: RecipeId, calls: Vec<Call>) {
+        let id = self.quantifier(id);
+        if !calls.is_empty() && !self.calls.contains_key(&id) {
+            let checked = alloc.forall_token();
+            self.calls.insert(id, Calls { checked, calls });
+        }
     }
 
     /// Add `recipe`, the only one of its quantifier, every trigger group of
@@ -265,9 +286,12 @@ impl RecipeTable {
         ids
     }
 
-    /// Add a recipe built outside [`intern`], bypassing dedup: used for the
-    /// inverse axiom of a quantified permission, which names freshly minted
-    /// inverse functions and so can never equal an existing recipe.
+    /// Add a recipe built outside [`intern`], bypassing dedup: an axiom or a
+    /// definition that the heap states for a quantified permission, which names
+    /// freshly minted functions and so can never equal an existing recipe.
+    ///
+    /// The calls in its body stay unstated unless [`Self::set_calls`] adds them.
+    /// A definition, assumed on every path, must not: they were checked on one.
     pub(crate) fn push_fresh(&mut self, recipe: QuantRecipe) -> RecipeId {
         self.push(recipe, DEFAULT_SET_LIMIT)
     }
@@ -415,7 +439,7 @@ fn intern(
             vmir::InstDepth::Unbounded => None,
         })
         .collect();
-    let (n_caps, insts, groups) = (c.n_caps(), c.insts, c.groups);
+    let (n_caps, insts, calls, groups) = (c.n_caps(), c.insts, c.calls, c.groups);
     let mut generics = crate::dhash::HashSet::default();
     forall_generics(q, true, &mut generics);
     let n_tys = generics.iter().max().map_or(0, |m| m + 1);
@@ -443,6 +467,7 @@ fn intern(
         own_tys: own_tys.clone(),
         groups: groups.clone(),
         insts: insts.iter().map(keyed).collect(),
+        calls: calls.clone(),
         res: res.clone(),
     };
     let recipes = table.by_key.get(&key).map_or(&[][..], Vec::as_slice);
@@ -465,6 +490,7 @@ fn intern(
                 guard: None,
             };
             let id = table.push_limited(recipe, limits, first);
+            table.set_calls(alloc, id, calls);
             table.by_key.entry(key).or_default().push(id);
             id
         }
@@ -691,6 +717,9 @@ pub(crate) struct Canonical {
     /// The next free temp: one past the binders and every value step so far.
     next: usize,
     pub(crate) insts: Vec<AxiomInst>,
+    /// The calls the body makes. For [`RecipeTable::set_calls`], but only if the
+    /// quantifier is stated where its body was checked, not for a definition.
+    pub(crate) calls: Vec<Call>,
     pub(crate) groups: Vec<Vec<PreparedTrigger>>,
     /// What each of `groups` states about its instances' depth.
     pub(crate) depths: Vec<vmir::InstDepth>,
@@ -811,6 +840,7 @@ impl Canonical {
             alias: HashMap::default(),
             dropped: Vec::new(),
             insts: Vec::new(),
+            calls: Vec::new(),
             groups: Vec::new(),
             depths: Vec::new(),
         };
@@ -870,7 +900,7 @@ impl Canonical {
                 .expect("a heap read's address is an address");
             Some(ReadStep::Lookup(Box::new(kind), Val::Temp(slot)))
         };
-        c.insts = prepare_body(
+        (c.insts, c.calls) = prepare_body(
             alloc,
             table,
             names,
@@ -1015,16 +1045,12 @@ impl Canonical {
                     seen[k - n_caps] = true;
                     PreparedTerm::Bound(k - n_caps)
                 }
-                // A step: the `k`-th instruction that holds a temp slot.
                 Val::Temp(k) => {
-                    let slotted =
-                        |i: &&AxiomInst| matches!(i, AxiomInst::Val(_) | AxiomInst::Forall { .. });
-                    let step = c.insts.iter().filter(slotted).nth(k - n_caps - n_bound)?;
                     let AxiomInst::Val(AxiomPure::App {
                         func,
                         type_args,
                         args,
-                    }) = step
+                    }) = c.insts.get(k - n_caps - n_bound)?
                     else {
                         return None;
                     };
@@ -1183,18 +1209,17 @@ pub(crate) fn splice(
     args: &[Val],
     values: &[Val],
 ) -> Result<Val, VerifyError> {
-    // A token step names a temp it releases; nothing here would release it.
-    if !r.token_steps.is_empty() {
-        return Err(VerifyError::Unimplemented(
-            "heap-dependent call in a quantifier whose footprint calls a function",
-        ));
-    }
+    assert!(
+        r.token_steps.is_empty(),
+        "nothing here would state the tokens of the spliced recipe"
+    );
     let mut map: Vec<Val> = r
         .seed_refs
         .iter()
         .map(|s| match s {
             SeedRef::Param(k) => args[*k].clone(),
             SeedRef::SlotValue(j) => values[*j].clone(),
+            SeedRef::Built(_) => unreachable!("a slot's recipes stand alone"),
         })
         .collect();
     let rename = |map: &[Val], v: &Val| match v {
@@ -1202,17 +1227,8 @@ pub(crate) fn splice(
         lit => lit.clone(),
     };
     for step in &r.steps {
-        match step {
-            AxiomInst::Val(_) | AxiomInst::Forall { .. } => {
-                out.push(crate::verify::cert::map_operands(step, |v| rename(&map, v)));
-                map.push(Val::Temp(first + out.len() - 1));
-            }
-            AxiomInst::Assume(_) | AxiomInst::Token { .. } => {
-                return Err(VerifyError::Unimplemented(
-                    "heap-dependent call in a quantifier whose footprint calls a function",
-                ));
-            }
-        }
+        out.push(crate::verify::cert::map_operands(step, |v| rename(&map, v)));
+        map.push(Val::Temp(first + out.len() - 1));
     }
     Ok(rename(&map, &r.res))
 }
