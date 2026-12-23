@@ -1,6 +1,6 @@
 saturations=55
 reduces=18
-sat_iterations=924
+sat_iterations=908
 egraph_nodes_peak=1440
 egraph_classes_peak=995
 rule_applications=5025
