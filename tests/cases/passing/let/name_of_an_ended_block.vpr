@@ -1,0 +1,36 @@
+// A `let` or a quantifier may bind the name of a local variable whose block has ended.
+//
+// `InsertCorrect` in the Gobra Dafny-book chapter 10 (`DaG/gobra`).
+function f(i: Int): Int
+
+method after_the_block() {
+  {
+    var x: Int
+    inhale x == 1
+  }
+  assert (let x == (2) in x == 2)
+  inhale forall x: Int :: { f(x) } f(x) == x
+  assert f(3) == 3
+}
+
+method in_another_block(b: Bool) {
+  if (b) {
+    { var x: Int := 1 }
+    assert (let x == (2) in (let y == (3) in x + y == 5))
+  } else {
+    var y: Int := 4
+    assert (let x == (y) in x == 4)
+  }
+}
+
+method in_an_invariant(n: Int) {
+  var i: Int := 0
+  { var x: Int := 1 }
+  while (i < n)
+    invariant (let x == (i) in x >= 0)
+  {
+    var x: Int := i + 1
+    i := x
+  }
+  assert i >= 0
+}
