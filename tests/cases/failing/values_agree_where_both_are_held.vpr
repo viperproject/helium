@@ -1,0 +1,88 @@
+// `x.f` and `y.f` are both held where `b` holds. Where it does not, both are gone, and what
+// they were is from different times. So with `x == y` only `!b` follows, and not `false`.
+field f: Int
+
+predicate C(y: Ref, b: Bool) { b ==> acc(y.f, 1/2) }
+
+method needs(y: Ref, b: Bool)
+  requires b ==> acc(y.f, 1/2)
+
+function get(y: Ref, b: Bool): Int
+  requires b ==> acc(y.f, 1/2)
+
+method aCall(x: Ref, y: Ref, b: Bool)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  needs(y, b)
+  assert false //~ ERROR: assertion failed
+}
+
+method aFunction(x: Ref, y: Ref, b: Bool) returns (v: Int)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  v := get(y, b)
+  assert false //~ ERROR: assertion failed
+}
+
+method aFold(x: Ref, y: Ref, b: Bool)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  fold C(y, b)
+  assert false //~ ERROR: assertion failed
+}
+
+method aRead(x: Ref, y: Ref, b: Bool) returns (v: Int)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  if (b) { v := y.f }
+  assert false //~ ERROR: assertion failed
+}
+
+method aWrite(x: Ref, y: Ref, b: Bool)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  if (b) { y.f := 3 }
+  assert false //~ ERROR: assertion failed
+}
+
+method anExhaleOnABranch(x: Ref, y: Ref, b: Bool, c: Bool)
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+  if (c) { exhale b ==> acc(y.f, 1/2) }
+  assert false //~ ERROR: assertion failed
+}
+
+method aPostcondition(x: Ref, y: Ref, b: Bool)
+  ensures b ==> acc(y.f, 1/2)
+  ensures false //~ ERROR: assertion failed
+{
+  inhale acc(x.f, 1/2) && x.f == 1
+  if (!b) { exhale acc(x.f, 1/2) }
+  inhale acc(y.f, 1/2) && y.f == 2
+  if (!b) { exhale acc(y.f, 1/2) }
+  assume x == y
+}

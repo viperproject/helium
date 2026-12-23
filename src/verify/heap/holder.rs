@@ -14,14 +14,14 @@
 //! | the amount held                        | [`Chunk::gated_perm`]         |
 //! | the amount as it counts under a pc     | [`Chunk::perm_under`]         |
 //! | a new amount, same presence            | [`Chunk::map_perm`]           |
-//! | two chunks at one address combined     | [`Chunk::zip`] + a [`Cell`] op |
+//! | two chunks at one address combined     | [`Chunk::sum`], [`Chunk::join`] |
 //! | per-leaf facts (location axioms)       | [`Chunk::amount_and_presence`] |
 //! | a chunk set's amount at an address     | [`Holder::gate`]              |
 //!
 //! A chunk's amount, the recipe of its positivity and its value travel as one
 //! [`Cell`], and every way two of them combine is a `Cell` operation
-//! ([`Cell::join`], [`Cell::sum`]); [`Chunk::zip`] only lines the presences up
-//! first.
+//! ([`Cell::join`], [`Cell::sum`]). Only the [`Chunk`] operations of the same
+//! names call them, because a cell does not say under which presence it is held.
 //!
 //! This module is a leaf on purpose: Rust privacy is per module *and its
 //! descendants*, so the private fields are private to everything else in the
@@ -150,13 +150,7 @@ impl Cell {
     /// holding `b`: the amounts as a `Select` on `cond`, the values joined
     /// ([`Value::join`]). Method bodies only, so there is no positivity
     /// recipe.
-    pub(super) fn join(
-        ctx: &mut VerifyContext<'_>,
-        addr: Id,
-        cond: Id,
-        a: &Cell,
-        b: &Cell,
-    ) -> Cell {
+    fn join(ctx: &mut VerifyContext<'_>, addr: Id, cond: Id, a: &Cell, b: &Cell) -> Cell {
         let value = Value::join(ctx, &Scalar { addr }, cond, &a.value, &b.value);
         Cell {
             perm: ChunkPerm::select(ctx, cond, a.perm.clone(), b.perm.clone()),
@@ -168,8 +162,9 @@ impl Cell {
     /// The cell holding `a` and `b` at once at one location: `pa + pb`, the
     /// location's value with the agreement between the two assumed
     /// ([`Value::sum`]; `known` says which amounts are known positive under
-    /// `pc`), and the recipe of `0 < pa + pb` from the operands'.
-    pub(super) fn sum(
+    /// `pc`), and the recipe of `0 < pa + pb` from the operands'. The amounts
+    /// are what the holders hold under `pc` ([`Chunk::sum`]).
+    fn sum(
         ctx: &mut VerifyContext<'_>,
         a: &Cell,
         b: &Cell,
@@ -216,7 +211,7 @@ impl Cell {
     }
 
     /// Whether the amount is positive under `pc` (proven per leaf).
-    pub(super) fn positive(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit]) -> bool {
+    fn positive(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit]) -> bool {
         prove_perm_positive(
             ctx,
             &PermSum::of(&self.perm),
@@ -348,8 +343,46 @@ impl Chunk {
         }
     }
 
+    /// The chunk at a join on `cond` of an arm holding `a` and one holding `b`,
+    /// at `a`'s address ([`Cell::join`]). The two are never held at once, so
+    /// nothing is said about their values being equal.
+    pub(super) fn join(ctx: &mut VerifyContext<'_>, cond: Id, a: &Chunk, b: &Chunk) -> Chunk {
+        let addr = a.body.addr;
+        Chunk::zip(ctx, a, b, |ctx, a, b, _| Cell::join(ctx, addr, cond, a, b))
+    }
+
+    /// The chunk that holds what `a` and `b` hold at once under `pc`, at `a`'s
+    /// address ([`Cell::sum`]). With `ask` it first tries to prove that each
+    /// amount is positive, which saves an `ite` where that succeeds.
+    ///
+    /// With one shared presence the amounts are bare. They stay positive where
+    /// the presence fails, although neither chunk is held there and the two
+    /// values may be from different times. So their equality is stated under `pc`
+    /// and the presence. If those contradict each other, that says nothing.
+    pub(super) fn sum(
+        ctx: &mut VerifyContext<'_>,
+        a: &Chunk,
+        b: &Chunk,
+        pc: &[Lit],
+        ask: bool,
+    ) -> Chunk {
+        Chunk::zip(ctx, a, b, |ctx, a, b, presence| {
+            let under = presence
+                .iter()
+                .fold(Cube::from(pc), |cube, &lit| cube.with(ctx, lit));
+            let known = if ask {
+                (a.positive(ctx, &under), b.positive(ctx, &under))
+            } else {
+                (false, false)
+            };
+            Cell::sum(ctx, a, b, known, &under)
+        })
+    }
+
     /// Combine two chunks at one address into one, at `a`'s address. `f`
-    /// builds the new cell from the two operands' (a [`Cell`] operation).
+    /// builds the new cell from the two operands' (a [`Cell`] operation), and also
+    /// gets the presence that is not in their amounts: the shared one, or none
+    /// where each is folded in.
     ///
     /// - **presences equal** — the two are held in exactly the same region, so
     ///   `f` gets the cells as they are and the result keeps the shared
@@ -358,19 +391,19 @@ impl Chunk {
     ///   each presence is folded into its own amount ([`Chunk::gated_cell`])
     ///   and the result is unconditional, its conditionality inside the
     ///   amount.
-    pub(super) fn zip(
+    fn zip(
         ctx: &mut VerifyContext<'_>,
         a: &Chunk,
         b: &Chunk,
-        f: impl FnOnce(&mut VerifyContext<'_>, &Cell, &Cell) -> Cell,
+        f: impl FnOnce(&mut VerifyContext<'_>, &Cell, &Cell, &Cube) -> Cell,
     ) -> Chunk {
         let addr = a.body.addr;
         if a.presence.same(ctx, &b.presence) {
-            let cell = f(ctx, &a.body.cell, &b.body.cell);
+            let cell = f(ctx, &a.body.cell, &b.body.cell, &a.presence);
             a.with_body(Point { addr, cell })
         } else {
             let (ca, cb) = (a.gated_cell(ctx), b.gated_cell(ctx));
-            let cell = f(ctx, &ca, &cb);
+            let cell = f(ctx, &ca, &cb, &Cube::empty());
             Holder::unconditional(Point { addr, cell })
         }
     }

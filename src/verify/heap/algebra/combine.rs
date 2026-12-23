@@ -4,7 +4,6 @@ use super::*;
 use crate::dhash::HashSet;
 use crate::verify::egraph::Id;
 use crate::verify::heap::QuantChunk;
-use crate::verify::heap::holder::Cell;
 use crate::verify::heap::holder::Debit;
 use crate::verify::heap::interface::Value;
 use crate::verify::heap::quantified_permissions::same_footprint;
@@ -86,10 +85,7 @@ pub(in crate::verify::heap) fn merge_heaps(
                     if !a.presence().same(ctx, b.presence()) {
                         crate::verify::heap::MergeTrace::bump_zero();
                     }
-                    let at = a.addr;
-                    Some(Chunk::zip(ctx, &a, &b, |ctx, ca, cb| {
-                        Cell::join(ctx, at, cond, ca, cb)
-                    }))
+                    Some(Chunk::join(ctx, cond, &a, &b))
                 }
                 (Some(a), None) => Some(a.under(ctx, (cond, Polarity::Positive))),
                 (None, Some(b)) => Some(b.under(ctx, (cond, Polarity::Negative))),
@@ -208,7 +204,7 @@ fn merge_set(
 ///   under that shared guard.
 /// - **present in both, guards differ** — the presence condition is a genuine
 ///   disjunction, which `Chunk.guard` (a flat cube) cannot express. Push both
-///   presences into the *amounts* (`Chunk::zip`) and sum those, leaving
+///   presences into the *amounts* ([`Chunk::sum`]) and sum those, leaving
 ///   the merged chunk unguarded — the same fallback `merge_heaps` uses.
 ///
 /// Dropping one side instead would be sound but asymmetric in `a`/`b`: at a loop
@@ -219,7 +215,8 @@ fn merge_set(
 /// # Values: only equate what is simultaneously held
 ///
 /// Two chunks of one location agree **only where both are actually held**, i.e.
-/// under `permₐ > 0 ∧ perm_b > 0`. Collapsing the values outright (`ctx.union`)
+/// under their shared guard, if any, and `permₐ > 0 ∧ perm_b > 0`
+/// ([`Chunk::sum`]). Collapsing the values outright (`ctx.union`)
 /// whenever the addresses match was unsound: `heap_subtract` keeps a chunk whose
 /// remainder it merely *failed to const-fold* to zero (see `perm_all_zero` — a
 /// fold, not a prove, for cost reasons), justified by a zero-permission chunk
@@ -230,7 +227,9 @@ fn merge_set(
 /// See `tests/cases/failing/loops/cond_inv_frame_value.vpr`; Silicon rejects it.
 ///
 /// So the equality is earned, not assumed:
-/// - **both fractions provably positive** — `ctx.union`, collapsing the classes.
+/// - **both fractions provably positive** — the values are equal where the guard
+///   holds; with no guard and no path condition that is `ctx.union`, collapsing
+///   the classes.
 ///   This is the common case (`half_perm_frame`, `peano_frame`), where the
 ///   agreement is genuinely load-bearing: it carries a value established before a
 ///   loop across a cut whose invariant never mentions it. [`prove_perm_positive`]
@@ -271,18 +270,9 @@ pub(in crate::verify::heap) fn union_heaps(
             out = out.with_chunk(kind, cb.clone());
             continue;
         };
-        // Under one shared presence the amounts are bare; otherwise each is gated
-        // by its own (see `Chunk::zip`).
-        let merged = Chunk::zip(ctx, &ca, cb, |ctx, a, b| {
-            // Decided against the *presence-gated* fractions: a chunk held only
-            // under its presence is not held where it fails, however positive
-            // its bare amount (`Chunk::zip` hands over bare amounts only under
-            // one shared presence). Asked here, unlike an inhale: a loop under
-            // a path condition meets this on every exit, and a side known held
-            // saves the `ite` (see `joint_value`).
-            let known = (a.positive(ctx, pc_lits), b.positive(ctx, pc_lits));
-            Cell::sum(ctx, a, b, known, pc_lits)
-        });
+        // Whether each amount is positive is asked here, unlike at an inhale: a loop
+        // under a path condition meets this on every exit.
+        let merged = Chunk::sum(ctx, &ca, cb, pc_lits, true);
         out = out.with_chunk(kind, merged);
     }
 
