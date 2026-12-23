@@ -119,10 +119,8 @@ fn ternary_call_ensures_available_on_its_own_branch() {
     // does occur, which happens in the probe clone that assumes the goal's pc.
     // Without that, gating would trade a leak for lost completeness.
     //
-    // The claim is stated *on* the branch (`b ==> …`), which is the shape the
-    // `ite_decompose` tier telescopes. Asserting the unbranched `r == 7` instead
-    // needs reasoning by cases over the opaque `b` — the case split we deleted;
-    // that form lives in `tests/cases/known_limitations/`.
+    // The claim is stated *on* the branch (`b ==> …`). For the unbranched `r == 7`
+    // see `called_in_one_branch` in `tests/cases/passing/goal_by_refutation.vpr`.
     let input = r#"
 function g(a: Int): Int
   ensures result == 7
@@ -419,9 +417,8 @@ method client(b: Bool)
 
 /// A path whose last literal is *negative* is contradictory: from `c || p` and
 /// `c || !p`, `!c` refutes itself, which shows only once `!c` is assumed. The goal
-/// `!c ==> false` (the permission is held only under `c`) is `c` itself, so the prover has no conditional to read the
-/// assumption off and must assume the goal false (`prove_by_ite_decomposition`,
-/// `refuting`).
+/// `!c ==> false` (the permission is held only under `c`) is `c` itself, so assuming it
+/// false assumes `!c`.
 #[test]
 fn a_path_is_refuted_through_a_negative_literal() {
     let verify = |second: &str| {

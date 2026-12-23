@@ -1,0 +1,31 @@
+// suite: no-z3
+// Two overlapping disjunctions of testers pin their common variant:
+// `(isA || isB) && (isB || isC) ==> isB`. Without `isB` both `isA` and `isC` hold,
+// which exclude each other, so assuming the goal false is a contradiction. Its
+// counterpart is `failing/adt/tester_overlapping_disjunctions_exclude.vpr`.
+adt Shape {
+    Circle(radius: Int)
+    Square(side: Int)
+    Tri(base: Int, height: Int)
+}
+
+adt Suit {
+    Hearts()
+    Diamonds()
+    Clubs()
+    Spades()
+}
+
+method overlapping_disjunctions(s: Shape)
+{
+    assume s.isCircle || s.isSquare
+    assume s.isSquare || s.isTri
+    assert s.isSquare
+}
+
+method overlapping_disjunctions_four(c: Suit)
+{
+    assume c.isHearts || c.isClubs
+    assume c.isClubs || c.isSpades
+    assert c.isClubs
+}

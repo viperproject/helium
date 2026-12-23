@@ -2286,12 +2286,11 @@ method m() {
 }
 
 #[test]
-fn quantifier_guarded_implication_telescopes() {
+fn quantifier_guarded_implication() {
     // Proving `b() ==> foo(7)` means collapsing the guard `Ite(b(), Q, true)`
     // and then `Ite(Q, foo(7), true)`. Neither collapses on its own (nothing
-    // concrete to fold), but both are `true`-constant-arm shapes, so the
-    // `ite_decompose` tier telescopes them one assumed condition at a time — no
-    // fork, and no case split needed.
+    // concrete to fold). That the goal is false says `b()` and `!foo(7)`, and both
+    // guards collapse.
     let input = r#"
 domain D {
     function foo(i: Int): Bool
@@ -2304,10 +2303,7 @@ method m() {
 "#;
     let program = lower(input);
     let result = verify_named_method(&program, "m");
-    assert!(
-        result.is_ok(),
-        "expected Ok via the ite_decompose tier, got {result:?}"
-    );
+    assert!(result.is_ok(), "expected Ok, got {result:?}");
 }
 
 #[test]
@@ -3190,39 +3186,16 @@ method p3(c: Bool, x: Int) { if (c) { assume x > 0  assert x > 0 } }
 }
 
 #[test]
-#[ignore = "needs the removed nested same-condition ite shapes; see the header"]
-fn both_arms_establishing_a_fact_verifies_via_structural_join() {
-    // IGNORED — the rules this depended on were removed deliberately.
-    //
-    // Both arms inhale `x > 0`, so it genuinely holds at the merge: the structural
-    // block join recombines `c ⇒ x>0` and `¬c ⇒ x>0` into `x > 0` with no case
-    // split. Silicon proves it too.
-    //
-    // It was discharged by the two nested same-condition `ite` shapes in
-    // `IteReduceApplier`: `ite(c, true, x>0)` lands in the `true` class by
-    // congruence, which puts an inner ite on the same `c` inside the outer ite's
-    // else-arm, and the mirror shape collapses it. That scan is over a whole branch
-    // class, so it carried a `NESTED_SCAN_BOUND = 64` cutoff — and the class it has
-    // to search is the `true` class, the one that accretes past 64 immediately.
-    // Measured: this shape verifies with 0 or 20 unrelated facts in scope and
-    // **fails at 60**, so the rules had been inert on every non-trivial program
-    // since the bound landed (2026-07-28, `9cf90c4`). This test passed only because
-    // its graph is 16 nodes.
-    //
-    // Nothing else needed them: the full Prusti corpus (4494 members) and the
-    // panic-freedom suite are byte-identical without them, and the permission-side
-    // analogue of the identity is applied structurally at construction by
-    // `ChunkPerm::collapse_same_cond` — no scan, no budget.
-    //
-    // Re-enable if a case-split rule `(c ⇒ f) ∧ (¬c ⇒ f) ⊢ f` is ever added: record
-    // each polarity on union into `true` and fire when both appear, which is O(1)
-    // and states the inference directly instead of pattern-matching its residue.
+fn a_fact_of_both_arms_holds_after_the_join() {
+    // Both arms inhale `x > 0`. The assert after the join is proved by assuming it
+    // false, which makes `c` false and true.
     let input = r#"
 method give(x: Int) ensures x > 0
 method p2(c: Bool, x: Int) { if (c) { give(x) } else { give(x) }  assert x > 0 }
 "#;
     let program = lower(input);
-    assert!(verify_named_method(&program, "p2").is_ok());
+    let config = crate::Config::without_smt();
+    assert!(verify_named_method_with(&program, "p2", &config).is_ok());
 }
 
 // --- Phase 3: function definitions are purified recipes, not e-graph grafts ---
@@ -3375,8 +3348,8 @@ fn recursive_function_postcondition_by_induction() {
     // The recursive call is unconditional (no termination check, as in Silicon
     // without `decreases`): the token, and with it the hypothesis, holds on every
     // path. Under a branch, `x == 0 ? 0 : f(next(x))`, the hypothesis holds only on
-    // the call's path, and the exit assert needs a case split Helium does not make:
-    // `known_limitations/goal_needs_case_split_recursive_post.vpr`.
+    // the call's path, and the exit assert is proved by assuming it false: `zero` in
+    // `passing/goal_by_refutation.vpr`.
     let input = r#"
 domain D {
     function ok(x: Int): Bool
@@ -3536,10 +3509,8 @@ function bad(x: Ref): Int
 #[test]
 fn branchless_recursive_heap_dep_function_verifies_by_induction() {
     // Recursion over a snapshot works — it is the *branch*, not the recursion, that
-    // the pre-token cannot cross on its own (that branching case is the
-    // characterized incompleteness in
-    // `tests/cases/known_limitations/goal_needs_case_split_heap_dep.vpr`). With
-    // the recursive `Snap` at
+    // the pre-token cannot cross on its own (for a call in a branch see
+    // `read_or_peek` in `tests/cases/passing/goal_by_refutation.vpr`). With the recursive `Snap` at
     // empty pc the token is released unconditionally, so the in-batch post rule (the
     // induction hypothesis) gives `rf(x, next(n), s') == x.f`, discharging the exit
     // assert. The call site in `m` gets the post from the certificate's post fact.
@@ -4101,9 +4072,7 @@ fn branch_join_exhale() {
     // A CFG join leaves the ensured chunk's permission as a sum of
     // branch-scaled ites (`ite(c,1,0) + ite(c,0,ite(c2,1,0))`); the exit
     // exhale needs it under the disjunction of the branch flags, with the
-    // third arm excluded by exhaustiveness. No single saturation proves the
-    // sufficiency; the goal is discharged by the `ite_decompose` tier walking
-    // the branch flags, one assumption per iteration.
+    // third arm excluded by exhaustiveness.
     let input = r#"
 domain s_Int_isize {
     function s_Int_isize_cons(arg0: Int): s_Int_isize

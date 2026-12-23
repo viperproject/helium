@@ -75,18 +75,12 @@ pub struct VerifyStats {
     /// Iterations spent inside `probe_saturations` (subset of
     /// `sat_iterations`).
     pub probe_iterations: u64,
-    /// Terminating-reduction-only runs on a throwaway clone (`run_reduce`) — the
-    /// middle rung of the `ite_decompose` ladder. Paired with `probe_saturations`:
-    /// a chain that telescopes cleanly spends neither.
-    pub probe_reduces: u64,
-    /// Rule runs abandoned because the goal was settled, or the graph went
-    /// contradictory, before the fixpoint. Counts iterations *not* spent.
+    /// Rule runs that ended before the fixpoint because the graph went contradictory.
     pub probe_early_stops: u64,
     /// Per-block scratch e-graph: ground clones taken to build a block scratch (one per block that reaches
     /// the `probe` tier), full-rule-set saturations of that shared scratch, and the
-    /// iterations they cost. `block_scratch_freehits` counts obligations
-    /// discharged straight off the saturated scratch with no per-obligation
-    /// clone (their pc was already implied by the block cube). All non-gated.
+    /// iterations they cost. `block_scratch_freehits` counts obligations that are
+    /// true in the shared scratch, so that no clone of it is made. All non-gated.
     pub block_scratch_clones: u64,
     pub block_scratch_saturations: u64,
     pub block_scratch_iterations: u64,
@@ -140,9 +134,9 @@ pub struct VerifyStats {
     pub prove_memo: u64,
     pub prove_saturate: u64,
     pub prove_probe: u64,
-    /// Goals discharged by the last tier — non-forking `ite`-goal decomposition
-    /// (a constant branch reduces the goal to its other branch, no case split).
-    pub prove_ite_decompose: u64,
+    /// Goals discharged by the last e-graph tier: that they are false contradicts the
+    /// path condition and the facts.
+    pub prove_contradiction: u64,
     /// Permission-positivity leaves settled by their structure alone
     /// (`perm_known_positive`), before any prover call.
     pub prove_perm_positive_structural: u64,

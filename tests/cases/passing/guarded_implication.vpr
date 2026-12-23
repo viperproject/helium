@@ -1,0 +1,11 @@
+// suite: no-z3
+// The goal `x == y ==> f(x) == f(y)` is false only where `x == y` holds and
+// `f(x) == f(y)` does not. With `x == y`, congruence makes `f(x)` and `f(y)` one.
+domain D {
+  function f(x: Int): Int
+}
+
+method m(x: Int, y: Int)
+{
+  assert x == y ==> f(x) == f(y)
+}

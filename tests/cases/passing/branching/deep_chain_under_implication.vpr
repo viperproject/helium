@@ -1,6 +1,6 @@
 // An assertion whose own implication (`n == 0 ==> ...`) enables a multi-pattern
 // chain 15 instances deep: only a graph that assumes `n == 0` builds it, so the
-// rungs that decompose the implication must see its full depth.
+// step that assumes the goal false must see its full depth.
 domain G {
   function g(i: Int): Bool
   function h(i: Int): Bool

@@ -1,0 +1,101 @@
+// suite: no-z3
+// A goal holds if assuming it false is a contradiction. So `assert g` verifies wherever
+// `if (!g) { assert false }` in its place does, and every other check gets the same step.
+
+// A recursive function: `result == 7` follows from the postcondition of the inner call in
+// one branch and from the body in the other, but from neither alone.
+function seven(n: Int): Int
+  ensures result == 7
+{
+  n <= 0 ? 7 : seven(n - 1)
+}
+
+// The same where the call has a precondition, where the postcondition reads the heap,
+// and in a method.
+function ten_if(x: Int): Int
+  requires x != 0
+  ensures result == 10
+
+function ten(x: Int): Int
+  ensures result == 10
+{
+  x == 0 ? 10 : ten_if(x)
+}
+
+domain Order {
+  function ok(n: Int): Bool
+  function next(n: Int): Int
+  axiom { forall n: Int :: { next(n) } ok(next(n)) }
+}
+
+function zero(n: Int): Int
+  requires ok(n)
+  ensures result == 0
+{
+  n == 0 ? 0 : zero(next(n))
+}
+
+field val: Int
+
+function peek(x: Ref): Int
+  requires acc(x.val)
+  ensures result == x.val
+
+function read_or_peek(x: Ref, b: Bool): Int
+  requires acc(x.val)
+  ensures result == x.val
+{
+  b ? x.val : peek(x)
+}
+
+method called_in_one_branch(n: Int, b: Bool)
+{
+  var r: Int := b ? seven(n) : 7
+  assert r == 7
+}
+
+// A fact that holds in both cases of a condition.
+method in_both_cases(a: Bool, x: Int, y: Int)
+  requires a ==> x == y
+  requires !a ==> x == y
+{
+  assert x == y
+}
+
+// Whatever is said about `!g` helps to prove `g`.
+method said_about_the_negation(b: Bool, n: Int)
+  requires !b ==> n == 1
+  requires !b ==> n == 2
+{
+  assert b
+}
+
+domain Marks {
+  function marked(n: Int): Bool
+  function color(n: Int): Int
+  axiom { forall n: Int :: { color(n) } !marked(n) ==> color(n) == 0 }
+  axiom { forall n: Int :: { color(n) } !marked(n) ==> color(n) == 1 }
+}
+
+method said_by_axioms(n: Int)
+  requires color(n) == color(0)
+{
+  assert marked(n)
+}
+
+// Below a condition.
+method below_a_condition(a: Bool, b: Bool, c: Bool)
+  requires a ==> b
+  requires !a ==> b
+  ensures c ==> b
+{
+}
+
+// What a statement needs is a goal, too.
+method index_of_a_sequence(s: Seq[Int], i: Int, n: Int)
+  requires 0 <= i
+  requires |s| <= i ==> n == 1
+  requires |s| <= i ==> n == 2
+{
+  var x: Int := s[i]
+}

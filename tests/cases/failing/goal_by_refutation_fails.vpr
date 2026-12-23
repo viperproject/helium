@@ -1,0 +1,42 @@
+// The claims of `passing/goal_by_refutation.vpr` with one of the facts missing or about
+// the wrong case: assuming the goal false is no contradiction then.
+
+function not_seven(n: Int): Int
+  ensures result == 7 //~ ERROR: assertion failed
+{
+  n <= 0 ? 6 : not_seven(n - 1)
+}
+
+method in_one_case(a: Bool, x: Int, y: Int)
+  requires a ==> x == y
+{
+  assert x == y //~ ERROR: assertion failed
+}
+
+method said_about_the_goal(b: Bool, n: Int)
+  requires !b ==> n == 1
+  requires b ==> n == 2
+{
+  assert b //~ ERROR: assertion failed
+}
+
+domain Marks {
+  function marked(n: Int): Bool
+  function color(n: Int): Int
+  axiom { forall n: Int :: { color(n) } !marked(n) ==> color(n) == 0 }
+}
+
+method said_about_another(n: Int, m: Int)
+  requires color(n) == 3 && color(m) == 0
+{
+  assert marked(m) //~ ERROR: assertion failed
+}
+
+// What was assumed to prove one goal is not known afterwards.
+method assumed_for_the_goal_before(a: Bool, b: Bool, n: Int)
+  requires a ==> b
+  requires !a ==> b
+{
+  assert b
+  assert a //~ ERROR: assertion failed
+}

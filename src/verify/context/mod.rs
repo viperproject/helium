@@ -461,7 +461,7 @@ impl<'a> VerifyContext<'a> {
         let trace = std::env::var_os("HELIUM_TRACE_SCRATCH").is_some();
         let (n0, c0) = (self.egraph.len(), self.egraph.number_of_classes());
         let it0 = stats::with_stats(|s| s.sat_iterations);
-        graph_utils::run(&mut self.egraph, Level::Full, None);
+        graph_utils::run(&mut self.egraph, Level::Full);
         if trace {
             let (n, c, true_) = graph_sizes(&self.egraph);
             eprintln!(
@@ -483,7 +483,7 @@ impl<'a> VerifyContext<'a> {
             return;
         }
         let t = std::time::Instant::now();
-        graph_utils::run(&mut self.egraph, Level::Reduced, None);
+        graph_utils::run(&mut self.egraph, Level::Reduced);
         stats::bump(|s| s.graph_timing.ground += t.elapsed().as_secs_f64());
         stats::bump(|s| s.reduces += 1);
     }
