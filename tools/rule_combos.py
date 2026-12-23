@@ -6,17 +6,23 @@ A combo `A -> C` is a rule C whose match was completed by a row that rule A wrot
 does what C would do, the pass that would have run C is not needed, unless another
 rule matched in it.
 
+Only a pass that changed something can be saved. One that changed nothing is how the
+verifier knows that it is done, so it runs whatever is fused.
+
     python tools/rule_combos.py <log>... [--min-files N] [--top N]
 
 Three tables:
 
 - follows:  how often C is triggered by A, through which tables, and what it did.
-            `nothing` or `rows` for most matches: A knew the result already, and C
-            can be spared. `facts`: C has to be fused into A.
+            Mostly `nothing` or `rows`: A may know the result already, so that C
+            can be spared. But a row can be what a later rule waits for, and
+            `nothing` is also a quantifier match put off until its guard holds.
+            `facts`: C has to be fused into A.
 - plan:     a greedy choice of combos to fuse, each counted with those before it
-            already fused, so chains (A -> B -> C) add up. One that saves nothing
-            itself is needed for one after it.
-- repeats:  passes in which rules matched and found out nothing, by those rules.
+            already fused, so chains (A -> B -> C) add up. One that saves
+            nothing itself shares its passes with others, usually the next ones.
+- rows only: passes that changed no term, class or value, only rows of tables
+            without terms, by the rules that matched.
 
 The passes saved are an estimate: rules that match on what a fused rule builds may
 still need a pass. The log has no times, since tracing distorts them. Measure a
@@ -34,8 +40,8 @@ SOURCES = {"input", "forall-retry"}
 
 
 def read(paths):
-    """The passes in which something matched, as (file, {combo: {effect: count}}),
-    with the tables each combo went through, and the number of all passes."""
+    """The passes in which something matched, as (file, whether it changed anything,
+    {combo: {effect: count}}), with the tables each combo went through, and the number of all passes."""
     passes, tables, total = [], defaultdict(Counter), 0
     for path in paths:
         with open(path, encoding="utf-8") as log:
@@ -54,7 +60,7 @@ def read(paths):
                     for table in {table for _, table in match["from"]}:
                         tables[combo][table] += match["count"]
                 if combos:
-                    passes.append((entry["file"], combos))
+                    passes.append((entry["file"], entry["changed"], combos))
     return passes, tables, total
 
 
@@ -72,8 +78,8 @@ def plan(passes, eligible, top):
     that only empty a pass together would never be picked."""
     # A pass is gone once every combo in it is fused.
     left = Counter()
-    for _, combos in passes:
-        if all(combo in eligible for combo in combos):
+    for _, changed, combos in passes:
+        if changed and all(combo in eligible for combo in combos):
             left[frozenset(combos)] += 1
     picked = []
     while left and len(picked) < top:
@@ -110,22 +116,23 @@ def main():
 
     files, seen_in, effects = defaultdict(set), Counter(), defaultdict(Counter)
     matches_of = Counter()
-    repeats = Counter()
-    for file, combos in passes:
+    rows_only = Counter()
+    for file, changed, combos in passes:
         for combo, counts in combos.items():
             files[combo].add(file)
             seen_in[combo] += 1
             effects[combo] += counts
             matches_of[combo[1]] += sum(counts.values())
-        if not any(counts["facts"] for counts in combos.values()):
-            repeats[tuple(sorted({rule for _, rule in combos}))] += 1
+        if changed and not any(counts["facts"] for counts in combos.values()):
+            rows_only[tuple(sorted({rule for _, rule in combos}))] += 1
     eligible = {
         c for c in effects if can_fuse(c) and len(files[c]) >= args.min_files
     }
 
     print(
-        f"{total} passes in {len({f for f, _ in passes})} files;"
-        f" some rule matched in {len(passes)}\n"
+        f"{total} passes in {len({f for f, _, _ in passes})} files;"
+        f" a rule matched in {len(passes)},"
+        f" {sum(changed for _, changed, _ in passes)} changed something\n"
     )
 
     print("follows: `of C` is the share of all matches of C")
@@ -144,16 +151,16 @@ def main():
             f" {count / matches_of[combo[1]]:>5.0%} {share}  {show(combo)} ({through})"
         )
 
-    print("\nplan: passes emptied by fusing these, one after the other")
+    print("\nplan: passes saved by fusing these, one after the other")
     print(f"{'passes':>8} {'sum':>7} {'of all':>6}  combo")
     saved = 0
     for combo, gain in plan(passes, eligible, args.top):
         saved += gain
         print(f"{gain:>8} {saved:>7} {saved / total:>6.1%}  {show(combo)}")
 
-    print("\nrepeats: passes in which rules matched and no term, merge or value was new")
+    print("\nrows only: passes that changed no term, class or value")
     print(f"{'passes':>8} {'of all':>6}  rules")
-    for rules, count in repeats.most_common(args.top):
+    for rules, count in rows_only.most_common(args.top):
         print(f"{count:>8} {count / total:>6.1%}  {', '.join(rules)}")
 
 

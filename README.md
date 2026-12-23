@@ -113,7 +113,7 @@ The tests and perf baselines always use the defaults. Tracing and self-checks ar
 
 ### Finding rules to fuse
 
-With `HELIUM_RULE_LOG=<path>`, `verify` appends to `<path>` which rewrite rule triggered which: for every match, the rule that wrote the last row it needed. [`tools/rule_combos.py`](tools/rule_combos.py) ranks the pairs that keep following each other, and estimates how many runs of the rules it would save to fuse them. Several runs may share a log.
+With `HELIUM_RULE_LOG=<path>`, `verify` appends to `<path>` which rewrite rule triggered which: for every match, the rule that wrote the last row it needed. [`tools/rule_combos.py`](tools/rule_combos.py) ranks the pairs that keep following each other, and estimates how many passes (runs of the rules of one phase) fusing them would save. Several runs may share a log.
 
 ```bash
 for f in benchmarks/rust/vpr/*.vpr; do HELIUM_RULE_LOG=rules.jsonl target/release/verify "$f"; done

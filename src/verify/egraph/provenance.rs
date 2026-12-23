@@ -7,13 +7,25 @@
 //! rule can have written it in three ways: it inserted the row, or built its term;
 //! it merged two classes, which rewrote the row; or its merge made two terms
 //! congruent, whose merge rewrote the row. Folding ([`Host::fold`](super::Host))
-//! counts for the rule that changed the operand.
+//! counts for the rule that changed the operand; if several changed its class in one
+//! pass, for the last of them.
 //!
 //! egglog keeps none of this, so [`Mirror`] repeats its tables with a [`Cause`]
 //! for each row. A traced rule has one more action, before its own: it is given
 //! the rows of the match and looks up their causes. It numbers the match, and the
 //! other actions are given that number, so that what they do is counted for the
 //! match.
+//!
+//! A line of the log, for a pass in which `proj` matched once:
+//!
+//! ```json
+//! {"schema": 1, "file": "a.vpr", "phase": "Reduce", "scratch": false, "changed": false,
+//!  "matches": [{"rule": "proj", "from": [["accessor", "App"], ["accessor", "Field"]],
+//!               "effect": "nothing", "count": 1}]}
+//! ```
+//!
+//! `from` are the triggers, each with the table of the row it wrote. `changed` is
+//! `false` for the pass that shows that a phase is at its fixpoint.
 //!
 //! All of it exists only while tracing. It costs time, so a traced run says
 //! nothing about how long a rule takes.
@@ -62,7 +74,8 @@ struct Cause {
 /// What a match did.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) enum Effect {
-    /// Nothing that was not there already.
+    /// Nothing that was not there already, or nothing yet: a quantifier match can
+    /// wait for its guard.
     Nothing,
     /// Only rows of tables that hold no terms, such as [`Table::Wanted`].
     Rows,
