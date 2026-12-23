@@ -1,5 +1,4 @@
 use crate::dhash::{HashMap, HashSet};
-use itertools::Itertools;
 use lasso::Spur;
 use rusttyc::{TcKey, TypeChecker, VarlessTypeChecker};
 
@@ -272,18 +271,18 @@ impl<'g> LocalEnv<'g> {
         LoweringCtx::new(self, &table).lower_spatial::<Ext>(exp, false)
     }
 
-    /// Typecheck an invariant of a loop or a label. It is checked after the permissions
-    /// it states are given up and assumed after they are gained, so a `perm` can have a
-    /// different value in each. As in Silver, `perm` is allowed only inside a pair
-    /// `[A, B]`, even below `old`, where the value would be the same.
+    /// Typecheck the invariants of a loop or a label and conjoin them. They are checked
+    /// after the permissions they state are given up and assumed after they are gained,
+    /// so a `perm` can have a different value in each. As in Silver, `perm` is allowed
+    /// only inside a pair `[A, B]`, even below `old`, where the value would be the same.
     fn typecheck_invariant(
         &self,
-        inv: &mut viper::Exp,
-    ) -> Result<SpatialExp<MethodBodyExt>, TypeError> {
-        if mentions_perm_outside_pair(inv) {
+        clauses: &mut [viper::Invariant],
+    ) -> Result<Option<SpatialExp<MethodBodyExt>>, TypeError> {
+        if clauses.iter().any(|inv| mentions_perm_outside_pair(&inv.0)) {
             return Err(TypeError::PermissionInInvariant);
         }
-        self.typecheck_spatial(inv)
+        combine_spatial(clauses.iter_mut().map(|inv| &mut inv.0), self)
     }
 
     /// Typecheck a clause of a function postcondition. It is a pure fact, except
@@ -614,20 +613,36 @@ fn write_perm<Ext: PureExt>() -> TypedPureExp<Ext> {
 // 6. Contract helpers
 // ==========================================
 
-fn combine_spatial<Ext: PureExt>(
-    exps: &mut [viper::Exp],
+/// The conjunction of a contract's or a loop's clauses, `None` without any.
+fn combine_spatial<'a, Ext: PureExt>(
+    clauses: impl IntoIterator<Item = &'a mut viper::Exp>,
     ctx: &LocalEnv,
 ) -> Result<Option<SpatialExp<Ext>>, TypeError> {
-    // Balanced, not a left fold: a contract can have thousands of clauses, and
-    // every pass recursing over a clause-per-level spine overflowed the stack.
-    // Conjunction is associative and the clause order is kept.
-    let clauses = exps
-        .iter_mut()
+    let clauses = clauses
+        .into_iter()
         .map(|e| ctx.typecheck_spatial(e))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(clauses
-        .into_iter()
-        .tree_reduce(|l, r| SpatialExp(Box::new(SpatialExpKind::Conj(l, r)))))
+    Ok(combine_balanced(clauses, |l, r| {
+        SpatialExp(Box::new(SpatialExpKind::Conj(l, r)))
+    }))
+}
+
+/// `exps` combined by an associative `join`, in order; `None` without any.
+/// Balanced, not a left fold: a contract can have thousands of clauses, and every
+/// pass recursing over a clause-per-level spine overflowed the stack.
+fn combine_balanced<T>(mut exps: Vec<T>, join: impl Fn(T, T) -> T) -> Option<T> {
+    while exps.len() > 1 {
+        let mut rest = exps.into_iter();
+        let pair = || {
+            let l = rest.next()?;
+            Some(match rest.next() {
+                Some(r) => join(l, r),
+                None => l,
+            })
+        };
+        exps = std::iter::from_fn(pair).collect();
+    }
+    exps.pop()
 }
 
 // ==========================================
@@ -989,7 +1004,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 }
             }
         }
-        let mut pending = self.arith.iter().collect_vec();
+        let mut pending: Vec<&Arith> = self.arith.iter().collect();
         let mut integers = HashSet::default();
         while let Some(a) = pending.pop() {
             let int = |k| match types[&k].variant {
@@ -2026,10 +2041,8 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 let body = self.lower_spatial::<Ext>(body, true)?;
                 let mut leaves = Vec::new();
                 self.distribute_forall(&bound, &lowered_triggers, None, body, &mut leaves)?;
-                return Ok(leaves
-                    .into_iter()
-                    .tree_reduce(|l, r| SpatialExp(Box::new(S::Conj(l, r))))
-                    .expect("an assertion has at least one leaf"));
+                let forall = combine_balanced(leaves, |l, r| SpatialExp(Box::new(S::Conj(l, r))));
+                return Ok(forall.expect("an assertion has at least one leaf"));
             }
             _ => S::Pure(self.lower_pure(exp)?),
         };
@@ -2316,15 +2329,10 @@ fn lower_statement(
         // collected by `MethodNames` for `old[L]` validation. Invariants
         // attached to the label (`label L invariant A`) are loop invariants;
         // they are assertions in the scope at the label, so they typecheck
-        // exactly like a method's `requires`/`ensures` clauses do — except that
-        // they are kept apart rather than conjoined, since a later pass exhales
-        // and inhales them individually.
+        // exactly like a method's `requires`/`ensures` clauses do.
         S::Label(decl, invs) => {
-            let invs = invs
-                .iter_mut()
-                .map(|inv| ctx.typecheck_invariant(&mut inv.0))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(typed::Statement::Label(decl.0.id(), invs))
+            let invariant = ctx.typecheck_invariant(invs)?;
+            Ok(typed::Statement::Label(decl.0.id(), invariant))
         }
 
         S::If(cond, then_blk, else_blk) => {
@@ -2351,12 +2359,9 @@ fn lower_statement(
         // TODO(loops): termination.
         S::While(cond, invs, _decreases, body) => {
             let cond = ctx.typecheck_pure::<MethodBodyExt>(cond, &Type::Bool, None)?;
-            let invs = invs
-                .iter_mut()
-                .map(|inv| ctx.typecheck_invariant(&mut inv.0))
-                .collect::<Result<Vec<_>, _>>()?;
-            let body = lower_scoped_block(&mut body.0, ctx)?;
-            Ok(typed::Statement::While(cond, invs, typed::StmtBlock(body)))
+            let invariant = ctx.typecheck_invariant(invs)?;
+            let body = typed::StmtBlock(lower_scoped_block(&mut body.0, ctx)?);
+            Ok(typed::Statement::While(cond, invariant, body))
         }
     }
 }
@@ -2744,9 +2749,8 @@ fn typecheck_function(
         .iter_mut()
         .map(|e| ctx.typecheck_function_post(e, &ret_ty))
         .collect::<Result<Vec<_>, _>>()?;
-    // Balanced, like `combine_spatial`. Clauses without a pair stay one pure
-    // expression.
-    let ensures = clauses.into_iter().tree_reduce(|l, r| {
+    // Clauses without a pair stay one pure expression.
+    let ensures = combine_balanced(clauses, |l, r| {
         SpatialExp(Box::new(match (*l.0, *r.0) {
             (SpatialExpKind::Pure(l), SpatialExpKind::Pure(r)) => {
                 SpatialExpKind::Pure(TypedPureExp {
@@ -3273,6 +3277,17 @@ mod tests {
         inline_macros(&mut program, &interner).expect("macro inline failed");
         disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
         typecheck_program(&mut program, interner, &globals)
+    }
+
+    #[test]
+    fn clauses_are_combined_in_order_and_balanced() {
+        let combined = |n: usize| {
+            let clauses = (1..=n).map(|i| i.to_string()).collect();
+            combine_balanced(clauses, |l, r| format!("({l} {r})"))
+        };
+        assert_eq!(combined(0), None);
+        assert_eq!(combined(1).unwrap(), "1");
+        assert_eq!(combined(7).unwrap(), "(((1 2) (3 4)) ((5 6) 7))");
     }
 
     #[test]

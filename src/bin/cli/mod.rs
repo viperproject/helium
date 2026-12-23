@@ -1,6 +1,5 @@
 //! Configuration shared by the verify and translate commands.
 use helium::Config;
-use itertools::Itertools;
 use std::path::{Path, PathBuf};
 
 #[derive(clap::Args)]
@@ -38,7 +37,9 @@ impl Settings {
             let assignment = arg
                 .parse::<toml::Table>()
                 .map_err(|e| format!("-H{arg}: {e}"))?;
-            let Ok((section, toml::Value::Table(fields))) = assignment.into_iter().exactly_one()
+            let mut assignment = assignment.into_iter();
+            let (Some((section, toml::Value::Table(fields))), None) =
+                (assignment.next(), assignment.next())
             else {
                 return Err(format!("expected -Hsection.key=value, got -H{arg}"));
             };

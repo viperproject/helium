@@ -3,7 +3,6 @@
 use crate::dhash::HashMap;
 use crate::viper::annotations::InstDepth;
 
-use itertools::Itertools;
 use lasso::Spur;
 
 use crate::translate::sink::{PcKind, Sink};
@@ -573,7 +572,12 @@ fn domain_call_type_args<Ext>(
         return Vec::new();
     };
     let mut bound: Vec<Option<vmir::Type>> = vec![None; sig.ty_params];
-    for (param, arg) in sig.params.iter().zip_eq(args) {
+    assert_eq!(
+        sig.params.len(),
+        args.len(),
+        "typecheck guarantees one argument for each parameter"
+    );
+    for (param, arg) in sig.params.iter().zip(args) {
         assert!(
             param.match_generics(&b.lower_type(&arg.ty), &mut bound),
             "typecheck guarantees domain call arguments match the signature"

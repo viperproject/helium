@@ -52,6 +52,18 @@ pub(super) fn class_const_given_sort(ctxt: &mut VerifyContext, id: Id, sort: &So
     c
 }
 
+/// The operands `args`, each read at the sort of its parameter.
+pub(super) fn operand_consts(ctxt: &mut VerifyContext, args: &[Id], params: &[Type]) -> Vec<Expr> {
+    assert_eq!(args.len(), params.len(), "one operand for each parameter");
+    args.iter()
+        .zip(params)
+        .map(|(arg, ty)| {
+            let sort = sort(ctxt, ty);
+            class_const_given_sort(ctxt, *arg, &sort)
+        })
+        .collect()
+}
+
 /// `None` when the class's type is not certain (see [`class_type`]).
 pub(super) fn class_const(ctxt: &mut VerifyContext, id: Id) -> Option<Expr> {
     let typ = class_type(ctxt, id)?;
