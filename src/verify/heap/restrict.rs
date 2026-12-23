@@ -714,8 +714,7 @@ fn agree_on_footprint(
         let Ok(inst) = eval_qp_instance(ctx, caps, q, &xs, pc) else {
             return false;
         };
-        let p = inst.perm.to_id(ctx);
-        let held = expr!(ctx, (0 / 1) < r { p });
+        let held = inst.perm.is_held(ctx);
         let map = Map(&kind);
         let (v1, v2) = (
             map.read_at(ctx, m1, inst.addr),

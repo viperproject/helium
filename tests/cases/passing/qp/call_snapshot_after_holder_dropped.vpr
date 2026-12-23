@@ -1,3 +1,4 @@
+// suite: no-z3
 // A call framed by one set, then by another once the first is given up: the
 // two snapshots name different maps, which agree on the call's footprint (the
 // exhale tied the two sets where both held) but not off it. Only a snapshot
