@@ -1,0 +1,101 @@
+// Any share of a predicate can be held, so what its definition needs has to hold
+// for every share. That a location has at most a whole permission says nothing
+// there: in half of `acc(x.f) && acc(y.f)`, `x` and `y` can be the same.
+
+field f: Int
+
+domain D {
+  function k(i: Int): Bool
+}
+
+function body(b: Bool): Bool
+  requires b
+  ensures b
+{ true }
+
+predicate Two(x: Ref, y: Ref) { acc(x.f) && acc(y.f) }
+
+predicate Call(x: Ref, y: Ref) {
+  acc(x.f) && acc(y.f) && body(x != y) //~ ERROR: assertion failed
+}
+
+// If the definition above were accepted, each of these would prove `false`.
+method fold_half(x: Ref) //~ NOTE: depends on `Call`, which was not verified
+  requires acc(x.f)
+{
+  fold acc(Call(x, x), 1/2)
+  assert false
+}
+
+method unfold_half(x: Ref) //~ NOTE: depends on `Call`, which was not verified
+  requires acc(Call(x, x), 1/2)
+{
+  unfold acc(Call(x, x), 1/2)
+  assert false
+}
+
+method unfolding_half(x: Ref) //~ NOTE: depends on `Call`, which was not verified
+  requires acc(Call(x, x), 1/2)
+{
+  var i: Int := unfolding acc(Call(x, x), 1/2) in x.f
+  assert false
+}
+
+// This definition states what it needs, so it is accepted. Halves do not show it.
+predicate Different(x: Ref, y: Ref) {
+  acc(x.f) && acc(y.f) && x != y && body(x != y)
+}
+
+method fold_half_of_different(x: Ref, y: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  fold acc(Different(x, y), 1/2) //~ ERROR: assertion failed
+}
+
+predicate Divisor(x: Ref, y: Ref) {
+  acc(x.f) && acc(y.f) && (x == y ? 1 / 0 : 1) == 1 //~ ERROR: divisor may be zero
+}
+
+predicate BoundOfOne(x: Ref, p: Perm) {
+  p >= none && acc(x.f, p) && body(p <= write) //~ ERROR: assertion failed
+}
+
+predicate FractionsAboveOne(x: Ref, y: Ref) {
+  acc(x.f, 2/3) && acc(y.f, 1/2) && body(x != y) //~ ERROR: assertion failed
+}
+
+predicate Guarded(x: Ref, y: Ref, b: Bool) {
+  acc(x.f) && acc(y.f) && (b ==> body(x != y)) //~ ERROR: assertion failed
+}
+
+predicate GuardedPermission(x: Ref, y: Ref, b: Bool) {
+  acc(x.f) && (b ==> acc(y.f)) && (b ==> body(x != y)) //~ ERROR: assertion failed
+}
+
+predicate InUnfolding(x: Ref, y: Ref) {
+  Two(x, y) && (unfolding Two(x, y) in body(x != y)) //~ ERROR: assertion failed
+}
+
+predicate Field(x: Ref) { acc(x.f) }
+
+// What is held beside the opened predicate is a share as well.
+predicate BesideTheUnfolding(x: Ref, y: Ref) {
+  acc(x.f) && Field(y) && (unfolding Field(y) in body(x != y)) //~ ERROR: assertion failed
+}
+
+method fold_half_beside(x: Ref) //~ NOTE: depends on `BesideTheUnfolding`, which was not verified
+  requires acc(x.f, 1/2) && acc(Field(x), 1/2)
+{
+  fold acc(BesideTheUnfolding(x, x), 1/2)
+  assert false
+}
+
+predicate InQuantifiedPermission(x: Ref, y: Ref) {
+  acc(x.f) && acc(y.f) &&
+  (forall r: Ref :: body(x != y) && r == x ==> acc(r.f, 1/2)) //~ ERROR: assertion failed
+}
+
+predicate InQuantifier(x: Ref, y: Ref) {
+  acc(x.f) && acc(y.f) &&
+  (forall i: Int :: { k(i) } x == y ==> body(false)) //~ ERROR: assertion failed
+}

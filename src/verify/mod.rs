@@ -163,7 +163,7 @@ pub fn verify_with_stats(
         let outcome = match &program.decls[id] {
             vmir::Declaration::Resource(r) => {
                 match declaration::verify_resource(
-                    program, config, &name, r, &certs, &fn_certs, &mut alloc,
+                    program, config, id, r, &certs, &fn_certs, &mut alloc,
                 ) {
                     Ok(cert) => {
                         certs.insert(id, cert);

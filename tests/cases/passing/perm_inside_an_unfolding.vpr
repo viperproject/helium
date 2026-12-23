@@ -1,0 +1,61 @@
+// suite: no-z3
+// The heap inside of an `unfolding` is there only where the `unfolding` is reached, and
+// so is a `perm` in it.
+field f: Int
+
+predicate P(x: Ref) { acc(x.f) }
+
+method underACondition(x: Ref, b: Bool)
+  requires b ==> P(x)
+{
+  assert b ==> (unfolding P(x) in perm(x.f) == write)
+}
+
+method onEitherBranch(x: Ref, y: Ref, b: Bool)
+  requires P(x) && P(y) && x != y
+{
+  var p: Perm := b ? (unfolding P(x) in perm(P(x))) : (unfolding P(x) in perm(P(y)))
+  assert p == (b ? none : write)
+}
+
+method afterAFact(x: Ref, y: Ref)
+  requires P(x) && acc(y.f, 1/2) && x != y
+{
+  assert x != y && (unfolding P(x) in perm(y.f) == 1/2)
+}
+
+method inAnOldState(x: Ref, b: Bool)
+  requires b ==> P(x)
+{
+  label l
+  exhale b ==> P(x)
+  assert b ==> old[l](unfolding P(x) in perm(x.f) == write)
+}
+
+// The label is reached where the `unfolding` and the `perm` are.
+method atALabelOnABranch(x: Ref, b: Bool)
+  requires P(x)
+{
+  if (b) { label l }
+  assert b ==> old[l](unfolding P(x) in x.f == x.f)
+  assert b ==> old[l](perm(P(x))) == write
+}
+
+method inAnInvariant(x: Ref, b: Bool, n: Int)
+  requires b ==> P(x)
+{
+  var i: Int := 0
+  while (i < n)
+    invariant [true, b ==> (unfolding P(x) in perm(x.f) == write)]
+    invariant b ==> P(x)
+  {
+    i := i + 1
+  }
+}
+
+method nested(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires (b ==> P(x)) && (c ==> P(y)) && x != y
+{
+  assert b ==> (unfolding P(x) in
+    (c ==> (unfolding P(y) in perm(x.f) == write && perm(y.f) == write && perm(P(y)) == none)))
+}

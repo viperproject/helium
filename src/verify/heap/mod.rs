@@ -682,9 +682,9 @@ impl Group {
 /// kind. The outer `im::HashMap` is structurally shared.
 ///
 /// Every holder's reachability is its own presence cube (see
-/// [`holder::Holder`]), relative to the heap's [`Heap::region`]: the cube of
-/// the block it was built in. Every use goes through [`Heap::at`], which
-/// proves the use's path condition establishes that region.
+/// [`holder::Holder`]), relative to the heap's [`Heap::region`]: where the heap
+/// exists. Every use goes through [`Heap::at`], which proves the use's path
+/// condition establishes that region.
 #[derive(Debug, Clone)]
 pub struct Heap {
     /// Unseeded hasher: iteration order (and so the order join/consume code mints
@@ -693,11 +693,11 @@ pub struct Heap {
 
     /// Where this heap exists: the cube of the block it was built in (empty in
     /// a body without blocks, and for the empty heap, which is the same
-    /// everywhere). Every presence is relative to it: a holder is held on
+    /// everywhere), or the whole path condition of the `unfolding` that opened
+    /// it. Every presence is relative to it: a holder is held on
     /// `region ∧ presence`. Derived heaps (a produce, a consume, a write)
-    /// inherit it; the walk rehomes a heap into the block that uses it
-    /// ([`Heap::at`]) before building on it, so a result's region is that
-    /// block's cube.
+    /// inherit it; the walk rehomes a heap to where it is used ([`Heap::at`])
+    /// before building on it, so a result's region is that of the use.
     region: Cube,
 }
 

@@ -1,0 +1,29 @@
+// suite: no-z3
+// What an `unfolding` under a condition opens is known under that condition.
+
+field f: Int
+
+predicate Field(x: Ref) { acc(x.f) }
+
+predicate Two(x: Ref, y: Ref) { acc(x.f) && acc(y.f) }
+
+method in_implication(x: Ref, b: Bool)
+  requires acc(x.f) && (b ==> Field(x))
+{
+  assert b ==> (unfolding Field(x) in false)
+  assert !b
+}
+
+method in_conditional(x: Ref, y: Ref, b: Bool)
+  requires b ==> Two(x, y)
+{
+  var i: Int := b ? (unfolding Two(x, y) in x.f) : 0
+  assert b ==> x != y
+}
+
+method summed(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && (b ==> acc(Field(x), 1/2))
+{
+  assert b ==> (unfolding acc(Field(x), 1/2) in x.f == x.f)
+  assert b ==> x != y
+}

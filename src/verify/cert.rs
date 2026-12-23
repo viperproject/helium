@@ -114,10 +114,10 @@ pub(crate) struct TokenStep {
 #[derive(Clone, Debug)]
 pub(crate) enum SeedRef {
     Param(usize),
-    /// The value of footprint slot `i` — supplied at graft time (fresh on inhale,
-    /// read from the heap on fold/exhale, projected from a snapshot on
-    /// unfold/from_snap). A value-dependent inner address (`list(this.next)`)
-    /// references an earlier slot's value this way.
+    /// The value of footprint slot `i` — supplied at graft time (read from the heap
+    /// on an exhale, fresh or projected from a snapshot on an inhale). A
+    /// value-dependent inner address (`list(this.next)`) references an earlier
+    /// slot's value this way.
     SlotValue(usize),
 }
 

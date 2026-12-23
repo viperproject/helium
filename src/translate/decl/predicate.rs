@@ -144,6 +144,7 @@ impl PredicateTranslator<'_, Metaed> {
                         name,
                         params,
                         precond: vmir::Precond::SelfFramed,
+                        amounts: vmir::Amounts::PerShare,
                         body,
                     },
                 );

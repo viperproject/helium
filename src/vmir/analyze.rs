@@ -12,7 +12,7 @@ use petgraph::algo::tarjan_scc;
 use petgraph::prelude::DiGraphMap;
 
 use crate::vmir::{
-    Declaration, HeapInst, Inst, InstKind, MemberId, Method, Precond, Program, PureInst,
+    Amounts, Declaration, HeapInst, Inst, InstKind, MemberId, Method, Precond, Program, PureInst,
     ResourceBody, Type,
 };
 
@@ -100,6 +100,9 @@ pub enum AnalysisError {
     PermTempEscapesBlock(String, usize),
     /// A snapshot is available exactly when the exhaled resource is self-framed.
     InvalidExhaleOutputs(MemberId, crate::vmir::ExhaleOutputs),
+    /// `member` uses `resource`, whose amounts are [`Amounts::Exact`], at a share of
+    /// it. Carries both names.
+    ShareOfExactResource { member: String, resource: String },
 }
 
 impl std::fmt::Display for AnalysisError {
@@ -116,6 +119,10 @@ impl std::fmt::Display for AnalysisError {
                 let cycles: Vec<String> = cycles.iter().map(Cycle::to_string).collect();
                 write!(f, "{}", cycles.join("; "))
             }
+            Self::ShareOfExactResource { member, resource } => write!(
+                f,
+                "{member}: uses a share of `{resource}`, whose amounts are exact"
+            ),
             Self::PermTempEscapesBlock(name, i) => {
                 write!(f, "{name}: permission temp p{i} read outside its block")
             }
@@ -159,33 +166,40 @@ pub fn analyze(program: Program) -> Result<AnalyzedProgram, AnalysisError> {
     })
 }
 
-/// Check that exhale binders agree with their resource and each permission
-/// temporary is defined earlier in its own block.
+/// Check that exhale binders agree with their resource, that each permission temporary
+/// is defined earlier in its own block, and that only a resource whose amounts are per
+/// share is inhaled or exhaled at a share ([`Amounts`]).
 fn check_instructions(program: &Program, member: MemberId) -> Result<(), AnalysisError> {
     use crate::vmir::{HeapInst, PermInst, PermVal};
 
-    // `(first p index of this block, count after this phase)`, threaded across
-    // phases and blocks in stored order — the same numbering the display walker
-    // and the verifier's eval state use.
+    // The first p index of this block, and for each p temp so far whether it is a
+    // whole or nothing. Threaded across phases and blocks in stored order — the same
+    // numbering the display walker and the verifier's eval state use.
     fn phase(
         insts: &[Inst],
         block_base: usize,
-        count: &mut usize,
+        wholes: &mut Vec<bool>,
         program: &Program,
         member: MemberId,
     ) -> Result<(), AnalysisError> {
+        // In a body whose amounts are per share, even `write` is only a share.
+        let exact = program.amounts(member) == Amounts::Exact;
         for inst in insts {
             let check = |pv: &PermVal| match pv {
-                PermVal::Temp(i) if *i < block_base || *i >= *count => Err(
+                PermVal::Temp(i) if *i < block_base || *i >= wholes.len() => Err(
                     AnalysisError::PermTempEscapesBlock(program.name(member).to_string(), *i),
                 ),
                 _ => Ok(()),
+            };
+            let whole = |wholes: &[bool], pv: &PermVal| match pv {
+                PermVal::Temp(i) => wholes[*i],
+                pv => *pv == PermVal::write() || *pv == PermVal::none(),
             };
             match &inst.kind {
                 InstKind::Perm(PermInst::Ite(_, t, e)) => {
                     check(t)?;
                     check(e)?;
-                    *count += 1;
+                    wholes.push(whole(wholes, t) && whole(wholes, e));
                 }
                 InstKind::Heap(
                     HeapInst::Add { perm, .. }
@@ -209,12 +223,28 @@ fn check_instructions(program: &Program, member: MemberId) -> Result<(), Analysi
                 }
                 // Each quantifier has its own instruction stream and temporary numbering.
                 InstKind::Pure(_, PureInst::Forall(q)) => {
-                    phase(&q.body.insts, 0, &mut 0, program, member)?
+                    phase(&q.body.insts, 0, &mut vec![], program, member)?
                 }
                 InstKind::Heap(HeapInst::AddForall { q, .. } | HeapInst::SubForall { q, .. }) => {
-                    phase(&q.body.insts, 0, &mut 0, program, member)?
+                    phase(&q.body.insts, 0, &mut vec![], program, member)?
                 }
                 _ => {}
+            }
+            if let InstKind::Heap(
+                hi @ (HeapInst::Inhale { call, perm, .. } | HeapInst::Exhale { call, perm, .. }),
+            ) = &inst.kind
+                && let Some(Declaration::Resource(r)) = program.decls.get(call.resource)
+                && r.amounts == Amounts::Exact
+            {
+                // A frame-only exhale takes nothing: it asks for each permission alone,
+                // and not whether they are held together.
+                let taken = hi.frame_exhale().is_none();
+                if !(exact && taken && whole(wholes, perm)) {
+                    return Err(AnalysisError::ShareOfExactResource {
+                        member: program.name(member).to_string(),
+                        resource: program.name(call.resource).to_string(),
+                    });
+                }
             }
         }
         Ok(())
@@ -222,21 +252,21 @@ fn check_instructions(program: &Program, member: MemberId) -> Result<(), Analysi
 
     match &program.decls[member] {
         Declaration::Method(m) => {
-            let mut count = 0usize;
+            let mut wholes = vec![];
             for blk in &m.blocks {
-                let base = count;
-                phase(&blk.join, base, &mut count, program, member)?;
-                phase(&blk.body, base, &mut count, program, member)?;
+                let base = wholes.len();
+                phase(&blk.join, base, &mut wholes, program, member)?;
+                phase(&blk.body, base, &mut wholes, program, member)?;
             }
         }
         // Every other body is a single straight-line stream — one block.
         Declaration::Function(f) => {
             if let Some(b) = &f.body {
-                phase(&b.insts, 0, &mut 0, program, member)?;
+                phase(&b.insts, 0, &mut vec![], program, member)?;
             }
         }
-        Declaration::Resource(r) => phase(&r.body.insts, 0, &mut 0, program, member)?,
-        Declaration::Axiom(a) => phase(&a.body.insts, 0, &mut 0, program, member)?,
+        Declaration::Resource(r) => phase(&r.body.insts, 0, &mut vec![], program, member)?,
+        Declaration::Axiom(a) => phase(&a.body.insts, 0, &mut vec![], program, member)?,
         _ => {}
     }
     Ok(())
@@ -432,7 +462,7 @@ mod tests {
     use crate::dhash::HashSet;
     use crate::vmir::{
         Block, BlockId, Function, FunctionBody, FunctionCall, HeapInst, HeapVal, Inst, InstKind,
-        PathConds, Precond, Preds, Resource, ResourceCall, Val,
+        PathConds, PermVal, Precond, Preds, Resource, ResourceCall, Val,
     };
     use lasso::{Key, Rodeo};
     use typed_index_collections::TiVec;
@@ -476,6 +506,7 @@ mod tests {
                 Some(r) => Precond::Ctx(r, vec![]),
                 None => Precond::SelfFramed,
             },
+            amounts: Amounts::Exact,
             body: ResourceBody {
                 insts: vec![],
                 res: (
@@ -550,6 +581,75 @@ mod tests {
             );
             assert!(matches!(analyze(p),
                 Err(AnalysisError::InvalidExhaleOutputs(id, found)) if (id, found) == (resource, outputs)));
+        }
+    }
+
+    /// A resource with exact amounts is used as a whole, and not from a body whose own
+    /// amounts are per share, where a whole is a share.
+    #[test]
+    fn exact_resource_is_not_scaled() {
+        let half = num::BigRational::new(1.into(), 2.into());
+        let half = PermVal::Amount(Val::Literal(crate::vmir::Literal::Real(half)));
+        for (used, user, perm, accepted) in [
+            (Amounts::Exact, Amounts::Exact, PermVal::write(), true),
+            (Amounts::Exact, Amounts::Exact, half.clone(), false),
+            (Amounts::Exact, Amounts::Exact, PermVal::Wildcard, false),
+            (Amounts::Exact, Amounts::PerShare, PermVal::write(), false),
+            (Amounts::PerShare, Amounts::Exact, half.clone(), true),
+            (
+                Amounts::PerShare,
+                Amounts::PerShare,
+                PermVal::Wildcard,
+                true,
+            ),
+        ] {
+            let mut decls = vec![resource_requiring(None), resource_requiring(None)];
+            let inhale = HeapInst::Inhale {
+                bind: crate::vmir::Bind::Fresh,
+                base: HeapVal::Empty,
+                call: ResourceCall {
+                    resource: MemberId(0),
+                    args: vec![],
+                },
+                perm: perm.clone(),
+            };
+            let [Declaration::Resource(a), Declaration::Resource(b)] = &mut decls[..] else {
+                unreachable!()
+            };
+            (a.amounts, b.amounts) = (used, user);
+            b.body.insts = vec![Inst::new(PathConds::default(), InstKind::Heap(inhale))];
+            let result = analyze(program(&["used", "user"], decls));
+            match result {
+                Ok(_) => assert!(accepted, "{used:?} from {user:?} at {perm:?}"),
+                Err(AnalysisError::ShareOfExactResource { member, resource }) => {
+                    assert!(!accepted, "{used:?} from {user:?} at {perm:?}");
+                    assert_eq!((&*member, &*resource), ("user", "used"));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    /// A function call asks for each permission of the precondition alone, so it does not
+    /// show that a whole is held.
+    #[test]
+    fn exact_resource_is_no_precondition_of_a_function() {
+        for amounts in [Amounts::Exact, Amounts::PerShare] {
+            let call = method_with(HeapInst::Exhale {
+                base: HeapVal::Empty,
+                call: ResourceCall {
+                    resource: MemberId(0),
+                    args: vec![],
+                },
+                perm: PermVal::write(),
+                outputs: crate::vmir::ExhaleOutputs::Snapshot,
+            });
+            let mut requires = resource_requiring(None);
+            if let Declaration::Resource(r) = &mut requires {
+                r.amounts = amounts;
+            }
+            let result = analyze(program(&["requires", "caller"], vec![requires, call]));
+            assert_eq!(result.is_ok(), amounts == Amounts::PerShare, "{amounts:?}");
         }
     }
 

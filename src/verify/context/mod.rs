@@ -88,6 +88,9 @@ pub(crate) struct VerifyContext<'a> {
     /// `cert::RecipeBuilder`). `None` for methods — they produce no
     /// certificate, so the recipe machinery costs them nothing.
     pub(crate) recipe: Option<crate::verify::cert::RecipeBuilder>,
+    /// What the amounts in this unit's heaps mean
+    /// ([`Program::amounts`](crate::vmir::Program::amounts)).
+    pub(crate) amounts: crate::vmir::Amounts,
     /// The run's options.
     pub(crate) config: &'a crate::Config,
     /// The current method block's control cube (the shared pc of all its insts),
@@ -166,7 +169,15 @@ impl<'a> VerifyContext<'a> {
             fresh_counter: 0,
             fresh_types: HashMap::default(),
         };
-        Self::start_from(empty, interner, decls, groups, config, alloc)
+        Self::start_from(
+            empty,
+            interner,
+            decls,
+            groups,
+            config,
+            alloc,
+            crate::vmir::Amounts::Exact,
+        )
     }
 
     /// A context that holds `base` and nothing else.
@@ -177,6 +188,7 @@ impl<'a> VerifyContext<'a> {
         groups: &'a Rodeo<Spur>,
         config: &'a crate::Config,
         alloc: &'a mut FuncRegistry,
+        amounts: crate::vmir::Amounts,
     ) -> Self {
         Self {
             egraph: base.egraph,
@@ -192,6 +204,7 @@ impl<'a> VerifyContext<'a> {
             fn_certs: None,
             certs: None,
             recipe: None,
+            amounts,
             current_cube: Vec::new(),
             in_block: false,
             scratch: None,

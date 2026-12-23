@@ -18,7 +18,30 @@ pub struct Resource {
     pub name: Spur,
     pub params: Vec<Type>,
     pub precond: Precond,
+    pub amounts: Amounts,
     pub body: ResourceBody,
+}
+
+/// What the permission amounts in a body say about the heap of whoever inhales or
+/// exhales the resource.
+///
+/// Both sides are held to it: the body's check concludes nothing from an amount that
+/// is not the real one, and [`analyze`](crate::vmir::analyze) rejects a program that
+/// uses an `Exact` resource at any other amount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Amounts {
+    /// The stated amounts are held. The resource is inhaled and exhaled only as a
+    /// whole (at `write`, or not at all where a branch is not taken), and not in a body
+    /// that is `PerShare` itself, where `write` is a whole of an unknown share
+    /// ([`Program::amounts`](crate::vmir::Program::amounts)). It is no precondition of
+    /// a function: a call does not take it, but only asks for each permission.
+    Exact,
+    /// The resource can be inhaled and exhaled at any share, so the amounts are per
+    /// whole: in a half of it, `acc(x.f)` stands for a half of `x.f`. So the limit of
+    /// a location says nothing in the body: `acc(x.f) && acc(y.f)` does not give
+    /// `x != y`, since two halves can be at one location. Whoever uses the resource
+    /// has the real amounts in its own heap, and the limit holds there.
+    PerShare,
 }
 
 /// A resource's precondition mode.
@@ -148,6 +171,9 @@ impl<'a> Display for VmirDisplay<'a, &'a Resource> {
             write!(f, "e{i}: {}", self.with(param))?;
         }
         write!(f, ")")?;
+        if self.item.amounts == Amounts::PerShare {
+            write!(f, " per share")?;
+        }
 
         // Body heaps always count from `h0` (a two-state resource's pre-state is
         // reconstructed by its explicit entry bound `inhale`, which is `h0`

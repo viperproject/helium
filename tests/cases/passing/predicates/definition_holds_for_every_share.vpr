@@ -1,0 +1,62 @@
+// suite: no-z3
+// The definition of a predicate does not know that `x` and `y` in `acc(x.f) &&
+// acc(y.f)` are different, but a method that unfolds it does, from the permissions
+// that it then holds.
+
+field f: Int
+
+function body(b: Bool): Bool
+  requires b
+  ensures b
+{ true }
+
+predicate Two(x: Ref, y: Ref) { acc(x.f) && acc(y.f) && x.f == y.f }
+
+// A definition that needs `x != y` can state it.
+predicate Different(x: Ref, y: Ref) {
+  acc(x.f) && acc(y.f) && x != y && body(x != y)
+}
+
+method whole(x: Ref, y: Ref)
+  requires Two(x, y)
+{
+  unfold Two(x, y)
+  assert x != y
+  fold Two(x, y)
+}
+
+method half(x: Ref, y: Ref)
+  requires acc(Two(x, y), 1/2) && acc(x.f, 1/2)
+{
+  unfold acc(Two(x, y), 1/2)
+  assert x != y
+  fold acc(Two(x, y), 1/2)
+}
+
+method in_unfolding(x: Ref, y: Ref)
+  requires Two(x, y)
+{
+  assert unfolding Two(x, y) in x != y
+}
+
+method half_of_one_location(x: Ref)
+  requires acc(x.f)
+  ensures acc(x.f)
+{
+  fold acc(Two(x, x), 1/2)
+  unfold acc(Two(x, x), 1/2)
+  x.f := 1
+}
+
+// Two thirds of one location are not held twice.
+method fold_more_than_half(x: Ref, y: Ref)
+  requires acc(x.f, 2/3) && acc(y.f, 2/3)
+{
+  fold acc(Different(x, y), 2/3)
+}
+
+method fold_half(x: Ref, y: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && x != y
+{
+  fold acc(Different(x, y), 1/2)
+}

@@ -133,17 +133,18 @@ pub(in crate::verify::heap) fn perm_add(
 /// absent: a remainder `held − w` is positive only under the pc that assumed it,
 /// which is a fact about a path, not about the term.
 fn perm_known_positive(ctx: &VerifyContext<'_>, id: Id) -> bool {
-    perm_has_sign(ctx, id, true)
+    perm_has_sign(ctx, id, true, &[])
 }
 
-/// Whether `0 < id` is already a **proven** fact in the graph, by pure lookup: the
-/// `<r` node must exist and its class be the `true` class. Both are true for a
-/// freshly minted share, whose positivity is unioned into `true` at the mint.
+/// Whether `0 < id` is already a **proven** fact in the graph or a condition of `pc`,
+/// by pure lookup: the `<r` node must exist and its class be the `true` class or that
+/// of the condition. A freshly minted share has its positivity unioned into `true` at
+/// the mint, and `requires q > none` is a condition of what follows in the contract.
 ///
 /// Deliberately not a `prove_under_pc`: this runs inside [`perm_sign`], a structural
-/// path-independent judgement on the *term*, and a probe there would put a prover
-/// call under every leaf of every merge.
-fn positivity_known(ctx: &VerifyContext<'_>, id: Id) -> bool {
+/// judgement on the *term*, and a probe there would put a prover call under every leaf
+/// of every merge.
+fn positivity_known(ctx: &VerifyContext<'_>, id: Id, pc: &[Lit]) -> bool {
     let zero = num::BigRational::from(num::BigInt::from(0));
     let Some(z) = ctx.egraph.lookup(&Symbolic::Lit(Literal::Real(zero))) else {
         return false;
@@ -151,7 +152,7 @@ fn positivity_known(ctx: &VerifyContext<'_>, id: Id) -> bool {
     let Some(lt) = ctx.egraph.lookup(&Symbolic::Binary(BinOp::LtR, [z, id])) else {
         return false;
     };
-    ctx.egraph.truth(lt) == Some(true)
+    ctx.egraph.truth(lt) == Some(true) || contains(ctx, pc, (lt, Polarity::Positive))
 }
 
 /// `strict`: `0 < t`. Otherwise `0 ≤ t`, which additionally admits `0` itself and
@@ -161,11 +162,11 @@ fn positivity_known(ctx: &VerifyContext<'_>, id: Id) -> bool {
 /// deciding it answers "not proven", and signs that depend on it may be left unproven
 /// for that reason alone. So keep only what is proven and repeat until a pass proves
 /// nothing new.
-fn perm_has_sign(ctx: &VerifyContext<'_>, id: Id, strict: bool) -> bool {
+fn perm_has_sign(ctx: &VerifyContext<'_>, id: Id, strict: bool, pc: &[Lit]) -> bool {
     let mut seen = HashMap::default();
     loop {
         let before = seen.len();
-        if perm_sign(ctx, id, strict, &mut seen) {
+        if perm_sign(ctx, id, strict, pc, &mut seen) {
             return true;
         }
         seen.retain(|_, proven| *proven);
@@ -181,6 +182,7 @@ fn perm_sign(
     ctx: &VerifyContext<'_>,
     id: Id,
     strict: bool,
+    pc: &[Lit],
     seen: &mut HashMap<(Id, bool), bool>,
 ) -> bool {
     let id = ctx.egraph.find(id);
@@ -200,22 +202,26 @@ fn perm_sign(
         // recognising the `Wildcard` node keeps this true of any leaf the graph
         // happens to know is positive, and is what lets the node itself go away.
         // A pure `lookup` — no node is added, so asking never grows the graph.
-        _ if strict && positivity_known(ctx, id) => true,
+        _ if positivity_known(ctx, id, pc) => true,
         // Any node witnessing the sign settles it: all nodes of a class are equal.
         _ => ctx.egraph.members(id).any(|n| match n {
-            Node::Ite([_, t, e]) => {
-                perm_sign(ctx, t, strict, seen) && perm_sign(ctx, e, strict, seen)
+            // Only the arm that `pc` can reach. In a function, `q` stands for
+            // `0 < q ? wildcard : none`.
+            Node::Ite([c, t, e]) => {
+                (contains(ctx, pc, (c, Polarity::Negative)) || perm_sign(ctx, t, strict, pc, seen))
+                    && (contains(ctx, pc, (c, Polarity::Positive))
+                        || perm_sign(ctx, e, strict, pc, seen))
             }
             Node::Bin(BinOp::AddR, [x, y]) => {
                 if strict {
-                    (perm_sign(ctx, x, true, seen) && perm_sign(ctx, y, false, seen))
-                        || (perm_sign(ctx, y, true, seen) && perm_sign(ctx, x, false, seen))
+                    (perm_sign(ctx, x, true, pc, seen) && perm_sign(ctx, y, false, pc, seen))
+                        || (perm_sign(ctx, y, true, pc, seen) && perm_sign(ctx, x, false, pc, seen))
                 } else {
-                    perm_sign(ctx, x, false, seen) && perm_sign(ctx, y, false, seen)
+                    perm_sign(ctx, x, false, pc, seen) && perm_sign(ctx, y, false, pc, seen)
                 }
             }
             Node::Bin(BinOp::MulR, [x, y]) => {
-                perm_sign(ctx, x, strict, seen) && perm_sign(ctx, y, strict, seen)
+                perm_sign(ctx, x, strict, pc, seen) && perm_sign(ctx, y, strict, pc, seen)
             }
             _ => false,
         }),
@@ -651,12 +657,12 @@ fn sufficient_leaf(
 /// positive summand, ... The e-graph has no real-order arithmetic, so `0 < w * 1/2`
 /// is underivable by saturation however long it runs; without this the leaf fell
 /// through to Z3, whose first query in a unit pays for translating the whole graph.
-/// Path-independent, so it holds under any pc.
-fn known_positive(ctx: &VerifyContext<'_>, h: Id) -> bool {
+/// Of the path condition only a stated `0 < s` and the condition of an `Ite` are used.
+fn known_positive(ctx: &VerifyContext<'_>, h: Id, pc: &[Lit]) -> bool {
     if let Some(h) = known_real(ctx, h) {
         return h > num::BigRational::from(num::BigInt::from(0));
     }
-    let positive = perm_known_positive(ctx, h);
+    let positive = perm_has_sign(ctx, h, true, pc);
     if positive {
         crate::verify::stats::bump(|s| s.prove_perm_positive_structural += 1);
     }
@@ -673,7 +679,7 @@ pub(in crate::verify::heap) fn prove_perm_positive(
     obligation: crate::verify::origin::Obligation,
 ) -> bool {
     let ask = AmountGoal {
-        settled: &known_positive,
+        settled: &|ctx, h| known_positive(ctx, h, pc_lits),
         goal: &|ctx, h| expr!(ctx, (0 / 1) < r { h }),
         obligation,
     };
@@ -801,7 +807,9 @@ pub(in crate::verify::heap) fn perm_value(ctx: &mut VerifyContext<'_>, total: &P
     // once, where the value is built. The fact is unconditional, so it may rest on no
     // path condition: the pass starts from none, and that every addend is non-negative
     // (which lets one addend settle the sum) is read off the structure too.
-    if perm_has_sign(ctx, id, false) && unsettled(ctx, total, &[], &perm_known_positive).is_none() {
+    if perm_has_sign(ctx, id, false, &[])
+        && unsettled(ctx, total, &[], &perm_known_positive).is_none()
+    {
         let pos = expr!(ctx, (0 / 1) < r { id });
         let t = expr!(ctx, true);
         ctx.union(pos, t);

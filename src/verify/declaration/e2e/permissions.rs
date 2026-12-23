@@ -238,3 +238,208 @@ method negative(x: Ref) {
         ))
     );
 }
+
+/// `source` with `callee#requires` changed to a resource whose amounts are per share,
+/// and every call of `callee` made at a half of it. There is no syntax for such a call.
+fn with_half_calls(source: &str) -> vmir::Program {
+    let mut program = lower(source);
+    let requires = program
+        .id("callee#requires")
+        .expect("callee has a precondition");
+    let half = vmir::Literal::Real(num::BigRational::new(1.into(), 2.into()));
+    for decl in program.decls.iter_mut() {
+        match decl {
+            vmir::Declaration::Resource(r)
+                if program.interner.resolve(&r.name) == "callee#requires" =>
+            {
+                r.amounts = vmir::Amounts::PerShare;
+            }
+            vmir::Declaration::Method(m) => {
+                for inst in m.blocks.iter_mut().flat_map(|b| b.body.iter_mut()) {
+                    if let InstKind::Heap(HeapInst::Exhale { call, perm, .. }) = &mut inst.kind
+                        && call.resource == requires
+                    {
+                        *perm = vmir::PermVal::Amount(Val::Literal(half.clone()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    vmir::analyze(program)
+        .expect("a resource per share may be used at a half")
+        .program
+}
+
+/// The amounts of a resource are per share because it says so, not because it is a
+/// predicate: a method called at a half of its precondition takes a half of each amount.
+#[test]
+fn a_precondition_per_share_is_taken_at_a_half() {
+    let program = with_half_calls(
+        r#"
+field f: Int
+
+method callee(x: Ref, y: Ref)
+  requires acc(x.f) && acc(y.f)
+
+method takes_two_halves(x: Ref)
+  requires acc(x.f)
+{
+  callee(x, x)
+}
+
+method keeps_a_half(x: Ref, y: Ref)
+  requires acc(x.f) && acc(y.f)
+{
+  callee(x, y)
+  assert perm(x.f) == 1/2
+}
+
+method is_not_dead(x: Ref)
+  requires acc(x.f)
+{
+  callee(x, x)
+  assert false
+}
+"#,
+    );
+    verify_named_method(&program, "takes_two_halves").unwrap();
+    verify_named_method(&program, "keeps_a_half").unwrap();
+    assert!(verify_named_method(&program, "is_not_dead").is_err());
+}
+
+/// The other side: its body concludes nothing from the limit of a location.
+#[test]
+fn a_precondition_per_share_does_not_tell_locations_apart() {
+    let source = r#"
+field f: Int
+
+function different(b: Bool): Bool
+  requires b
+{ true }
+
+method callee(x: Ref, y: Ref)
+  requires acc(x.f) && acc(y.f) && different(x != y)
+"#;
+    verify_named_resource(&lower(source), "callee#requires").unwrap();
+    assert!(verify_named_resource(&with_half_calls(source), "callee#requires").is_err());
+}
+
+/// `source`, where the function `different` requires the whole of each location. The
+/// translation makes every amount there a `wildcard`, which has no limit.
+fn with_whole_amounts(source: &str) -> (vmir::Program, MemberId) {
+    let mut program = lower(source);
+    let requires = program.id("different#requires").unwrap();
+    let vmir::Declaration::Resource(r) = &mut program.decls[requires] else {
+        panic!("a precondition with permissions is a resource");
+    };
+    for inst in &mut r.body.insts {
+        if let InstKind::Heap(HeapInst::Add { perm, .. }) = &mut inst.kind {
+            *perm = vmir::PermVal::write();
+        }
+    }
+    (program, requires)
+}
+
+fn make_exact(program: &mut vmir::Program, resource: MemberId) {
+    if let vmir::Declaration::Resource(r) = &mut program.decls[resource] {
+        r.amounts = vmir::Amounts::Exact;
+    }
+}
+
+/// A function opens its precondition as a whole, but a call shows only shares of it. So
+/// its body concludes nothing from the limit of a location.
+#[test]
+fn a_function_does_not_tell_the_locations_of_its_precondition_apart() {
+    let (mut program, requires) = with_whole_amounts(
+        r#"
+field f: Int
+
+function different(x: Ref, y: Ref): Bool
+  requires acc(x.f) && acc(y.f)
+  ensures x != y
+{ true }
+
+method wrong(x: Ref)
+  requires acc(x.f)
+{
+  assert different(x, x)
+  assert false
+}
+"#,
+    );
+    let analyzed = vmir::analyze(program.clone()).unwrap().program;
+    assert!(verify_named_function(&analyzed, "different").is_err());
+    assert!(verify_named_method(&analyzed, "wrong").is_err());
+    // With exact amounts the limit decides, but then nobody can call the function.
+    make_exact(&mut program, requires);
+    verify_named_function(&program, "different").unwrap();
+    assert!(vmir::analyze(program).is_err());
+}
+
+/// The same for the postcondition of a function.
+#[test]
+fn a_function_postcondition_does_not_tell_the_locations_of_its_precondition_apart() {
+    let (mut program, requires) = with_whole_amounts(
+        r#"
+field f: Int
+
+function needs(b: Bool): Bool
+  requires b
+{ true }
+
+function different(x: Ref, y: Ref): Bool
+  requires acc(x.f) && acc(y.f)
+  ensures needs(x != y)
+"#,
+    );
+    assert!(verify_named_function(&program, "different#ensures").is_err());
+    make_exact(&mut program, requires);
+    verify_named_function(&program, "different#ensures").unwrap();
+}
+
+/// The same for the postcondition of a method, which opens the precondition to read the
+/// old state.
+#[test]
+fn a_postcondition_does_not_tell_the_locations_of_its_precondition_apart() {
+    let source = r#"
+field f: Int
+
+function needs(b: Bool): Bool
+  requires b
+{ true }
+
+method callee(x: Ref, y: Ref)
+  requires acc(x.f) && acc(y.f)
+  ensures old(x.f) == old(x.f) && needs(x != y)
+"#;
+    assert!(verify_named_resource(&with_half_calls(source), "callee#ensures").is_err());
+    verify_named_resource(&lower(source), "callee#ensures").unwrap();
+}
+
+/// A call in the body of a quantifier asks for a share like any other call.
+#[test]
+fn a_call_in_a_quantifier_does_not_use_an_exact_resource() {
+    let mut program = lower(
+        r#"
+field f: Int
+
+function get(x: Ref): Int
+  requires acc(x.f)
+{ x.f }
+
+method reads(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  assert forall x: Ref :: { x in s } x in s ==> get(x) == get(x)
+}
+"#,
+    );
+    vmir::analyze(program.clone()).unwrap();
+    let requires = program.id("get#requires").unwrap();
+    make_exact(&mut program, requires);
+    assert!(matches!(
+        vmir::analyze(program),
+        Err(vmir::AnalysisError::ShareOfExactResource { member, .. }) if member == "reads"
+    ));
+}

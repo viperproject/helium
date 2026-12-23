@@ -25,3 +25,24 @@ function not_held(x: Ref): Int
 {
   unfolding acc(P(x), none) in x.f //~ ERROR: side condition may not hold: permission must be positive
 }
+
+predicate Q(x: Ref) { acc(x.f) }
+
+// At `none` nothing of `P(x)` is held, so it does not say what `x.f` is.
+function get(x: Ref, p: Perm): Int
+  requires none <= p && acc(P(x), p) && Q(x)
+  ensures result == unfolding Q(x) in x.f
+{
+  unfolding acc(P(x), p) in unfolding Q(x) in x.f //~ ERROR: side condition may not hold: permission must be positive
+}
+
+method two_values(x: Ref, y: Ref) //~ NOTE: depends on `get`, which was not verified
+  requires acc(x.f) && acc(y.f)
+{
+  x.f := 1
+  y.f := 2
+  fold Q(x)
+  fold Q(y)
+  assert get(x, none) == 1 && get(y, none) == 2
+  assert false
+}

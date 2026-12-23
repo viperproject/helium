@@ -397,25 +397,21 @@ fn eval_resource_body_inst(
         }) => {
             eval_sub_yield(ctx, state, inst, &inst.pc)?;
         }
-        // A heap-dependent function call's implicit precondition check, which
-        // may appear in a contract body. Non-consuming, so it is legal here where
-        // a consuming resource op is not.
-        InstKind::Heap(HeapInst::Exhale {
-            outputs: vmir::ExhaleOutputs::Snapshot,
-            ..
-        }) => {
+        // The two resource operations of a contract or a definition. A
+        // heap-dependent function call checks the callee's precondition, and takes
+        // nothing. A *bound* inhale opens a snapshot: the pre-state at the entry of a
+        // two-state body, or what an `unfolding` took from the heap.
+        InstKind::Heap(
+            HeapInst::Exhale {
+                outputs: vmir::ExhaleOutputs::Snapshot,
+                ..
+            }
+            | HeapInst::Inhale {
+                bind: Bind::Bound(_),
+                ..
+            },
+        ) => {
             eval_resource_op(ctx, state, inst, certs)?;
-        }
-        // The entry of a two-state resource body: reconstruct the pre-state
-        // heap from the snapshot parameter (implicitly assuming the precondition
-        // resource's boolean). A *bound* inhale, so it reconstructs rather than
-        // havocs.
-        InstKind::Heap(HeapInst::Inhale {
-            bind: Bind::Bound(_),
-            ..
-        }) => {
-            let heap = eval_from_snap(ctx, state, inst, certs)?;
-            state.push_heap(heap);
         }
         InstKind::Heap(hi) => {
             let heap = eval_heap_inst(ctx, state, hi, &inst.pc)?;
@@ -559,8 +555,8 @@ enum ValueSource {
     /// absent). Used by `fold`/`snap`/`exhale`, which read a heap they hold.
     /// A certificate walk propagates the hit chunk's recipe provenance.
     ReadHeap(Heap),
-    /// Recover it from the snapshot `s` as `unwrap(proj_i(s))`. Used by
-    /// `unfold`/`from_snap`, which reconstruct the footprint from a snapshot.
+    /// Recover it from the snapshot `s` as `unwrap(proj_i(s))`. Used by a bound
+    /// `inhale`, which opens a snapshot.
     /// The second field is `s`'s recipe term (certificate walks only) — each
     /// slot's recipe mirrors the projection: `unwrap(proj_i(s_recipe))`.
     ProjectSnap(Id, Option<Val>),
@@ -575,7 +571,7 @@ enum ValueSource {
 
 /// The direction of a footprint walk: consume a held footprint and **assert** the
 /// resource's boolean (`fold`/`snap`), or produce one and **assume** it
-/// (`unfold`/`from_snap`). `Build` only builds the snapshot a frame-only exhale
+/// (`inhale`). `Build` only builds the snapshot a frame-only exhale
 /// yields, with no heap effect and no check (see [`frame_snapshot`]).
 enum Direction {
     Consume,
@@ -612,14 +608,15 @@ pub(crate) enum SlotFrame {
     },
 }
 
-/// The single per-slot footprint loop behind `fold`, `unfold`, `snap` and
-/// `from_snap`. For each footprint slot of `resource(args)`: graft the slot's
-/// `(addr, perm)`, obtain the slot value from `source`, apply the slot's heap
-/// effect to the `base` accumulator (subtract for `Consume`, union for
-/// `Produce`; permission scaled by `scale` when `Some`), and thread the actual
-/// value through `subst` so a value-dependent inner address (e.g. `P(this.next)`)
-/// resolves. Finally graft the body boolean and discharge it per `direction`
-/// (`Consume` asserts under `pc_lits`, `Produce` assumes it guarded by them).
+/// The single per-slot footprint loop behind `inhale`, `exhale` and a function
+/// call's precondition check. For each footprint slot of `resource(args)`: graft
+/// the slot's `(addr, perm)`, obtain the slot value from `source`, apply the
+/// slot's heap effect to the `base` accumulator (subtract for `Consume`, union
+/// for `Produce`; permission scaled by `scale` when `Some`), and thread the
+/// actual value through `subst` so a value-dependent inner address (e.g.
+/// `P(this.next)`) resolves. Finally graft the body boolean and discharge it per
+/// `direction` (`Consume` asserts under `pc_lits`, `Produce` assumes it guarded
+/// by them).
 ///
 /// The caller owns everything *around* the slots: the predicate-chunk add/remove
 /// (bracketing differs — `fold` adds after, `unfold` removes before) and what to
@@ -1135,10 +1132,8 @@ fn arg_recipes(ctx: &VerifyContext<'_>, state: &EvalState, args: &[Val]) -> Opti
 /// recipe.
 ///
 /// A walk that scales the slot by `s` holds `s · p`, which is positive exactly
-/// where `p` is when `s` is positive (amounts are never negative): a
-/// `wildcard` scale (an `unfolding` in a function body) or a positive literal.
-/// Any other scale leaves the slot without a recipe, since naming the wrong
-/// positivity would let a summed value name the wrong slot.
+/// where `p` is: a resource is opened only at a positive amount
+/// ([`inst_obligations`]).
 fn slot_held_recipe(
     ctx: &mut VerifyContext<'_>,
     w: &SlotWalk<'_>,
@@ -1149,16 +1144,6 @@ fn slot_held_recipe(
         return None;
     }
     let args = w.arg_recipes?;
-    let scale_positive = w.scale.is_none_or(|s| match s {
-        Scale::Wildcard(_) => true,
-        Scale::Amount(pm) => matches!(
-            ctx.egraph.known(pm).as_ref(),
-            Some(vmir::Literal::Real(r)) if *r > num::BigRational::from(num::BigInt::from(0))
-        ),
-    });
-    if !scale_positive {
-        return None;
-    }
     let values: Vec<Val> = recipes.iter().cloned().collect::<Option<_>>()?;
     let rb = ctx.recipe.as_mut()?;
     let mut steps = Vec::new();
@@ -1263,14 +1248,13 @@ fn eval_sub_yield(
     else {
         unreachable!("eval_sub_yield called on a non-yielding-Sub instruction");
     };
-    let region = state.region(ctx);
-    let base_h = get_heap(ctx, state, base, &region)?;
+    let pc_lits = collect_pc_lits(ctx, state, pc);
+    let base_h = get_heap(ctx, state, base, &pc_lits)?;
     let l = state
         .loc(ctx, loc)
         .expect("acc location must be Addr-typed");
     let kind = l.kind.clone();
     let cperm = eval_perm_structural(ctx, state, perm);
-    let pc_lits = pc_lits_raw(ctx, state, pc);
     // The consume hands back the value it took, read from the holders whose
     // permission it took, and (certificate walks) its provenance.
     let access = Access::Single {
@@ -1347,8 +1331,9 @@ fn eval_resource_op(
     // rather than materializing a wildcard permission.
     let frame_only = hi.frame_exhale().is_some();
     let pc_lits = collect_pc_lits(ctx, state, &inst.pc);
-    let region = state.region(ctx);
-    let base_h = get_heap(ctx, state, base, &region)?;
+    // The instruction's own path condition, not only the block's: the heap an
+    // `unfolding` opens exists only where the `unfolding` is reached.
+    let base_h = get_heap(ctx, state, base, &pc_lits)?;
     let args: Vec<Id> = call.args.iter().map(|v| state.get_val(ctx, v)).collect();
     let scale = eval_perm(ctx, state, perm);
     // Inhale: produce fresh chunks, assume the bool guarded by `0 < scale`
@@ -1409,12 +1394,10 @@ fn eval_resource_op(
         base_h,
         source,
         direction,
-        // A frame check does not scale: it reads the footprint at the
-        // callee's own slot permissions, exactly as the dedicated `Snap`
-        // did. Scaling by the (unused) `1/1` operand would rebuild every
-        // slot permission as `1 * p`, which is equal but not identical,
-        // and identity is what the `old(f(x)) == f(x)` congruence needs.
-        if frame_only {
+        // At a whole permission the slots keep their own amounts. Scaled, each
+        // would be `1 * p`, which is equal but not the same term, and a function
+        // call needs the same one for the congruence of `old(f(x)) == f(x)`.
+        if *perm == vmir::PermVal::write() {
             None
         } else if state.perm_is_wild(perm) {
             Some(Scale::Wildcard(scale))
@@ -1433,8 +1416,8 @@ fn eval_resource_op(
         // A certificate walk mirrors the snapshot member by member (see
         // [`snapshot_recipe`]). Only a frame-only exhale (a function's
         // precondition check) is ever reached during a recipe walk; a
-        // consuming inhale/exhale is method-only, where no recipe is in
-        // flight and this yields `None` as before.
+        // consuming one is method-only, where no recipe is in flight and
+        // this yields `None`.
         let arg_recipes: Vec<Option<Val>> = call.args.iter().map(|v| state.recipe_of(v)).collect();
         let recipe = snapshot_recipe(
             ctx,
@@ -1472,8 +1455,8 @@ fn eval_resource_op(
 /// precondition (`x != null ==> acc(P(x))`) thus purifies to the same member
 /// a caller's snapshot holds on both sides of its condition. Only a
 /// frame-only exhale (a function's precondition check) is ever reached during
-/// a recipe walk; a consuming inhale/exhale is method-only, where no recipe is
-/// in flight.
+/// a recipe walk; a consuming one is method-only, where no recipe is in flight,
+/// and an inhale yields no snapshot.
 fn snapshot_recipe(
     ctx: &mut VerifyContext<'_>,
     certs: &HashMap<MemberId, ResourceDefinition>,
@@ -1656,59 +1639,6 @@ fn stand_value(
     }
 }
 
-/// Evaluate a a bound `inhale`: widen a snapshot value back into a heap — the entry
-/// of a heap-dependent function body reconstructing its precondition heap from
-/// the snapshot parameter. Inverse of [`eval_snap`], inhale-shaped: one chunk
-/// per footprint slot at the grafted address with the footprint permission and
-/// value `unwrap(proj_i(s))` (as in `unfold`), and the resource's boolean is
-/// **assumed** over the projected values. Returns the reconstructed heap.
-fn eval_from_snap(
-    ctx: &mut VerifyContext<'_>,
-    state: &EvalState,
-    inst: &Inst,
-    certs: &HashMap<MemberId, ResourceDefinition>,
-) -> Result<Heap, VerifyError> {
-    let InstKind::Heap(HeapInst::Inhale {
-        bind: Bind::Bound(snap),
-        call,
-        ..
-    }) = &inst.kind
-    else {
-        unreachable!("eval_from_snap called on a non-bound-inhale instruction");
-    };
-    let (resource, args) = (&call.resource, &call.args);
-    let arg_ids: Vec<Id> = args.iter().map(|v| state.get_val(ctx, v)).collect();
-    let s = state.get_val(ctx, snap);
-    // The snapshot parameter's recipe — each reconstructed slot's provenance
-    // becomes `unwrap(proj_i(s))` over it (certificate walks only).
-    let s_recipe = if ctx.recipe.is_some() {
-        Some(state.require_recipe(snap, OPERAND_RECIPE)?)
-    } else {
-        None
-    };
-    let pc_lits = collect_pc_lits(ctx, state, &inst.pc);
-
-    // Reconstruct the precondition heap: produce one chunk per footprint slot
-    // valued `unwrap(proj_i(s))` into the empty heap, assuming the resource body
-    // (guarded by the path condition — a a bound `inhale` may sit under a branch).
-    let FootprintResult { heap: out, .. } = walk_footprint(
-        ctx,
-        certs,
-        *resource,
-        &arg_ids,
-        arg_recipes(ctx, state, args).as_deref(),
-        Heap::empty(),
-        ValueSource::ProjectSnap(s, s_recipe),
-        Direction::Produce,
-        None,
-        &pc_lits,
-        &pc_lits,
-        false,
-    )?;
-    ctx.reduce();
-    Ok(out)
-}
-
 /// Whether the program has a collection of `kind` anywhere: a value of a type
 /// that mentions one (a parameter, a local, a field read, an operation's
 /// result) or an operation on one (`|s|` is an `Int` over one). Every
@@ -1874,6 +1804,7 @@ fn unit_context<'a>(
     certs: &'a HashMap<MemberId, ResourceDefinition>,
     fn_certs: &'a HashMap<MemberId, PublishedDef>,
     alloc: &'a mut crate::verify::func_registry::FuncRegistry,
+    amounts: vmir::Amounts,
 ) -> Result<VerifyContext<'a>, VerifyError> {
     let (interner, decls, groups) = (&program.interner, &program.decls, &program.groups);
     let base = match alloc.program_base.take() {
@@ -1889,7 +1820,8 @@ fn unit_context<'a>(
         let base = grow_base(base, program, config, certs, fn_certs, alloc);
         let state = base.axioms.clone();
         alloc.program_base = Some(base);
-        let mut ctx = VerifyContext::start_from(state, interner, decls, groups, config, alloc);
+        let mut ctx =
+            VerifyContext::start_from(state, interner, decls, groups, config, alloc, amounts);
         ctx.fn_certs = Some(fn_certs);
         ctx.certs = Some(certs);
         ctx
@@ -2049,7 +1981,15 @@ fn grow_base<'a>(
     }
 
     let (interner, decls, groups) = (&program.interner, &program.decls, &program.groups);
-    let mut ctx = VerifyContext::start_from(axioms, interner, decls, groups, config, alloc);
+    let mut ctx = VerifyContext::start_from(
+        axioms,
+        interner,
+        decls,
+        groups,
+        config,
+        alloc,
+        vmir::Amounts::Exact,
+    );
     ctx.fn_certs = Some(fn_certs);
     ctx.certs = Some(certs);
     // The definitions of the restriction functions (`heap::restrict`): closed,
@@ -2515,7 +2455,14 @@ pub(crate) fn verify_method(
 ) -> Result<(), VerifyError> {
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Method, method_name);
-    let mut ctx = unit_context(program, config, certs, fn_certs, alloc)?;
+    let mut ctx = unit_context(
+        program,
+        config,
+        certs,
+        fn_certs,
+        alloc,
+        vmir::Amounts::Exact,
+    )?;
     let mut state = EvalState::new();
     crate::verify::qp_trace::begin_unit("method", method_name);
     let mut snap = Snapshotter::from_env(method_name);
@@ -2634,17 +2581,25 @@ pub(crate) fn verify_method(
 pub(crate) fn verify_resource(
     program: &vmir::Program,
     config: &crate::Config,
-    resource_name: &str,
+    self_id: MemberId,
     resource: &Resource,
     certs: &HashMap<MemberId, ResourceDefinition>,
     fn_certs: &HashMap<MemberId, PublishedDef>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<ResourceDefinition, VerifyError> {
     let body = &resource.body;
+    let resource_name = program.name(self_id);
 
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Resource, resource_name);
-    let mut ctx = unit_context(program, config, certs, fn_certs, alloc)?;
+    let mut ctx = unit_context(
+        program,
+        config,
+        certs,
+        fn_certs,
+        alloc,
+        program.amounts(self_id),
+    )?;
     // The certificate recipe is built by the walk itself: each `acc` records a
     // footprint slot, `Deref`s resolve through chunk provenance. Installed
     // after the axioms are in, so axiom bodies don't mirror into the recipe.
@@ -2772,7 +2727,14 @@ pub(crate) fn verify_function(
 
     let _origin =
         crate::verify::origin::begin_unit(crate::verify::origin::UnitKind::Function, function_name);
-    let mut ctx = unit_context(program, config, certs, fn_certs, alloc)?;
+    let mut ctx = unit_context(
+        program,
+        config,
+        certs,
+        fn_certs,
+        alloc,
+        program.amounts(self_id),
+    )?;
     // The certificate recipe is built by the walk itself (single pass): only the
     // limited-twin substitution set is fixed up front. The exported post is not
     // recognized out of the walk at all -- it is built from the declaration's

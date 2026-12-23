@@ -222,6 +222,8 @@ impl FunctionTranslator<'_, Metaed> {
                             name,
                             params,
                             precond: vmir::Precond::SelfFramed,
+                            // Checked at every call with the share that is held there.
+                            amounts: vmir::Amounts::PerShare,
                             body,
                         },
                     );
