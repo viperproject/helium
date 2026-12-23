@@ -256,8 +256,12 @@ pub(crate) fn lower_method(
     // emitted in topological order, each lowered under its reaching path
     // condition. At a join, phi (`ite`) nodes reconcile the variables and a
     // `HeapInst::Merge` the heaps.
-    let cfg = cfg::build_cfg(body).map_err(|_| {
-        TranslationError::Unsupported("method control flow (irreducible or undefined label)")
+    let cfg = cfg::build_cfg(body).map_err(|err| {
+        let name = |label| b.interner.resolve(&label).to_string();
+        match err {
+            cfg::CfgError::JumpIntoLoop(label) => TranslationError::JumpIntoLoop(name(label)),
+            cfg::CfgError::UndefinedLabel(label) => TranslationError::UnknownIdent(name(label)),
+        }
     })?;
 
     let mut sink = Sink::new(0, 0);
@@ -571,16 +575,17 @@ pub(crate) fn lower_method(
 
         // --- loop head: cut the back edge ---------------------------------
         // Establish the invariant from the (single) forward predecessor's heap,
-        // keep the residual as the frame, havoc everything the body writes, then
-        // rebuild the entry heap from the invariant alone. Anything the
-        // invariant does not mention stays in the frame, untouched — which is
+        // keep the residual as the frame, havoc everything written on the way back
+        // to the head, then rebuild the entry heap from the invariant alone. Anything
+        // the invariant does not mention stays in the frame, untouched — which is
         // the whole framing story, and it falls out of permission arithmetic
         // rather than any modifies analysis.
         let mut env = env;
         // An edge that leaves a loop restores that loop's frame: the body holds
         // the invariant's footprint, the head set the rest aside, and after the
         // loop we hold their sum. Innermost first, since leaving nested loops
-        // must restore inner before outer.
+        // must restore inner before outer. Another edge into this block would get the
+        // frame, too: `cfg` gives an edge that leaves a loop a block of its own.
         let h_in = {
             let mut h = h_in;
             let exits: Vec<BlockId> = cfg_preds[bid]
@@ -588,10 +593,12 @@ pub(crate) fn lower_method(
                 .flat_map(|(p, _)| cfg.loops.classify(*p, bid).exits.clone())
                 .map(|li| cfg.loops.loops[li].head)
                 .collect();
+            assert!(
+                exits.is_empty() || cfg_preds[bid].len() == 1,
+                "an edge that leaves a loop is not the only one into its block"
+            );
             for head in exits {
-                let Some(&frame) = frame_of.get(&head) else {
-                    continue;
-                };
+                let frame = frame_of[&head];
                 let mark = sink.insts.len();
                 h = sink.with_conds(&pc, |sink| {
                     sink.emit_heap_guarded(HeapInst::Union { a: h, b: frame })
@@ -957,14 +964,15 @@ fn lower_contract_check(
     })
 }
 
-/// Every variable a loop body assigns to or declares — the havoc set.
+/// Every variable that can have another value when the head of a loop is reached
+/// again: what the blocks that lead back to it assign or declare — the havoc set.
 ///
 /// Over-approximating here is sound (a needlessly havoc'd variable only loses
-/// information); under-approximating is not, since a variable the body mutates
+/// information); under-approximating is not, since a variable these blocks mutate
 /// would keep its pre-loop value across the cut.
 fn loop_written_vars(cfg: &cfg::Cfg, l: &cfg::Loop) -> HashSet<Spur> {
     let mut out = HashSet::default();
-    for bid in &l.body {
+    for bid in &l.repeated {
         for stmt in &cfg.blocks[*bid].stmts {
             match stmt {
                 typed::Statement::Var(idents, _) => {

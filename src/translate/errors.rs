@@ -3,6 +3,8 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranslationError {
     Unsupported(&'static str),
+    /// A `goto` enters the loop around this label past its head.
+    JumpIntoLoop(String),
     UnknownIdent(String),
     /// `fold` / `unfold` / `unfolding` naming a bodyless (abstract) predicate,
     /// which lowers to a `function` + `domain` pair and so has no `Resource` to
@@ -20,6 +22,10 @@ impl fmt::Display for TranslationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TranslationError::Unsupported(what) => write!(f, "unsupported: {what}"),
+            TranslationError::JumpIntoLoop(label) => write!(
+                f,
+                "unsupported: jump into the body of the loop around label `{label}`"
+            ),
             TranslationError::UnknownIdent(name) => write!(f, "unknown identifier: {name}"),
             TranslationError::AbstractPredicateNotFoldable(name) => write!(
                 f,
@@ -40,7 +46,9 @@ impl TranslationError {
     pub fn is_unsupported(&self) -> bool {
         matches!(
             self,
-            TranslationError::Unsupported(_) | TranslationError::UntypedGenericAxiom(_)
+            TranslationError::Unsupported(_)
+                | TranslationError::JumpIntoLoop(_)
+                | TranslationError::UntypedGenericAxiom(_)
         )
     }
 }

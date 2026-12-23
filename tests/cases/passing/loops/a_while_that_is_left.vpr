@@ -1,0 +1,163 @@
+// The controls of `failing/loops/a_while_that_is_left.vpr`. Silicon verifies all but the last.
+
+field f: Int
+
+method write_in_a_leaving_arm(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+  ensures acc(x.f)
+{
+  while (c)
+    invariant acc(x.f)
+  {
+    if (b) {
+      x.f := 5
+      goto out
+    }
+  }
+  label out
+}
+
+method set_aside_is_back_behind_an_arm(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f) && x.f == 3
+  ensures acc(x.f) && x.f == 3
+{
+  while (c)
+    invariant true
+  {
+    if (b) {
+      goto out
+    }
+  }
+  label out
+}
+
+method out_of_two_loops(x: Ref, y: Ref, b: Bool, c: Bool, d: Bool)
+  requires acc(x.f) && acc(y.f) && y.f == 1
+  ensures acc(x.f) && acc(y.f) && y.f == 1
+{
+  while (c)
+    invariant acc(x.f)
+  {
+    while (d)
+      invariant true
+    {
+      if (b) {
+        goto out
+      }
+    }
+  }
+  label out
+}
+
+method from_an_inner_loop_to_the_outer_body(x: Ref, b: Bool, c: Bool, d: Bool)
+  requires acc(x.f)
+{
+  while (c)
+    invariant acc(x.f)
+  {
+    while (d)
+      invariant true
+    {
+      if (b) {
+        goto next
+      }
+    }
+    label next
+    x.f := 1
+  }
+}
+
+method from_an_inner_loop_to_the_outer_head(x: Ref, b: Bool, c: Bool, d: Bool)
+  requires acc(x.f)
+{
+  label head
+    invariant acc(x.f)
+  while (d)
+    invariant true
+  {
+    if (b) {
+      goto head
+    }
+  }
+}
+
+method invariant_in_a_leaving_arm(b: Bool, c: Bool, n: Int)
+  requires n > 0
+{
+  var i: Int := 0
+  while (c)
+    invariant i >= 0
+  {
+    i := i + n
+    if (b) {
+      assert i > 0
+      goto out
+    }
+  }
+  label out
+  assert i >= 0
+}
+
+// The invariant holds again only where the body returns to the head.
+method leaving_without_the_invariant(b: Bool, c: Bool) {
+  var i: Int := 0
+  while (c)
+    invariant i == 0
+  {
+    i := 1
+    if (b) {
+      goto out
+    }
+    i := 0
+  }
+  label out
+}
+
+// A loop that is made of a label and a jump back has only the blocks that lead back:
+// an arm that leaves it has what the loop set aside.
+method arm_of_a_label_loop(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  label again
+    invariant true
+  if (b) {
+    x.f := 5
+    goto out
+  }
+  if (c) {
+    goto again
+  }
+  label out
+}
+
+// Nothing reaches the head, so this is no loop.
+method body_of_a_head_that_is_not_reached(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  goto inside
+  while (c)
+    invariant false
+  {
+    label inside
+    x.f := 5
+    goto out
+  }
+  label out
+  assert x.f == 5
+}
+
+// Whoever reaches the head again has not been in the arm. Silicon forgets `i` all the same.
+method variable_of_a_leaving_arm(b: Bool, c: Bool) {
+  var i: Int := 0
+  while (c)
+    invariant true
+  {
+    assert i == 0
+    if (b) {
+      i := 1
+      goto out
+    }
+  }
+  assert i == 0
+  label out
+}
