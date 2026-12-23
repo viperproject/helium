@@ -31,16 +31,17 @@ pub struct Function {
     /// contract function (`f#requires` / `f#ensures`) stores the lowered
     /// pre/postcondition here.
     pub body: Option<FunctionBody>,
-    /// Contract link: the precondition, applied to this function's params. Also
-    /// set on the generated `f#ensures` decl itself (over its leading params),
-    /// so the verifier knows which pre-token guards facts exported from its body.
-    pub requires: Option<Requires>,
+    /// The precondition: a boolean `Function` for a heap-free function, a self-framed
+    /// `Resource` for one with a trailing [`Type::Snap`] parameter. Also set on the
+    /// generated `f#ensures`, whose amounts mean what they mean in the precondition
+    /// ([`Program::amounts`](crate::vmir::Program::amounts)).
+    pub requires: Option<MemberId>,
     /// Contract link: the postcondition member (`f#ensures`, a boolean
     /// `Function`) applied to this function's params plus
     /// [`ContractArg::Result`] (plus the trailing snapshot param when
     /// heap-dependent). `Result` is only expressible here — a precondition
     /// cannot mention the result.
-    pub ensures: Option<ContractCall<ContractArg>>,
+    pub ensures: Option<ContractCall>,
     /// A Viper `unique` domain function: a **nullary**, abstract constant
     /// (no params, no body, no contracts) whose value differs from that of every
     /// other unique function **of the same return type**, program-wide (across
@@ -50,58 +51,19 @@ pub struct Function {
     pub unique: bool,
 }
 
-/// A function's precondition link. The two variants are the two function
-/// flavours: a heap-free function's precondition is an ordinary boolean
-/// function, a heap-dependent one's is a self-framed resource whose snapshot the
-/// function takes as a parameter. Keeping them apart here means the invariant
-/// "heap-dependent ⟺ `#requires` is a `Resource` ⟺ there is a trailing
-/// `Type::Snap` param" holds by construction rather than by three conventions
-/// agreeing, and the verifier never has to probe the callee's declaration kind
-/// or hunt for the snapshot's param index.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Requires {
-    /// Heap-free: a boolean `Function` (`f#requires`) applied to the params. It
-    /// is *defined* (it has a body), so it doubles as the pre-token guarding the
-    /// function's exported facts.
-    Pure(ContractCall<Val>),
-    /// Heap-dependent: a self-framed `Resource` (footprint + bool) applied to
-    /// `args`, plus `snap` — the trailing snapshot parameter that call sites
-    /// build with a frame-only `exhale`, and the body opens with a bound `inhale`.
-    /// There is no boolean requires-function, so the verifier guards this
-    /// function's facts with an uninterpreted pre-token over `args ++ [snap]`,
-    /// released where a `Snap`'s implicit precondition check passes.
-    Framed {
-        resource: MemberId,
-        args: Vec<Val>,
-        snap: Val,
-    },
-}
-
-impl Requires {
-    /// The precondition member — a boolean `Function` or a self-framed
-    /// `Resource` (used for dependency edges, where the flavour is irrelevant).
-    pub fn member(&self) -> MemberId {
-        match self {
-            Requires::Pure(c) => c.member,
-            Requires::Framed { resource, .. } => *resource,
-        }
-    }
-}
-
-/// An argument of a contract link: a value over the owning function's params,
-/// or — postcondition links only — the function's own result.
+/// An argument of a postcondition link: a value over the owning function's params,
+/// or the function's own result.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ContractArg {
     Val(Val),
     Result,
 }
 
-/// A contract link: `member` applied to explicit `args` (over the owning
-/// function's params; `A = ContractArg` additionally admits `Result`).
+/// A postcondition link: `member` applied to explicit `args`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ContractCall<A> {
+pub struct ContractCall {
     pub member: MemberId,
-    pub args: Vec<A>,
+    pub args: Vec<ContractArg>,
 }
 
 /// A pure function body: a stream of pure/heap instructions plus the result
@@ -232,7 +194,7 @@ impl VmirDisplay<'_, &Function> {
             self.with(ret)
         )?;
         if let Some(rq) = &self.item.requires {
-            write!(f, "\n  requires {}", self.with(rq))?;
+            write!(f, "\n  requires {}", self.member(*rq))?;
         }
         if let Some(en) = &self.item.ensures {
             write!(f, "\n  ensures {}", self.with(en))?;
@@ -263,28 +225,7 @@ impl Display for ContractArg {
     }
 }
 
-impl Display for VmirDisplay<'_, &'_ Requires> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self.item {
-            Requires::Pure(c) => write!(f, "{}", self.with(c)),
-            // The snapshot rides after the resource args, as it does in the
-            // pre-token the verifier builds from this link.
-            Requires::Framed {
-                resource,
-                args,
-                snap,
-            } => {
-                write!(f, "{}(", self.member(*resource))?;
-                for a in args {
-                    write!(f, "{a}, ")?;
-                }
-                write!(f, "{snap})")
-            }
-        }
-    }
-}
-
-impl<A: Display> Display for VmirDisplay<'_, &'_ ContractCall<A>> {
+impl Display for VmirDisplay<'_, &'_ ContractCall> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}(", self.member(self.item.member))?;
         for (i, a) in self.item.args.iter().enumerate() {

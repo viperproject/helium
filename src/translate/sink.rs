@@ -86,8 +86,7 @@ pub(crate) struct Sink {
     /// `(ty, inst, pc)` triple reuses the earlier temp instead of re-emitting.
     /// Keeps the VMIR for nested control flow linear: a block's reach-cube
     /// conjunction left-folds, so its prefix is a memo hit and each deeper block
-    /// adds O(1) insts, and the per-heap-op perm/value gating chains dedupe to
-    /// once per block. `Fresh` (nondeterministic) and the guarded emitters
+    /// adds O(1) insts. `Fresh` (nondeterministic) and the guarded emitters
     /// (pc-dependent obligations) are never memoized.
     ///
     /// The `pc` component exists for [`Sink::emit_pure_under_pc`]: a call inst carries its
@@ -219,25 +218,11 @@ impl Sink {
         r
     }
 
-    /// Run `f` with every literal of `conds` pushed as a `Branch` guard (the
-    /// reaching condition of a CFG block), popping them all afterwards. Used by
-    /// the method-body linearizer to lower a basic block under its path
-    /// condition. The pops run even when `f` returns `Err`.
+    /// Run `f` with a block's reaching condition pushed as [`PcKind::Cube`]
+    /// literals, so that it guards obligations but gates no permission.
     pub(crate) fn with_conds<R>(&mut self, conds: &PathConds, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.with_conds_kind(conds, PcKind::Branch, f)
-    }
-
-    /// Like [`Sink::with_conds`] but pushes each literal under `kind`. The
-    /// Stage-4 body lowering uses [`PcKind::Cube`] so the block cube guards
-    /// obligations (it is in `pc`) without gating permissions.
-    pub(crate) fn with_conds_kind<R>(
-        &mut self,
-        conds: &PathConds,
-        kind: PcKind,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
         for (cond, pol) in &conds.conds {
-            self.pc.push((cond.clone(), *pol, kind));
+            self.pc.push((cond.clone(), *pol, PcKind::Cube));
         }
         let r = f(self);
         for _ in &conds.conds {
@@ -254,7 +239,7 @@ impl Sink {
     ///
     /// Only a block's **body** phase gets an ambient. A join phase defines its own
     /// cube literals (`bb6 <e10> join e9 [..]` mints `e10` in the join itself), so
-    /// its insts must carry the full pc; those sites use [`Sink::with_conds_kind`]
+    /// its insts must carry the full pc; those sites use [`Sink::with_conds`]
     /// and leave the watermark alone.
     pub(crate) fn with_ambient_cube<R>(
         &mut self,
@@ -262,16 +247,12 @@ impl Sink {
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let prev = self.ambient;
-        for (cond, pol) in &conds.conds {
-            self.pc.push((cond.clone(), *pol, PcKind::Cube));
-        }
-        self.ambient = self.pc.len();
-        let r = f(self);
-        self.ambient = prev;
-        for _ in &conds.conds {
-            self.pc.pop();
-        }
-        r
+        self.with_conds(conds, |sink| {
+            sink.ambient = sink.pc.len();
+            let r = f(sink);
+            sink.ambient = prev;
+            r
+        })
     }
 
     /// The currently-active **branch** path-condition literals (the ones that
@@ -357,24 +338,6 @@ impl Sink {
                 self.emit_perm(PermInst::Ite(gt, PermVal::Wildcard, PermVal::none()))
             }
         }
-    }
-
-    /// Gate a written *value* by the current branch path condition, keeping the
-    /// prior value `old` on the dead side: each branch literal wraps the value in a
-    /// `lit ? val : old` (positive) or `lit ? old : val` (negative). Used for a
-    /// field assignment inside an `if` arm, where the heap is a single timeline (no
-    /// heap ternary) so the *value* must carry the branch instead of the chunk. The
-    /// empty top-level pc returns `val` unchanged.
-    pub(crate) fn gate_value(&mut self, val: Val, old: Val, ty: Type) -> Val {
-        let mut v = val;
-        for (lit, pol) in self.branch_conds().into_iter().rev() {
-            let (then_, else_) = match pol {
-                Polarity::Positive => (v, old.clone()),
-                Polarity::Negative => (old.clone(), v),
-            };
-            v = self.emit_pure(ty.clone(), PureInst::Ternary(lit, then_, else_));
-        }
-        v
     }
 
     /// Drain and return the instructions emitted since `mark` (a prior

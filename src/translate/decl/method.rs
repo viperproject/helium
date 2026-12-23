@@ -12,7 +12,7 @@ use lasso::Spur;
 use typed_index_collections::TiVec;
 
 use crate::translate::reach::{Reach, ReachRef, VarTypes, merge_two_envs};
-use crate::translate::sink::{PairSide, PcKind, Sink};
+use crate::translate::sink::{PairSide, Sink};
 use crate::translate::spatial::{self, SpatialMode, spatial_contains_pair};
 use crate::translate::{DeclSlot, Declarator, Definer};
 use crate::translate::{
@@ -267,10 +267,8 @@ pub(crate) fn lower_method(
 ) -> Result<vmir::Method, TranslationError> {
     // The basic-block CFG is preserved as a `vmir::Block` graph: blocks are
     // emitted in topological order, each lowered under its reaching path
-    // condition, with phi (`ite`) nodes reconciling variables at joins. The heap
-    // is *not* phi'd — it threads linearly through the walk (a structural
-    // per-predecessor merge is a later stage), off-path contributions gated to 0
-    // permission (see `Sink::gate_perm`).
+    // condition. At a join, phi (`ite`) nodes reconcile the variables and a
+    // `HeapInst::Merge` the heaps.
     let cfg = cfg::build_cfg(body).map_err(|_| {
         TranslationError::Unsupported("method control flow (irreducible or undefined label)")
     })?;
@@ -630,12 +628,9 @@ pub(crate) fn lower_method(
             // The cube rides in the pc — these insts land in the *join* phase,
             // where the verifier has no ambient cube, so the pc is the only proof
             // context for the exhale's sufficiency check and the re-inhale's
-            // `perm >= 0`. It must NOT gate the permissions: the cube's effect is
-            // already carried by dataflow (this block's `h_out` reaches successors
-            // only under the cube; the other arm carries its own heap through the
-            // join's `Merge`), so gating would emit `e ? 1/1 : 0/1` for an exhale
-            // that always needs the full share.
-            let (frame, h_in) = sink.with_conds_kind(&pc, PcKind::Cube, |sink| {
+            // `perm >= 0`. It gates no permission (see [`Sink::with_conds`]): the
+            // other arm's heap comes in through the join's `Merge`.
+            let (frame, h_in) = sink.with_conds(&pc, |sink| {
                 let old = pure_exp::OldHeaps {
                     baseline,
                     labeled: &labeled,
@@ -721,7 +716,7 @@ pub(crate) fn lower_method(
                     )?;
                     Some(cv)
                 }
-                // At each exit, exhale the postcondition gated by this block's
+                // At each exit, exhale the postcondition under this block's
                 // pc against the final values of the return variables.
                 Terminator::Return => {
                     if let Some(ens_id) = b.method_ensures(m.name.0) {
@@ -730,7 +725,7 @@ pub(crate) fn lower_method(
                             ens_args.push(env.get(name).cloned().expect("return var bound"));
                         }
                         ens_args.extend(b.caller_flag(m.name.0, false));
-                        let perm = contract_perm(sink);
+                        let perm = vmir::PermVal::write();
                         let mut call = ResourceCall {
                             resource: ens_id,
                             args: ens_args,
@@ -963,6 +958,10 @@ fn lower_stmt(
     stmt: &typed::Statement,
 ) -> Result<HeapVal, TranslationError> {
     use typed::Statement as S;
+    assert!(
+        sink.branch_conds().is_empty(),
+        "a statement is lowered under a branch condition, but its permissions are not made conditional on it"
+    );
     match stmt {
         S::Var(idents, None) => {
             for id in idents {
@@ -1072,21 +1071,9 @@ fn lower_stmt(
                 typed::AssignLhs::Field(base, fname) => {
                     let base_val = pure_exp::lower(b, env, sink, hctx, base)?;
                     let addr = resource::field_addr(b, sink, base_val, fname.0)?;
-                    // Inside an `if` arm the heap is a single timeline, so the
-                    // write must be conditional in its *value*: `pc ? v : old`.
-                    let val = if sink.branch_conds().is_empty() {
-                        v
-                    } else {
-                        let ty = b.lower_type(&pure.ty);
-                        let old = sink.emit_pure_guarded(
-                            ty.clone(),
-                            PureInst::Deref(current_heap, addr.clone()),
-                        );
-                        sink.gate_value(v, old, ty)
-                    };
                     Ok(sink.emit_heap_guarded(HeapInst::Assign(
                         current_heap,
-                        vmir::Assign { loc: addr, val },
+                        vmir::Assign { loc: addr, val: v },
                     )))
                 }
             }
@@ -1253,12 +1240,11 @@ fn lower_new(
 
     let mut heap = current_heap;
     for f in fields {
-        let (loc, perm) = resource::field_acc(b, sink, v.clone(), f.0, vmir::write())?;
-        let perm = sink.gate_perm(vmir::PermVal::Amount(perm));
+        let loc = resource::field_addr(b, sink, v.clone(), f.0)?;
         heap = sink.emit_heap(HeapInst::Add {
             base: heap,
             loc,
-            perm,
+            perm: vmir::PermVal::write(),
             // `new(...)` genuinely mints values: the canonical
             // legitimate `with fresh`.
             bind: vmir::Bind::Fresh,
@@ -1284,7 +1270,6 @@ fn lower_fold_unfold(
     let old = pure_exp::OldHeaps { baseline, labeled };
     let hctx = pure_exp::HeapCtx::same_with_old(current_heap, &old);
     let (call, perm) = pure_exp::lower_pred_call(b, env, sink, hctx, pwp)?;
-    let perm = sink.gate_perm(perm);
     if is_fold {
         Ok(pure_exp::emit_fold_pair(
             b,
@@ -1333,7 +1318,7 @@ fn lower_method_call(
     // The precondition snapshot supplies the postcondition's pre-state.
     let ensures = b.method_ensures(call.name.0);
     let (mut heap, req_snap) = if let Some(resource) = b.method_requires(call.name.0) {
-        let perm = contract_perm(sink);
+        let perm = vmir::PermVal::write();
         // Only a call with both contracts needs two copies of the arguments.
         let mut req_args = if ensures.is_some() {
             args.clone()
@@ -1379,13 +1364,6 @@ fn emit_resource_inhale(
     args: Vec<Val>,
     bind: vmir::Bind,
 ) -> HeapVal {
-    let perm = contract_perm(sink);
-    sink.emit_resource_inhale(base, ResourceCall { resource, args }, perm, bind)
-}
-
-/// Gate the permission by the current branch path condition so a contract
-/// inhaled/exhaled inside an `if` arm contributes nothing on the other path
-/// (the empty top-level pc leaves `write` unchanged).
-fn contract_perm(sink: &mut Sink) -> vmir::PermVal {
-    sink.gate_perm(vmir::PermVal::write())
+    let call = ResourceCall { resource, args };
+    sink.emit_resource_inhale(base, call, vmir::PermVal::write(), bind)
 }

@@ -361,9 +361,7 @@ fn decl_deps(decl: &Declaration, out: &mut Vec<MemberId>) {
             // synthesized post axiom still needs the contract decls verified
             // first. (For a concrete function these edges duplicate the body's
             // call edges — harmless.)
-            if let Some(rq) = &f.requires {
-                out.push(rq.member());
-            }
+            out.extend(f.requires);
             if let Some(en) = &f.ensures {
                 out.push(en.member);
             }
