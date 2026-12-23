@@ -12,7 +12,7 @@ use itertools::Itertools;
 use lasso::Spur;
 use typed_index_collections::TiVec;
 
-use crate::translate::reach::{Reach, ReachRef, merge_two_envs};
+use crate::translate::reach::{Reach, ReachRef, VarTypes, merge_two_envs};
 use crate::translate::sink::{PairSide, PcKind, Sink};
 use crate::translate::spatial::{self, SpatialMode, spatial_contains_pair};
 use crate::translate::{DeclSlot, Declarator, Definer};
@@ -295,12 +295,12 @@ pub(crate) fn lower_method(
     }
 
     // Types of every method-scoped variable, needed to type phi nodes at joins.
-    let mut var_types: HashMap<Spur, Type> = HashMap::default();
+    let mut var_types = VarTypes::default();
     for p in &m.params {
-        var_types.insert(p.name.0, b.lower_type(&p.ty));
+        var_types.declare(p.name.0, b.lower_type(&p.ty));
     }
     for r in &m.rets {
-        var_types.insert(r.name.0, b.lower_type(&r.ty));
+        var_types.declare(r.name.0, b.lower_type(&r.ty));
     }
     collect_var_types(&b.name_map, &body.0, &mut var_types);
 
@@ -650,9 +650,15 @@ pub(crate) fn lower_method(
                 })?;
                 let prev = sink.set_origin(vmir::Origin::LoopInvHead);
                 for name in loop_written_vars(&cfg, l) {
-                    if let Some(ty) = var_types.get(&name) {
-                        let v = sink.emit_pure(ty.clone(), PureInst::Fresh);
-                        env.insert(name, v);
+                    match var_types.get(name) {
+                        Some(ty) => {
+                            let v = sink.emit_pure(ty.clone(), PureInst::Fresh);
+                            env.insert(name, v);
+                        }
+                        // Declared in several scopes, so in none here.
+                        None => {
+                            env.remove(&name);
+                        }
                     }
                 }
                 // The body's heap *is* the invariant: an empty heap plus what the
@@ -819,20 +825,19 @@ pub(crate) fn lower_method(
     })
 }
 
-/// Collect the VMIR type of every method-scoped `var` declaration (plus the
-/// already-seeded params/rets), recursing through `if`/block statements. Viper
-/// locals are method-scoped, so a single flat map suffices for phi typing.
+/// Collect the VMIR type of every `var` declaration (plus the already-seeded
+/// params/rets), recursing through `if`/block statements.
 fn collect_var_types(
     names: &HashMap<Spur, vmir::MemberId>,
     stmts: &[typed::Statement],
-    out: &mut HashMap<Spur, Type>,
+    out: &mut VarTypes,
 ) {
     use typed::Statement as S;
     for s in stmts {
         match s {
             S::Var(idents, _) => {
                 for id in idents {
-                    out.insert(id.name.0, lower_type(names, &[], &id.ty));
+                    out.declare(id.name.0, lower_type(names, &[], &id.ty));
                 }
             }
             S::If(_, then, els) => {

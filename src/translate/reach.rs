@@ -7,6 +7,8 @@
 //! `TRUE`/`FALSE`, so straight-line code keeps a trivial `<>` guard. Also builds
 //! the phi (`ite`) environment merge at joins.
 
+use std::collections::hash_map::Entry;
+
 use crate::dhash::{HashMap, HashSet};
 
 use lasso::Spur;
@@ -300,12 +302,53 @@ impl Reach {
     }
 }
 
+/// The types of a method's variables, by name.
+///
+/// Sibling scopes may declare one name twice (`if (b) { var t: Int } else { var
+/// t: Ref }`): two variables, neither in scope where the scopes join. With one
+/// type they can share an entry. With two there is no type for the name, and
+/// [`Self::get`] says so; the caller drops the name from its environment, so a
+/// read of it is rejected instead of getting a value of the wrong type.
+#[derive(Default)]
+pub(crate) struct VarTypes(HashMap<Spur, Option<Type>>);
+
+impl VarTypes {
+    /// Records a declaration of `name` at type `ty`.
+    pub(crate) fn declare(&mut self, name: Spur, ty: Type) {
+        match self.0.entry(name) {
+            Entry::Vacant(e) => {
+                e.insert(Some(ty));
+            }
+            Entry::Occupied(mut e) => {
+                if e.get().as_ref() != Some(&ty) {
+                    e.insert(None);
+                }
+            }
+        }
+    }
+
+    /// The type of `name`, or `None` when it is declared with several. Panics
+    /// when it is not a variable of the method.
+    pub(crate) fn get(&self, name: Spur) -> Option<&Type> {
+        self.0
+            .get(&name)
+            .expect("every variable of a method is declared")
+            .as_ref()
+    }
+}
+
 /// Phi-merge two predecessor environments under a binary join guard: `then_env`
 /// is selected when `cond` holds, `els_env` otherwise (the **unguarded**
 /// fall-through, so the select reads `cond ? then : els`). A variable that
-/// agrees on both sides passes through unchanged; one defined on a single side
-/// inherits from that side. Binary because the block IR normalises every join to
-/// a chain of these (a diamond is one; an n-way merge nests them).
+/// agrees on both sides passes through unchanged. Binary because the block IR
+/// normalises every join to a chain of these (a diamond is one; an n-way merge
+/// nests them).
+///
+/// An environment holds the variables declared on the paths to its block. One
+/// declared on a single side was jumped over on the other (`if (b) { goto L };
+/// var x: Int := 5; label L`), where it has an arbitrary value, so that side
+/// selects a fresh one. Passing the declared side's value through would claim
+/// `x == 5` on both.
 ///
 /// Equivalent to a two-edge `ite(cond, then_v, els_v)` phi; the block lowerer
 /// folds it right-to-left over an n-ary merge's arms.
@@ -314,22 +357,29 @@ pub(crate) fn merge_two_envs(
     cond: Val,
     then_env: &HashMap<Spur, Val>,
     els_env: &HashMap<Spur, Val>,
-    var_types: &HashMap<Spur, Type>,
+    var_types: &VarTypes,
 ) -> HashMap<Spur, Val> {
     let mut names: HashSet<Spur> = HashSet::default();
     names.extend(then_env.keys().copied());
     names.extend(els_env.keys().copied());
     let mut out: HashMap<Spur, Val> = HashMap::default();
     for name in names {
-        let merged = match (then_env.get(&name), els_env.get(&name)) {
-            (Some(t), Some(e)) if t == e => t.clone(),
-            (Some(t), Some(e)) => {
-                let ty = var_types.get(&name).cloned().unwrap_or(Type::Int);
-                sink.emit_pure(ty, PureInst::Ternary(cond.clone(), t.clone(), e.clone()))
-            }
-            (Some(v), None) | (None, Some(v)) => v.clone(),
-            (None, None) => continue,
+        let (then, els) = (then_env.get(&name), els_env.get(&name));
+        if let (Some(t), Some(e)) = (then, els)
+            && t == e
+        {
+            out.insert(name, t.clone());
+            continue;
+        }
+        let Some(ty) = var_types.get(name) else {
+            continue;
         };
+        let mut side = |v: Option<&Val>| match v {
+            Some(v) => v.clone(),
+            None => sink.emit_pure(ty.clone(), PureInst::Fresh),
+        };
+        let (then, els) = (side(then), side(els));
+        let merged = sink.emit_pure(ty.clone(), PureInst::Ternary(cond.clone(), then, els));
         out.insert(name, merged);
     }
     out

@@ -1,0 +1,29 @@
+// A variable keeps its value on the paths that declare it when another path
+// jumps over the declaration (`failing/goto_over_declaration/`).
+
+method declared_on_one_path(b: Bool) {
+  if (b) { goto end }
+  var x: Int := 5
+  label end
+  assert !b ==> x == 5
+}
+
+// Two variables of one name in sibling scopes, of different types.
+method one_name_two_types(b: Bool) {
+  if (b) {
+    var t: Int := 1
+    assert t == 1
+  } else {
+    var t: Ref := null
+    assert t == null
+  }
+  var i: Int := 0
+  while (i < 3)
+    invariant i <= 3
+  {
+    var t: Bool := true
+    i := i + 1
+    assert t
+  }
+  assert i == 3
+}
