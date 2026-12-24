@@ -1,0 +1,106 @@
+// A single and a quantified permission that are held together under a condition say
+// nothing where the condition is false, whichever way they came in: `c ==> !(b in s)` is
+// all that follows.
+field f: Int
+
+predicate One(b: Ref) { acc(b.f) }
+predicate Many(s: Set[Ref]) { forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+predicate Both(s: Set[Ref], b: Ref) {
+  (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && acc(b.f)
+}
+
+method gives(s: Set[Ref], b: Ref, c: Bool)
+  requires acc(b.f)
+  ensures acc(b.f) && (c ==> forall x: Ref :: { x in s } x in s ==> acc(x.f))
+
+method theSingleOne(s: Set[Ref], b: Ref, c: Bool)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  inhale c ==> acc(b.f)
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+method theQuantifiedOne(s: Set[Ref], b: Ref, c: Bool)
+  requires acc(b.f)
+{
+  inhale c ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+method insideOfTheQuantifier(s: Set[Ref], b: Ref, c: Bool)
+  requires acc(b.f)
+{
+  inhale forall x: Ref :: { x in s } c && x in s ==> acc(x.f)
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+method inTheAmount(s: Set[Ref], b: Ref, c: Bool)
+  requires acc(b.f)
+{
+  inhale forall x: Ref :: { x in s } x in s ==> acc(x.f, c ? write : none)
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+method aCall(s: Set[Ref], b: Ref, c: Bool)
+  requires acc(b.f)
+{
+  gives(s, b, c)
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+method onABranch(s: Set[Ref], b: Ref, c: Bool)
+  requires acc(b.f)
+{
+  if (c) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+method takenOnTheOtherBranch(s: Set[Ref], b: Ref, c: Bool)
+  requires acc(b.f)
+{
+  if (!c) { exhale acc(b.f) }
+  inhale forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+method unfoldingTheQuantifiedOne(s: Set[Ref], b: Ref, c: Bool)
+  requires acc(b.f) && (c ==> Many(s))
+{
+  var v: Bool := c ? (unfolding Many(s) in true) : true
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+method unfoldingTheSingleOne(s: Set[Ref], b: Ref, c: Bool)
+  requires Many(s) && (c ==> One(b))
+{
+  var v: Bool := unfolding Many(s) in (c ? (unfolding One(b) in true) : true)
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+method unfoldingBoth(s: Set[Ref], b: Ref, c: Bool)
+  requires c ==> Both(s, b)
+{
+  var v: Bool := c ? (unfolding Both(s, b) in true) : true
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}
+
+method anInvariant(s: Set[Ref], b: Ref, c: Bool, n: Int)
+  requires acc(b.f) && (c ==> forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var i: Int := n
+  while (i > 0)
+    invariant c ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  { i := i - 1 }
+  assert c ==> !(b in s)
+  assert !(b in s) //~ ERROR: assertion failed
+}

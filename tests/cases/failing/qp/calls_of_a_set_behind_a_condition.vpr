@@ -144,3 +144,13 @@ method postcondition_proves_itself(b: Bool)
 {
   var r: Ref := loc(7)
 }
+
+// The location is the bound variable itself. It is read back from its address on every
+// path, but the call in the amount is defined under `b` only.
+method own_address_in_inhale(xs: Set[Ref], r: Ref, b: Bool)
+  requires r in xs
+{
+  inhale b ==> (forall x: Ref :: { x in xs } x in xs ==> acc(x.f, half(b)))
+  var p: Perm := perm(r.f)
+  assert b //~ ERROR: assertion failed
+}

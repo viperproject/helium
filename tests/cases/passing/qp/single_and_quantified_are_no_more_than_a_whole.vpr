@@ -1,0 +1,151 @@
+// suite: no-z3
+// A single permission and a quantified one never hold more than the whole of a
+// location together, whichever comes first.
+field f: Int
+
+method alloc() returns (b: Ref)
+  ensures acc(b.f)
+
+method notInTheSet(s: Set[Ref], a: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && a.f == 1
+{
+  var b: Ref
+  b := alloc()
+  assert !(b in s) && b != a
+  b.f := 2
+  assert a.f == 1
+}
+
+// A share is enough: the location cannot hold more than all of it.
+method aShare(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  inhale acc(b.f, 1/2)
+  assert b != a
+}
+
+method anyShare(s: Set[Ref], a: Ref, b: Ref, c: Ref, p: Perm)
+  requires a in s && none < p && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  inhale acc(b.f, p)
+  assert !(b in s) && b != a
+  inhale acc(c.f, wildcard)
+  assert !(c in s) && c != a
+}
+
+method inTwoShares(s: Set[Ref], a: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+{
+  inhale acc(a.f, 1/2)
+  inhale acc(a.f, 1/2)
+  assert false
+}
+
+method underConditions(s: Set[Ref], a: Ref, c: Bool, d: Bool)
+  requires a in s && (c ==> forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  inhale d ==> acc(a.f)
+  assert !(c && d)
+}
+
+// `assert !c` would assume `c`, and then it is known on its own that the two are too much.
+method onOneBranch(s: Set[Ref], a: Ref, c: Bool)
+  requires a in s
+{
+  if (c) { inhale acc(a.f) }
+  if (c) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  assert (c ? 1 : 2) == 2
+}
+
+method onOneBranchTheOtherWay(s: Set[Ref], a: Ref, c: Bool)
+  requires a in s
+{
+  if (c) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  if (c) { inhale acc(a.f) }
+  assert (c ? 1 : 2) == 2
+}
+
+// Nothing is held at a location outside of the set.
+method outsideOfTheSet(s: Set[Ref], b: Ref)
+  requires (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && !(b in s)
+{
+  assert perm(b.f) == none
+}
+
+method theSetComesSecond(s: Set[Ref], b: Ref)
+  requires acc(b.f)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  assert !(b in s)
+}
+
+// The set at the end of the loop is another one than before it.
+method afterALoop(s: Set[Ref], b: Ref, n: Int)
+  requires acc(b.f) && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var t: Set[Ref] := s
+  var i: Int := 0
+  while (i < n)
+    invariant forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  {
+    var c: Ref
+    c := alloc()
+    t := t union Set(c)
+    i := i + 1
+  }
+  assert !(b in t)
+}
+
+method aPartWasTaken(s: Set[Ref], a: Ref, c: Ref)
+  requires a in s && c in s && a != c
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var b: Ref
+  exhale acc(a.f, 1/2)
+  b := alloc()
+  assert b != a
+  assert b != c
+}
+
+// The loop has a part of `s` and gives it back, and `b` is another one after it.
+method afterALoopOverAPart(s: Set[Ref], t: Set[Ref], n: Int)
+  requires t subset s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var b: Ref
+  var i: Int := 0
+  b := alloc()
+  while (i < n)
+    invariant acc(b.f)
+    invariant forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  {
+    b := alloc()
+    i := i + 1
+  }
+  assert !(b in s)
+}
+
+domain D {
+  function nth(i: Int): Ref
+  axiom { forall i: Int, j: Int :: { nth(i), nth(j) } i != j ==> nth(i) != nth(j) }
+}
+
+// What is left at a new location depends on which of the taken ones it is. That has as
+// many cases as there are takes, and not one for each subset of them.
+method manyWereTaken(s: Set[Ref], a: Ref)
+  requires a in s && forall i: Int :: { nth(i) } nth(i) in s && nth(i) != a
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  // All are told apart before the first is taken.
+  var taken: Set[Ref] := Set(nth(0), nth(1), nth(2), nth(3), nth(4), nth(5), nth(6), nth(7),
+    nth(8), nth(9), nth(10), nth(11), nth(12), nth(13), nth(14), nth(15),
+    nth(16), nth(17), nth(18), nth(19), nth(20), nth(21), nth(22), nth(23))
+  exhale acc(nth(0).f) exhale acc(nth(1).f) exhale acc(nth(2).f) exhale acc(nth(3).f)
+  exhale acc(nth(4).f) exhale acc(nth(5).f) exhale acc(nth(6).f) exhale acc(nth(7).f)
+  exhale acc(nth(8).f) exhale acc(nth(9).f) exhale acc(nth(10).f) exhale acc(nth(11).f)
+  exhale acc(nth(12).f) exhale acc(nth(13).f) exhale acc(nth(14).f) exhale acc(nth(15).f)
+  exhale acc(nth(16).f) exhale acc(nth(17).f) exhale acc(nth(18).f) exhale acc(nth(19).f)
+  exhale acc(nth(20).f) exhale acc(nth(21).f) exhale acc(nth(22).f) exhale acc(nth(23).f)
+  var b: Ref
+  b := alloc()
+  assert b != a
+}

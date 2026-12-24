@@ -883,7 +883,8 @@ impl Heap {
         })
     }
 
-    /// Replace the `i`-th chunk set of `kind` (as in [`Self::qp_chunks_of`]).
+    /// Replace the `i`-th chunk set of `kind` (as in [`Self::qp_chunks_of`]) by one that
+    /// holds no more.
     fn with_qp_chunk_replaced(&self, kind: &LocationKind, i: usize, set: QuantChunk) -> Self {
         self.with_group(kind, |g| {
             let mut v = g.sets.to_vec();
@@ -907,7 +908,8 @@ impl Heap {
         })
     }
 
-    /// Add the chunk set `set` to `kind`'s group.
+    /// Add the chunk set `set` to `kind`'s group. States nothing about the single chunks:
+    /// a set that is new or holds more goes through `algebra::produce::with_room_for_set`.
     fn with_qp_chunk(&self, kind: &LocationKind, set: QuantChunk) -> Self {
         self.with_group(kind, |g| {
             let mut v = g.sets.to_vec();

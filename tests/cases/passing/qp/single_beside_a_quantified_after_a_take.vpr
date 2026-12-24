@@ -1,0 +1,62 @@
+// What was taken from a quantified permission can come in again, and no more than that.
+// Which of the taken locations it is takes a case split, and so does that something is
+// left of a half after a `wildcard`: so these are not in
+// `single_and_quantified_are_no_more_than_a_whole.vpr`, which needs no solver.
+field f: Int
+
+// A `wildcard` takes less than was left at each location, so something is still held.
+method everywhere(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale acc(a.f, 1/2)
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  inhale acc(b.f)
+  assert !(b in s)
+}
+
+method andThenOne(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  exhale acc(a.f, wildcard)
+  inhale acc(b.f)
+  assert !(b in s)
+}
+
+// `b` can come in only as one of those that were given away.
+method outOfWhatWasTaken(s: Set[Ref], t: Set[Ref], b: Ref)
+  requires b in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f)
+  inhale acc(b.f)
+  assert b in t
+}
+
+method theTakenOne(s: Set[Ref], a: Ref, b: Ref, c: Ref, d: Bool)
+  requires a in s && b in s && c in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale acc(a.f)
+  inhale acc(b.f)
+  assert b == a
+  exhale acc(b.f)
+  inhale acc(b.f, 1/2)
+  if (d) { exhale acc(b.f, 1/2) }
+  inhale acc(c.f, 3/4)
+  assert d && c == a
+}
+
+// Any of these can be the same, so there is no case for each subset of them.
+method everywhereAfterMany(s: Set[Ref], b: Ref, c0: Ref, c1: Ref, c2: Ref, c3: Ref, c4: Ref, c5: Ref, c6: Ref, c7: Ref, c8: Ref, c9: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  requires c0 in s && c1 in s && c2 in s && c3 in s && c4 in s
+  requires c5 in s && c6 in s && c7 in s && c8 in s && c9 in s
+{
+  exhale acc(c0.f, 1/20) exhale acc(c1.f, 1/20)
+  exhale acc(c2.f, 1/20) exhale acc(c3.f, 1/20)
+  exhale acc(c4.f, 1/20) exhale acc(c5.f, 1/20)
+  exhale acc(c6.f, 1/20) exhale acc(c7.f, 1/20)
+  exhale acc(c8.f, 1/20) exhale acc(c9.f, 1/20)
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  inhale acc(b.f)
+  assert !(b in s)
+}

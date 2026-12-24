@@ -472,6 +472,38 @@ pub(crate) struct SetBody {
 pub(crate) type QuantChunk = Holder<SetBody>;
 
 impl QuantChunk {
+    /// The most that the set can hold at one location, if its amount is one of some numbers.
+    pub(super) fn at_most(&self, ctx: &VerifyContext<'_>) -> Option<num::BigRational> {
+        if self.caps.wildcard.is_some() || self.caps.scale.is_some() {
+            return None;
+        }
+        let number = |val: &vmir::Val| match val {
+            vmir::Val::Literal(vmir::Literal::Real(amount)) => Some(amount.clone()),
+            vmir::Val::Literal(_) => None,
+            vmir::Val::Temp(k) => {
+                let (_, id) = self.caps.temps.iter().find(|(temp, _)| temp == k)?;
+                match ctx.egraph.known(*id) {
+                    Some(vmir::Literal::Real(amount)) => Some(amount),
+                    _ => None,
+                }
+            }
+        };
+        // For each amount of the body the most that it can be, in the order of the body.
+        let mut most: Vec<Option<num::BigRational>> = Vec::new();
+        let of = |amount: &vmir::PermVal, most: &[Option<num::BigRational>]| match amount {
+            vmir::PermVal::Amount(val) => number(val),
+            vmir::PermVal::Wildcard => None,
+            vmir::PermVal::Temp(i) => most[*i].clone(),
+        };
+        for inst in &self.q.body.insts {
+            if let vmir::InstKind::Perm(vmir::PermInst::Ite(_, then, els)) = &inst.kind {
+                let arms = of(then, &most).zip(of(els, &most));
+                most.push(arms.map(|(then, els)| then.max(els)));
+            }
+        }
+        of(&self.q.body.perm, &most)
+    }
+
     /// This set with `what` recorded as taken from it, as a new exhale of an
     /// unconditional demand (a single location).
     pub(super) fn with_taken(&self, ctx: &mut VerifyContext<'_>, what: Taken) -> QuantChunk {
