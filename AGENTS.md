@@ -23,6 +23,10 @@
 - Make bugs visible. If a case should never happen, fail loudly with a message
   saying which assumption broke. Do not add a fallback that lets the program
   carry on, because it hides the bug and can make the verifier unsound.
+- Never decide by how a program is written. Programs that mean the same must
+  get the same verdict, up to what the prover can prove and which triggers
+  match. Recognising known forms of a condition, or comparing compiled code,
+  is not a substitute for proving the fact that is needed.
 
 ## Checking verdicts
 
@@ -74,15 +78,25 @@ Review one round at a time and keep the original scope fixed throughout.
    findings from every previous round. Explain what you fixed or ruled out
    and why, so they revisit those findings only if they have new evidence.
 
-**After a clean round**, give a fresh reviewer the final refs and draft PR
-description for one reader's-eye pass. Leave out the implementation discussion.
-Ask them to flag unclear comments or docs, unexplained churn, needless
-complexity and discrepancies between the diff and the description. For changed
-output, check that the description includes a minimal input and relevant
-before-and-after excerpts. Verify and address the feedback. Resume the review
-loop only if a fix changes behaviour. If a rebase or conflict resolution
-changes the diff, have a fresh reviewer read the updated version before opening
-the PR.
+**After a clean round**, get one reader's-eye pass from a fresh reader who has
+not reviewed the change. Leave out the implementation discussion. Do not make
+the pass part of a review round. It has two steps:
+
+1. Give them only the draft PR description, not the diff. From that alone they
+   say in their own words what main does today and what is wrong with it, what
+   changes, how Silicon and Carbon compare if a verdict changes, and what no
+   longer works. Whatever they get wrong, have to guess or have to piece
+   together is a finding. If they cannot answer after one reading, rewrite the
+   description and give it to a new reader.
+2. Then give them the final refs. They go over the diff and flag unclear
+   comments or docs, code that is hard to follow, unexplained churn, needless
+   complexity and discrepancies between the diff and the description. For
+   changed output, check that the description includes a minimal input and
+   relevant before-and-after excerpts.
+
+Verify and address the feedback. Resume the review loop only if a fix changes
+behaviour. If a rebase or conflict resolution changes the diff, have a fresh
+reviewer read the updated version before opening the PR.
 
 **In your final chat reply to the user**, include a “Borderline findings”
 section. Cover findings from any round that a reasonable reviewer might
