@@ -23,10 +23,10 @@ pub(super) fn run_probe(probe: &mut EGraph) {
 
 /// A throwaway copy of a graph whose creation and drop are timed as probe work
 /// (`graph_timing.probe`), wherever it goes out of scope.
-pub(super) struct ProbeGraph(Option<EGraph>);
+pub(super) struct ProbeGraph<'b>(Option<EGraph<'b>>);
 
-impl ProbeGraph {
-    pub(super) fn clone_of(source: &EGraph) -> Self {
+impl<'b> ProbeGraph<'b> {
+    pub(super) fn clone_of(source: &EGraph<'b>) -> Self {
         let t = std::time::Instant::now();
         let graph = source.scratch_clone();
         stats::bump(|s| s.graph_timing.probe += t.elapsed().as_secs_f64());
@@ -36,20 +36,20 @@ impl ProbeGraph {
 
 const LIVE: &str = "a probe holds its graph until it is dropped";
 
-impl std::ops::Deref for ProbeGraph {
-    type Target = EGraph;
-    fn deref(&self) -> &EGraph {
+impl<'b> std::ops::Deref for ProbeGraph<'b> {
+    type Target = EGraph<'b>;
+    fn deref(&self) -> &EGraph<'b> {
         self.0.as_ref().expect(LIVE)
     }
 }
 
-impl std::ops::DerefMut for ProbeGraph {
-    fn deref_mut(&mut self) -> &mut EGraph {
+impl<'b> std::ops::DerefMut for ProbeGraph<'b> {
+    fn deref_mut(&mut self) -> &mut EGraph<'b> {
         self.0.as_mut().expect(LIVE)
     }
 }
 
-impl Drop for ProbeGraph {
+impl Drop for ProbeGraph<'_> {
     fn drop(&mut self) {
         let t = std::time::Instant::now();
         drop(self.0.take());

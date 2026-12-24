@@ -15,17 +15,17 @@ use crate::verify::rewrite::{
 };
 use crate::vmir::{BinOp, CollKind, MemberId, SeqOp, SetOp, Val};
 
-fn graph_of(roles: HashMap<FuncId, Role>, recipes: RecipeTable) -> EGraph {
+fn graph_of(roles: HashMap<FuncId, Role>, recipes: RecipeTable) -> EGraph<'static> {
     let symbols = Symbols::new(roles, Arc::new(RwLock::new(recipes)));
     EGraph::new(Arc::new(symbols), &[])
 }
 
-pub(crate) fn graph() -> EGraph {
+pub(crate) fn graph() -> EGraph<'static> {
     graph_of(HashMap::default(), RecipeTable::default())
 }
 
 /// `Unique` functions `10`, `11`, `12`; `20` is a plain nullary function.
-fn unique_graph() -> EGraph {
+fn unique_graph() -> EGraph<'static> {
     let roles = [10, 11, 12].map(|f| (FuncId(f), Role::Unique));
     graph_of(roles.into_iter().collect(), RecipeTable::default())
 }
@@ -126,6 +126,48 @@ fn a_copy_does_not_change_its_original() {
     copy.rebuild();
     assert_eq!(g.term(ours), app(1, &[a]));
     assert_eq!(copy.term(theirs), app(2, &[a]));
+}
+
+/// What is done to a lent graph is not done to its owner, and the owner's terms and unions
+/// are found through the loan.
+#[test]
+fn a_lent_graph_does_not_change_its_owner() {
+    let mut g = graph();
+    let [a, b, c] = fresh(&mut g);
+    let [fa, fb] = [a, b].map(|x| g.add(app(0, &[x])));
+    g.union(a, c);
+    g.rebuild();
+
+    let mut lent = g.lend();
+    assert!(lent.is_lent());
+    assert_eq!(lent.lookup(&app(0, &[c])), Some(g.find(fa)));
+    assert_eq!(lent.lookup(&app(0, &[b])), Some(fb));
+    lent.union(a, b);
+    let new = lent.add(app(1, &[a]));
+    lent.rebuild();
+    assert!(!lent.is_lent());
+    assert_eq!(lent.find(fa), lent.find(fb));
+    assert_eq!(lent.lookup(&app(1, &[b])), Some(lent.find(new)));
+
+    g.rebuild();
+    assert_ne!(g.find(fa), g.find(fb));
+    assert_eq!(g.lookup(&app(1, &[a])), None);
+}
+
+/// Terms are kept beside the tables at first, and fresh values have no row in them.
+#[test]
+fn a_lent_graph_is_lent_until_it_writes() {
+    let mut g = graph();
+    let [a] = fresh(&mut g);
+    g.rebuild();
+
+    let mut lent = g.lend();
+    fresh::<1>(&mut lent);
+    lent.rebuild();
+    lent.add(app(0, &[a]));
+    assert!(lent.is_lent());
+    lent.rebuild();
+    assert!(!lent.is_lent());
 }
 
 // ---- Folding --------------------------------------------------------------------------
@@ -826,7 +868,7 @@ fn option_roles() -> HashMap<FuncId, Role> {
     roles.into_iter().collect()
 }
 
-fn option_graph() -> EGraph {
+fn option_graph() -> EGraph<'static> {
     graph_of(option_roles(), RecipeTable::default())
 }
 
@@ -975,7 +1017,7 @@ fn quantified(
     tys: Box<[Type]>,
     groups: Vec<Vec<PreparedTrigger>>,
     insts: Vec<AxiomInst>,
-) -> EGraph {
+) -> EGraph<'static> {
     let (table, rid) = RecipeTable::of(QuantRecipe {
         n_caps: 0,
         bound,
@@ -998,7 +1040,7 @@ fn quantified_within(
     bound: Box<[Type]>,
     groups: Vec<Vec<PreparedTrigger>>,
     insts: Vec<AxiomInst>,
-) -> EGraph {
+) -> EGraph<'static> {
     let recipe = QuantRecipe {
         n_caps: 0,
         bound,
@@ -1029,7 +1071,7 @@ fn marked(g: &EGraph, x: Id) -> bool {
 
 /// `forall xs :: <group> mark(x0)`; a term of the group is `(func, binders,
 /// must_be)`.
-fn marking(n: usize, group: &[(usize, &[usize], Option<bool>)]) -> EGraph {
+fn marking(n: usize, group: &[(usize, &[usize], Option<bool>)]) -> EGraph<'static> {
     let group = group
         .iter()
         .map(|&(func, args, must_be)| PreparedTrigger {

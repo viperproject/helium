@@ -392,19 +392,23 @@ fn verify_named_resource(program: &vmir::Program, name: &str) -> Result<(), Veri
     // skipped so a deliberately-failing target still returns `Err`.
     let fn_certs = build_fn_certs(program, config, &mut alloc);
     let mut certs = HashMap::default();
+    let mut base = None;
     for (cid, decl) in program.decls.iter_enumerated() {
         if cid == id {
             continue;
         }
         if let vmir::Declaration::Resource(cr) = decl {
-            if let Ok(cert) =
-                verify_resource(program, config, cid, cr, &certs, &fn_certs, &mut alloc)
-            {
+            if let Ok(cert) = verify_resource(
+                program, config, cid, cr, &certs, &fn_certs, &mut base, &mut alloc,
+            ) {
                 certs.insert(cid, cert);
             }
         }
     }
-    verify_resource(program, config, id, r, &certs, &fn_certs, &mut alloc).map(|_| ())
+    verify_resource(
+        program, config, id, r, &certs, &fn_certs, &mut base, &mut alloc,
+    )
+    .map(|_| ())
 }
 
 /// Verify every function in `program` except `skip` (test helper), caching
@@ -421,6 +425,7 @@ fn build_fn_certs_except(
 ) -> HashMap<MemberId, PublishedDef> {
     let no_certs = HashMap::default();
     let mut fn_certs = HashMap::default();
+    let mut base = None;
     loop {
         let mut progress = false;
         for (id, decl) in program.decls.iter_enumerated() {
@@ -430,7 +435,7 @@ fn build_fn_certs_except(
             if let vmir::Declaration::Function(f) = decl {
                 let name = program.name(id).to_string();
                 if let Ok(Some(cert)) = verify_function(
-                    program, config, &name, id, f, &no_certs, &fn_certs, None, alloc,
+                    program, config, &name, id, f, &no_certs, &fn_certs, None, &mut base, alloc,
                 ) {
                     fn_certs.insert(id, cert);
                     progress = true;
@@ -512,16 +517,18 @@ fn build_all_certs(
 ) -> (
     HashMap<MemberId, ResourceDefinition>,
     HashMap<MemberId, PublishedDef>,
+    Option<ProgramBase>,
 ) {
     let mut certs = HashMap::default();
     let mut fn_certs = HashMap::default();
+    let mut base = None;
     loop {
         let mut progress = false;
         for (id, decl) in program.decls.iter_enumerated() {
             match decl {
                 vmir::Declaration::Resource(r) if !certs.contains_key(&id) => {
                     if let Ok(cert) =
-                        verify_resource(program, config, id, r, &certs, &fn_certs, alloc)
+                        verify_resource(program, config, id, r, &certs, &fn_certs, &mut base, alloc)
                     {
                         certs.insert(id, cert);
                         progress = true;
@@ -530,7 +537,7 @@ fn build_all_certs(
                 vmir::Declaration::Function(f) if !fn_certs.contains_key(&id) => {
                     let name = program.name(id).to_string();
                     if let Ok(Some(cert)) = verify_function(
-                        program, config, &name, id, f, &certs, &fn_certs, None, alloc,
+                        program, config, &name, id, f, &certs, &fn_certs, None, &mut base, alloc,
                     ) {
                         fn_certs.insert(id, cert);
                         progress = true;
@@ -543,7 +550,7 @@ fn build_all_certs(
             break;
         }
     }
-    (certs, fn_certs)
+    (certs, fn_certs, base)
 }
 
 /// Verify the method `name`, panicking if missing or not a `Method`.
@@ -564,8 +571,10 @@ fn verify_named_method_with(
         panic!("{name} must be a Method");
     };
     let mut alloc = crate::verify::func_registry::FuncRegistry::new(program);
-    let (certs, fn_certs) = build_all_certs(program, config, &mut alloc);
-    verify_method(program, config, name, m, &certs, &fn_certs, &mut alloc)
+    let (certs, fn_certs, mut base) = build_all_certs(program, config, &mut alloc);
+    verify_method(
+        program, config, name, m, &certs, &fn_certs, &mut base, &mut alloc,
+    )
 }
 
 /// Verify the function `name` with all other members' certs built (test
@@ -580,14 +589,14 @@ fn verify_named_function(program: &vmir::Program, name: &str) -> Result<(), Veri
     };
     let config = &crate::Config::default();
     let mut alloc = crate::verify::func_registry::FuncRegistry::new(program);
-    let (certs, mut fn_certs) = build_all_certs(program, config, &mut alloc);
+    // The base that this returns unfolds the target already, so the target starts from a new
+    // one.
+    let (certs, mut fn_certs, _) = build_all_certs(program, config, &mut alloc);
     // Re-verify the target itself so a failing target returns its `Err` (the
     // fixpoint helper swallowed it).
     fn_certs.remove(&id);
-    // The graph units start from unfolds the target by now: start a new one.
-    alloc.program_base = None;
     verify_function(
-        program, config, name, id, f, &certs, &fn_certs, None, &mut alloc,
+        program, config, name, id, f, &certs, &fn_certs, None, &mut None, &mut alloc,
     )
     .map(|_| ())
 }
@@ -2738,7 +2747,7 @@ method quantified() {
         "nothing compiled by registry construction"
     );
 
-    let (certs, fn_certs) = build_all_certs(&program, config, &mut alloc);
+    let (certs, fn_certs, mut base) = build_all_certs(&program, config, &mut alloc);
     verify_method(
         &program,
         config,
@@ -2746,6 +2755,7 @@ method quantified() {
         method("plain"),
         &certs,
         &fn_certs,
+        &mut base,
         &mut alloc,
     )
     .expect("plain verifies");
@@ -2762,6 +2772,7 @@ method quantified() {
         method("quantified"),
         &certs,
         &fn_certs,
+        &mut base,
         &mut alloc,
     )
     .expect("quantified verifies");

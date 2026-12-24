@@ -105,6 +105,9 @@ pub fn verify_with_stats(
     // Shared function-id registry: one per run so ADT/builtin ids stay
     // consistent across certificate grafts. Threaded `&mut` into each unit.
     let mut alloc = func_registry::FuncRegistry::new(program);
+    // What every unit starts from (`declaration::unit_context`): made by the first unit,
+    // extended before each later one, and lent to it.
+    let mut base: Option<context::ProgramBase> = None;
     // Members with no proof — failed, or skipped for depending on one that
     // did — each mapped to the member whose failure is to blame. A failed
     // member installs no facts (`failed_function_exports_no_facts`), so a
@@ -161,6 +164,7 @@ pub fn verify_with_stats(
                     &certs,
                     &fn_certs,
                     Some(&scc),
+                    &mut base,
                     &mut alloc,
                 ) {
                     Ok(None) => None,
@@ -190,7 +194,7 @@ pub fn verify_with_stats(
         let outcome = match &program.decls[id] {
             vmir::Declaration::Resource(r) => {
                 match declaration::verify_resource(
-                    program, config, id, r, &certs, &fn_certs, &mut alloc,
+                    program, config, id, r, &certs, &fn_certs, &mut base, &mut alloc,
                 ) {
                     Ok(cert) => {
                         certs.insert(id, cert);
@@ -201,7 +205,7 @@ pub fn verify_with_stats(
             }
             vmir::Declaration::Function(f) => {
                 match declaration::verify_function(
-                    program, config, &name, id, f, &certs, &fn_certs, None, &mut alloc,
+                    program, config, &name, id, f, &certs, &fn_certs, None, &mut base, &mut alloc,
                 ) {
                     Ok(None) => None,
                     Ok(Some(cert)) => {
@@ -214,7 +218,7 @@ pub fn verify_with_stats(
                 }
             }
             vmir::Declaration::Method(m) => Some(declaration::verify_method(
-                program, config, &name, m, &certs, &fn_certs, &mut alloc,
+                program, config, &name, m, &certs, &fn_certs, &mut base, &mut alloc,
             )),
             _ => None,
         };

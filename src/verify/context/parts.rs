@@ -269,7 +269,7 @@ mod tests {
 
     /// Formulas over [`VARIABLES`] variables. Each has a bit for every assignment to them.
     struct Formulas {
-        graph: EGraph,
+        graph: EGraph<'static>,
         value: HashMap<Id, u64>,
         variables: [Id; VARIABLES],
         /// Where everything holds that is assumed.

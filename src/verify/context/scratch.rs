@@ -46,8 +46,8 @@ impl ScratchId {
 /// here without recording its ids) is imported on demand from [`Graph::term`] —
 /// the term minted at that exact uncanonical id, never a canonical-class
 /// representative.
-pub(super) struct BlockScratch {
-    egraph: Graph,
+pub(super) struct BlockScratch<'b> {
+    egraph: Graph<'b>,
     /// The cube assumed at build time, as ground literals: everything the scratch
     /// derives holds only under it.
     assumed: Vec<(Id, Polarity)>,
@@ -57,10 +57,10 @@ pub(super) struct BlockScratch {
     watermark: usize,
 }
 
-impl BlockScratch {
+impl<'b> BlockScratch<'b> {
     /// Clone `ground` and assume `cube`. A contradictory cube makes the graph
     /// inconsistent, not a panic.
-    pub(super) fn build(ground: &Graph, cube: &[(Id, Polarity)]) -> Self {
+    pub(super) fn build(ground: &Graph<'b>, cube: &[(Id, Polarity)]) -> Self {
         let mut egraph = ground.scratch_clone();
         // Ids are minted in order and never reused, so this is the id-space
         // boundary.
@@ -146,7 +146,7 @@ impl BlockScratch {
 
     /// A throwaway copy to assume more in (a probe); read ids into it with
     /// [`ScratchId::in_clone`].
-    pub(super) fn detached_clone(&self) -> ProbeGraph {
+    pub(super) fn detached_clone(&self) -> ProbeGraph<'b> {
         ProbeGraph::clone_of(&self.egraph)
     }
 

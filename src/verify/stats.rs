@@ -165,8 +165,9 @@ pub struct VerifyStats {
 /// Non-deterministic — a trend, never gated.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct GraphTiming {
-    /// `saturate()` + `reduce()` on the persistent ground graph, and seeding it
-    /// with the axioms (`unit_context`) at the start of every unit.
+    /// `saturate()` + `reduce()` on the persistent ground graph, and the start of every
+    /// unit (`unit_context`). Not the copy of egglog's database that a unit makes at its
+    /// first write, unless that write is in one of these.
     pub ground: f64,
     /// `saturate_scratch()` on the per-block scratch.
     pub scratch: f64,

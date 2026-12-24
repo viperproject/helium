@@ -429,7 +429,7 @@ impl<'a> VerifyContext<'a> {
     /// The block scratch, to read an answer off. The answer holds only under the
     /// cube the scratch assumed, and every reader takes that to be the current
     /// block's cube, so a mismatch is a broken invariant and panics.
-    fn block_scratch(&self) -> &BlockScratch {
+    fn block_scratch(&self) -> &BlockScratch<'a> {
         let sc = self.scratch.as_ref().expect("scratch live");
         assert_eq!(
             sc.assumed(),

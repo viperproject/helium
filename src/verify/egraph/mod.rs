@@ -13,6 +13,7 @@
 //!
 //! The rules are in [`crate::verify::rewrite`].
 
+mod cow_db;
 pub(crate) mod generation;
 mod host;
 pub(crate) mod symbols;
@@ -25,9 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egglog_bridge::{EGraph as Db, RuleId, UnionAction};
-use egglog_core_relations::{
-    ExecutionState, ExternalFunctionId, Offset, TableId, TaggedRowBuffer, Value, make_external_func,
-};
+use egglog_core_relations::{ExecutionState, ExternalFunctionId, Value, make_external_func};
 use egglog_numeric_id::NumericId as _;
 
 use crate::verify::analysis::ClassValue;
@@ -35,6 +34,7 @@ use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::{rewrite, stats};
 use crate::vmir::{Literal, Polarity, Type};
 
+use cow_db::CowDb;
 pub(crate) use host::{Answer, FALSE, Host, Node, Rows, TRUE, op_code, op_of};
 use symbols::{Head, Symbols};
 use tables::Tables;
@@ -201,10 +201,11 @@ fn application(node: &Symbolic) -> (Head, &[Type], &[Id]) {
     }
 }
 
-/// See the module docs.
+/// See the module docs. `'b` is how long its database is lent to it ([`EGraph::lend`]). A
+/// graph with a database of its own can be `'static`.
 #[derive(Clone)]
-pub(crate) struct EGraph {
-    db: Db,
+pub(crate) struct EGraph<'b> {
+    db: CowDb<'b>,
     host: Host,
     tables: Arc<Tables>,
     /// The installed rules, by [`Phase`].
@@ -217,12 +218,6 @@ pub(crate) struct EGraph {
     settled: Option<Level>,
     /// The structural rules left out (`rewrite.drop_rules`).
     dropped: Arc<[String]>,
-}
-
-/// egglog's union-find, the first table of its database. Its rows are an
-/// append-only log: an id that stopped being a root, and a class it is in.
-fn union_find() -> TableId {
-    TableId::from_usize(0)
 }
 
 /// The arguments of a primitive, as many as it takes.
@@ -265,7 +260,7 @@ pub(crate) fn action(
     )))
 }
 
-impl EGraph {
+impl<'b> EGraph<'b> {
     /// A graph of nothing but the builtin literals, under the structural rules
     /// except those in `dropped`.
     pub(crate) fn new(symbols: Arc<Symbols>, dropped: &[String]) -> Self {
@@ -275,7 +270,7 @@ impl EGraph {
         let prims = Arc::new(rewrite::Prims::register(&mut db, &symbols));
         let tables = Arc::new(Tables::new(&mut db, prims.merge_values, prims.min));
         let mut graph = Self {
-            db,
+            db: CowDb::new(db),
             host: Host::new(symbols),
             tables,
             rules: Default::default(),
@@ -302,7 +297,7 @@ impl EGraph {
         if self.dropped.iter().any(|d| d == name) {
             return;
         }
-        let mut rule = Rule::new(&mut self.db, &self.tables, name);
+        let mut rule = Rule::new(self.db.to_mut(), &self.tables, name);
         body(&mut rule);
         let id = rule.build();
         self.rules[phase as usize].push(id);
@@ -319,8 +314,8 @@ impl EGraph {
     pub(crate) fn ensure_arity(&mut self, n: usize) {
         if !self.tables.has(Table::App(n)) {
             let tables = Arc::make_mut(&mut self.tables);
-            tables.create(&mut self.db, Table::App(n));
-            tables.create(&mut self.db, Table::Depth(n));
+            tables.create(self.db.to_mut(), Table::App(n));
+            tables.create(self.db.to_mut(), Table::Depth(n));
             rewrite::install_arity(self, n);
         }
     }
@@ -328,9 +323,9 @@ impl EGraph {
     /// Add a row to a table that holds no terms.
     pub(crate) fn insert(&mut self, table: Table, row: &[Id]) {
         let tables = &self.tables;
-        self.db
-            .with_execution_state(None, |state| tables.insert(state, table, row));
-        self.db.flush_updates_no_rebuild();
+        let db = self.db.to_mut();
+        db.with_execution_state(None, |state| tables.insert(state, table, row));
+        db.flush_updates_no_rebuild();
         self.settled = None;
     }
 
@@ -422,6 +417,35 @@ impl EGraph {
         self.host.members(id).map(|m| self.host.node(m))
     }
 
+    /// A graph that holds what this one does. It reads this one's tables and copies them
+    /// only when it changes them; the index of the terms is copied at once.
+    pub(crate) fn lend(&self) -> EGraph<'_> {
+        EGraph {
+            db: self.db.lend(),
+            host: self.host.clone(),
+            tables: Arc::clone(&self.tables),
+            rules: self.rules.clone(),
+            prims: Arc::clone(&self.prims),
+            unions_seen: self.unions_seen,
+            settled: self.settled,
+            dropped: Arc::clone(&self.dropped),
+        }
+    }
+
+    /// This graph, with tables of its own: they are copied if they are lent.
+    pub(crate) fn into_owned(self) -> EGraph<'static> {
+        EGraph {
+            db: self.db.into_owned(),
+            host: self.host,
+            tables: self.tables,
+            rules: self.rules,
+            prims: self.prims,
+            unions_seen: self.unions_seen,
+            settled: self.settled,
+            dropped: self.dropped,
+        }
+    }
+
     /// A copy for questions whose answers die with it. Its instances are marked
     /// as such in traces (`verify::qp_trace`).
     pub(crate) fn scratch_clone(&self) -> Self {
@@ -437,6 +461,11 @@ impl EGraph {
 
     fn mark_scratch(&mut self) {
         self.host.scratch = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_lent(&self) -> bool {
+        self.db.is_lent()
     }
 
     /// How many terms `id`'s class was built as.
@@ -600,12 +629,19 @@ impl EGraph {
             row.push(Id(generation.0));
             rows.push((Table::Depth(key.len() - 2), row));
         }
+        let pending = self.host.pending();
+        if rows.is_empty() && pending.unions.is_empty() && pending.values.is_empty() {
+            // Only fresh values, which have no row: a lent database stays lent.
+            self.host.clear_pending();
+            return;
+        }
         for n in arities {
             self.ensure_arity(n);
         }
         let (host, tables) = (&self.host, &self.tables);
-        let union = UnionAction::new(&self.db);
-        self.db.with_execution_state(None, |state| {
+        let db = self.db.to_mut();
+        let union = UnionAction::new(db);
+        db.with_execution_state(None, |state| {
             for (table, row) in &rows {
                 tables.insert(state, *table, row);
             }
@@ -617,45 +653,25 @@ impl EGraph {
             }
         });
         self.host.clear_pending();
-        self.db.flush_updates_no_rebuild();
+        db.flush_updates_no_rebuild();
     }
 
     /// Rebuild egglog's tables if it has unions the host has not seen, and repeat
     /// them in the host. Whether there were none.
     fn sync_unions(&mut self) -> bool {
-        if self.union_count() == self.unions_seen {
+        if self.db.union_count() == self.unions_seen {
             return true;
         }
         self.db
+            .to_mut()
             .rebuild_now()
             .unwrap_or_else(|e| panic!("egglog failed to rebuild: {e:?}"));
-        let seen = self.unions_seen;
-        let mut absorbed: Vec<[Id; 2]> = Vec::new();
-        self.unions_seen = self.db.with_execution_state(None, |state| {
-            let table = state.get_table(union_find());
-            let new = table.updates_since(Offset::from_usize(seen));
-            let mut rows = TaggedRowBuffer::new(table.spec().arity());
-            let mut at = Offset::new(0);
-            loop {
-                let next = table.scan_bounded(new.as_ref(), at, 256, &mut rows);
-                absorbed.extend(rows.iter().map(|(_, row)| [row[0].into(), row[1].into()]));
-                rows.clear();
-                match next {
-                    Some(next) => at = next,
-                    None => break table.len(),
-                }
-            }
-        });
-        for [a, b] in absorbed {
-            self.host.merge(a, b);
+        for [a, b] in self.db.unions_since(self.unions_seen) {
+            self.host.merge(a.into(), b.into());
         }
+        self.unions_seen = self.db.union_count();
         self.settled = None;
         false
-    }
-
-    fn union_count(&self) -> usize {
-        self.db
-            .with_execution_state(None, |state| state.get_table(union_find()).len())
     }
 
     /// Run the rules of `phase` once, at every match new since their last run,
@@ -670,6 +686,7 @@ impl EGraph {
         };
         let report = self
             .db
+            .to_mut()
             .run_rules_no_rebuild(&self.rules[phase as usize], Some(&lent))
             .unwrap_or_else(|e| panic!("egglog failed to run the {phase:?} rules: {e:?}"));
         self.host = lent.host.into_inner().expect("an action panicked");
