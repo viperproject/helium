@@ -41,7 +41,7 @@ use std::rc::Rc;
 
 use crate::verify::eval::{
     BodyReads, EvalState, InstPc, body_call_snapshot, eval_body_checked, eval_perm_inst,
-    eval_perm_structural, eval_pure_inst,
+    eval_perm_structural, eval_pure_inst, non_negative,
 };
 use crate::verify::heap::QpCheck;
 use crate::verify::heap::algebra::{PermSum, WildcardAsks, prove_sufficient_aligned};
@@ -120,15 +120,14 @@ fn check_well_formed_in_scratch(
         // Non-negative, per arm: `path ==> not(p < 0)` for each leaf `p`.
         for (p, path) in i1.perm.arms() {
             let lits: Vec<_> = pc.iter().chain(&path).copied().collect();
-            let zero = expr!(ctx, 0 / 1);
-            let goal = expr!(ctx, not({ p } < r { zero }));
+            let (goal, err) = non_negative(ctx, p);
             if !ctx.prove_under_pc(
                 goal,
                 &lits,
                 Effort::Obligation,
                 crate::verify::origin::Obligation::QpNonNegative,
             ) {
-                return Err(VerifyError::SideCondition("permission may be negative"));
+                return Err(err);
             }
         }
         if check == QpCheck::InhaleAssumingInjectivity {
@@ -433,12 +432,12 @@ pub(super) fn positive(c: &mut Canonical, p: &PermVal, perms: &[&PermInst]) -> V
 /// another temp space or after the captured variables were reassigned. Body
 /// permission temps count from 0, so the frame starts with no permissions.
 ///
-/// The body holds `Pure` and `Perm` instructions, and the `Assert` of a call to
-/// a function with a precondition; its location is an address call
-/// (both guaranteed by `lower_quant_chunks`). Anything else is a lowering bug
-/// and panics. Its side conditions and `Assert`s are not checked here: a set
-/// exists only once [`check_qp_well_formed`] showed them for an arbitrary
-/// binding (or its resource's own check did, see [`QpCheck`]).
+/// The body holds `Pure` and `Perm` instructions, the `Assert` of a call to
+/// a function with a precondition and the `AssertNonNegative` of an amount; its
+/// location is an address call (all guaranteed by `lower_quant_chunks`). Anything
+/// else is a lowering bug and panics. Its side conditions and asserts are not
+/// checked here: a set exists only once [`check_qp_well_formed`] showed them for
+/// an arbitrary binding (or its resource's own check did, see [`QpCheck`]).
 pub(super) fn eval_qp_instance(
     ctx: &mut VerifyContext<'_>,
     caps: &Captures,
@@ -488,8 +487,8 @@ fn eval_body_at(
                 let p = eval_perm_inst(ctx, &state, pi);
                 state.push_perm(p, pi.clone());
             }
-            // A callee's precondition: shown by the well-formedness check.
-            InstKind::Assert(_) => {}
+            // A callee's precondition or an amount: shown by the well-formedness check.
+            InstKind::Assert(_) | InstKind::AssertNonNegative(_) => {}
             other => panic!("quantified permission body holds a non-pure inst: {other:?}"),
         }
     }

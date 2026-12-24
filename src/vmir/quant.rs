@@ -359,7 +359,10 @@ impl FunctionBody {
                         _ => {}
                     }
                 }
-                InstKind::Assume(_) | InstKind::Assert(_) | InstKind::Refute(_) => {}
+                InstKind::Assume(_)
+                | InstKind::Assert(_)
+                | InstKind::AssertNonNegative(_)
+                | InstKind::Refute(_) => {}
                 // A heap-dependent call's snapshot: `Snap(..)` has no type
                 // arguments.
                 InstKind::Heap(hi) if hi.frame_exhale().is_some() => {}
@@ -391,7 +394,10 @@ impl FunctionBody {
                         _ => {}
                     }
                 }
-                InstKind::Assume(_) | InstKind::Assert(_) | InstKind::Refute(_) => {}
+                InstKind::Assume(_)
+                | InstKind::Assert(_)
+                | InstKind::AssertNonNegative(_)
+                | InstKind::Refute(_) => {}
                 // A heap-dependent call's snapshot: `Snap(..)` has no type
                 // arguments.
                 InstKind::Heap(hi) if hi.frame_exhale().is_some() => {}

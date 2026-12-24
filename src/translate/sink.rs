@@ -318,23 +318,29 @@ impl Sink {
 
     /// Map a lowered permission *value* to a [`PermVal`], applying the read-only
     /// (function) policy when [`Sink::read_only`] is set: an amount `p` becomes
-    /// `p > 0 ? share : 0`, decided here if `p` is a literal. `share` is a
-    /// `wildcard`, or `write` in a quantified permission, which has its `wildcard`
-    /// in front ([`QuantChunks::wildcard`](crate::vmir::QuantChunks::wildcard)).
+    /// `p > 0 ? share : 0`, decided here if `p` is a literal that is not negative.
+    /// `share` is a `wildcard`, or `write` in a quantified permission, which has its
+    /// `wildcard` in front ([`QuantChunks::wildcard`](crate::vmir::QuantChunks::wildcard)).
     /// Outside read-only context the amount is kept exactly ([`PermVal::Amount`]).
+    ///
+    /// The result no longer says whether `p` was negative, so the check that it is not
+    /// is emitted here, under the running path condition. An exact amount is checked
+    /// by the heap instruction that uses it.
     pub(crate) fn perm_amount(&mut self, p: Val, share: PermVal) -> PermVal {
         if !self.read_only {
             return PermVal::Amount(p);
         }
         match &p {
-            Val::Literal(Literal::Real(r)) => {
-                if *r <= num::BigRational::from(num::BigInt::from(0)) {
+            Val::Literal(Literal::Real(r)) if !num::Signed::is_negative(r) => {
+                if num::Zero::is_zero(r) {
                     PermVal::none()
                 } else {
                     share
                 }
             }
             _ => {
+                let pc = self.guard();
+                self.push_inst(Inst::new(pc, InstKind::AssertNonNegative(p.clone())));
                 // p > 0  ==  0 < p
                 let gt = self.emit_pure(Type::Bool, PureInst::Binary(BinOp::LtR, none(), p));
                 self.emit_perm(PermInst::Ite(gt, share, PermVal::none()))

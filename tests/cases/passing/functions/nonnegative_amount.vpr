@@ -1,0 +1,50 @@
+// suite: no-z3
+// Amounts in a function's precondition that are shown not to be negative.
+field f: Int
+predicate P(x: Ref) { acc(x.f) }
+
+function condition_before(x: Ref, p: Perm): Int
+  requires p >= none && acc(x.f, p)
+{ 0 }
+
+function under_a_condition(x: Ref, p: Perm): Int
+  requires p > none ==> acc(x.f, p)
+{ p > none ? x.f : 0 }
+
+function one_branch(x: Ref, p: Perm): Int
+  requires p < none ? acc(x.f, none - p) : acc(P(x), p)
+{ 0 }
+
+function nothing(x: Ref): Int
+  requires acc(x.f, none)
+{ 0 }
+
+function share(i: Int): Perm
+  ensures result >= none
+
+function computed(x: Ref, i: Int): Int
+  requires acc(x.f, share(i))
+{ 0 }
+
+function quantified(s: Set[Ref], p: Perm): Int
+  requires p >= none
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, p)
+{ 0 }
+
+function quantified_condition(s: Set[Ref], p: Perm): Int
+  requires forall x: Ref :: { x in s } x in s && p > none ==> acc(x.f, p)
+{ 0 }
+
+function opened(x: Ref, p: Perm): Int
+  requires p > none && acc(P(x), p)
+{ unfolding acc(P(x), p) in x.f }
+
+// At `none` nothing has to be held.
+method call(x: Ref, y: Ref)
+  requires acc(x.f, 1/2)
+{
+  var a: Int
+  a := condition_before(x, 1/4)
+  a := condition_before(y, none)
+  a := under_a_condition(y, none - write)
+}

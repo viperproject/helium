@@ -1,0 +1,9 @@
+// suite: no-z3
+// A precondition is checked once, for the body of the function and for its callers. Only the
+// body may assume `p >= none` here, so the amount may be negative at a call. Silicon accepts
+// the function and checks the amount at each call.
+field f: Int
+
+function pair(x: Ref, p: Perm): Int //~ NOTE: depends on `pair#requires`, which was not verified
+  requires [p >= none, true] && acc(x.f, p) //~ ERROR: side condition may not hold: permission may be negative
+{ 0 }
