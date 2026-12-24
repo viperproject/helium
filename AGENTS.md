@@ -23,10 +23,14 @@
 - Make bugs visible. If a case should never happen, fail loudly with a message
   saying which assumption broke. Do not add a fallback that lets the program
   carry on, because it hides the bug and can make the verifier unsound.
-- Never decide by how a program is written. Programs that mean the same must
-  get the same verdict, up to what the prover can prove and which triggers
-  match. Recognising known forms of a condition, or comparing compiled code,
-  is not a substitute for proving the fact that is needed.
+- Base a proof rule on what the program means, not on how it is written. For
+  example, a rule that needs a range to be finite must not search the condition
+  for `0 <= i && i < n`, because it would miss `0 <= i && 2 * i < n`. State the
+  fact as a goal and prove it. A syntactic check may save work, but the proof
+  it skips must reach the same verdict. To test a rule, rewrite a case in
+  equivalent ways. If the verdict changes, the rule is at fault, unless a
+  quantifier's trigger no longer matches or the fact that the rule needs also
+  fails as a plain `assert`.
 
 ## Checking verdicts
 
