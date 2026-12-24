@@ -91,6 +91,8 @@ pub enum Origin {
     Exhale,
     /// `label L`.
     Label,
+    /// The check that a permission amount in a function is not negative.
+    Amount,
 }
 
 impl Origin {
@@ -118,6 +120,7 @@ impl Origin {
             Origin::Inhale => "inhale",
             Origin::Exhale => "exhale",
             Origin::Label => "label",
+            Origin::Amount => "amount",
         }
     }
 }
@@ -138,11 +141,6 @@ pub enum InstKind {
     Assume(Val),
     /// Assert a boolean obligation. Produces no value.
     Assert(Val),
-    /// Assert that a permission amount is not negative. Produces no value. A function
-    /// keeps of an amount only whether it is positive, so the heap instruction that
-    /// uses it cannot check this itself (see `translate::sink::Sink::perm_amount`).
-    /// Unlike an `Assert`, it fails with the error of such a heap instruction.
-    AssertNonNegative(Val),
     /// Refute a boolean: verification succeeds iff it is **not** provable.
     /// Produces no value.
     Refute(Val),
@@ -204,10 +202,7 @@ impl Inst {
         }
         match &self.kind {
             InstKind::Pure(_, pi) => pi.for_each_operand(f),
-            InstKind::Assume(v)
-            | InstKind::Assert(v)
-            | InstKind::AssertNonNegative(v)
-            | InstKind::Refute(v) => f(v),
+            InstKind::Assume(v) | InstKind::Assert(v) | InstKind::Refute(v) => f(v),
             // The condition of a permission `ite` is a *value* operand, and so is
             // an arm's concrete amount: a captured `p` in `c ? p : 0` (a gated
             // quantified permission) must be in the capture list. A `Temp` arm
@@ -301,9 +296,6 @@ impl<'a> Display for VmirDisplay<'a, (usize, usize, usize, &'a [Inst])> {
                 InstKind::Assume(v) => writeln!(f, "{indent}{}assume {v}", PcPrefix(&inst.pc))?,
                 InstKind::Assert(v) => {
                     writeln!(f, "{indent}{}assert {v}{heap}", PcPrefix(&inst.pc))?
-                }
-                InstKind::AssertNonNegative(v) => {
-                    writeln!(f, "{indent}{}assert 0/1 <= {v}", PcPrefix(&inst.pc))?
                 }
                 InstKind::Refute(v) => {
                     writeln!(f, "{indent}{}refute {v}{heap}", PcPrefix(&inst.pc))?

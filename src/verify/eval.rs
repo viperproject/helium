@@ -421,16 +421,6 @@ pub(crate) fn pc_lits_raw(
         .collect()
 }
 
-/// The obligation that a permission amount is not negative, as `(goal, error)`.
-pub(crate) fn non_negative(ctx: &mut VerifyContext<'_>, amount: Id) -> (Id, VerifyError) {
-    let zero = expr!(ctx, 0 / 1);
-    let goal = expr!(ctx, not({ amount } < r { zero }));
-    (
-        goal,
-        VerifyError::SideCondition("permission may be negative"),
-    )
-}
-
 /// The side conditions of a pure instruction, as `(goal, error)` pairs that
 /// must each be proven under its path condition: a non-zero divisor, a map key
 /// in the map's domain, a sequence index in range. Callees' preconditions are
@@ -634,19 +624,7 @@ pub(crate) fn eval_body_checked(
                     Effort::Obligation,
                     crate::verify::origin::Obligation::Assert,
                 ) {
-                    return Err(VerifyError::AssertionFailed);
-                }
-            }
-            InstKind::AssertNonNegative(amount) => {
-                let amount = state.get_val(ctx, amount);
-                let (goal, err) = non_negative(ctx, amount);
-                if !ctx.prove_under_pc(
-                    goal,
-                    &pc_lits,
-                    Effort::Obligation,
-                    crate::verify::origin::Obligation::QpNonNegative,
-                ) {
-                    return Err(err);
+                    return Err(VerifyError::of_assertion(inst));
                 }
             }
             InstKind::Assume(_) | InstKind::Refute(_) | InstKind::Heap(_) => {

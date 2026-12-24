@@ -323,9 +323,8 @@ impl Sink {
     /// `wildcard` in front ([`QuantChunks::wildcard`](crate::vmir::QuantChunks::wildcard)).
     /// Outside read-only context the amount is kept exactly ([`PermVal::Amount`]).
     ///
-    /// The result no longer says whether `p` was negative, so the check that it is not
-    /// is emitted here, under the running path condition. An exact amount is checked
-    /// by the heap instruction that uses it.
+    /// The result no longer says whether `p` was negative, so that it is not is asserted
+    /// here. An exact amount is checked by the heap instruction that uses it.
     pub(crate) fn perm_amount(&mut self, p: Val, share: PermVal) -> PermVal {
         if !self.read_only {
             return PermVal::Amount(p);
@@ -339,8 +338,12 @@ impl Sink {
                 }
             }
             _ => {
-                let pc = self.guard();
-                self.push_inst(Inst::new(pc, InstKind::AssertNonNegative(p.clone())));
+                // p >= 0  ==  !(p < 0)
+                let negative = PureInst::Binary(BinOp::LtR, p.clone(), none());
+                let negative = self.emit_pure(Type::Bool, negative);
+                let holds = PureInst::Ternary(negative, vmir::FALSE, vmir::TRUE);
+                let holds = self.emit_pure(Type::Bool, holds);
+                self.with_origin(vmir::Origin::Amount, |sink| sink.emit_assert(holds));
                 // p > 0  ==  0 < p
                 let gt = self.emit_pure(Type::Bool, PureInst::Binary(BinOp::LtR, none(), p));
                 self.emit_perm(PermInst::Ite(gt, share, PermVal::none()))

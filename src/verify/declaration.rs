@@ -3,7 +3,7 @@ use crate::verify::egraph::Id;
 use crate::verify::eval::{
     EvalState, InstPc, OPERAND_RECIPE, check_forall_wd, collect_pc_lits, display_heaps, eval_perm,
     eval_perm_inst, eval_perm_structural, eval_pure_inst, format_inst, get_heap,
-    get_heap_unrehomed, non_negative, pc_lits_raw, perm_recipe, pure_obligations,
+    get_heap_unrehomed, pc_lits_raw, perm_recipe, pure_obligations,
 };
 use crate::verify::heap::{
     Access, ConsumeMode, HeldRecipe, Loc, Locations, QpCheck, QuantSpec, ReadRecipe, SnapSlot,
@@ -459,11 +459,9 @@ fn eval_resource_body_inst(
                         crate::verify::viz::dump_term(ctx, id, 40),
                     );
                 }
-                return Err(VerifyError::AssertionFailed);
+                return Err(VerifyError::of_assertion(inst));
             }
         }
-        // `inst_obligations` has checked it.
-        InstKind::AssertNonNegative(_) => {}
         InstKind::Assume(val) => eval_assume(ctx, state, inst, val),
         InstKind::Refute(_) => {
             return Err(VerifyError::Unimplemented("`refute` in a resource body"));
@@ -537,7 +535,7 @@ fn eval_method_inst(
                         crate::verify::viz::dump_term(ctx, id, 40),
                     );
                 }
-                return Err(VerifyError::AssertionFailed);
+                return Err(VerifyError::of_assertion(inst));
             }
             // An assert in a body **publishes nothing**. `ensures` is a
             // function's single export mechanism (`post_fact`, built from the
@@ -547,8 +545,6 @@ fn eval_method_inst(
             // nested `g%precondition` *stamp* (our propagated `TokenStep`), never
             // the precondition formula.
         }
-        // `inst_obligations` has checked it.
-        InstKind::AssertNonNegative(_) => {}
         InstKind::Refute(val) => {
             // `refute A` succeeds iff `A` is NOT provable in this state.
             let id = state.get_val(ctx, val);
@@ -2430,8 +2426,8 @@ pub(crate) fn prepare_body(
                     elem: elem.clone(),
                 },
             }),
-            // Defines no value; nothing to record.
-            InstKind::Assert(_) | InstKind::AssertNonNegative(_) => continue,
+            // Never verified; nothing to record.
+            InstKind::Assert(_) => continue,
             // A permission step defines no value (only a quantified permission's
             // body has them; its inverse axiom reads them itself).
             InstKind::Perm(_) => continue,
@@ -3104,9 +3100,7 @@ fn side_condition_kind(kind: &InstKind) -> crate::verify::origin::Obligation {
     use crate::verify::origin::Obligation;
     match kind {
         InstKind::Pure(..) => Obligation::WellDefinedness,
-        InstKind::Heap(_) | InstKind::Perm(_) | InstKind::AssertNonNegative(_) => {
-            Obligation::PermAmount
-        }
+        InstKind::Heap(_) | InstKind::Perm(_) => Obligation::PermAmount,
         InstKind::Assume(_) | InstKind::Assert(_) | InstKind::Refute(_) => {
             unreachable!("inst_obligations returns no goal for {kind:?}")
         }
@@ -3189,18 +3183,18 @@ fn inst_obligations(
         // `0` on the `!b` path), so a strict rule here would reject every
         // conditional `acc`. A negative amount would turn a consume into a gain. A
         // wildcard-derived one is positive or `none`, so there is nothing to prove.
-        // Where a function replaced an amount `p` by `0 < p ? wildcard : none`, an
-        // `AssertNonNegative` checks `p` itself.
         InstKind::Heap(HeapInst::Add { perm, .. } | HeapInst::Sub { perm, .. }) => {
             if state.perm_is_wild(perm) {
                 return vec![];
             }
             let perm = eval_perm(ctx, state, perm);
-            vec![non_negative(ctx, perm)]
-        }
-        InstKind::AssertNonNegative(amount) => {
-            let amount = state.get_val(ctx, amount);
-            vec![non_negative(ctx, amount)]
+            let zero = expr!(ctx, 0 / 1);
+            // Permission must not be negative: not (perm < 0).
+            let goal = expr!(ctx, not({ perm } < r { zero }));
+            vec![(
+                goal,
+                VerifyError::SideCondition("permission may be negative"),
+            )]
         }
         // A pure expression's own side conditions: a divisor, a map key, a
         // sequence index (shared with the quantifier bodies' checked walk).

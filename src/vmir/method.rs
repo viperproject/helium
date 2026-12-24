@@ -127,10 +127,7 @@ fn count_temps(insts: &[Inst]) -> (usize, usize, usize) {
                 }
             }
             InstKind::Perm(_) => perms += 1,
-            InstKind::Assume(_)
-            | InstKind::Assert(_)
-            | InstKind::AssertNonNegative(_)
-            | InstKind::Refute(_) => {}
+            InstKind::Assume(_) | InstKind::Assert(_) | InstKind::Refute(_) => {}
         }
     }
     (vals, heaps, perms)
