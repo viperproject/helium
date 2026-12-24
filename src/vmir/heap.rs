@@ -223,7 +223,8 @@ pub enum HeapInst {
     /// opposed to [`HeapInst::Merge`], which *selects* between two alternative
     /// predecessor states. Permissions at a shared location add; values at a
     /// shared location are assumed equal (two chunks of one location cannot
-    /// disagree).
+    /// disagree). The two have nothing in common: a heap added to itself, or to one made from it,
+    /// would hold twice what is there once.
     ///
     /// Emitted where a loop is left: the body holds the invariant's footprint and
     /// the head set the rest aside as the frame, so the state after the loop is
