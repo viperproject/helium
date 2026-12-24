@@ -1,0 +1,50 @@
+// A `perm` in the condition of a loop counts what the loop holds, that is its invariant, also
+// for what is known after the loop. None of these loops ends, so nothing after them is
+// reached. Silicon counts what the method holds after the loop, and rejects them. Carbon rejects
+// the first.
+// suite: no-z3
+field f: Int
+
+method never_ends(x: Ref)
+  requires acc(x.f)
+{
+  while (perm(x.f) == none)
+    invariant true
+  { }
+  assert false
+}
+
+method half_held(x: Ref)
+  requires acc(x.f)
+{
+  while (perm(x.f) < write)
+    invariant acc(x.f, 1/2)
+  { }
+  assert false
+}
+
+method loop_at_a_label(x: Ref)
+  requires acc(x.f)
+{
+  label head
+    invariant true
+  if (perm(x.f) == none) {
+    goto head
+  }
+  assert false
+}
+
+// So does the condition of a branch in the body, also where an arm leaves the loop.
+method left_from_the_body(x: Ref)
+  requires acc(x.f)
+{
+  while (true)
+    invariant true
+  {
+    if (perm(x.f) == write) {
+      goto out
+    }
+  }
+  label out
+  assert false
+}
