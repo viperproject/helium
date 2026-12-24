@@ -200,14 +200,19 @@ impl Prims {
                     unreachable!()
                 };
                 let (l, r) = (act.host.find(*l), act.host.find(*r));
-                if l == r
-                    || !act
-                        .host
-                        .first_time(&[Id(u32::MAX), *head, l.min(r), l.max(r)])
-                {
+                let (a, b) = args.split_at(args.len() / 2);
+                if l == r {
+                    // One address, so the arguments are equal. The equality became true, and
+                    // merged its sides, before this rule ran.
+                    for (&a, &b) in a.iter().zip(b) {
+                        act.host.union(a, b);
+                    }
                     return;
                 }
-                let (a, b) = args.split_at(args.len() / 2);
+                let key = [Id(u32::MAX), *head, l.min(r), l.max(r)];
+                if !act.host.first_time(&key) {
+                    return;
+                }
                 let build = act.builder();
                 let mut all = TRUE;
                 for (&a, &b) in a.iter().zip(b).rev() {
