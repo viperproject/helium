@@ -36,7 +36,7 @@ function get(x: Ref, p: Perm): Int
   unfolding acc(P(x), p) in unfolding Q(x) in x.f //~ ERROR: side condition may not hold: permission must be positive
 }
 
-method two_values(x: Ref, y: Ref) //~ NOTE: depends on `get`, which was not verified
+method two_values(x: Ref, y: Ref)
   requires acc(x.f) && acc(y.f)
 {
   x.f := 1
@@ -44,5 +44,5 @@ method two_values(x: Ref, y: Ref) //~ NOTE: depends on `get`, which was not veri
   fold Q(x)
   fold Q(y)
   assert get(x, none) == 1 && get(y, none) == 2
-  assert false
+  assert false //~ ERROR: assertion failed
 }

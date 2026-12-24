@@ -179,6 +179,6 @@ The verifier reports one result per unit in the file, with statuses such as:
 - `FAIL` – proof obligation not discharged
 - `UNSUPPORTED` – construct is not implemented
 - `ERROR` – typecheck/translation rejected the unit
-- `SKIP` – dependent on a rejected or failed unit
+- `SKIP` – depends on a unit that was rejected, or on a predicate or contract that failed
 
 This makes it easier to diagnose whether failures are semantic, unsupported-feature-related, or caused by a dependency chain.

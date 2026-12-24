@@ -2193,7 +2193,7 @@ fn grow_base<'a>(
         // [`post_fact`] and never through a call — so its token is released by
         // the export instead ([`PostRecipe::token`]).
         //
-        // A cert exists only for a function with a body or a postcondition
+        // A cert exists only for a function with a body or a contract
         // (`verify_function`, `contract_post_definition`), so none is opaque.
         let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(id, &name) else {
             unreachable!("function `{name}` has a cert, so it is not opaque")
@@ -3134,29 +3134,34 @@ fn post_fact(
     })
 }
 
-/// Synthesize an **abstract** function's definition: no body, nothing to
-/// verify — just [`post_fact`], the guarded post axiom `pre-token ⟹
+/// The definition of a function without a verified body (abstract, or its body
+/// failed): just [`post_fact`], the guarded post axiom `pre-token ⟹
 /// f#ensures(params, f(params))` built from the contract links. (Silicon's
 /// phase 1 emits `post`/`postProp` for abstract functions once the spec is
 /// well-defined; our contract decls get that WF check as ordinary `Function`
-/// verification, scheduled first by the link edges in `analyze`.) `None` when
-/// there is nothing to export: no ensures.
-fn contract_post_definition(
+/// verification, scheduled first by the link edges in `analyze`.) In a recursion cycle
+/// it also links the function to its limited twin, because the bodies of the other
+/// members call the twin. `None` for a function outside of a cycle without a
+/// postcondition: it has nothing to export.
+pub(crate) fn contract_post_definition(
     alloc: &mut crate::verify::func_registry::FuncRegistry,
     program: &vmir::Program,
     self_id: MemberId,
     function: &Function,
     recursive: bool,
 ) -> Option<PublishedDef> {
-    let post = post_fact(alloc, program, self_id, function, recursive)?;
+    let post = post_fact(alloc, program, self_id, function, recursive);
+    if post.is_none() && !recursive {
+        return None;
+    }
     let def = FunctionDefinition {
         n_params: function.params.len(),
         steps: Vec::new(),
         res: None,
         limited: recursive.then(|| alloc.limited(self_id, program.name(self_id))),
-        // An abstract function has no body, hence no propagated callee tokens.
+        // No body, hence no propagated callee tokens.
         token_steps: Vec::new(),
-        post: Some(post),
+        post,
     };
     Some(PublishedDef::publish(&alloc.symbols(), def))
 }

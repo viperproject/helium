@@ -1,0 +1,60 @@
+// If a contract is not well-defined, there is nothing to verify the function and its
+// callers against, so they are skipped.
+function g(x: Int): Int //~ NOTE: depends on `g#ensures`, which was not verified
+  ensures result > 1 \ x //~ ERROR: divisor may be zero
+{
+  5
+}
+
+method calls_g() { //~ NOTE: depends on `g#ensures`, which was not verified
+  assert g(1) > 0
+}
+
+function r(x: Int): Int //~ NOTE: depends on `r#requires`, which was not verified
+  requires 1 \ x > 0 //~ ERROR: divisor may be zero
+{
+  x <= 1 ? 1 : r(x - 1)
+}
+
+method calls_r() { //~ NOTE: depends on `r#requires`, which was not verified
+  assert r(1) > 0
+}
+
+// Here the contract calls its own function, so both are verified together: `s` is not
+// skipped, but its callers are.
+function s(x: Int): Int
+  ensures result > 1 \ x + s(x) //~ ERROR: divisor may be zero
+  //~^ ERROR: assertion failed
+{
+  5
+}
+
+method calls_s() { //~ NOTE: depends on `s#ensures`, which was not verified
+  assert s(1) > 0
+}
+
+// `t` and `u` are in a cycle, and the contract of `t` is not well-defined. The false
+// contract of `u` must then not reach other members through the axiom.
+domain D {
+  axiom { u(1) == u(1) }
+}
+
+function t(x: Int): Int
+  ensures 1 \ 0 == u(0) //~ ERROR: divisor may be zero
+{
+  u(x)
+}
+
+function u(x: Int): Int
+  ensures false //~ ERROR: assertion failed
+{
+  t(x)
+}
+
+method only_the_axiom_calls_u() {
+  assert false //~ ERROR: assertion failed
+}
+
+method calls_u() { //~ NOTE: depends on `t#ensures`, which was not verified
+  assert u(1) == 7
+}

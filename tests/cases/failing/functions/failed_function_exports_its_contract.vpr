@@ -1,0 +1,70 @@
+// suite: no-z3
+// A function whose body fails still gives its callers the contract, but never the body.
+function positive(x: Int): Int
+  requires x > 0
+  ensures result == 10
+{
+  10
+}
+
+function g(x: Int): Int
+  ensures result > 0
+{
+  positive(x) + 1 //~ ERROR: assertion failed
+}
+
+function h(x: Int): Int
+{
+  g(x)
+}
+
+method contract(x: Int) {
+  assert g(x) > 0
+  assert h(x) > 0
+}
+
+method definition(x: Int) {
+  assert g(x) == 11 //~ ERROR: assertion failed
+}
+
+method precondition(x: Int) {
+  assert positive(x) == 10 //~ ERROR: assertion failed
+}
+
+// In a recursion cycle: `a` is verified and `b` fails. `a(3)` unfolds to `b(2)`, which is
+// positive by the contract of `b`.
+function a(x: Int): Int
+{
+  x <= 0 ? 1 : b(x - 1)
+}
+
+function b(x: Int): Int
+  ensures result > 0 //~ ERROR: assertion failed
+{
+  a(x - 1) > 0 ? 5 : 0 - 6
+}
+
+method contract_in_a_cycle() {
+  assert b(3) > 0
+  assert a(3) > 0
+}
+
+method definition_in_a_cycle() {
+  assert b(3) == 5 //~ ERROR: assertion failed
+}
+
+// `c` fails and has no contract. The body of `d` is verified and calls `c`, so unfolding
+// `d(x)` must give the same `c(x)` that a caller writes.
+function c(x: Int): Int
+{
+  x <= 0 ? 1 \ x : d(x - 1) //~ ERROR: divisor may be zero
+}
+
+function d(x: Int): Int
+{
+  c(x) + 1
+}
+
+method calls_a_failed_member(x: Int) {
+  assert d(x) == c(x) + 1
+}

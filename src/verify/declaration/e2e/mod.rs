@@ -2405,7 +2405,7 @@ method client() {
 #[test]
 fn function_unfold_exposes_trigger_for_quantifier() {
     // `wrap`'s body is a bare `foo(x)` call — its certificate is captured raw
-    // (unsaturated) and consumed lazily by its own `function_rule`, so
+    // (unsaturated) and consumed lazily by its own `install_unfold`, so
     // unfolding `wrap(7)` must expose a *literal* `foo(7)` occurrence for the
     // quantifier rule (also chained into the same saturation) to key off of,
     // in the same pass, not something a pre-emptive simplification erased.
@@ -3382,45 +3382,6 @@ method m(x: Int)
     for (name, r) in &results {
         assert!(r.is_ok(), "{name} should verify; got {r:?}");
     }
-}
-
-#[test]
-fn failed_function_exports_no_facts() {
-    // Success gating: `g` cannot prove `foo`'s precondition, so `g` itself
-    // fails — and none of its axioms (definition, facts) may install. `m`
-    // depends on `g`, so it is skipped rather than verified: it can neither
-    // receive facts proven from a refuted premise nor do without them.
-    let input = r#"
-domain D { function ok(y: Int): Bool }
-
-function foo(y: Int): Int
-    requires ok(y)
-    ensures result == 10
-
-function g(x: Int): Int { foo(x) + 1 }
-
-method m(x: Int) {
-    assert g(x) == 11
-}
-"#;
-    let program = lower(input);
-    let analyzed = crate::vmir::analyze(program).expect("acyclic");
-    let results = crate::verify::verify(&analyzed, &crate::Config::default());
-    let get = |n: &str| {
-        results
-            .iter()
-            .find(|(name, _)| name == n)
-            .unwrap_or_else(|| panic!("no result for {n}"))
-    };
-    assert!(get("g").1.is_err(), "g cannot prove foo's precondition");
-    assert!(
-        matches!(
-            &get("m").1,
-            Err(crate::verify::VerifyError::DependsOnFailed { on }) if on == "g"
-        ),
-        "m depends on the failed g, so it must be skipped; got {:?}",
-        get("m").1
-    );
 }
 
 #[test]
