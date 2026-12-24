@@ -7,7 +7,7 @@ method into_loop(b: Bool) {
   label start
   var i: Int := 0
   while (i < 3)
-    invariant x == 5 //~ ERROR: assertion failed
+    invariant x == 5 //~ ERROR: an invariant may not hold at the start of the loop
   {
     i := i + 1
   }

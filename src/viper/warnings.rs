@@ -5,60 +5,47 @@
 //! exit code. If ignoring a construct would make a verdict wrong, the
 //! declaration is rejected instead ([`crate::viper::unsupported`]).
 
-use serde::Serialize;
-
+use crate::message::Message;
+use crate::position::Position;
 use crate::viper::Interner;
 use crate::viper::parsed::ast::*;
 use crate::viper::units::unit_name_interned;
 use crate::viper::visit::AstVisitor;
 
-/// One thing to know about a file, with everything in the file it applies to.
-/// Its text gives only their number: a large file can have thousands.
-#[derive(Debug, Serialize)]
-pub struct Warning {
-    pub message: &'static str,
-    /// The names of the declarations it applies to, in source order.
-    pub members: Vec<String>,
-}
-
-impl std::fmt::Display for Warning {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} (members: {}, `--json` names them)",
-            self.message,
-            self.members.len()
-        )
-    }
-}
-
 /// The warnings for a program whose macros are expanded, so that a member is
-/// named also for what a macro puts into it.
-pub fn warnings(program: &Program, interner: &Interner) -> Vec<Warning> {
-    let decreases = Warning {
-        message: "`decreases` is ignored, termination is not checked",
-        members: program
-            .0
-            .iter()
-            .filter(|decl| has_decreases(decl))
-            .map(|decl| unit_name_interned(decl, interner))
-            .collect(),
-    };
+/// named also for what a macro puts into it. There is one of each kind, at the first
+/// place that it is about: a large file can have thousands.
+pub fn warnings(program: &Program, interner: &Interner) -> Vec<Message> {
+    let mut decreases = Message::warning("`decreases` is ignored, termination is not checked")
+        .note("a postcondition holds only if the call returns");
+    for decl in &program.0 {
+        if let Some(position) = first_decreases(decl) {
+            let member = unit_name_interned(decl, interner);
+            decreases = decreases.at(position).about(member);
+        }
+    }
+    let others = decreases.members.len().saturating_sub(1);
+    if others > 0 {
+        let plural = if others == 1 { "" } else { "s" };
+        let note =
+            format!("the same holds for {others} other member{plural}, which `--json` names");
+        decreases = decreases.note(note);
+    }
     [decreases]
         .into_iter()
         .filter(|warning| !warning.members.is_empty())
         .collect()
 }
 
-/// Whether `decl` has a `decreases` clause, in its contract or at a loop.
-fn has_decreases(decl: &Declaration) -> bool {
-    struct FindDecreases(bool);
+/// Where the first `decreases` clause of `decl` is, in its contract or at a loop.
+fn first_decreases(decl: &Declaration) -> Option<Position> {
+    struct FindDecreases(Option<Position>);
     impl AstVisitor for FindDecreases {
-        fn visit_decreases(&mut self, _: &Decreases) {
-            self.0 = true;
+        fn visit_decreases(&mut self, decreases: &Decreases) {
+            self.0.get_or_insert(decreases.pos);
         }
     }
-    let mut find = FindDecreases(false);
+    let mut find = FindDecreases(None);
     find.visit(decl);
     find.0
 }

@@ -21,7 +21,7 @@ method called(x: Ref, y: Ref, b: Bool)
   exhale acc(x.f, b ? none : write)
   inhale acc(y.f, b ? none : write)
   inhale !b ==> y.f == 2
-  takes(x, b) //~ ERROR: assertion failed
+  takes(x, b) //~ ERROR: the precondition of `takes` may not hold
 }
 
 method folded(x: Ref, y: Ref, b: Bool)
@@ -31,13 +31,13 @@ method folded(x: Ref, y: Ref, b: Bool)
   exhale acc(x.f, b ? none : write)
   inhale acc(y.f, b ? none : write)
   inhale !b ==> y.f == 2
-  fold P(x, b) //~ ERROR: assertion failed
+  fold P(x, b) //~ ERROR: the body of `P` may not hold
 }
 
 method promised(x: Ref, y: Ref, b: Bool)
   requires acc(x.f) && x.f == 1
   requires !b ==> x == y
-  ensures b && acc(x.f, b ? 1/4 : none - 1/2) && acc(x.f, 1/4) //~ ERROR: assertion failed
+  ensures b && acc(x.f, b ? 1/4 : none - 1/2) && acc(x.f, 1/4) //~ ERROR: a postcondition may not hold
 {
   exhale acc(x.f, b ? none : write)
   inhale acc(y.f, b ? none : write)
@@ -49,7 +49,7 @@ method called_with_set(s: Set[Ref], x: Ref, y: Ref, b: Bool)
   requires forall r: Ref :: r in s ==> acc(r.f, b ? 1/2 : 1/4)
   requires acc(y.f, 1/4) && (!b ==> x == y)
 {
-  takes_set(s, x, b) //~ ERROR: assertion failed
+  takes_set(s, x, b) //~ ERROR: the precondition of `takes_set` may not hold
 }
 
 method wildcard_behind(x: Ref, y: Ref, b: Bool)

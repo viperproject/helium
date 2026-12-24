@@ -25,7 +25,7 @@ method needs_the_definition(x: Ref, i: Int)
 
 method needs_the_postcondition(x: Ref, i: Int)
   requires Above(x, i) && (unfolding Above(x, i) in true)
-  ensures old(unfolding Above(x, i) in 0 <= x.f) //~ ERROR: assertion failed
+  ensures old(unfolding Above(x, i) in 0 <= x.f) //~ ERROR: a postcondition may not hold
 { }
 
 // It is enough that the program itself calls the function with the same argument.

@@ -12,5 +12,5 @@ method callee(s: Seq[Ref])
 method caller(a: Ref)
   requires acc(a.f)
 {
-  callee(Seq(a, a)) //~ ERROR: side condition may not hold: quantified permission might not be injective
+  callee(Seq(a, a)) //~ ERROR: quantified permission might not be injective
 }

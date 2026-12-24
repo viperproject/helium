@@ -18,50 +18,16 @@
 //! All in-place rewrites happen in one `AstVisitorMut`; errors are collected
 //! and reported in bulk.
 
+use crate::message::Message;
 use crate::viper::{
     AssignRhs, Call, Exp, ExpCallKind, ExpKind, Globals, Ident, Name, globals::GlobalKind,
     interner::Interner, visit::AstVisitorMut,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DisambiguationError {
-    UnresolvedCallable(String),
-    StatementCallInExpression(String, GlobalKind),
-    NotCallable(String, GlobalKind),
-    UnknownField(String),
-    NotAField(String, GlobalKind),
-}
-
-impl std::fmt::Display for DisambiguationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            DisambiguationError::UnresolvedCallable(name) => {
-                write!(f, "cannot find callable `{name}`")
-            }
-            DisambiguationError::StatementCallInExpression(name, kind) => {
-                write!(f, "{kind} `{name}` cannot be called inside an expression")
-            }
-            DisambiguationError::NotCallable(name, kind) => {
-                write!(f, "cannot call `{name}` because it is a {kind}")
-            }
-            DisambiguationError::UnknownField(name) => {
-                write!(f, "unknown field `{name}`")
-            }
-            DisambiguationError::NotAField(name, kind) => {
-                write!(f, "`{name}` is a {kind}, not a field")
-            }
-        }
-    }
-}
-
-impl std::error::Error for DisambiguationError {}
-
 struct Disambiguator<'i, 'g> {
     interner: &'i Interner,
     globals: &'g Globals,
-    /// Each error paired with the declaration it was found in, so the caller can
-    /// reject that declaration alone instead of the file.
-    errors: Vec<(String, DisambiguationError)>,
+    errors: Vec<Message>,
     /// The declaration currently being walked.
     current: String,
 }
@@ -76,9 +42,9 @@ impl<'i, 'g> Disambiguator<'i, 'g> {
         }
     }
 
-    fn error(&mut self, e: DisambiguationError) {
-        let owner = self.current.clone();
-        self.errors.push((owner, e));
+    fn error(&mut self, name: &Ident, text: String, label: &str) {
+        let error = Message::error(text).at(name.pos).label(label);
+        self.errors.push(error.about(&self.current));
     }
 }
 
@@ -102,7 +68,7 @@ impl AstVisitorMut for Disambiguator<'_, '_> {
 
     fn exit_call(&mut self, call: &mut Call) {
         let id = call.name.id();
-        let call_tgt_name = || self.interner.resolve(&id).to_string();
+        let name = self.interner.resolve(&id);
 
         if let Some(sym) = self.globals.resolve(id) {
             match sym.kind() {
@@ -114,23 +80,23 @@ impl AstVisitorMut for Disambiguator<'_, '_> {
 
                 // INVALID: Trying to use a Statement inside an Expression!
                 kind @ GlobalKind::Method => {
-                    self.error(DisambiguationError::StatementCallInExpression(
-                        call_tgt_name(),
-                        kind,
-                    ));
+                    let text = format!("{kind} `{name}` cannot be called inside an expression");
+                    self.error(&call.name, text, "only a statement can call a method");
                 }
 
                 // INVALID: Targets that cannot be called at all (Fields, Domains, etc.)
                 actual_kind => {
-                    self.error(DisambiguationError::NotCallable(
-                        call_tgt_name(),
-                        actual_kind,
-                    ));
+                    let text = format!("cannot call `{name}`, which is a {actual_kind}");
+                    self.error(&call.name, text, "not callable");
                 }
             }
         } else {
             // UNRESOLVED IDENTIFIER
-            self.error(DisambiguationError::UnresolvedCallable(call_tgt_name()));
+            self.error(
+                &call.name,
+                format!("cannot find `{name}` in this program"),
+                "not declared",
+            );
         }
     }
 
@@ -170,40 +136,33 @@ impl AstVisitorMut for Disambiguator<'_, '_> {
             let base = std::mem::replace(base, placeholder);
             *exp = ExpKind::AdtDestructor(base, field_name);
         } else {
-            let name = self.interner.resolve(&id).to_string();
+            let name = self.interner.resolve(&id);
             match self.globals.resolve(id) {
                 Some(sym) => {
-                    let kind = sym.kind();
-                    self.error(DisambiguationError::NotAField(name, kind))
+                    let text = format!("`{name}` is a {}, not a field", sym.kind());
+                    self.error(field_name, text, "not a field")
                 }
-                None => self.error(DisambiguationError::UnknownField(name)),
+                None => {
+                    let text = format!("cannot find the field `{name}` in this program");
+                    self.error(field_name, text, "not declared")
+                }
             }
         }
     }
 }
 
-/// Resolve every call and field reference, reporting each failure against the
-/// declaration it was found in. The macros must be expanded.
-pub fn disambiguate_reporting(
-    program: &mut crate::viper::Program,
-    interner: &Interner,
-    globals: &Globals,
-) -> Vec<(String, DisambiguationError)> {
-    let mut disambiguator = Disambiguator::new(interner, globals);
-    disambiguator.visit(program);
-    disambiguator.errors
-}
-
-/// All-or-nothing disambiguation, discarding the declaration names.
+/// Resolve every call and field reference. Each error names the declaration it was found
+/// in. The macros must be expanded.
 pub fn disambiguate(
     program: &mut crate::viper::Program,
     interner: &Interner,
     globals: &Globals,
-) -> Result<(), Vec<DisambiguationError>> {
-    let errors = disambiguate_reporting(program, interner, globals);
-    if errors.is_empty() {
+) -> Result<(), Vec<Message>> {
+    let mut disambiguator = Disambiguator::new(interner, globals);
+    disambiguator.visit(program);
+    if disambiguator.errors.is_empty() {
         Ok(())
     } else {
-        Err(errors.into_iter().map(|(_, e)| e).collect())
+        Err(disambiguator.errors)
     }
 }

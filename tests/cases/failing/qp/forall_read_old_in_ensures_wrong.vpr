@@ -8,7 +8,7 @@ method inc(s: Set[Ref], a: Ref)
   requires forall x: Ref :: x in s ==> acc(x.f)
   requires a in s
   ensures forall x: Ref :: x in s ==> acc(x.f)
-  ensures forall x: Ref :: { x.f } x in s ==> x.f == old(x.f) //~ ERROR: assertion failed: a postcondition may not hold
+  ensures forall x: Ref :: { x.f } x in s ==> x.f == old(x.f) //~ ERROR: a postcondition may not hold
 {
   a.f := a.f + 1
 }

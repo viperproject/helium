@@ -22,6 +22,6 @@ method m(x: Ref, k: Int)
   goto join
   label join
   if (from_a) {
-    assert old[l](x.f) == 1 //~ ERROR: side condition may not hold: label may not have been reached
+    assert old[l](x.f) == 1 //~ ERROR: label may not have been reached
   }
 }

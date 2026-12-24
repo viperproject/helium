@@ -24,7 +24,7 @@ method half_of_it(x: Ref, y: Ref)
 
 method half_of_it_in_the_contract(x: Ref, y: Ref) //~ NOTE: depends on `half_of_it_in_the_contract#requires`, which was not verified
   requires acc(Two(x, y), 1/2)
-  requires unfolding acc(Two(x, y), 1/2) in body(x != y) //~ ERROR: assertion failed
+  requires unfolding acc(Two(x, y), 1/2) in body(x != y) //~ ERROR: the precondition of `body` may not hold
 { }
 
 method unknown_amount(x: Ref, y: Ref, p: Perm)

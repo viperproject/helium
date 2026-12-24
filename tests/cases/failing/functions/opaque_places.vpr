@@ -92,7 +92,7 @@ method unfolds_a_predicate(r: Ref)
 method folds_a_predicate(r: Ref)
   requires acc(r.f) && r.f == 4
 {
-  fold Four(r) //~ ERROR: assertion failed
+  fold Four(r) //~ ERROR: the body of `Four` may not hold
 }
 
 method in_a_precondition(x: Int)
@@ -102,7 +102,7 @@ method in_a_precondition(x: Int)
 }
 
 method in_a_postcondition() returns (y: Int)
-  ensures y == step(4) //~ ERROR: assertion failed
+  ensures y == step(4) //~ ERROR: a postcondition may not hold
 {
   y := 5
 }
@@ -111,12 +111,12 @@ method in_an_invariant(n: Int)
 {
   var i: Int := 4
   while (i < n)
-    invariant i == step(3) //~ ERROR: assertion failed
+    invariant i == step(3) //~ ERROR: an invariant may not hold at the start of the loop
   {}
 }
 
 function in_a_function(x: Int): Int
-  ensures result == step(x) //~ ERROR: assertion failed
+  ensures result == step(x) //~ ERROR: a postcondition may not hold
 { x + 1 }
 
 function in_a_body(r: Ref): Int

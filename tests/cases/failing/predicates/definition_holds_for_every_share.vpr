@@ -16,7 +16,7 @@ function body(b: Bool): Bool
 predicate Two(x: Ref, y: Ref) { acc(x.f) && acc(y.f) }
 
 predicate Call(x: Ref, y: Ref) {
-  acc(x.f) && acc(y.f) && body(x != y) //~ ERROR: assertion failed
+  acc(x.f) && acc(y.f) && body(x != y) //~ ERROR: the precondition of `body` may not hold
 }
 
 // If the definition above were accepted, each of these would prove `false`.
@@ -49,7 +49,7 @@ predicate Different(x: Ref, y: Ref) {
 method fold_half_of_different(x: Ref, y: Ref)
   requires acc(x.f, 1/2) && acc(y.f, 1/2)
 {
-  fold acc(Different(x, y), 1/2) //~ ERROR: assertion failed
+  fold acc(Different(x, y), 1/2) //~ ERROR: the body of `Different` may not hold
 }
 
 predicate Divisor(x: Ref, y: Ref) {
@@ -57,30 +57,30 @@ predicate Divisor(x: Ref, y: Ref) {
 }
 
 predicate BoundOfOne(x: Ref, p: Perm) {
-  p >= none && acc(x.f, p) && body(p <= write) //~ ERROR: assertion failed
+  p >= none && acc(x.f, p) && body(p <= write) //~ ERROR: the precondition of `body` may not hold
 }
 
 predicate FractionsAboveOne(x: Ref, y: Ref) {
-  acc(x.f, 2/3) && acc(y.f, 1/2) && body(x != y) //~ ERROR: assertion failed
+  acc(x.f, 2/3) && acc(y.f, 1/2) && body(x != y) //~ ERROR: the precondition of `body` may not hold
 }
 
 predicate Guarded(x: Ref, y: Ref, b: Bool) {
-  acc(x.f) && acc(y.f) && (b ==> body(x != y)) //~ ERROR: assertion failed
+  acc(x.f) && acc(y.f) && (b ==> body(x != y)) //~ ERROR: the precondition of `body` may not hold
 }
 
 predicate GuardedPermission(x: Ref, y: Ref, b: Bool) {
-  acc(x.f) && (b ==> acc(y.f)) && (b ==> body(x != y)) //~ ERROR: assertion failed
+  acc(x.f) && (b ==> acc(y.f)) && (b ==> body(x != y)) //~ ERROR: the precondition of `body` may not hold
 }
 
 predicate InUnfolding(x: Ref, y: Ref) {
-  Two(x, y) && (unfolding Two(x, y) in body(x != y)) //~ ERROR: assertion failed
+  Two(x, y) && (unfolding Two(x, y) in body(x != y)) //~ ERROR: the precondition of `body` may not hold
 }
 
 predicate Field(x: Ref) { acc(x.f) }
 
 // What is held beside the opened predicate is a share as well.
 predicate BesideTheUnfolding(x: Ref, y: Ref) {
-  acc(x.f) && Field(y) && (unfolding Field(y) in body(x != y)) //~ ERROR: assertion failed
+  acc(x.f) && Field(y) && (unfolding Field(y) in body(x != y)) //~ ERROR: the precondition of `body` may not hold
 }
 
 method fold_half_beside(x: Ref) //~ NOTE: depends on `BesideTheUnfolding#body`, which was not verified
@@ -92,10 +92,10 @@ method fold_half_beside(x: Ref) //~ NOTE: depends on `BesideTheUnfolding#body`, 
 
 predicate InQuantifiedPermission(x: Ref, y: Ref) {
   acc(x.f) && acc(y.f) &&
-  (forall r: Ref :: body(x != y) && r == x ==> acc(r.f, 1/2)) //~ ERROR: assertion failed
+  (forall r: Ref :: body(x != y) && r == x ==> acc(r.f, 1/2)) //~ ERROR: the precondition of a called function may not hold
 }
 
 predicate InQuantifier(x: Ref, y: Ref) {
   acc(x.f) && acc(y.f) &&
-  (forall i: Int :: { k(i) } x == y ==> body(false)) //~ ERROR: assertion failed
+  (forall i: Int :: { k(i) } x == y ==> body(false)) //~ ERROR: the precondition of a called function may not hold
 }

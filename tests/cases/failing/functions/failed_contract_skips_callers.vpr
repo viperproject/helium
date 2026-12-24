@@ -24,7 +24,7 @@ method calls_r() { //~ NOTE: depends on `r#requires`, which was not verified
 // skipped, but its callers are.
 function s(x: Int): Int
   ensures result > 1 \ x + s(x) //~ ERROR: divisor may be zero
-  //~^ ERROR: assertion failed
+  //~^ ERROR: a postcondition may not hold
 {
   5
 }
@@ -46,7 +46,7 @@ function t(x: Int): Int
 }
 
 function u(x: Int): Int
-  ensures false //~ ERROR: assertion failed
+  ensures false //~ ERROR: a postcondition may not hold
 {
   t(x)
 }

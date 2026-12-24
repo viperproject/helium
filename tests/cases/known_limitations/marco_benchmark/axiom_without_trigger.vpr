@@ -8,7 +8,7 @@ domain D {
   function p(x: Int): Bool
 
   axiom {
-    forall x: Int :: !p(x) //~ ERROR: a quantifier needs an explicit trigger
+    forall x: Int :: !p(x) //~ ERROR: a quantifier without a trigger is not supported
   }
 }
 

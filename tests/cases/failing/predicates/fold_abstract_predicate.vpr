@@ -13,5 +13,5 @@ predicate P(x: Ref)
 method m(x: Ref)
     requires acc(P(x), write)
 {
-    fold P(x) //~ ERROR: predicate `P` has no body
+    fold P(x) //~ ERROR: the predicate `P` cannot be folded or unfolded
 }

@@ -2,5 +2,5 @@
 method index_past_end(s: Seq[Int])
   requires |s| == 3
 {
-  var x: Int := s[3] //~ ERROR: side condition may not hold: sequence index may be out of bounds
+  var x: Int := s[3] //~ ERROR: sequence index may be out of bounds
 }

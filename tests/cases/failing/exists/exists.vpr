@@ -44,7 +44,7 @@ method negated_with_witness()
 field val: Int
 
 method permission_in_body(s: Set[Ref])
-  requires exists x: Ref :: { x in s } x in s && acc(x.val) //~ ERROR: a permission in a pure expression
+  requires exists x: Ref :: { x in s } x in s && acc(x.val) //~ ERROR: a permission is not allowed here
 {
   assert true
 }

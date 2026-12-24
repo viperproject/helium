@@ -12,5 +12,5 @@ predicate P(x: Ref, y: Ref) {
 
 method pred_body_binder_unused(s: Set[Ref], t: Set[Ref], r: Ref)
 {
-  inhale forall x: Ref, y: Ref :: x in s && y in t ==> acc(P(x, r)) //~ ERROR: side condition may not hold: quantified permission might not be injective
+  inhale forall x: Ref, y: Ref :: x in s && y in t ==> acc(P(x, r)) //~ ERROR: quantified permission might not be injective
 }

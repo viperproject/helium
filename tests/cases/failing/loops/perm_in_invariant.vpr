@@ -9,7 +9,7 @@ method in_a_loop(x: Ref, n: Int)
 {
   var i: Int := 0
   while (i < n)
-    invariant acc(x.f) && perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside an inhale-exhale assertion
+    invariant acc(x.f) && perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside a pair
   {
     i := i + 1
   }
@@ -22,7 +22,7 @@ method at_a_label(x: Ref, n: Int)
   var i: Int := 0
   label head
     invariant acc(x.f)
-    invariant perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside an inhale-exhale assertion
+    invariant perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside a pair
   i := i + 1
   if (i < n) {
     goto head
@@ -36,7 +36,7 @@ method in_an_unfolding(x: Ref, n: Int)
 {
   var i: Int := 0
   while (i < n)
-    invariant P(x) && (unfolding P(x) in perm(x.f) == none) //~ ERROR: `perm` in a contract or an invariant is only allowed inside an inhale-exhale assertion
+    invariant P(x) && (unfolding P(x) in perm(x.f) == none) //~ ERROR: `perm` in a contract or an invariant is only allowed inside a pair
   {
     i := i + 1
   }
@@ -47,7 +47,7 @@ method in_an_amount(x: Ref, n: Int)
 {
   var i: Int := 0
   while (i < n)
-    invariant acc(x.f, perm(x.f)) //~ ERROR: `perm` in a contract or an invariant is only allowed inside an inhale-exhale assertion
+    invariant acc(x.f, perm(x.f)) //~ ERROR: `perm` in a contract or an invariant is only allowed inside a pair
   {
     i := i + 1
   }
@@ -58,7 +58,7 @@ method beside_a_pair(x: Ref, n: Int)
 {
   var i: Int := 0
   while (i < n)
-    invariant acc(x.f) && [perm(x.f) == write, true] && perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside an inhale-exhale assertion
+    invariant acc(x.f) && [perm(x.f) == write, true] && perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside a pair
   {
     i := i + 1
   }

@@ -1,3 +1,4 @@
+use crate::position::Positions;
 use crate::vmir::display::VmirDisplay;
 use crate::vmir::{Inst, MemberId, TyParams, Type, Val};
 use lasso::Spur;
@@ -76,6 +77,8 @@ pub struct ContractCall {
 pub struct FunctionBody {
     pub insts: Vec<Inst>,
     pub res: Val,
+    /// Where the source of `res` stands.
+    pub pos: Positions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

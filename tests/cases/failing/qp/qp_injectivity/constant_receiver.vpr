@@ -6,5 +6,5 @@ field f: Int
 
 method constant_receiver(s: Set[Ref], r: Ref)
 {
-  inhale forall x: Ref :: x in s ==> acc(r.f) //~ ERROR: side condition may not hold: quantified permission might not be injective
+  inhale forall x: Ref :: x in s ==> acc(r.f) //~ ERROR: quantified permission might not be injective
 }

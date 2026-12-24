@@ -24,18 +24,18 @@ method labelled(x: Ref)
 {
   label l
   x.f := 0
-  assert forall i: Int :: { old[l](g(x, i)) } old[l](g(x, i)) == i //~ ERROR: a trigger term must be
+  assert forall i: Int :: { old[l](g(x, i)) } old[l](g(x, i)) == i //~ ERROR: a trigger that is not the application of a function
 }
 
 method nested(x: Ref)
   requires acc(x.f)
   ensures acc(x.f)
-  ensures forall i: Int :: { h(old(g(x, 0)), i) } h(old(g(x, 0)), i) ==> h(old(g(x, 0)), i) //~ ERROR: a trigger may only contain
+  ensures forall i: Int :: { h(old(g(x, 0)), i) } h(old(g(x, 0)), i) ==> h(old(g(x, 0)), i) //~ ERROR: this expression in a trigger
 {
 }
 
 method lookup(s: Seq[Int])
   requires |s| == 1 && s[0] == 1
-  ensures forall i: Int :: { old(s[i]) } 0 <= i && i < 1 ==> s[i] == 1 //~ ERROR: a trigger term must be
+  ensures forall i: Int :: { old(s[i]) } 0 <= i && i < 1 ==> s[i] == 1 //~ ERROR: a trigger that is not the application of a function
 {
 }

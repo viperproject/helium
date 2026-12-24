@@ -7,26 +7,26 @@ domain D {
 }
 
 function in_quantifier(n: Int): Int
-  ensures g(n) == 5 //~ ERROR: assertion failed
+  ensures g(n) == 5 //~ ERROR: a postcondition may not hold
 {
   (forall m: Int :: { g(m) } g(m) == in_quantifier(m)) ? 3 : 3
 }
 
 function mutual_1(n: Int): Int
-  ensures g(n) == 5 //~ ERROR: assertion failed
+  ensures g(n) == 5 //~ ERROR: a postcondition may not hold
 {
   (forall m: Int :: { g(m) } g(m) == mutual_2(m)) ? 3 : 3
 }
 
 function mutual_2(n: Int): Int
-  ensures g(n) == 5 //~ ERROR: assertion failed
+  ensures g(n) == 5 //~ ERROR: a postcondition may not hold
 {
   (forall m: Int :: { g(m) } g(m) == mutual_1(m)) ? 3 : 3
 }
 
 // Through a function that calls it outside of a quantifier.
 function through_plain_call(n: Int): Int
-  ensures g(n) == 5 //~ ERROR: assertion failed
+  ensures g(n) == 5 //~ ERROR: a postcondition may not hold
 {
   (forall m: Int :: { g(m) } g(m) == plain_call(m)) ? 3 : 3
 }
@@ -39,7 +39,7 @@ function plain_call(n: Int): Int
 
 // The quantifier in the postcondition has the same trigger.
 function beside_quantified_post(n: Int): Int
-  ensures g(n) == 5 //~ ERROR: assertion failed: a postcondition may not hold
+  ensures g(n) == 5 //~ ERROR: a postcondition may not hold
   ensures forall m: Int :: { g(m) } g(m) == g(m)
 {
   (forall m: Int :: { g(m) } g(m) == beside_quantified_post(m)) ? 3 : 3
@@ -51,7 +51,7 @@ domain T {
 }
 
 function nested(n: Int): Int
-  ensures g(n) == 5 //~ ERROR: assertion failed
+  ensures g(n) == 5 //~ ERROR: a postcondition may not hold
 {
   t(n) && (forall i: Int :: { t(i) }
     (forall m: Int :: { g(m) } g(m) == nested(m)) ? t(i) : t(i)) ? 3 : 3
@@ -75,5 +75,5 @@ function five(x: Int): Bool
 function through_precondition(n: Int): Int
   ensures n > 0 ==> g(n) == 5
 {
-  (forall m: Int :: { g(m) } m > 0 && holds(through_precondition(m)) && five(g(m))) ? 3 : 3 //~ ERROR: assertion failed
+  (forall m: Int :: { g(m) } m > 0 && holds(through_precondition(m)) && five(g(m))) ? 3 : 3 //~ ERROR: the precondition of a called function may not hold
 }

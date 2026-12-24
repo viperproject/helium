@@ -56,7 +56,7 @@ method in_a_loop(s: Set[Ref], x: Ref, n: Int)
   var v: Int := x.f
   var i: Int := 0
   while (i < n)
-    invariant x in s && (forall r: Ref :: { r in s } r in s ==> acc(r.f)) && x.f == v //~ ERROR: assertion failed
+    invariant x in s && (forall r: Ref :: { r in s } r in s ==> acc(r.f)) && x.f == v //~ ERROR: an invariant may not hold after the body of the loop
   {
     lend_set(s, 1/2)
     lend_set(s, 1/2)

@@ -9,7 +9,7 @@ function assumes_only_inhaled_fact(x: Ref): Int
 
 function owes_exhaled_fact(x: Ref): Int
   requires acc(x.f)
-  ensures [true, result > 0] //~ ERROR: assertion failed
+  ensures [true, result > 0] //~ ERROR: a postcondition may not hold
 {
   x.f
 }

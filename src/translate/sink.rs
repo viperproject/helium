@@ -4,7 +4,7 @@
 //! (resource delta+bool, method effects, function result).
 
 use crate::dhash::HashMap;
-use crate::position::Position;
+use crate::position::Positions;
 
 use crate::vmir::{
     self, BinOp, HeapInst, HeapVal, Inst, InstKind, Literal, PathConds, PermInst, PermVal,
@@ -130,14 +130,14 @@ pub(crate) struct Sink {
     origin: vmir::Origin,
     /// The position of the statement or expression being lowered, stamped onto every
     /// emitted `Inst`. What no text says, as where branches join, has that of the member.
-    pub(crate) pos: Position,
+    pub(crate) pos: Positions,
     /// Whether the text being lowered stands elsewhere, as the contract of a callee at a
     /// call. What it says has the position of the call.
     pub(crate) elsewhere: bool,
 }
 
 impl Sink {
-    pub fn new(val_base: usize, heap_base: usize, pos: Position) -> Self {
+    pub fn new(val_base: usize, heap_base: usize, pos: impl Into<Positions>) -> Self {
         Self {
             insts: Vec::new(),
             val_base,
@@ -153,7 +153,7 @@ impl Sink {
             in_method_body: false,
             pair_side: None,
             origin: vmir::Origin::Body,
-            pos,
+            pos: pos.into(),
             elsewhere: false,
         }
     }
@@ -191,10 +191,10 @@ impl Sink {
     }
 
     /// Run `f`, which lowers what stands at `pos`, and restore the prior position.
-    pub(crate) fn at<R>(&mut self, pos: Position, f: impl FnOnce(&mut Self) -> R) -> R {
-        let prev = self.pos;
+    pub(crate) fn at<R>(&mut self, pos: impl Into<Positions>, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.pos.clone();
         if !self.elsewhere {
-            self.pos = pos;
+            self.pos = pos.into();
         }
         let r = f(self);
         self.pos = prev;
@@ -212,7 +212,7 @@ impl Sink {
     fn push_inst(&mut self, pc: PathConds, kind: InstKind) {
         self.insts.push(Inst {
             origin: self.origin,
-            ..Inst::new(self.pos, pc, kind)
+            ..Inst::new(self.pos.clone(), pc, kind)
         });
     }
 
@@ -222,7 +222,7 @@ impl Sink {
         self.insts.push(Inst {
             origin: self.origin,
             heap: self.heap,
-            ..Inst::new(self.pos, pc, kind)
+            ..Inst::new(self.pos.clone(), pc, kind)
         });
     }
 

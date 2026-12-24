@@ -14,20 +14,20 @@ method keeps_nothing(x: Ref)
 method holds_a_predicate(x: Ref)
   requires acc(x.f) && P(x)
 {
-  keeps_nothing(x) //~ ERROR: assertion failed
+  keeps_nothing(x) //~ ERROR: the precondition may not hold
 }
 
 method holds_a_part(x: Ref)
   requires acc(x.f) && acc(P(x), 1/2)
 {
-  keeps_nothing(x) //~ ERROR: assertion failed
+  keeps_nothing(x) //~ ERROR: the precondition may not hold
 }
 
 method in_a_branch(x: Ref, b: Bool)
   requires acc(x.f) && (b ==> P(x))
 {
   if (b) {
-    keeps_nothing(x) //~ ERROR: assertion failed
+    keeps_nothing(x) //~ ERROR: the precondition may not hold
   }
 }
 
@@ -42,7 +42,7 @@ method calls(x: Ref, b: Bool)
 
 method leaks(x: Ref)
   requires P(x)
-  ensures [true, perm(P(x)) == none] //~ ERROR: assertion failed
+  ensures [true, perm(P(x)) == none] //~ ERROR: a postcondition may not hold
 {
 }
 
@@ -84,7 +84,7 @@ method caller(x: Ref) {
 
 // Viper allows `perm` only in a pair, because the two uses ask different heaps.
 method precondition(x: Ref)
-  requires perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside an inhale-exhale assertion
+  requires perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside a pair
 
 method postcondition(x: Ref)
-  ensures perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside an inhale-exhale assertion
+  ensures perm(x.f) == none //~ ERROR: `perm` in a contract or an invariant is only allowed inside a pair

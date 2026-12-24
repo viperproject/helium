@@ -17,5 +17,6 @@ pub use parsed::*;
 
 pub use globals::{GlobalSignature, Globals, GlobalsCollector};
 pub use interner::{IdentCollector, Interner};
-pub use parser::viper_parser;
-pub use typecheck::{TypeError, typecheck_program, typecheck_program_reporting};
+pub use parser::{parse, viper_parser};
+pub(crate) use typecheck::no_body;
+pub use typecheck::typecheck_program;

@@ -3,7 +3,7 @@
 field f: Int
 
 method uses_forperm(n: Int)
-  requires forperm r: Ref [r.f] :: r.f == n //~ ERROR: unsupported construct: forperm
+  requires forperm r: Ref [r.f] :: r.f == n //~ ERROR: `forperm` is not supported
 {
   assert true
 }

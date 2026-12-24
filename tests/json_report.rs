@@ -6,10 +6,10 @@ use std::process::{Command, Output};
 
 /// The objects of a report and the keys a reader finds in them. The keys are the
 /// field names of the Rust types, so renaming a field shows up here.
-const SCHEMA_5: &[(&str, &str)] = &[
+const SCHEMA_6: &[(&str, &str)] = &[
     (
         "",
-        "schema commit dirty file config ok error results phases total member_times stats \
+        "schema commit dirty file config ok error messages results phases total member_times stats \
          peak_rss_mb",
     ),
     ("/results/0", "name status detail position"),
@@ -42,7 +42,7 @@ fn report(out: &Output) -> Value {
 }
 
 #[test]
-fn schema_5_keeps_its_keys() {
+fn schema_6_keeps_its_keys() {
     // The case needs Z3, so `z3_by_origin` has an entry.
     let out = Command::new(env!("CARGO_BIN_EXE_verify"))
         .env_clear()
@@ -56,8 +56,8 @@ fn schema_5_keeps_its_keys() {
         .expect("verify runs");
     let report = report(&out);
     assert!(out.status.success(), "{report}");
-    assert_eq!(report["schema"], 5);
-    for (object, keys) in SCHEMA_5 {
+    assert_eq!(report["schema"], 6);
+    for (object, keys) in SCHEMA_6 {
         let found = report.pointer(object).and_then(Value::as_object);
         let found = found.unwrap_or_else(|| panic!("no object at `{object}`: {report}"));
         for key in keys.split_whitespace() {
@@ -68,7 +68,7 @@ fn schema_5_keeps_its_keys() {
     assert!(!rules.is_empty() && rules.values().all(Value::is_f64));
 }
 
-/// A warning is in both reports and leaves the verdicts and the exit code alone.
+/// A warning is drawn or in the JSON report, and leaves the verdicts and the exit code alone.
 #[test]
 fn warnings_are_reported_once_per_file() {
     let run = |case: &str, flags: &[&str]| {
@@ -83,19 +83,21 @@ fn warnings_are_reported_once_per_file() {
     };
     let case = "tests/cases/passing/functions/bare_decreases.vpr";
     let message = "`decreases` is ignored, termination is not checked";
-    assert_eq!(
-        report(&run(case, &["--json"]))["warnings"],
-        serde_json::json!([{ "message": message, "members": ["zero", "one"] }])
-    );
-    let text = String::from_utf8(run(case, &[]).stdout).unwrap();
-    let warnings: Vec<_> = text.lines().filter(|l| !l.starts_with("  [OK] ")).collect();
-    let warning = format!("[WARNING] {message} (members: 2, `--json` names them)");
-    assert_eq!(warnings, [warning]);
+    let json = report(&run(case, &["--json"]));
+    let warnings = json["messages"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{json}");
+    assert_eq!(warnings[0]["level"], "warning");
+    assert_eq!(warnings[0]["text"], message);
+    assert_eq!(warnings[0]["members"], serde_json::json!(["zero", "one"]));
+    let out = run(case, &[]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.lines().all(|l| l.starts_with("  [OK] ")), "{text}");
+    let drawn = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(drawn.matches(message).count(), 1, "{drawn}");
 
     let case = "tests/cases/passing/recursion.vpr";
-    assert_eq!(report(&run(case, &["--json"])).get("warnings"), None);
-    let text = String::from_utf8(run(case, &[]).stdout).unwrap();
-    assert!(text.lines().all(|l| l.starts_with("  [OK] ")), "{text}");
+    let json = report(&run(case, &["--json"]));
+    assert_eq!(json["messages"], serde_json::json!([]));
 }
 
 #[test]

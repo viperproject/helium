@@ -566,7 +566,8 @@ pub(crate) fn eval_body_checked(
     mut hook: Option<&mut dyn BodyReads>,
 ) -> Result<(), VerifyError> {
     for inst in insts {
-        check_body_inst(ctx, state, inst, host_pc, &mut hook).map_err(|err| err.at(inst.pos))?;
+        check_body_inst(ctx, state, inst, host_pc, &mut hook)
+            .map_err(|err| err.at(inst.pos.clone()))?;
     }
     Ok(())
 }

@@ -6,5 +6,5 @@ method leak(x: Ref)
   requires acc(x.f, write)
   ensures  acc(x.f, write)
 {
-  exhale acc(x.f, epsilon) //~ ERROR: unsupported construct: epsilon
+  exhale acc(x.f, epsilon) //~ ERROR: `epsilon` is not supported
 }

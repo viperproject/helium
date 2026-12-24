@@ -45,5 +45,5 @@ method calls_in_a_branch(x: Ref, b: Bool, c: Bool)
 
 method folds_all_of_nothing(b: Bool)
 {
-  fold All(Set[Ref](), b) //~ ERROR: assertion failed
+  fold All(Set[Ref](), b) //~ ERROR: the body of `All` may not hold
 }

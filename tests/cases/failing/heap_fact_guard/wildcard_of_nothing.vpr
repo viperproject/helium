@@ -27,7 +27,7 @@ method less_of_nothing(x: Ref, p: Perm)
 
 method postcondition(x: Ref, p: Perm) returns (a: Perm)
   requires p >= none && acc(x.f)
-  ensures a < write //~ ERROR: assertion failed
+  ensures a < write //~ ERROR: a postcondition may not hold
 {
   fold acc(Part(x, p), wildcard)
   a := perm(x.f)

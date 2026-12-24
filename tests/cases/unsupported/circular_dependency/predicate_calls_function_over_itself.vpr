@@ -1,16 +1,16 @@
 // The body of `node` calls `next_of`, which requires and unfolds `node`:
-// neither can be verified first. Both are on the cycle, so both are reported
-// as unsupported. The contract of `next_of` is not reported separately.
+// neither can be verified first. Both are on the cycle, so one message names both.
+// The contract of `next_of` is not reported separately.
 // `uses_function` depends on both, and its note may name either.
 field next: Ref
 field prev: Ref
 
-predicate node(this: Ref) { //~ ERROR: unsupported: circular dependency: `node`, `next_of`
+predicate node(this: Ref) { //~ ERROR: a circular dependency of `node`, `next_of` is not supported
   acc(this.next) && acc(this.prev) &&
   (this.prev != null ==> acc(node(this.prev)) && next_of(this.prev) == this)
 }
 
-function next_of(this: Ref): Ref //~ ERROR: unsupported: circular dependency: `node`, `next_of`
+function next_of(this: Ref): Ref
   requires acc(node(this))
   ensures  unfolding acc(node(this)) in result == this.next
 {

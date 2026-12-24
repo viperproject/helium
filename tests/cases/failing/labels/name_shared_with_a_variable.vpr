@@ -24,27 +24,27 @@ method two_variables(b: Bool) returns (sum: Int) {
 
 // A label may not have a name that is in scope, and its own name is taken for a
 // variable of its block and of those around it.
-method variable_after_label() { //~ ERROR: name `x` already declared in this scope
+method variable_after_label() {
   label x
-  var x: Int := 1
+  var x: Int := 1 //~ ERROR: the name `x` is declared already
 }
 
-method label_after_variable() { //~ ERROR: name `x` already declared in this scope
+method label_after_variable() {
   var x: Int := 1
-  { label x }
+  { label x } //~ ERROR: the name `x` is declared already
 }
 
-method label_in_an_ended_block() { //~ ERROR: name `x` already declared in this scope
+method label_in_an_ended_block() {
   { label x }
-  var x: Int := 1
+  var x: Int := 1 //~ ERROR: the name `x` is declared already
 }
 
-method label_of_a_parameter(x: Int) { //~ ERROR: name `x` already declared in this scope
-  { label x }
+method label_of_a_parameter(x: Int) {
+  { label x } //~ ERROR: the name `x` is declared already
 }
 
 // A method has only one label of a name, or a `goto` would not know which.
-method two_labels() { //~ ERROR: name `x` already declared in this scope
+method two_labels() {
   { label x }
-  { label x }
+  { label x } //~ ERROR: the name `x` is declared already
 }

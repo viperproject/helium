@@ -1,4 +1,4 @@
-use crate::position::Position;
+use crate::position::Positions;
 use crate::vmir::display::VmirDisplay;
 use crate::vmir::{HeapInst, HeapVal, PermInst, PermVal, PureInst, Type, Val};
 
@@ -47,7 +47,7 @@ pub struct Inst {
     pub origin: Origin,
     /// Where the source of this instruction stands. Diagnostic only, too. What no text
     /// says, as where branches join, has the position of its member.
-    pub pos: Position,
+    pub pos: Positions,
 }
 
 /// The Viper construct an [`Inst`] was lowered from: the statement, or the part
@@ -183,16 +183,16 @@ impl From<bool> for Polarity {
 }
 
 impl Inst {
-    /// Construct an instruction for what stands at `pos`, with no check-in heap. A non-empty `pc` gates the
-    /// instruction's side condition; the translation attaches one only where it is
-    /// needed (see the `*_guarded` emitters in `translate`).
-    pub fn new(pos: Position, pc: PathConds, kind: InstKind) -> Self {
+    /// Construct an instruction for what stands at `pos`, with no check-in heap. A
+    /// non-empty `pc` gates the instruction's side condition; the translation attaches
+    /// one only where it is needed (see the `*_guarded` emitters in `translate`).
+    pub fn new(pos: impl Into<Positions>, pc: PathConds, kind: InstKind) -> Self {
         Self {
             pc,
             heap: None,
             kind,
             origin: Origin::Body,
-            pos,
+            pos: pos.into(),
         }
     }
 

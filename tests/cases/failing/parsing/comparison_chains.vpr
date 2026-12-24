@@ -34,6 +34,6 @@ method equality_is_no_link(a: Int, b: Int, c: Int, d: Int)
 
 // A comparison in parentheses is a boolean operand.
 method parentheses_are_no_chain(a: Int, b: Int, c: Int)
-  requires (a < b) < c //~ ERROR: type mismatch
+  requires (a < b) < c //~ ERROR: mismatched types
 {
 }

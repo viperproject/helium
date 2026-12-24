@@ -5,5 +5,5 @@
 field f: Int
 
 function pair(x: Ref, p: Perm): Int //~ NOTE: depends on `pair#requires`, which was not verified
-  requires [p >= none, true] && acc(x.f, p) //~ ERROR: side condition may not hold: permission may be negative
+  requires [p >= none, true] && acc(x.f, p) //~ ERROR: permission may be negative
 { 0 }

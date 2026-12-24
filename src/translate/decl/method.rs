@@ -6,6 +6,8 @@
 //! normalised into a chain of synthetic binary-join blocks.
 
 use crate::dhash::{HashMap, HashSet};
+use crate::message::Message;
+use crate::position::Position;
 use std::marker::PhantomData;
 
 use lasso::Spur;
@@ -16,8 +18,7 @@ use crate::translate::sink::{PairSide, Sink};
 use crate::translate::spatial::{self, SpatialMode, spatial_contains_pair};
 use crate::translate::{DeclSlot, Declarator, Definer};
 use crate::translate::{
-    Declared, Metaed, MethodContracts, TranslationContext, TranslationError, lower_type, pure_exp,
-    resource,
+    Declared, Metaed, MethodContracts, TranslationContext, lower_type, pure_exp, resource,
 };
 use crate::viper::cfg::{self, BlockId, EdgeSide, Terminator};
 use crate::viper::typed;
@@ -122,7 +123,7 @@ impl MethodTranslator<'_, Metaed> {
         self,
         ctx: &TranslationContext<'_>,
         definer: &mut impl Definer,
-    ) -> Result<(), TranslationError> {
+    ) -> Result<(), Message> {
         let MethodTranslator {
             src: m,
             silver_name,
@@ -245,22 +246,37 @@ impl MethodTranslator<'_, Metaed> {
     }
 }
 
+/// Where the label `name` is declared.
+fn label_position(block: &typed::StmtBlock, name: Spur) -> Option<Position> {
+    use typed::StatementKind as S;
+    block.stmts.iter().find_map(|stmt| match &stmt.kind {
+        S::Label(label, _) => (*label == name).then_some(stmt.pos),
+        S::Block(block) | S::While(_, _, block) => label_position(block, name),
+        S::If(_, then, else_) => {
+            let mut blocks = std::iter::once(then).chain(else_);
+            blocks.find_map(|block| label_position(block, name))
+        }
+        _ => None,
+    })
+}
+
 pub(crate) fn lower_method(
     b: &TranslationContext<'_>,
     m: &typed::Method,
     name: Spur,
     body: &typed::StmtBlock,
-) -> Result<vmir::Method, TranslationError> {
+) -> Result<vmir::Method, Message> {
     // The basic-block CFG is preserved as a `vmir::Block` graph: blocks are
     // emitted in topological order, each lowered under its reaching path
     // condition. At a join, phi (`ite`) nodes reconcile the variables and a
     // `HeapInst::Merge` the heaps.
-    let cfg = cfg::build_cfg(body).map_err(|err| {
-        let name = |label| b.interner.resolve(&label).to_string();
-        match err {
-            cfg::CfgError::JumpIntoLoop(label) => TranslationError::JumpIntoLoop(name(label)),
-            cfg::CfgError::UndefinedLabel(label) => TranslationError::UnknownIdent(name(label)),
+    let cfg = cfg::build_cfg(body).map_err(|err| match err {
+        cfg::CfgError::JumpIntoLoop(label) => {
+            Message::unsupported("a jump into the body of a loop")
+                .at(label_position(body, label).expect("the jump has a goal"))
+                .label("a jump to here does not pass the head of the loop")
         }
+        cfg::CfgError::UndefinedLabel(label) => b.unknown(label),
     })?;
 
     let mut sink = Sink::new(0, 0, m.pos);
@@ -363,7 +379,7 @@ pub(crate) fn lower_method(
 
         // --- join phase: reach/edge emissions ---
         sink.set_origin(vmir::Origin::Join);
-        sink.pos = m.pos;
+        sink.pos = m.pos.into();
         let join_mark = sink.insts.len();
         let (pc, edges, level_pcs) = if is_entry {
             (PathConds::default(), Vec::new(), Vec::new())
@@ -646,7 +662,7 @@ pub(crate) fn lower_method(
                 // invariant grants, at the havoc'd values.
                 let h = lower_invariant(b, &env, sink, HeapVal::Empty, invariant, false, &old);
                 sink.set_origin(prev);
-                Ok::<_, TranslationError>((frame, h?))
+                Ok::<_, Message>((frame, h?))
             })?;
             real_join.extend(sink.take_since(mark));
             frame_of.insert(bid, frame);
@@ -674,11 +690,12 @@ pub(crate) fn lower_method(
             }
             let mut heap = h_in;
             for stmt in &blk.stmts {
-                sink.pos = stmt.pos;
-                let stmt = &stmt.kind;
-                heap = sink.with_origin(stmt_origin(stmt), |sink| {
-                    lower_stmt(b, &mut env, sink, heap, baseline, &mut labeled, stmt)
-                })?;
+                sink.pos = stmt.pos.into();
+                let kind = &stmt.kind;
+                let lowered = sink.with_origin(stmt_origin(kind), |sink| {
+                    lower_stmt(b, &mut env, sink, heap, baseline, &mut labeled, kind)
+                });
+                heap = lowered.map_err(|error| error.at(stmt.pos))?;
             }
             sink.set_origin(match &blk.term {
                 Terminator::Branch { .. } => vmir::Origin::BranchCond,
@@ -706,7 +723,10 @@ pub(crate) fn lower_method(
                 // At each exit, exhale the postcondition under this block's
                 // pc against the final values of the return variables.
                 Terminator::Return => {
-                    sink.pos = m.ensures.as_ref().map_or(m.pos, |e| e.pos);
+                    sink.pos = match &m.ensures {
+                        Some(ensures) => ensures.pos.clone(),
+                        None => m.pos.into(),
+                    };
                     if let Some(ensures) = in_place.and_then(|m| m.ensures.as_ref()) {
                         let old = pure_exp::OldHeaps {
                             baseline,
@@ -754,7 +774,7 @@ pub(crate) fn lower_method(
                 }
                 Terminator::Goto(_) => None,
             };
-            Ok::<_, TranslationError>((heap, cond))
+            Ok::<_, Message>((heap, cond))
         })?;
         current_heap = new_heap;
         if let Some(c) = &cond {
@@ -860,7 +880,7 @@ fn lower_invariant(
     invariant: Option<&typed::SpatialMethodExp>,
     exhaled: bool,
     old: &pure_exp::OldHeaps<'_>,
-) -> Result<HeapVal, TranslationError> {
+) -> Result<HeapVal, Message> {
     let Some(invariant) = invariant else {
         return Ok(heap);
     };
@@ -878,7 +898,7 @@ fn inhale(
     heap: HeapVal,
     old: Option<&pure_exp::OldHeaps<'_>>,
     exp: &typed::SpatialMethodExp,
-) -> Result<HeapVal, TranslationError> {
+) -> Result<HeapVal, Message> {
     let mode = SpatialMode::Inhale;
     let (h_out, bv) = sink.with_pair_side(PairSide::Inhale, |sink| {
         spatial::lower_spatial(b, env, sink, heap, mode, old, exp)
@@ -900,13 +920,13 @@ fn exhale(
     heap: HeapVal,
     old: Option<&pure_exp::OldHeaps<'_>>,
     exp: &typed::SpatialMethodExp,
-) -> Result<HeapVal, TranslationError> {
+) -> Result<HeapVal, Message> {
     let mode = SpatialMode::Exhale { value_heap: heap };
     let (h_out, bv) = sink.with_pair_side(PairSide::Exhale, |sink| {
         spatial::lower_spatial(b, env, sink, heap, mode, old, exp)
     })?;
     if let Some(v) = bv {
-        sink.at(exp.pos, |sink| {
+        sink.at(exp.pos.clone(), |sink| {
             sink.with_heap(heap, |sink| sink.emit_assert(v))
         });
     }
@@ -936,7 +956,7 @@ fn lower_contract_check(
     b: &TranslationContext<'_>,
     m: &typed::Method,
     name: Spur,
-) -> Result<vmir::Method, TranslationError> {
+) -> Result<vmir::Method, Message> {
     let mut sink = Sink::new(0, 0, m.pos);
     sink.in_method_body = true;
     let mut env = HashMap::default();
@@ -1032,7 +1052,7 @@ fn lower_stmt(
     baseline: HeapVal,
     labeled: &mut HashMap<Spur, HeapVal>,
     stmt: &typed::StatementKind,
-) -> Result<HeapVal, TranslationError> {
+) -> Result<HeapVal, Message> {
     use typed::StatementKind as S;
     assert!(
         sink.branch_conds().is_empty(),
@@ -1049,7 +1069,9 @@ fn lower_stmt(
         }
         S::Var(idents, Some(typed::AssignRhs::Exp(pure))) => {
             if idents.len() != 1 {
-                return Err(TranslationError::Unsupported("multi-LHS var := exp"));
+                return Err(Message::unsupported(
+                    "an assignment of one value to several targets",
+                ));
             }
             let old = pure_exp::OldHeaps {
                 baseline,
@@ -1086,15 +1108,15 @@ fn lower_stmt(
                 match lhs {
                     typed::AssignLhs::Var(name) => ret_names.push(name.0),
                     typed::AssignLhs::Field(_, _) => {
-                        return Err(TranslationError::Unsupported("field lvalue"));
+                        return Err(Message::unsupported(
+                            "an assignment to a field from a call or `new`",
+                        ));
                     }
                 }
             }
             for spur in &ret_names {
                 if !env.contains_key(spur) {
-                    return Err(TranslationError::UnknownIdent(
-                        b.interner.resolve(spur).to_string(),
-                    ));
+                    return Err(b.unknown(*spur));
                 }
             }
             // The targets are havocked at the callee's declared result types
@@ -1131,7 +1153,9 @@ fn lower_stmt(
         }
         S::Assign(lhss, typed::AssignRhs::Exp(pure)) => {
             if lhss.len() != 1 {
-                return Err(TranslationError::Unsupported("multi-LHS assign := exp"));
+                return Err(Message::unsupported(
+                    "an assignment of one value to several targets",
+                ));
             }
             let old = pure_exp::OldHeaps {
                 baseline,
@@ -1158,18 +1182,24 @@ fn lower_stmt(
         }
         S::Var(idents, Some(typed::AssignRhs::New(fields))) => {
             if idents.len() != 1 {
-                return Err(TranslationError::Unsupported("multi-LHS var := new"));
+                return Err(Message::unsupported(
+                    "an assignment of one value to several targets",
+                ));
             }
             lower_new(b, env, sink, current_heap, idents[0].name.0, fields)
         }
         S::Assign(lhss, typed::AssignRhs::New(fields)) => {
             if lhss.len() != 1 {
-                return Err(TranslationError::Unsupported("multi-LHS assign := new"));
+                return Err(Message::unsupported(
+                    "an assignment of one value to several targets",
+                ));
             }
             let name = match &lhss[0] {
                 typed::AssignLhs::Var(n) => n.0,
                 typed::AssignLhs::Field(_, _) => {
-                    return Err(TranslationError::Unsupported("field lvalue"));
+                    return Err(Message::unsupported(
+                        "an assignment to a field from a call or `new`",
+                    ));
                 }
             };
             lower_new(b, env, sink, current_heap, name, fields)
@@ -1245,7 +1275,7 @@ fn lower_new(
     current_heap: HeapVal,
     lhs: Spur,
     fields: &[typed::Ident],
-) -> Result<HeapVal, TranslationError> {
+) -> Result<HeapVal, Message> {
     let v = sink.emit_pure(Type::Ref, PureInst::Fresh);
     env.insert(lhs, v.clone());
 
@@ -1288,7 +1318,7 @@ fn lower_fold_unfold(
     labeled: &HashMap<Spur, HeapVal>,
     pwp: &typed::PredicateWithPerm<typed::MethodBodyExt>,
     is_fold: bool,
-) -> Result<HeapVal, TranslationError> {
+) -> Result<HeapVal, Message> {
     let old = pure_exp::OldHeaps { baseline, labeled };
     let hctx = pure_exp::HeapCtx::same_with_old(current_heap, &old);
     let (call, perm) = pure_exp::lower_pred_call(b, env, sink, hctx, pwp)?;
@@ -1309,7 +1339,7 @@ fn lower_method_call(
     call: &typed::Call<typed::MethodBodyExt>,
     ret_names: &[Spur],
     ret_types: &[vmir::Type],
-) -> Result<HeapVal, TranslationError> {
+) -> Result<HeapVal, Message> {
     // Lower argument expressions (may contain `old(...)`).
     let old = pure_exp::OldHeaps { baseline, labeled };
     let mut args: Vec<Val> = Vec::with_capacity(call.args.len());

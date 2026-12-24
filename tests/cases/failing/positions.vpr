@@ -1,9 +1,9 @@
 // A failure has the line of the innermost expression that it comes from, or else of
-// the statement. Code from the body of a macro has the position of its use.
+// the statement. Code from the body of a macro keeps its position there.
 //
 // An assertion that is not proven has the line where it starts, without parentheses
-// around it. If a contract or a loop has several clauses, the line is that of the member or
-// the loop. The suite puts such a failure on the line of the condition that does not hold.
+// around it. If a contract or a loop has several clauses, it has the places of all of them.
+// The suite puts such a failure on the line of the condition that does not hold.
 // A missing permission has a line of its own.
 
 field f: Int
@@ -60,7 +60,7 @@ method body_of_an_inner_quantifier(n: Int) {
 }
 
 method negated_clause(a: Int) returns (r: Int)
-  ensures !( //~ ERROR: assertion failed
+  ensures !( //~ ERROR: a postcondition may not hold
     r == a)
 {
   r := a
@@ -143,11 +143,11 @@ method with_a_pair(a: Int)
 method call(a: Int)
   requires a > 0
 {
-  needs_two(a) //~ ERROR: assertion failed
+  needs_two(a) //~ ERROR: the precondition of `needs_two` may not hold
 }
 
 method call_with_a_pair(a: Int) {
-  with_a_pair(a) //~ ERROR: assertion failed
+  with_a_pair(a) //~ ERROR: the precondition may not hold
 }
 
 method invariant_on_entry(a: Int) {
@@ -186,13 +186,14 @@ function get(x: Ref): Int
 method call_in_a_contract_with_a_pair(x: Ref)
   requires acc(x.f) && x.f > 0
   ensures [true, acc(x.f) &&
-    get(x) > 0] //~ ERROR: assertion failed
+    get(x) > 0] //~ ERROR: the precondition of `get` may not hold
 {
   x.f := 0
 }
 
-define positive(a) a >= a &&
+define positive(a) a >= a && //~ ERROR: assertion failed
   a > 0
+  //~^^ ERROR: assertion failed
 
 define check(a) {
   assert a == a
@@ -200,11 +201,11 @@ define check(a) {
 }
 
 method macro_for_an_expression(a: Int) {
-  assert positive(a) //~ ERROR: assertion failed
+  assert positive(a)
 }
 
 method macro_for_statements(a: Int) {
-  check(a) //~ ERROR: assertion failed
+  check(a)
 }
 
 method argument_of_a_macro(a: Int, b: Int) {

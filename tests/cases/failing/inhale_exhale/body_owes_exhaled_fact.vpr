@@ -1,6 +1,6 @@
 // The body must prove `B`, whatever its callers assume.
 method m() returns (y: Int)
-  ensures [true, y > 0] //~ ERROR: assertion failed
+  ensures [true, y > 0] //~ ERROR: a postcondition may not hold
 {
   y := 0
 }

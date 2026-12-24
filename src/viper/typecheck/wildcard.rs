@@ -21,14 +21,14 @@
 //! and a `wildcard` inside an access predicate but outside its amount
 //! (`acc(g(wildcard).f, 1/2)`).
 
+use crate::message::Message;
+use crate::position::Position;
 use crate::viper::parsed::ast::*;
 use crate::viper::visit::AstVisitor;
 
-use super::TypeError;
-
 /// Check Silver's `wildcard` placement rules over one declaration. The first
 /// violation in source order is the one reported.
-pub(super) fn check_wildcard_usage(decl: &Declaration) -> Result<(), TypeError> {
+pub(super) fn check_wildcard_usage(decl: &Declaration) -> Result<(), Message> {
     let mut checker = Checker {
         in_function: matches!(decl, Declaration::Function(_)),
         inside_access: false,
@@ -44,12 +44,13 @@ struct Checker {
     /// Under an access predicate (`acc(..)` or a predicate assertion `P(..)`),
     /// Silver's `insideAccessPredicateStatus`.
     inside_access: bool,
-    found: Option<TypeError>,
+    found: Option<Message>,
 }
 
 impl Checker {
-    fn hit(&mut self, e: TypeError) {
-        self.found.get_or_insert(e);
+    fn hit(&mut self, text: &str, position: Position) {
+        let error = || Message::error(text).at(position);
+        self.found.get_or_insert_with(error);
     }
 
     /// Walk `f` with `inside_access` set to `inside`, restoring it after.
@@ -67,13 +68,16 @@ impl AstVisitor for Checker {
             && !matches!(&*acc.perm.kind, ExpKind::Const(ConstKind::Wildcard))
             && contains_wildcard(&acc.perm)
         {
-            self.hit(TypeError::WildcardInCompoundPermission);
+            self.hit(
+                "`wildcard` can only be the whole amount of an access predicate",
+                acc.perm.pos,
+            );
         }
         self.inside(true, |c| c.visit_inner(acc));
     }
 
-    fn visit_exp_kind(&mut self, exp: &ExpKind) {
-        match exp {
+    fn visit_exp(&mut self, exp: &Exp) {
+        match &*exp.kind {
             // `P(..)` as an assertion is Silver's `PredicateAccessPredicate`, so
             // its arguments are inside an access predicate.
             ExpKind::Call(call) if matches!(call.kind, Some(ExpCallKind::Predicate)) => {
@@ -87,13 +91,10 @@ impl AstVisitor for Checker {
                 }
                 _ => self.visit_inner(exp),
             },
+            ExpKind::Const(ConstKind::Wildcard) if !self.inside_access => {
+                self.hit("`wildcard` is only allowed in an access predicate", exp.pos)
+            }
             _ => self.visit_inner(exp),
-        }
-    }
-
-    fn enter_const_kind(&mut self, c: &ConstKind) {
-        if matches!(c, ConstKind::Wildcard) && !self.inside_access {
-            self.hit(TypeError::WildcardOutsideAccessPredicate);
         }
     }
 }

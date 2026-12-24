@@ -15,7 +15,7 @@ method a_method_call() {
 method a_function_call() {
   var a: Int
   var b: Int
-  a, b := @tool.note("x") one(1) //~ ERROR: expects 1 target(s) on LHS, found 2
+  a, b := @tool.note("x") one(1) //~ ERROR: 1 value assigned to 2 targets
 }
 
 method one_target() {

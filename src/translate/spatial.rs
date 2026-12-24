@@ -2,13 +2,14 @@
 //! `assume` and `refute`, a single boolean over the held heap).
 
 use crate::dhash::HashMap;
+use crate::message::Message;
 
 use lasso::Spur;
 
 use crate::translate::pure_exp::{self, HeapCtx, OldHeaps, PureExt};
 use crate::translate::resource::lower_resource_addr;
 use crate::translate::sink::{PairSide, PcKind, Sink};
-use crate::translate::{TranslationContext, TranslationError, resource};
+use crate::translate::{TranslationContext, resource};
 use crate::viper::typed;
 use crate::vmir::{self, FALSE, HeapInst, HeapVal, PermVal, Polarity, PureInst, TRUE, Type, Val};
 
@@ -67,8 +68,8 @@ pub(crate) fn lower_spatial_never<Ext: PureExt>(
     heap_base: usize,
     read_only: bool,
     pair_side: Option<PairSide>,
-) -> Result<vmir::ResourceBody, TranslationError> {
-    let mut sink = Sink::new(val_base, heap_base, exp.pos);
+) -> Result<vmir::ResourceBody, Message> {
+    let mut sink = Sink::new(val_base, heap_base, exp.pos.clone());
     sink.read_only = read_only;
     sink.pair_side = pair_side;
     sink.in_resource_body = true;
@@ -84,6 +85,7 @@ pub(crate) fn lower_spatial_never<Ext: PureExt>(
     Ok(vmir::ResourceBody {
         insts: sink.insts,
         res: (h, bv.unwrap_or(TRUE)),
+        pos: exp.pos.clone(),
     })
 }
 
@@ -127,13 +129,14 @@ pub(crate) fn lower_pure_precond_body(
     exp: &typed::SpatialExp<typed::HeapExt>,
     val_base: usize,
     pair_side: Option<PairSide>,
-) -> Result<vmir::FunctionBody, TranslationError> {
-    let mut sink = Sink::new(val_base, 0, exp.pos);
+) -> Result<vmir::FunctionBody, Message> {
+    let mut sink = Sink::new(val_base, 0, exp.pos.clone());
     sink.pair_side = pair_side;
     let bv = lower_assumption(b, env, &mut sink, HeapVal::Empty, None, exp)?;
     Ok(vmir::FunctionBody {
         insts: sink.insts,
         res: bv,
+        pos: exp.pos.clone(),
     })
 }
 
@@ -144,8 +147,8 @@ pub(crate) fn lower_spatial_ensures(
     val_base: usize,
     initial_heap: HeapVal,
     snap_entry: Option<pure_exp::SnapEntry>,
-) -> Result<vmir::ResourceBody, TranslationError> {
-    let mut sink = Sink::new(val_base, 0, exp.pos);
+) -> Result<vmir::ResourceBody, Message> {
+    let mut sink = Sink::new(val_base, 0, exp.pos.clone());
     sink.in_resource_body = true;
     // A two-state ensures opens with a bound `inhale` of `req(args)`:
     // reconstruct the method pre-state from the trailing snapshot parameter.
@@ -184,6 +187,7 @@ pub(crate) fn lower_spatial_ensures(
     Ok(vmir::ResourceBody {
         insts: sink.insts,
         res: (h, bv.unwrap_or(TRUE)),
+        pos: exp.pos.clone(),
     })
 }
 
@@ -207,8 +211,8 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
     mode: SpatialMode,
     old: Option<&OldHeaps>,
     exp: &typed::SpatialExp<Ext>,
-) -> Result<(HeapVal, Option<Val>), TranslationError> {
-    sink.at(exp.pos, |sink| {
+) -> Result<(HeapVal, Option<Val>), Message> {
+    sink.at(exp.pos.clone(), |sink| {
         lower_spatial_kind(b, env, sink, acc_heap, mode, old, &exp.exp)
     })
 }
@@ -221,7 +225,7 @@ fn lower_spatial_kind<Ext: PureExt>(
     mode: SpatialMode,
     old: Option<&OldHeaps>,
     exp: &typed::SpatialExpKind<Ext>,
-) -> Result<(HeapVal, Option<Val>), TranslationError> {
+) -> Result<(HeapVal, Option<Val>), Message> {
     use typed::SpatialExpKind as S;
     // Heaps to read heap-dependent sub-expressions from at this point.
     let hctx = mode.heap_ctx(acc_heap, old);
@@ -366,7 +370,7 @@ fn lower_spatial_split<Ext: PureExt>(
     c: Val,
     then: &typed::SpatialExp<Ext>,
     else_: &typed::SpatialExp<Ext>,
-) -> Result<(HeapVal, Option<Val>), TranslationError> {
+) -> Result<(HeapVal, Option<Val>), Message> {
     // Both arms add their gated chunks to the same timeline, in order:
     // then onto `acc_heap`, else onto the then-result. No heap ternary;
     // the else arm's negative polarity is applied by flipping ternary
@@ -397,7 +401,7 @@ fn lower_acc<Ext: PureExt>(
     hctx: HeapCtx<'_>,
     res: &typed::ResourceExp<Ext>,
     perm: &typed::TypedPureExp<Ext>,
-) -> Result<(Val, PermVal), TranslationError> {
+) -> Result<(Val, PermVal), Message> {
     let perm = if is_wildcard(perm) {
         PermVal::Wildcard
     } else {
@@ -436,7 +440,7 @@ fn lower_quant_chunks<Ext: PureExt>(
     sink: &mut Sink,
     hctx: HeapCtx<'_>,
     q: &typed::QuantPerm<Ext>,
-) -> Result<vmir::QuantChunks, TranslationError> {
+) -> Result<vmir::QuantChunks, Message> {
     let n = q.bound.len();
     let bound: Vec<Type> = q.bound.iter().map(|bv| b.lower_type(&bv.ty)).collect();
     let binder_base = sink.val_base + sink.val_count;
@@ -464,7 +468,7 @@ fn lower_quant_chunks<Ext: PureExt>(
     }
 
     // Body permission temps are local to the body, so its counter starts at 0.
-    let mut inner = Sink::new(binder_base + n, 0, sink.pos);
+    let mut inner = Sink::new(binder_base + n, 0, sink.pos.clone());
     inner.read_only = sink.read_only;
     inner.elsewhere = sink.elsewhere;
     let hctx = HeapCtx {
@@ -476,7 +480,7 @@ fn lower_quant_chunks<Ext: PureExt>(
     // side conditions are guarded by it (it rides in their insts' `pc`), and
     // the amount is gated `cond ? p : 0`. A trivially true `cond` (no
     // implication in the source) pushes nothing.
-    let lower_loc_perm = |inner: &mut Sink| -> Result<(Val, PermVal), TranslationError> {
+    let lower_loc_perm = |inner: &mut Sink| -> Result<(Val, PermVal), Message> {
         let loc = lower_resource_addr(b, &inner_env, inner, hctx, &q.res)?;
         let perm = if is_wildcard(&q.perm) {
             PermVal::write()
@@ -530,7 +534,7 @@ pub(crate) fn lower_assumption<Ext: PureExt>(
     heap: HeapVal,
     old: Option<&OldHeaps>,
     exp: &typed::SpatialExp<Ext>,
-) -> Result<Val, TranslationError> {
+) -> Result<Val, Message> {
     use typed::SpatialExpKind as S;
     let hctx = HeapCtx {
         value: heap,
@@ -578,9 +582,9 @@ pub(crate) fn lower_assumption<Ext: PureExt>(
             }
         },
         S::Pure(p) => pure_exp::lower(b, env, sink, hctx, p),
-        S::Forall(_) => Err(TranslationError::Unsupported(
-            "quantified permission in assume",
-        )),
+        S::Forall(_) => {
+            Err(Message::unsupported("a quantified permission in `assume`").at(exp.pos.clone()))
+        }
     }
 }
 
@@ -595,7 +599,7 @@ fn lower_assumption_split<Ext: PureExt>(
     c: Val,
     then: &typed::SpatialExp<Ext>,
     else_: &typed::SpatialExp<Ext>,
-) -> Result<Val, TranslationError> {
+) -> Result<Val, Message> {
     let bt = sink.with_cond(c.clone(), Polarity::Positive, PcKind::Branch, |sink| {
         lower_assumption(b, env, sink, heap, old, then)
     })?;

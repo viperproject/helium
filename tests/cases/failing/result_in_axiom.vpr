@@ -6,7 +6,7 @@
 domain D {
   function foo(x: Int): Int
 
-  axiom { forall x: Int :: { foo(x) } foo(x) == result } //~ ERROR: `result` not allowed in this context
+  axiom { forall x: Int :: { foo(x) } foo(x) == result } //~ ERROR: `result` is not allowed here
 }
 
 method client() { //~ NOTE: depends on `D`, which was not verified

@@ -7,5 +7,5 @@ field f: Int
 
 method two_element_set_constant_receiver(r: Ref, q: Ref)
 {
-  inhale forall x: Ref :: x in Set(r, q) ==> acc(r.f) //~ ERROR: side condition may not hold: quantified permission might not be injective
+  inhale forall x: Ref :: x in Set(r, q) ==> acc(r.f) //~ ERROR: quantified permission might not be injective
 }

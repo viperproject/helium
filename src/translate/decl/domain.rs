@@ -13,6 +13,7 @@
 //! that binds only types, with triggers inferred by [`generic_root`].
 
 use crate::dhash::{HashMap, HashSet};
+use crate::message::Message;
 use crate::position::Position;
 use std::marker::PhantomData;
 
@@ -21,7 +22,7 @@ use lasso::Spur;
 use crate::translate::context::DomainFnSig;
 use crate::translate::lower_type;
 use crate::translate::{DeclSlot, Declarator, Definer};
-use crate::translate::{Declared, Metaed, TranslationContext, TranslationError, pure_exp};
+use crate::translate::{Declared, Metaed, TranslationContext, pure_exp};
 use crate::viper::typed;
 use crate::vmir;
 use crate::vmir::{InstKind, PureInst, QuantTrigger, TrigHead, TrigTerm, Val};
@@ -126,7 +127,7 @@ impl DomainTranslator<'_, Metaed> {
         self,
         ctx: &mut TranslationContext<'_>,
         definer: &mut impl Definer,
-    ) -> Result<(), TranslationError> {
+    ) -> Result<(), Message> {
         let name_str = ctx.interner.resolve(&self.silver_name).to_string();
         let name = definer.intern_name(&name_str);
         let domain_params: Vec<Spur> = self.src.type_params.iter().map(|i| i.0).collect();
@@ -198,7 +199,13 @@ impl DomainTranslator<'_, Metaed> {
                 match generic_root(ax.exp.pos, body, order.len()) {
                     Some(body) => body,
                     None => {
-                        result = Err(TranslationError::UntypedGenericAxiom(ax_name));
+                        // The verifier instantiates it only at the types that the matches of
+                        // its trigger fix, so it could never be assumed.
+                        let what = format!(
+                            "the type parameter of the axiom `{ax_name}`, which no trigger fixes,"
+                        );
+                        let note = "no application in the axiom has it in its type arguments";
+                        result = Err(Message::unsupported(what).note(note).at(ax.exp.pos));
                         break;
                     }
                 }
@@ -364,6 +371,7 @@ fn generic_root(
             InstKind::Pure(vmir::Type::Bool, PureInst::Forall(Box::new(wrapper))),
         )],
         res: Val::Temp(0),
+        pos: pos.into(),
     })
 }
 

@@ -1,4 +1,5 @@
 pub mod config;
+pub mod message;
 pub mod peak_memory;
 pub mod pipeline;
 pub mod position;

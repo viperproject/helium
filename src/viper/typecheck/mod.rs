@@ -1,5 +1,6 @@
 use crate::dhash::{HashMap, HashSet};
-use crate::position::Position;
+use crate::message::{Message, wrong_number};
+use crate::position::{Position, Positions};
 use lasso::Spur;
 use rusttyc::{TcKey, TypeChecker, VarlessTypeChecker};
 
@@ -16,6 +17,7 @@ use crate::viper::{
     unsupported::{
         mentions_acc, mentions_acc_in_pair, mentions_old, mentions_pair, mentions_perm_outside_pair,
     },
+    visit::AstVisitable,
 };
 
 use annotations::InstDepth;
@@ -25,7 +27,11 @@ mod lattice;
 mod wildcard;
 
 use crate::viper::typed::BuiltinCollection;
-pub use error::TypeError;
+pub(crate) use error::no_body;
+use error::{
+    TypeError, already_declared, field_folded, labelled_old, no_field, no_label, not_a_location,
+    not_declared, old_not_allowed, predicate_as_value, type_name, wrong_target_number,
+};
 use lattice::{ELEMENT, INDEX, MEMBER, MEMBERSHIP, ViperTcType, type_to_tc};
 // ==========================================
 // 3. Context types
@@ -43,7 +49,7 @@ fn check_predicate_foldable(
     globals: &Globals,
     interner: &Interner,
     name: Spur,
-) -> Result<(), TypeError> {
+) -> Result<(), Message> {
     let foldable = globals
         .resolve(name)
         .and_then(|s| s.as_predicate())
@@ -51,9 +57,7 @@ fn check_predicate_foldable(
     if foldable {
         Ok(())
     } else {
-        Err(TypeError::AbstractPredicateNotFoldable(
-            interner.resolve(&name).to_string(),
-        ))
+        Err(no_body(interner.resolve(&name)))
     }
 }
 
@@ -66,7 +70,7 @@ fn check_type(
     globals: &Globals,
     interner: &Interner,
     type_params: &[Spur],
-) -> Result<(), TypeError> {
+) -> Result<(), Message> {
     use crate::viper::parsed::ast::TypeKind as P;
     let check = |ty| check_type(ty, globals, interner, type_params);
     match &ty.kind {
@@ -85,15 +89,15 @@ fn check_type(
                 None => match interner.resolve(&name) {
                     "Seq" | "Set" | "Multiset" => 1,
                     "Map" => 2,
-                    other => return Err(TypeError::UndeclaredType(other.to_string())),
+                    other => {
+                        let error = format!("cannot find the type `{other}`");
+                        return Err(Message::error(error).at(ty.pos));
+                    }
                 },
             };
             if args.len() != expected {
-                return Err(TypeError::WrongTypeArgCount {
-                    name: interner.resolve(&name).to_string(),
-                    expected,
-                    found: args.len(),
-                });
+                let name = interner.resolve(&name);
+                return Err(wrong_number(name, "type argument", expected, args.len()).at(ty.pos));
             }
             args.iter().try_for_each(check)
         }
@@ -111,7 +115,7 @@ fn lower_type(
     globals: &Globals,
     interner: &Interner,
     type_params: &[Spur],
-) -> Result<Type, TypeError> {
+) -> Result<Type, Message> {
     check_type(ty, globals, interner, type_params)?;
     Ok(Type::lower(ty, type_params))
 }
@@ -129,6 +133,8 @@ struct LocalEnv<'g> {
     /// `Generic` is legal without a `subst` entry and unifies only with itself.
     type_params: &'g [Spur],
     locals: HashMap<Spur, TypedIdent>,
+    /// Where each variable was declared, the last one of its name.
+    positions: HashMap<Spur, Position>,
     names: MethodNames,
     /// The method's parameters: in scope like any local, but not assignable.
     params: HashSet<Spur>,
@@ -151,6 +157,7 @@ impl<'g> LocalEnv<'g> {
             interner,
             type_params: &[],
             locals: HashMap::default(),
+            positions: HashMap::default(),
             names: MethodNames::default(),
             params: HashSet::default(),
             declared_order: Vec::new(),
@@ -167,13 +174,20 @@ impl<'g> LocalEnv<'g> {
         self.globals.resolve(name).is_some() || self.locals.contains_key(&name)
     }
 
-    fn add_local(&mut self, decl: &viper::IdnDecl, ty: Type) -> Result<&TypedIdent, TypeError> {
+    /// The error for declaring `name` again.
+    fn already_declared(&self, name: Spur) -> Message {
+        let error = already_declared(self.interner.resolve(&name));
+        match self.positions.get(&name) {
+            Some(&first) => error.context(first, "first declared here"),
+            None => error,
+        }
+    }
+
+    fn add_local(&mut self, decl: &viper::IdnDecl, ty: Type) -> Result<&TypedIdent, Message> {
         let name = decl.0.id();
         let taken = self.taken.get(&name).is_some_and(|&id| id >= self.scope);
         if self.declared(name) || taken {
-            return Err(TypeError::ShadowedName(
-                self.interner.resolve(&name).to_string(),
-            ));
+            return Err(self.already_declared(name).at(decl.0.pos));
         }
         let id = match self.names.locals.get_mut(&name) {
             Some(ids) => ids.pop_front().expect("each `var` was given a name"),
@@ -181,6 +195,7 @@ impl<'g> LocalEnv<'g> {
             None => name,
         };
         self.declared_order.push(name);
+        self.positions.insert(name, decl.0.pos);
         Ok(self.locals.entry(name).or_insert(TypedIdent {
             pos: decl.0.pos,
             name: Ident(id),
@@ -194,8 +209,25 @@ impl<'g> LocalEnv<'g> {
             .map_or(Ident(name), |local| local.name)
     }
 
-    fn lower_type(&self, ty: &viper::Type) -> Result<Type, TypeError> {
+    fn lower_type(&self, ty: &viper::Type) -> Result<Type, Message> {
         lower_type(ty, self.globals, self.interner, self.type_params)
+    }
+
+    /// The types of `checked`, an expression or an access, from what `constrain` asks of
+    /// them.
+    fn infer<E: AstVisitable>(
+        &self,
+        checked: &mut E,
+        result_ty: Option<Type>,
+        constrain: impl FnOnce(&mut ConstraintCtx, &mut E) -> Result<(), TypeError>,
+    ) -> Result<TypeTable, Message> {
+        let mut c = ConstraintCtx::new(self, result_ty);
+        constrain(&mut c, checked)
+            .and_then(|()| {
+                c.resolve_overloads()?;
+                Ok(c.tc.type_check()?)
+            })
+            .map_err(|error| error.explain(checked, self.interner))
     }
 
     /// Typecheck a pure expression and lower it to `typed`.
@@ -206,16 +238,14 @@ impl<'g> LocalEnv<'g> {
         exp: &mut viper::Exp,
         expected: &Type,
         result_ty: Option<Type>,
-    ) -> Result<TypedPureExp<Ext>, TypeError> {
-        let mut c = ConstraintCtx::new(self, result_ty);
-        let root = c.constrain_pure(exp)?;
-        // Impose the expected type with full structure (including any `Domain`
-        // type arguments) so a nested mismatch (e.g. `Option[Int]` vs
-        // `Option[Bool]`) is caught at the root.
-        c.impose_type(root, expected, &HashMap::default())?;
-        c.resolve_shared_destructors()?;
-        c.resolve_arith()?;
-        let table = c.tc.type_check().map_err(TypeError::from)?;
+    ) -> Result<TypedPureExp<Ext>, Message> {
+        let table = self.infer(exp, result_ty, |c, exp| {
+            let root = c.constrain_pure(exp)?;
+            // Impose the expected type with full structure (including any `Domain`
+            // type arguments) so a nested mismatch (e.g. `Option[Int]` vs
+            // `Option[Bool]`) is caught at the root.
+            c.impose_type(root, expected, &HashMap::default())
+        })?;
         LoweringCtx::new(self, &table).lower_pure::<Ext>(exp)
     }
 
@@ -228,35 +258,13 @@ impl<'g> LocalEnv<'g> {
     fn typecheck_axiom(
         &self,
         exp: &mut viper::Exp,
-    ) -> Result<TypedPureExp<typed::AxiomExt>, TypeError> {
-        let mut c = ConstraintCtx::new(self, None);
-        let root = c.constrain_pure(exp)?;
-        c.impose_type(root, &Type::Bool, &HashMap::default())?;
-        c.resolve_shared_destructors()?;
-        c.resolve_arith()?;
-        // Peek at the solved variants (preliminary pass on a clone; the real
-        // checker stays open for the defaulting impositions below).
-        let prelim =
-            c.tc.clone()
-                .type_check_preliminary()
-                .map_err(TypeError::from)?;
-        let insts = std::mem::take(&mut c.generic_insts);
-        for (name, key) in insts {
-            let unconstrained = prelim
-                .get(&key)
-                .is_none_or(|p| matches!(p.variant, ViperTcType::Top));
-            if !unconstrained {
-                continue;
-            }
-            if self.type_params.contains(&name) {
-                c.tc.impose(key.concretizes_explicit(ViperTcType::Generic(Ident(name))))?;
-            } else {
-                return Err(TypeError::UnconstrainedTypeParamInAxiom(
-                    self.interner.resolve(&name).to_string(),
-                ));
-            }
-        }
-        let table = c.tc.type_check().map_err(TypeError::from)?;
+    ) -> Result<TypedPureExp<typed::AxiomExt>, Message> {
+        let table = self.infer(exp, None, |c, exp| {
+            let root = c.constrain_pure(exp)?;
+            c.impose_type(root, &Type::Bool, &HashMap::default())?;
+            c.resolve_overloads()?;
+            c.ground()
+        })?;
         LoweringCtx::new(self, &table).lower_pure::<typed::AxiomExt>(exp)
     }
 
@@ -264,7 +272,7 @@ impl<'g> LocalEnv<'g> {
     fn typecheck_spatial<Ext: PureExt>(
         &self,
         exp: &mut viper::Exp,
-    ) -> Result<SpatialExp<Ext>, TypeError> {
+    ) -> Result<SpatialExp<Ext>, Message> {
         self.typecheck_spatial_with_result(exp, None)
     }
 
@@ -274,12 +282,8 @@ impl<'g> LocalEnv<'g> {
         &self,
         exp: &mut viper::Exp,
         result_ty: Option<Type>,
-    ) -> Result<SpatialExp<Ext>, TypeError> {
-        let mut c = ConstraintCtx::new(self, result_ty);
-        c.constrain_spatial(exp)?;
-        c.resolve_shared_destructors()?;
-        c.resolve_arith()?;
-        let table = c.tc.type_check().map_err(TypeError::from)?;
+    ) -> Result<SpatialExp<Ext>, Message> {
+        let table = self.infer(exp, result_ty, |c, exp| c.constrain_spatial(exp))?;
         LoweringCtx::new(self, &table).lower_spatial::<Ext>(exp, false)
     }
 
@@ -291,9 +295,12 @@ impl<'g> LocalEnv<'g> {
     fn typecheck_two_sided(
         &self,
         exp: &mut viper::Exp,
-    ) -> Result<SpatialExp<MethodBodyExt>, TypeError> {
+    ) -> Result<SpatialExp<MethodBodyExt>, Message> {
         if mentions_perm_outside_pair(exp) {
-            return Err(TypeError::PermissionOutsidePair);
+            return Err(Message::error(
+                "`perm` in a contract or an invariant is only allowed inside a pair `[A, B]`",
+            )
+            .at(exp.pos));
         }
         self.typecheck_spatial(exp)
     }
@@ -304,7 +311,7 @@ impl<'g> LocalEnv<'g> {
         &self,
         exp: &mut viper::Exp,
         ret_ty: &Type,
-    ) -> Result<SpatialExp<FuncEnsuresExt>, TypeError> {
+    ) -> Result<SpatialExp<FuncEnsuresExt>, Message> {
         if !mentions_pair(exp) {
             let pos = exp.pos;
             let exp = Box::new(SpatialExpKind::Pure(self.typecheck_pure(
@@ -312,12 +319,13 @@ impl<'g> LocalEnv<'g> {
                 &Type::Bool,
                 Some(ret_ty.clone()),
             )?));
+            let pos = pos.into();
             return Ok(SpatialExp { exp, pos });
         }
         if mentions_acc(exp) {
-            return Err(TypeError::Other(
-                "a permission in a function postcondition".to_string(),
-            ));
+            return Err(
+                Message::error("a function postcondition cannot have a permission").at(exp.pos),
+            );
         }
         self.typecheck_spatial_with_result(exp, Some(ret_ty.clone()))
     }
@@ -326,22 +334,15 @@ impl<'g> LocalEnv<'g> {
     fn typecheck_pred_with_perm<Ext: PureExt>(
         &self,
         acc: &mut viper::AccExp,
-    ) -> Result<PredicateWithPerm<Ext>, TypeError> {
-        let mut c = ConstraintCtx::new(self, None);
-        c.constrain_acc(acc)?;
-        c.resolve_shared_destructors()?;
-        c.resolve_arith()?;
-        let table = c.tc.type_check().map_err(TypeError::from)?;
-
+    ) -> Result<PredicateWithPerm<Ext>, Message> {
+        let table = self.infer(acc, None, |c, acc| c.constrain_acc(acc))?;
         let lowerer = LoweringCtx::new(self, &table);
         let resource = lowerer.lower_resource::<Ext>(&acc.loc)?;
         let perm = lowerer.lower_pure::<Ext>(&acc.perm)?;
         let pred_call = match *resource.exp {
             ResourceExpKind::PredicateCall(call) => call,
             ResourceExpKind::Field(..) => {
-                return Err(TypeError::Other(
-                    "fold/unfold requires a predicate, not a field".to_string(),
-                ));
+                return Err(field_folded());
             }
         };
         check_predicate_foldable(self.globals, self.interner, pred_call.name.0)?;
@@ -394,6 +395,40 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             arith: Vec::new(),
         }
     }
+
+    /// Settles what is overloaded, once the whole expression is constrained.
+    fn resolve_overloads(&mut self) -> Result<(), TypeError> {
+        self.resolve_shared_destructors()?;
+        self.resolve_arith()
+    }
+
+    /// Silver's `ground()` rule for an axiom: see [`LocalEnv::typecheck_axiom`].
+    fn ground(&mut self) -> Result<(), TypeError> {
+        // Peek at the solved variants (preliminary pass on a clone; the real
+        // checker stays open for the defaulting impositions below).
+        let prelim = self.tc.clone().type_check_preliminary()?;
+        for (name, key) in std::mem::take(&mut self.generic_insts) {
+            let unconstrained = prelim
+                .get(&key)
+                .is_none_or(|p| matches!(p.variant, ViperTcType::Top));
+            if !unconstrained {
+                continue;
+            }
+            if self.env.type_params.contains(&name) {
+                let itself = ViperTcType::Generic(Ident(name));
+                self.tc.impose(key.concretizes_explicit(itself))?;
+            } else {
+                let what = format!(
+                    "a call in an axiom that leaves the type parameter `{}` open",
+                    self.env.interner.resolve(&name)
+                );
+                let error =
+                    Message::unsupported(what).note("a type can be written, as in `(f(): D[Int])`");
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Phase 3: lowering. Reads the solved `TypeTable` and maps each `viper::Exp` into a
@@ -409,16 +444,14 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         Self { env, table }
     }
 
-    fn resolved_ty(&self, exp: &viper::Exp) -> Result<Type, TypeError> {
+    fn resolved_ty(&self, exp: &viper::Exp) -> Result<Type, Message> {
         match exp.ty {
             viper::InferenceType::Infer(k) => self
                 .table
                 .get(&k)
                 .cloned()
-                .ok_or_else(|| TypeError::Other("unresolved type variable".to_string())),
-            _ => Err(TypeError::Other(
-                "expression was not assigned a type key".to_string(),
-            )),
+                .ok_or_else(|| Message::error("unresolved type variable")),
+            _ => Err(Message::error("expression was not assigned a type key")),
         }
     }
 }
@@ -433,11 +466,11 @@ trait PureExt: typed::TriggerExt + Clone {
         inner: TypedPureExp<Self>,
         known_labels: &HashSet<Spur>,
         interner: &Interner,
-    ) -> Result<Self, TypeError>;
-    fn lower_perm(resource: ResourceExp<Self>) -> Result<Self, TypeError>;
+    ) -> Result<Self, Message>;
+    fn lower_perm(resource: ResourceExp<Self>) -> Result<Self, Message>;
     /// Lift a heap-reading construct (`e.f`, `function` call, `unfolding`) into
     /// this context's extension. A domain axiom allows only a `function` call.
-    fn lower_heap(node: typed::HeapNode<Self>) -> Result<Self, TypeError>;
+    fn lower_heap(node: typed::HeapNode<Self>) -> Result<Self, Message>;
     /// Lift a `forall` into this context's extension. An `exists` is
     /// already a negated `forall` here.
     fn lower_forall(quantifier: Box<typed::Forall<Self>>) -> Self;
@@ -455,17 +488,19 @@ impl PureExt for typed::AxiomExt {
         _inner: TypedPureExp<Self>,
         _known_labels: &HashSet<Spur>,
         _interner: &Interner,
-    ) -> Result<Self, TypeError> {
-        Err(TypeError::IllegalOldUsage)
+    ) -> Result<Self, Message> {
+        Err(old_not_allowed())
     }
-    fn lower_perm(_resource: ResourceExp<Self>) -> Result<Self, TypeError> {
-        Err(TypeError::PermissionInPureContext)
+    fn lower_perm(_resource: ResourceExp<Self>) -> Result<Self, Message> {
+        Err(Message::unsupported("`perm` outside of a method"))
     }
-    fn lower_heap(node: typed::HeapNode<Self>) -> Result<Self, TypeError> {
+    fn lower_heap(node: typed::HeapNode<Self>) -> Result<Self, Message> {
         match node {
             typed::HeapNode::FunctionCall(f) => Ok(typed::AxiomExt::FunctionCall(f)),
-            typed::HeapNode::Field(..) => Err(TypeError::FieldAccessInAxiom),
-            typed::HeapNode::Unfolding(..) => Err(TypeError::UnfoldingInAxiom),
+            typed::HeapNode::Field(..) => Err(Message::error("an axiom cannot read a field")),
+            typed::HeapNode::Unfolding(..) => {
+                Err(Message::error("`unfolding` is not allowed in an axiom"))
+            }
         }
     }
     const HAS_HEAP: bool = false;
@@ -482,13 +517,13 @@ impl PureExt for typed::HeapExt {
         _inner: TypedPureExp<typed::HeapExt>,
         _known_labels: &HashSet<Spur>,
         _interner: &Interner,
-    ) -> Result<typed::HeapExt, TypeError> {
-        Err(TypeError::IllegalOldUsage)
+    ) -> Result<typed::HeapExt, Message> {
+        Err(old_not_allowed())
     }
-    fn lower_perm(_resource: ResourceExp<typed::HeapExt>) -> Result<typed::HeapExt, TypeError> {
-        Err(TypeError::PermissionInPureContext)
+    fn lower_perm(_resource: ResourceExp<typed::HeapExt>) -> Result<typed::HeapExt, Message> {
+        Err(Message::unsupported("`perm` outside of a method"))
     }
-    fn lower_heap(node: typed::HeapNode<typed::HeapExt>) -> Result<typed::HeapExt, TypeError> {
+    fn lower_heap(node: typed::HeapNode<typed::HeapExt>) -> Result<typed::HeapExt, Message> {
         Ok(typed::HeapExt::Heap(node))
     }
     const HAS_HEAP: bool = true;
@@ -503,16 +538,16 @@ impl PureExt for FuncEnsuresExt {
         inner: TypedPureExp<FuncEnsuresExt>,
         _known_labels: &HashSet<Spur>,
         _interner: &Interner,
-    ) -> Result<FuncEnsuresExt, TypeError> {
+    ) -> Result<FuncEnsuresExt, Message> {
         match label {
-            Some(_) => Err(TypeError::IllegalLabeledOldUsage),
+            Some(_) => Err(labelled_old()),
             None => Ok(FuncEnsuresExt::Old(inner)),
         }
     }
-    fn lower_perm(_resource: ResourceExp<FuncEnsuresExt>) -> Result<FuncEnsuresExt, TypeError> {
-        Err(TypeError::PermissionInPureContext)
+    fn lower_perm(_resource: ResourceExp<FuncEnsuresExt>) -> Result<FuncEnsuresExt, Message> {
+        Err(Message::unsupported("`perm` outside of a method"))
     }
-    fn lower_heap(node: typed::HeapNode<FuncEnsuresExt>) -> Result<FuncEnsuresExt, TypeError> {
+    fn lower_heap(node: typed::HeapNode<FuncEnsuresExt>) -> Result<FuncEnsuresExt, Message> {
         Ok(FuncEnsuresExt::Heap(node))
     }
     const HAS_HEAP: bool = true;
@@ -527,20 +562,18 @@ impl PureExt for MethodBodyExt {
         inner: TypedPureExp<MethodBodyExt>,
         known_labels: &HashSet<Spur>,
         interner: &Interner,
-    ) -> Result<MethodBodyExt, TypeError> {
+    ) -> Result<MethodBodyExt, Message> {
         if let Some(lbl) = label {
             if !known_labels.contains(&lbl) {
-                return Err(TypeError::UndefinedLabel(
-                    interner.resolve(&lbl).to_string(),
-                ));
+                return Err(no_label(interner.resolve(&lbl)));
             }
         }
         Ok(MethodBodyExt::Old(label, inner))
     }
-    fn lower_perm(resource: ResourceExp<MethodBodyExt>) -> Result<MethodBodyExt, TypeError> {
+    fn lower_perm(resource: ResourceExp<MethodBodyExt>) -> Result<MethodBodyExt, Message> {
         Ok(MethodBodyExt::Perm(resource))
     }
-    fn lower_heap(node: typed::HeapNode<MethodBodyExt>) -> Result<MethodBodyExt, TypeError> {
+    fn lower_heap(node: typed::HeapNode<MethodBodyExt>) -> Result<MethodBodyExt, Message> {
         Ok(MethodBodyExt::Heap(node))
     }
     const HAS_HEAP: bool = true;
@@ -595,20 +628,23 @@ fn write_perm<Ext: PureExt>(pos: Position) -> TypedPureExp<Ext> {
 // 6. Contract helpers
 // ==========================================
 
-/// The conjunction of a contract's or a loop's clauses, `None` without any. If there are
-/// several, it stands where the member or the loop at `whole` does.
+fn positions_of(clauses: &[viper::Clause]) -> Positions {
+    Positions::Several(clauses.iter().map(|clause| clause.exp.pos).collect())
+}
+
+/// The conjunction of a contract's or a loop's clauses, `None` without any.
 fn combine_spatial<Ext: PureExt>(
-    whole: Position,
     clauses: &mut [viper::Clause],
-    mut typecheck: impl FnMut(&mut viper::Exp) -> Result<SpatialExp<Ext>, TypeError>,
-) -> Result<Option<SpatialExp<Ext>>, TypeError> {
+    mut typecheck: impl FnMut(&mut viper::Exp) -> Result<SpatialExp<Ext>, Message>,
+) -> Result<Option<SpatialExp<Ext>>, Message> {
+    let all = positions_of(clauses);
     let clauses = clauses
         .iter_mut()
-        .map(|clause| typecheck(&mut clause.exp))
+        .map(|clause| typecheck(&mut clause.exp).map_err(|error| error.at(clause.exp.pos)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(combine_balanced(clauses, |l, r| SpatialExp {
         exp: Box::new(SpatialExpKind::Conj(l, r)),
-        pos: whole,
+        pos: all.clone(),
     }))
 }
 
@@ -653,9 +689,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             let spur = bv.idn.0.id();
             // (Siblings already bound are in `let_bindings`.)
             if self.env.declared(spur) || self.let_bindings.contains_key(&spur) {
-                return Err(TypeError::ShadowedName(
-                    self.env.interner.resolve(&spur).to_string(),
-                ));
+                return Err(self.env.already_declared(spur).at(bv.idn.0.pos).into());
             }
             let ty = self.env.lower_type(&bv.ty)?;
             let bk = self.tc.new_term_key();
@@ -698,6 +732,11 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
     /// Walk a pure expression, stamp its node with a fresh key, impose its rules, and
     /// return that key so callers can relate it to their own.
     fn constrain_pure(&mut self, exp: &mut viper::Exp) -> Result<TcKey, TypeError> {
+        let pos = exp.pos;
+        self.constrain_pure_kind(exp).map_err(|error| error.at(pos))
+    }
+
+    fn constrain_pure_kind(&mut self, exp: &mut viper::Exp) -> Result<TcKey, TypeError> {
         use viper::ExpKind;
 
         let key = self.tc.new_term_key();
@@ -722,9 +761,11 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 if let Some(&binder_key) = self.let_bindings.get(&spur) {
                     self.tc.impose(key.equate_with(binder_key))?;
                 } else {
-                    let local = self.env.locals.get(&spur).ok_or_else(|| {
-                        TypeError::UndefinedVariable(self.env.interner.resolve(&spur).to_string())
-                    })?;
+                    let local = self
+                        .env
+                        .locals
+                        .get(&spur)
+                        .ok_or_else(|| not_declared(self.env.interner.resolve(&spur)))?;
                     self.impose_type(key, &local.ty, &HashMap::default())?;
                 }
             }
@@ -733,7 +774,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 let ty = self
                     .result_ty
                     .clone()
-                    .ok_or(TypeError::IllegalResultUsage)?;
+                    .ok_or_else(|| Message::error("`result` is not allowed here"))?;
                 self.impose_type(key, &ty, &HashMap::default())?;
             }
 
@@ -763,8 +804,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             }
 
             ExpKind::LetIn(binder, value, body) => {
-                let body_key =
-                    self.with_let(binder.0.id(), value, |this| this.constrain_pure(body))?;
+                let body_key = self.with_let(binder, value, |this| this.constrain_pure(body))?;
                 self.tc.impose(key.equate_with(body_key))?;
             }
 
@@ -785,12 +825,10 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 let fid = field.id();
                 let base_key = self.constrain_pure(base)?;
                 let globals = self.env.globals;
-                let owners = globals.dtor_by_name.get(&fid).ok_or_else(|| {
-                    TypeError::Other(format!(
-                        "unknown ADT destructor: {}",
-                        self.env.interner.resolve(&fid)
-                    ))
-                })?;
+                let owners = globals
+                    .dtor_by_name
+                    .get(&fid)
+                    .ok_or_else(|| not_declared(self.env.interner.resolve(&fid)))?;
                 match owners.as_slice() {
                     [only] => self.impose_destructor(only, base_key, key)?,
                     _ => self.shared_dtors.push((fid, base_key, key)),
@@ -801,16 +839,15 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 // `e.is<Ctor>`: `e` must be the ADT owning `Ctor`; result is Bool.
                 let vid = variant.id();
                 let adt = {
-                    let sym = self.env.globals.resolve(vid).ok_or_else(|| {
-                        TypeError::Other(format!(
-                            "unknown ADT constructor in discriminator: {}",
-                            self.env.interner.resolve(&vid)
-                        ))
-                    })?;
+                    let sym = self
+                        .env
+                        .globals
+                        .resolve(vid)
+                        .ok_or_else(|| not_declared(self.env.interner.resolve(&vid)))?;
                     sym.as_adt_constructor()
                         .ok_or_else(|| {
-                            TypeError::Other(format!(
-                                "{} is not an ADT constructor",
+                            Message::error(format!(
+                                "`{}` is not an ADT constructor",
                                 self.env.interner.resolve(&vid)
                             ))
                         })?
@@ -920,10 +957,8 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             | ExpKind::ForPerm(_, _, _)
             | ExpKind::MagicWand(_, _)
             | ExpKind::Unsupported(_) => {
-                return Err(TypeError::Other(format!(
-                    "unsupported pure expression: {}",
-                    describe_exp(&exp.kind)
-                )));
+                let what = describe_exp(&exp.kind);
+                return Err(Message::error(format!("{what} is not allowed here")).into());
             }
         }
         Ok(key)
@@ -951,6 +986,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             subst.insert(param, child);
         }
         self.impose_type(key, &info.ty, &subst)
+            .map_err(TypeError::found_late)
     }
 
     /// Find the least set of integer types consistent with Viper's overloads.
@@ -984,10 +1020,10 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             // Both operations require integer operands for an integer
             // result. Only division can turn two integers into a fraction,
             // and an integer numerator requires an integer denominator.
-            let forced = if int(a.key) || (!a.mult && int(l)) {
-                &a.operands[..]
+            let (forced, is_result) = if int(a.key) || (!a.mult && int(l)) {
+                (&a.operands[..], false)
             } else if a.mult && int(l) && int(r) {
-                std::slice::from_ref(&a.key)
+                (std::slice::from_ref(&a.key), true)
             } else {
                 continue;
             };
@@ -998,7 +1034,11 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                     Numeric(id) => pending.extend(&uses[&id]),
                     _ => {}
                 }
-                self.tc.impose(k.concretizes_explicit(Int))?;
+                let imposed = self.tc.impose(k.concretizes_explicit(Int));
+                imposed.map_err(|error| match is_result {
+                    true => TypeError::from(error).found_late(),
+                    false => error.into(),
+                })?;
             }
         }
         Ok(())
@@ -1031,9 +1071,11 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             }
             if !resolved {
                 let (field, _, _) = self.shared_dtors[0];
-                return Err(TypeError::AmbiguousAdtField(
-                    self.env.interner.resolve(&field).to_string(),
-                ));
+                return Err(Message::error(format!(
+                    "`{}` is a field of several ADTs, and the type before it is not known",
+                    self.env.interner.resolve(&field)
+                ))
+                .into());
             }
         }
         Ok(())
@@ -1159,9 +1201,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
 
         // `constrain_spatial` handles a pair in assertion position.
         if matches!(op, SBinOp::InhaleExhale) {
-            return Err(TypeError::Unsupported(
-                "inhale-exhale expression `[A, B]` outside an assertion",
-            ));
+            return Err(Message::unsupported("a pair `[A, B]` in an expression").into());
         }
 
         let lk = self.constrain_pure(left)?;
@@ -1258,9 +1298,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                     .impose(elem.concretizes_explicit(ViperTcType::Int))?;
             }
             _ => {
-                return Err(TypeError::Other(format!(
-                    "unsupported binary operator: {op:?}"
-                )));
+                return Err(Message::unsupported(format!("the operator {op:?}")).into());
             }
         }
         Ok(())
@@ -1296,9 +1334,11 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                     self.tc
                         .impose(key.concretizes_explicit(ViperTcType::Generic(*id)))?;
                 } else {
-                    return Err(TypeError::UnboundTypeParam(
-                        self.env.interner.resolve(&id.0).to_string(),
-                    ));
+                    return Err(Message::error(format!(
+                        "the type parameter `{}` is not declared",
+                        self.env.interner.resolve(&id.0)
+                    ))
+                    .into());
                 }
             }
             Type::Domain(id, args) => {
@@ -1354,14 +1394,16 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
     fn constrain_call(&mut self, call: &mut viper::Call, key: TcKey) -> Result<(), TypeError> {
         use viper::ExpCallKind;
         let call_name = call.name.id();
-        let sym = self.env.globals.resolve(call_name).ok_or_else(|| {
-            TypeError::UndefinedVariable(self.env.interner.resolve(&call_name).to_string())
-        })?;
+        let sym = self
+            .env
+            .globals
+            .resolve(call_name)
+            .ok_or_else(|| not_declared(self.env.interner.resolve(&call_name)))?;
 
         match call.kind.as_ref().expect("call kind must be resolved") {
-            ExpCallKind::Predicate => Err(TypeError::PredicateInPureContext(
-                self.env.interner.resolve(&call_name).to_string(),
-            )),
+            ExpCallKind::Predicate => {
+                Err(predicate_as_value(self.env.interner.resolve(&call_name)).into())
+            }
             ExpCallKind::Function | ExpCallKind::DomainFunction | ExpCallKind::AdtConstructor => {
                 let (params, ret_ty) = match sym {
                     GlobalSignature::Function(s) | GlobalSignature::DomainFunction(s) => {
@@ -1369,18 +1411,21 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                     }
                     GlobalSignature::AdtConstructor(s) => (s.params.clone(), s.ret.clone()),
                     _ => {
-                        return Err(TypeError::Other(format!(
-                            "{} is not callable",
+                        return Err(Message::error(format!(
+                            "`{}` cannot be called",
                             self.env.interner.resolve(&call_name)
-                        )));
+                        ))
+                        .into());
                     }
                 };
                 if params.len() != call.args.len() {
-                    return Err(TypeError::WrongArgCount {
-                        name: self.env.interner.resolve(&call_name).to_string(),
-                        expected: params.len(),
-                        found: call.args.len(),
-                    });
+                    return Err(wrong_number(
+                        self.env.interner.resolve(&call_name),
+                        "argument",
+                        params.len(),
+                        call.args.len(),
+                    )
+                    .into());
                 }
                 // Instantiate the callee's free type parameters with fresh
                 // type variables (empty for a monomorphic signature), then
@@ -1405,15 +1450,14 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         key: TcKey,
     ) -> Result<(), TypeError> {
         let field_id = field_name.id();
-        let sym = self.env.globals.resolve(field_id).ok_or_else(|| {
-            TypeError::Other(format!(
-                "unknown field: {}",
-                self.env.interner.resolve(&field_id)
-            ))
-        })?;
+        let sym = self
+            .env
+            .globals
+            .resolve(field_id)
+            .ok_or_else(|| not_declared(self.env.interner.resolve(&field_id)))?;
         let field_ty = sym.as_field().ok_or_else(|| {
-            TypeError::Other(format!(
-                "{} is not a field",
+            Message::error(format!(
+                "`{}` is not a field",
                 self.env.interner.resolve(&field_id)
             ))
         })?;
@@ -1443,33 +1487,33 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
             }
             viper::ExpKind::Call(call) => match call.kind.as_ref().expect("call kind resolved") {
                 viper::ExpCallKind::Predicate => self.constrain_predicate_resource(call),
-                _ => Err(TypeError::Other(
-                    "resource position requires field or predicate call".to_string(),
-                )),
+                _ => Err(not_a_location().into()),
             },
-            _ => Err(TypeError::Other(
-                "resource position requires field or predicate call".to_string(),
-            )),
+            _ => Err(not_a_location().into()),
         }
     }
 
     fn constrain_predicate_resource(&mut self, call: &mut viper::Call) -> Result<(), TypeError> {
         let call_name = call.name.id();
-        let sym = self.env.globals.resolve(call_name).ok_or_else(|| {
-            TypeError::UndefinedVariable(self.env.interner.resolve(&call_name).to_string())
-        })?;
+        let sym = self
+            .env
+            .globals
+            .resolve(call_name)
+            .ok_or_else(|| not_declared(self.env.interner.resolve(&call_name)))?;
         let sig = sym.as_predicate().ok_or_else(|| {
-            TypeError::Other(format!(
-                "{} is not a predicate",
+            Message::error(format!(
+                "`{}` is not a predicate",
                 self.env.interner.resolve(&call_name)
             ))
         })?;
         if sig.params.len() != call.args.len() {
-            return Err(TypeError::WrongArgCount {
-                name: self.env.interner.resolve(&call_name).to_string(),
-                expected: sig.params.len(),
-                found: call.args.len(),
-            });
+            return Err(wrong_number(
+                self.env.interner.resolve(&call_name),
+                "argument",
+                sig.params.len(),
+                call.args.len(),
+            )
+            .into());
         }
         let expected_params: Vec<Type> = sig.params.clone();
         for (arg, expected) in call.args.iter_mut().zip(expected_params.iter()) {
@@ -1479,18 +1523,17 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
         Ok(())
     }
 
-    /// Constrain `body` with `name` bound to `value` (a `let`).
+    /// Constrain `body` with `binder` bound to `value` (a `let`).
     fn with_let<T>(
         &mut self,
-        name: Spur,
+        binder: &viper::IdnDecl,
         value: &mut viper::Exp,
         body: impl FnOnce(&mut Self) -> Result<T, TypeError>,
     ) -> Result<T, TypeError> {
+        let name = binder.0.id();
         let value_key = self.constrain_pure(value)?;
         if self.env.declared(name) || self.let_bindings.contains_key(&name) {
-            return Err(TypeError::ShadowedName(
-                self.env.interner.resolve(&name).to_string(),
-            ));
+            return Err(self.env.already_declared(name).at(binder.0.pos).into());
         }
         self.let_bindings.insert(name, value_key);
         let result = body(self);
@@ -1499,6 +1542,12 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
     }
 
     fn constrain_spatial(&mut self, exp: &mut viper::Exp) -> Result<(), TypeError> {
+        let pos = exp.pos;
+        self.constrain_spatial_kind(exp)
+            .map_err(|error| error.at(pos))
+    }
+
+    fn constrain_spatial_kind(&mut self, exp: &mut viper::Exp) -> Result<(), TypeError> {
         use viper::ExpKind;
 
         // A bare predicate call in assertion position is shorthand for full permission.
@@ -1540,7 +1589,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 self.constrain_spatial(else_)
             }
             ExpKind::LetIn(binder, value, body) => {
-                self.with_let(binder.0.id(), value, |this| this.constrain_spatial(body))
+                self.with_let(binder, value, |this| this.constrain_spatial(body))
             }
             // A quantified permission: the body is spatial (it holds the `acc`),
             // constrained inside the binder scope. An `acc`-free `forall` is a
@@ -1550,9 +1599,7 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
                 if mentions_acc(body) =>
             {
                 if mentions_pair(body) {
-                    return Err(TypeError::Unsupported(
-                        "inhale-exhale expression `[A, B]` inside a quantifier",
-                    ));
+                    return Err(Message::unsupported("a pair `[A, B]` in a quantifier").into());
                 }
                 self.with_binders(bound_vars, triggers, |this| this.constrain_spatial(body))
             }
@@ -1571,9 +1618,10 @@ impl<'a, 'g> ConstraintCtx<'a, 'g> {
 // ==========================================
 
 impl<'a, 'g> LoweringCtx<'a, 'g> {
-    fn lower_pure<Ext: PureExt>(&self, exp: &viper::Exp) -> Result<TypedPureExp<Ext>, TypeError> {
+    fn lower_pure<Ext: PureExt>(&self, exp: &viper::Exp) -> Result<TypedPureExp<Ext>, Message> {
         let ty = self.resolved_ty(exp)?;
-        let kind = self.lower_pure_kind::<Ext>(exp)?;
+        let kind = self.lower_pure_kind::<Ext>(exp);
+        let kind = kind.map_err(|error| error.at(exp.pos))?;
         Ok(TypedPureExp {
             ty,
             exp: Box::new(kind),
@@ -1581,10 +1629,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         })
     }
 
-    fn lower_pure_kind<Ext: PureExt>(
-        &self,
-        exp: &viper::Exp,
-    ) -> Result<PureExpKind<Ext>, TypeError> {
+    fn lower_pure_kind<Ext: PureExt>(&self, exp: &viper::Exp) -> Result<PureExpKind<Ext>, Message> {
         use viper::ExpKind;
 
         match &*exp.kind {
@@ -1641,7 +1686,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
             }),
 
             ExpKind::Call(call) => {
-                self.lower_call::<Ext>(call, exp.annotations.has(annotations::REVEAL))
+                self.lower_call::<Ext>(call, exp.annotations.get(annotations::REVEAL).is_some())
             }
 
             ExpKind::Field(base, field_name) => {
@@ -1656,7 +1701,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 let pred_call = match *resource.exp {
                     ResourceExpKind::PredicateCall(call) => call,
                     ResourceExpKind::Field(..) => {
-                        return Err(TypeError::Other("cannot unfold a field".to_string()));
+                        return Err(field_folded());
                     }
                 };
                 check_predicate_foldable(self.env.globals, self.env.interner, pred_call.name.0)?;
@@ -1770,7 +1815,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                             self.lower_pure::<Ext>(&e.value)?,
                         ))
                     })
-                    .collect::<Result<_, TypeError>>()?,
+                    .collect::<Result<_, Message>>()?,
             )),
             ExpKind::MapDomain(m) => Ok(PureExpKind::MapDomain(self.lower_pure::<Ext>(m)?)),
             ExpKind::MapRange(m) => Ok(PureExpKind::MapRange(self.lower_pure::<Ext>(m)?)),
@@ -1778,7 +1823,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
             // Everything that has no pure lowering. `scan_declaration` names
             // most of these before typechecking runs; this is the backstop, and
             // it reports the construct rather than dumping the AST node.
-            other => Err(TypeError::Unsupported(describe_exp(other))),
+            other => Err(Message::unsupported(describe_exp(other))),
         }
     }
 
@@ -1786,7 +1831,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         &self,
         op: &viper::UnOp,
         inner: &viper::Exp,
-    ) -> Result<PureExpKind<Ext>, TypeError> {
+    ) -> Result<PureExpKind<Ext>, Message> {
         match op {
             viper::UnOp::Not => Ok(PureExpKind::Unary(
                 UnOp::Not,
@@ -1819,13 +1864,13 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         &self,
         call: &viper::Call,
         reveal: bool,
-    ) -> Result<PureExpKind<Ext>, TypeError> {
+    ) -> Result<PureExpKind<Ext>, Message> {
         use viper::ExpCallKind;
         let call_name = call.name.id();
         match call.kind.as_ref().expect("call kind must be resolved") {
-            ExpCallKind::Predicate => Err(TypeError::PredicateInPureContext(
-                self.env.interner.resolve(&call_name).to_string(),
-            )),
+            ExpCallKind::Predicate => {
+                Err(predicate_as_value(self.env.interner.resolve(&call_name)))
+            }
             kind @ (ExpCallKind::Function
             | ExpCallKind::DomainFunction
             | ExpCallKind::AdtConstructor) => {
@@ -1867,7 +1912,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
     fn lower_triggers<Ext: PureExt>(
         &self,
         triggers: &[viper::Trigger],
-    ) -> Result<Vec<Vec<TriggerTerm<Ext>>>, TypeError> {
+    ) -> Result<Vec<Vec<TriggerTerm<Ext>>>, Message> {
         triggers
             .iter()
             .map(|trig| {
@@ -1888,14 +1933,14 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
     fn lower_trigger_term<Ext: PureExt>(
         &self,
         exp: &viper::Exp,
-    ) -> Result<TriggerTerm<Ext>, TypeError> {
+    ) -> Result<TriggerTerm<Ext>, Message> {
         match &*exp.kind {
             viper::ExpKind::Call(call)
                 if matches!(call.kind, Some(viper::ExpCallKind::Predicate)) =>
             {
                 if !Ext::HAS_HEAP {
-                    return Err(TypeError::PredicateInPureContext(
-                        self.env.interner.resolve(&call.name.id()).to_string(),
+                    return Err(predicate_as_value(
+                        self.env.interner.resolve(&call.name.id()),
                     ));
                 }
                 Ok(TriggerTerm::Location(
@@ -1909,10 +1954,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         }
     }
 
-    fn lower_resource<Ext: PureExt>(
-        &self,
-        exp: &viper::Exp,
-    ) -> Result<ResourceExp<Ext>, TypeError> {
+    fn lower_resource<Ext: PureExt>(&self, exp: &viper::Exp) -> Result<ResourceExp<Ext>, Message> {
         match &*exp.kind {
             viper::ExpKind::Field(base, field_name) => {
                 let base_exp = self.lower_pure::<Ext>(base)?;
@@ -1925,13 +1967,9 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 viper::ExpCallKind::Predicate => {
                     self.lower_predicate_resource::<Ext>(exp.pos, call)
                 }
-                _ => Err(TypeError::Other(
-                    "resource position requires field or predicate call".to_string(),
-                )),
+                _ => Err(not_a_location()),
             },
-            _ => Err(TypeError::Other(
-                "resource position requires field or predicate call".to_string(),
-            )),
+            _ => Err(not_a_location()),
         }
     }
 
@@ -1939,7 +1977,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         &self,
         pos: Position,
         call: &viper::Call,
-    ) -> Result<ResourceExp<Ext>, TypeError> {
+    ) -> Result<ResourceExp<Ext>, Message> {
         let mut args = Vec::with_capacity(call.args.len());
         for arg in call.args.iter() {
             args.push(self.lower_pure::<Ext>(arg)?);
@@ -1959,7 +1997,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         &self,
         exp: &viper::Exp,
         in_qp: bool,
-    ) -> Result<SpatialExp<Ext>, TypeError> {
+    ) -> Result<SpatialExp<Ext>, Message> {
         use SpatialExpKind as S;
         use viper::ExpKind;
 
@@ -1967,9 +2005,10 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         let kind = match &*exp.kind {
             _ if in_qp && !mentions_acc(exp) => S::Pure(self.lower_pure(exp)?),
             ExpKind::LetIn(..) | ExpKind::Quantifier(..) if in_qp => {
-                return Err(TypeError::Unsupported(
-                    "this `acc`-holding shape inside a quantified permission",
-                ));
+                return Err(Message::unsupported(
+                    "a `let` or quantifier with a permission in a quantified permission",
+                )
+                .at(exp.pos));
             }
             // A bare predicate call is shorthand for full permission.
             ExpKind::Call(call) if matches!(call.kind, Some(viper::ExpCallKind::Predicate)) => {
@@ -2010,17 +2049,18 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 // Its instances are those of the axioms the heap states for it,
                 // which the annotation has no trigger sets of to name,
                 // so `annotations::check_depths` leaves this case to here.
-                if exp.annotations.has(annotations::DEPTH) {
-                    return Err(TypeError::Unsupported(
-                        "@helium.depth on a quantified permission",
-                    ));
+                if let Some(annotation) = exp.annotations.get(annotations::DEPTH) {
+                    return Err(
+                        Message::unsupported("`@helium.depth` on a quantified permission")
+                            .at(annotation.pos),
+                    );
                 }
                 let body = self.lower_spatial::<Ext>(body, true)?;
                 let mut leaves = Vec::new();
                 self.distribute_forall(&bound, &lowered_triggers, None, body, &mut leaves)?;
                 let forall = combine_balanced(leaves, |l, r| SpatialExp {
                     exp: Box::new(S::Conj(l, r)),
-                    pos: exp.pos,
+                    pos: exp.pos.into(),
                 });
                 return Ok(forall.expect("an assertion has at least one leaf"));
             }
@@ -2028,7 +2068,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         };
         Ok(SpatialExp {
             exp: Box::new(kind),
-            pos: exp.pos,
+            pos: exp.pos.into(),
         })
     }
 
@@ -2053,14 +2093,14 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         guard: Option<TypedPureExp<Ext>>,
         body: SpatialExp<Ext>,
         out: &mut Vec<SpatialExp<Ext>>,
-    ) -> Result<(), TypeError> {
+    ) -> Result<(), Message> {
         use SpatialExpKind as S;
 
         let pos = body.pos;
         let bool_exp = |kind| TypedPureExp {
             ty: Type::Bool,
             exp: Box::new(kind),
-            pos,
+            pos: pos.first(),
         };
         let and = |guard, c| {
             Some(match guard {
@@ -2139,11 +2179,11 @@ fn const_type(c: &viper::ConstKind) -> Type {
 fn describe_exp(exp: &viper::ExpKind) -> &'static str {
     match exp {
         viper::ExpKind::Unsupported(what) => what,
-        viper::ExpKind::MagicWand(..) => "magic wand `--*`",
-        viper::ExpKind::ForPerm(..) => "forperm",
+        viper::ExpKind::MagicWand(..) => "the magic wand `--*`",
+        viper::ExpKind::ForPerm(..) => "`forperm`",
         viper::ExpKind::Index(..) => "collection indexing",
-        viper::ExpKind::Acc(..) => "a permission in a pure expression",
-        viper::ExpKind::New(..) => "`new` that is not assigned",
+        viper::ExpKind::Acc(..) => "a permission",
+        viper::ExpKind::New(..) => "`new`",
         _ => "this expression",
     }
 }
@@ -2213,14 +2253,14 @@ impl MethodNames {
         &mut self,
         stmts: &[viper::Statement],
         interner: &mut Interner,
-    ) -> Result<(), TypeError> {
+    ) -> Result<(), Message> {
         use viper::StatementKind as S;
         for stmt in stmts {
             match &stmt.kind {
                 S::Label(decl, _) => {
                     let id = decl.0.id();
                     if !self.labels.insert(id) {
-                        return Err(TypeError::ShadowedName(interner.resolve(&id).to_string()));
+                        return Err(already_declared(interner.resolve(&id)).at(stmt.pos));
                     }
                 }
                 S::Var(decls, _) => {
@@ -2255,26 +2295,26 @@ impl MethodNames {
 fn lower_statement(
     stmt: &mut viper::Statement,
     ctx: &mut LocalEnv,
-) -> Result<typed::Statement, TypeError> {
-    let kind = lower_statement_kind(stmt, ctx)?;
+) -> Result<typed::Statement, Message> {
     let pos = stmt.pos;
+    let kind = lower_statement_kind(stmt, ctx).map_err(|error| error.at(pos))?;
     Ok(typed::Statement { kind, pos })
 }
 
 fn lower_statement_kind(
     stmt: &mut viper::Statement,
     ctx: &mut LocalEnv,
-) -> Result<typed::StatementKind, TypeError> {
+) -> Result<typed::StatementKind, Message> {
     use viper::StatementKind as S;
     match &mut stmt.kind {
         // Parsed only so the enclosing declaration survives to be reported;
         // `scan_unsupported` normally rejects the declaration before we get
         // here, so this is the backstop.
-        S::Unsupported(what) => Err(TypeError::Unsupported(what)),
+        S::Unsupported(what) => Err(Message::unsupported(what)),
         S::Assume(e) => Ok(typed::StatementKind::Assume(ctx.typecheck_spatial(e)?)),
         S::Assert(e) => Ok(typed::StatementKind::Assert(ctx.typecheck_spatial(e)?)),
         // Viper allows no permission here. It does allow `[A, B]`.
-        S::Refute(e) if mentions_acc(e) => Err(TypeError::Unsupported("a permission in `refute`")),
+        S::Refute(e) if mentions_acc(e) => Err(Message::unsupported("a permission in `refute`")),
         S::Refute(e) => Ok(typed::StatementKind::Refute(ctx.typecheck_spatial(e)?)),
         S::Inhale(e) => Ok(typed::StatementKind::Inhale(ctx.typecheck_spatial(e)?)),
         S::Exhale(e) => Ok(typed::StatementKind::Exhale(ctx.typecheck_spatial(e)?)),
@@ -2306,9 +2346,10 @@ fn lower_statement_kind(
                 if let viper::AssignLhs::Ident(ident) = lhs
                     && !targets.insert(ident.id())
                 {
-                    return Err(TypeError::DuplicateTarget(
-                        ctx.interner.resolve(&ident.id()).to_string(),
-                    ));
+                    return Err(Message::error(format!(
+                        "`{}` is a target twice",
+                        ctx.interner.resolve(&ident.id())
+                    )));
                 }
             }
             // Lower LHS first — concrete types, never generic
@@ -2337,12 +2378,10 @@ fn lower_statement_kind(
         S::Label(decl, invs) => {
             let name = decl.0.id();
             if ctx.declared(name) {
-                return Err(TypeError::ShadowedName(
-                    ctx.interner.resolve(&name).to_string(),
-                ));
+                return Err(ctx.already_declared(name));
             }
             ctx.taken.insert(name, ctx.scope);
-            let invariant = combine_spatial(stmt.pos, invs, |e| ctx.typecheck_two_sided(e))?;
+            let invariant = combine_spatial(invs, |e| ctx.typecheck_two_sided(e))?;
             Ok(typed::StatementKind::Label(name, invariant))
         }
 
@@ -2355,7 +2394,13 @@ fn lower_statement_kind(
                 .transpose()?;
             Ok(typed::StatementKind::If(cond, then_s, else_s))
         }
-        S::Goto(idn) => Ok(typed::StatementKind::Goto(idn.id())),
+        S::Goto(idn) => {
+            let label = idn.id();
+            if !ctx.names.labels.contains(&label) {
+                return Err(no_label(ctx.interner.resolve(&label)));
+            }
+            Ok(typed::StatementKind::Goto(label))
+        }
         // `while (c) invariant A { .. }`: condition and body typecheck exactly
         // like an `if`'s; the invariants are assertions in the scope at the loop
         // head, so they go through the same path as a label's. Kept structured —
@@ -2366,7 +2411,7 @@ fn lower_statement_kind(
         // TODO(loops): termination.
         S::While(cond, invs, _decreases, body) => {
             let cond = ctx.typecheck_pure::<MethodBodyExt>(cond, &Type::Bool, None)?;
-            let invariant = combine_spatial(stmt.pos, invs, |e| ctx.typecheck_two_sided(e))?;
+            let invariant = combine_spatial(invs, |e| ctx.typecheck_two_sided(e))?;
             let body = lower_scoped_block(body, ctx)?;
             Ok(typed::StatementKind::While(cond, invariant, body))
         }
@@ -2376,18 +2421,20 @@ fn lower_statement_kind(
 fn lower_assign_lhs_typed(
     lhs: &mut viper::AssignLhs,
     ctx: &mut LocalEnv,
-) -> Result<(typed::AssignLhs, Type), TypeError> {
+) -> Result<(typed::AssignLhs, Type), Message> {
     match lhs {
         viper::AssignLhs::Ident(ident) => {
             let spur = ident.id();
             if ctx.params.contains(&spur) {
-                return Err(TypeError::NotAssignable(
-                    ctx.interner.resolve(&spur).to_string(),
-                ));
+                return Err(Message::error(format!(
+                    "the parameter `{}` cannot be assigned",
+                    ctx.interner.resolve(&spur)
+                )));
             }
-            let local = ctx.locals.get(&spur).ok_or_else(|| {
-                TypeError::UndefinedVariable(ctx.interner.resolve(&spur).to_string())
-            })?;
+            let local = ctx
+                .locals
+                .get(&spur)
+                .ok_or_else(|| not_declared(ctx.interner.resolve(&spur)))?;
             Ok((typed::AssignLhs::Var(local.name), local.ty.clone()))
         }
         viper::AssignLhs::Field(base, field) => {
@@ -2397,7 +2444,7 @@ fn lower_assign_lhs_typed(
                 .resolve(field_id)
                 .and_then(|s| s.as_field())
                 .cloned()
-                .ok_or_else(|| TypeError::Other("undefined field".to_string()))?;
+                .ok_or_else(|| no_field(ctx.interner.resolve(&field_id)).at(field.pos))?;
             let base_exp = ctx.typecheck_pure::<MethodBodyExt>(base, &Type::Ref, None)?;
             Ok((typed::AssignLhs::Field(base_exp, Ident(field_id)), field_ty))
         }
@@ -2412,29 +2459,36 @@ fn lower_rhs_against_lhs(
     rhs: &mut viper::AssignRhs,
     ctx: &mut LocalEnv,
     lhs_types: &[Type],
-) -> Result<typed::AssignRhs, TypeError> {
+) -> Result<typed::AssignRhs, Message> {
     match rhs {
         viper::AssignRhs::Exp(e) => {
             if lhs_types.len() != 1 {
-                return Err(TypeError::WrongReturnCount {
-                    expected: 1,
-                    found: lhs_types.len(),
-                });
+                return Err(wrong_target_number(1, lhs_types.len()));
             }
             let viper::ExpKind::New(fields) = &*e.kind else {
                 let exp = ctx.typecheck_pure::<MethodBodyExt>(e, &lhs_types[0], None)?;
                 return Ok(typed::AssignRhs::Exp(exp));
             };
             if lhs_types[0] != Type::Ref {
-                return Err(TypeError::Other(format!(
-                    "new(..) requires a Ref target, found {:?}",
-                    lhs_types[0]
+                return Err(Message::error("mismatched types").label(format!(
+                    "`new` is a `Ref`, the target has type {}",
+                    type_name(&lhs_types[0], ctx.interner)
                 )));
             }
             // `new(*)` is write access to every field the program declares.
             let fields = match fields {
                 viper::StarOrNames::Star => ctx.globals.field_names().map(Ident).collect(),
-                viper::StarOrNames::Names(names) => names.iter().map(|n| Ident(n.id())).collect(),
+                viper::StarOrNames::Names(names) => {
+                    let field = |name: &viper::Ident| match ctx
+                        .globals
+                        .resolve(name.id())
+                        .and_then(|s| s.as_field())
+                    {
+                        Some(_) => Ok(Ident(name.id())),
+                        None => Err(no_field(ctx.interner.resolve(&name.id())).at(name.pos)),
+                    };
+                    names.iter().map(field).collect::<Result<_, _>>()?
+                }
             };
             Ok(typed::AssignRhs::New(fields))
         }
@@ -2447,36 +2501,29 @@ fn lower_rhs_against_lhs(
                 .resolve(call_name)
                 .and_then(|s| s.as_method())
                 .cloned()
-                .ok_or_else(|| {
-                    TypeError::Other(format!(
-                        "method `{}` not found",
-                        ctx.interner.resolve(&call_name)
-                    ))
-                })?;
+                .ok_or_else(|| not_declared(ctx.interner.resolve(&call_name)))?;
 
             if sig.params.len() != args.len() {
-                return Err(TypeError::WrongArgCount {
-                    name: ctx.interner.resolve(&call_name).to_string(),
-                    expected: sig.params.len(),
-                    found: args.len(),
-                });
+                return Err(wrong_number(
+                    ctx.interner.resolve(&call_name),
+                    "argument",
+                    sig.params.len(),
+                    args.len(),
+                ));
             }
             if sig.rets.len() != lhs_types.len() {
-                return Err(TypeError::WrongReturnCount {
-                    expected: sig.rets.len(),
-                    found: lhs_types.len(),
-                });
+                return Err(wrong_target_number(sig.rets.len(), lhs_types.len()));
             }
             // Each LHS type must match the corresponding return type from the signature.
             for (i, lhs_ty) in lhs_types.iter().enumerate() {
                 let ret_ty = sig.rets[i].clone();
                 if *lhs_ty != ret_ty {
-                    return Err(TypeError::Other(format!(
-                        "return {} of `{}`: expected {:?}, found {:?}",
-                        i,
+                    return Err(Message::error("mismatched types").label(format!(
+                        "target {} has type {}, but `{}` returns {}",
+                        i + 1,
+                        type_name(lhs_ty, ctx.interner),
                         ctx.interner.resolve(&call_name),
-                        ret_ty,
-                        lhs_ty
+                        type_name(&ret_ty, ctx.interner),
                     )));
                 }
             }
@@ -2498,7 +2545,7 @@ fn lower_rhs_against_lhs(
 fn lower_scoped_block(
     block: &mut viper::StmtBlock,
     ctx: &mut LocalEnv,
-) -> Result<typed::StmtBlock, TypeError> {
+) -> Result<typed::StmtBlock, Message> {
     ctx.next_scope += 1;
     let outer = std::mem::replace(&mut ctx.scope, ctx.next_scope);
     let mark = ctx.declared_order.len();
@@ -2514,7 +2561,7 @@ fn lower_scoped_block(
 fn lower_stmt_block(
     block: &mut viper::StmtBlock,
     ctx: &mut LocalEnv,
-) -> Result<typed::StmtBlock, TypeError> {
+) -> Result<typed::StmtBlock, Message> {
     let stmts = block.body.iter_mut().map(|s| lower_statement(s, ctx));
     Ok(typed::StmtBlock {
         stmts: stmts.collect::<Result<_, _>>()?,
@@ -2530,7 +2577,7 @@ fn typecheck_field(
     field: &viper::Field,
     globals: &Globals,
     interner: &Interner,
-) -> Result<typed::Declaration, TypeError> {
+) -> Result<typed::Declaration, Message> {
     Ok(typed::Declaration::Field(typed::Field(TypedIdent {
         pos: field.decl.idn.0.pos,
         name: Ident(field.decl.idn.0.id()),
@@ -2545,7 +2592,7 @@ fn typecheck_adt(
     adt: &viper::Adt,
     globals: &Globals,
     interner: &Interner,
-) -> Result<typed::Declaration, TypeError> {
+) -> Result<typed::Declaration, Message> {
     let type_params = globals.type_params(adt.name.0.id());
     let type_params = type_params.expect("a declared ADT");
     let mut variants = Vec::with_capacity(adt.variants.len());
@@ -2553,7 +2600,7 @@ fn typecheck_adt(
         let mut params = Vec::with_capacity(v.fields.len());
         for field in &v.fields {
             let idn = field.idn().ok_or_else(|| {
-                TypeError::Other("anonymous ADT variant field is unsupported".to_string())
+                Message::unsupported("a field without a name in an ADT").at(v.name.0.pos)
             })?;
             params.push(TypedIdent {
                 pos: idn.0.pos,
@@ -2582,20 +2629,23 @@ fn typecheck_domain_function(
     type_params: &[Spur],
     globals: &Globals,
     interner: &Interner,
-) -> Result<typed::DomainFunction, TypeError> {
+) -> Result<typed::DomainFunction, Message> {
     let name = df.signature.name.0.id();
     if df.unique && !df.signature.args.is_empty() {
-        return Err(TypeError::UniqueFunctionWithParams(
-            interner.resolve(&name).to_string(),
-        ));
+        return Err(Message::error(format!(
+            "the unique function `{}` has parameters",
+            interner.resolve(&name)
+        ))
+        .at(df.signature.name.0.pos)
+        .note("two applications of it could be equal, so only a constant is unique"));
     }
     let mut names = HashSet::default();
     let mut lower = |arg: &viper::ArgOrType| {
         let ty = lower_type(arg.ty(), globals, interner, type_params)?;
         match arg.idn() {
-            Some(idn) if !names.insert(idn.0.id()) => Err(TypeError::ShadowedName(
-                interner.resolve(&idn.0.id()).to_string(),
-            )),
+            Some(idn) if !names.insert(idn.0.id()) => {
+                Err(already_declared(interner.resolve(&idn.0.id())).at(idn.0.pos))
+            }
             _ => Ok(ty),
         }
     };
@@ -2610,15 +2660,12 @@ fn typecheck_domain_function(
 }
 
 /// Bring the parameters or results of a signature into scope.
-fn declare_args(
-    ctx: &mut LocalEnv,
-    args: &[viper::ArgOrType],
-) -> Result<Vec<TypedIdent>, TypeError> {
+fn declare_args(ctx: &mut LocalEnv, args: &[viper::ArgOrType]) -> Result<Vec<TypedIdent>, Message> {
     let declare = |arg: &viper::ArgOrType| {
-        let ty = ctx.lower_type(arg.ty())?;
         let idn = arg
             .idn()
             .expect("only a domain function has parameters without a name");
+        let ty = ctx.lower_type(arg.ty())?;
         Ok(ctx.add_local(idn, ty)?.clone())
     };
     args.iter().map(declare).collect()
@@ -2628,7 +2675,7 @@ fn typecheck_predicate(
     pred: &mut viper::Predicate,
     globals: &Globals,
     interner: &Interner,
-) -> Result<typed::Declaration, TypeError> {
+) -> Result<typed::Declaration, Message> {
     let name = Ident(pred.signature.name.0.id());
 
     let mut ctx = LocalEnv::new(globals, interner);
@@ -2636,10 +2683,8 @@ fn typecheck_predicate(
 
     // `fold` and `unfold` share one snapshot, so the two sides of a pair could
     // not be told apart by it (Silicon issue #271).
-    if pred.body.as_ref().is_some_and(|b| mentions_pair(&b.body)) {
-        return Err(TypeError::Unsupported(
-            "inhale-exhale expression `[A, B]` in a predicate body",
-        ));
+    if let Some(body) = pred.body.as_ref().filter(|body| mentions_pair(&body.body)) {
+        return Err(Message::unsupported("a pair `[A, B]` in a predicate body").at(body.body.pos));
     }
 
     let body = pred
@@ -2660,7 +2705,7 @@ fn typecheck_function(
     func: &mut viper::Function,
     globals: &Globals,
     interner: &Interner,
-) -> Result<typed::Declaration, TypeError> {
+) -> Result<typed::Declaration, Message> {
     let name = Ident(func.signature.name.0.id());
 
     let mut ctx = LocalEnv::new(globals, interner);
@@ -2671,13 +2716,12 @@ fn typecheck_function(
     // it, so both sides of a pair must hold the same permissions: none (Silicon
     // issue #271).
     let mut clauses = func.contract.precondition.iter();
-    if clauses.any(|clause| mentions_acc_in_pair(&clause.exp)) {
-        return Err(TypeError::Unsupported(
-            "permission in an inhale-exhale expression `[A, B]` of a function precondition",
-        ));
+    if let Some(clause) = clauses.find(|clause| mentions_acc_in_pair(&clause.exp)) {
+        let what = "a permission in a pair `[A, B]` of a function precondition";
+        return Err(Message::unsupported(what).at(clause.exp.pos));
     }
 
-    let requires = combine_spatial(func.pos, &mut func.contract.precondition, |e| {
+    let requires = combine_spatial(&mut func.contract.precondition, |e| {
         ctx.typecheck_spatial::<typed::HeapExt>(e)
     })?;
 
@@ -2695,14 +2739,15 @@ fn typecheck_function(
         .iter_mut()
         .map(|clause| ctx.typecheck_function_post(&mut clause.exp, &ret_ty))
         .collect::<Result<Vec<_>, _>>()?;
+    let all = positions_of(&func.contract.postcondition);
     // Clauses without a pair stay one pure expression.
     let ensures = combine_balanced(clauses, |l, r| {
         let exp = Box::new(match (*l.exp, *r.exp) {
             (SpatialExpKind::Pure(l), SpatialExpKind::Pure(r)) => {
                 SpatialExpKind::Pure(TypedPureExp {
                     ty: Type::Bool,
+                    pos: l.pos,
                     exp: Box::new(PureExpKind::Binary(BinOp::And, l, r)),
-                    pos: func.pos,
                 })
             }
             (left, right) => SpatialExpKind::Conj(
@@ -2716,7 +2761,8 @@ fn typecheck_function(
                 },
             ),
         });
-        SpatialExp { exp, pos: func.pos }
+        let pos = all.clone();
+        SpatialExp { exp, pos }
     });
 
     Ok(typed::Declaration::Function(typed::Function {
@@ -2727,7 +2773,7 @@ fn typecheck_function(
         requires,
         ensures,
         body,
-        opaque: func.annotations.has(annotations::OPAQUE),
+        opaque: func.annotations.get(annotations::OPAQUE).is_some(),
     }))
 }
 
@@ -2735,7 +2781,7 @@ fn typecheck_method(
     method: &mut viper::Method,
     globals: &Globals,
     interner: &mut Interner,
-) -> Result<typed::Declaration, TypeError> {
+) -> Result<typed::Declaration, Message> {
     let name = Ident(method.signature.name.0.id());
 
     let mut names = MethodNames::default();
@@ -2748,18 +2794,18 @@ fn typecheck_method(
     let params = declare_args(&mut ctx, &method.signature.args)?;
     ctx.params = params.iter().map(|p| p.name.0).collect();
 
-    let requires = combine_spatial(method.pos, &mut method.contract.precondition, |e| {
+    let requires = combine_spatial(&mut method.contract.precondition, |e| {
         if mentions_old(e, false) {
-            return Err(TypeError::IllegalOldUsage);
+            return Err(old_not_allowed().at(e.pos));
         }
         ctx.typecheck_two_sided(e)
     })?;
 
     let rets = declare_args(&mut ctx, &method.signature.ret)?;
 
-    let ensures = combine_spatial(method.pos, &mut method.contract.postcondition, |e| {
+    let ensures = combine_spatial(&mut method.contract.postcondition, |e| {
         if mentions_old(e, true) {
-            return Err(TypeError::IllegalLabeledOldUsage);
+            return Err(labelled_old().at(e.pos));
         }
         ctx.typecheck_two_sided(e)
     })?;
@@ -2794,9 +2840,10 @@ fn check_triggers<Ext: PureExt>(
     bound: &[TypedIdent],
     triggers: &[Vec<TriggerTerm<Ext>>],
     interner: &Interner,
-) -> Result<(), TypeError> {
+) -> Result<(), Message> {
     if triggers.is_empty() || triggers.iter().any(|g| g.is_empty()) {
-        return Err(TypeError::MissingTrigger);
+        return Err(Message::unsupported("a quantifier without a trigger")
+            .note("triggers are never inferred, write one as in `{ f(x) }`"));
     }
     for group in triggers {
         let mut covered: HashSet<Spur> = HashSet::default();
@@ -2814,16 +2861,21 @@ fn check_triggers<Ext: PureExt>(
                     check_trigger_subterms(e, Reads::Allowed, &mut covered)?;
                     continue;
                 }
-                TriggerTerm::Exp(_) => return Err(TypeError::TriggerNotAnApplication),
+                TriggerTerm::Exp(e) => {
+                    let what = "a trigger that is not the application of a function";
+                    return Err(Message::unsupported(what).at(e.pos));
+                }
             };
             for arg in args {
                 check_trigger_subterms(arg, reads, &mut covered)?;
             }
         }
         if let Some(bv) = bound.iter().find(|bv| !covered.contains(&bv.name.0)) {
-            return Err(TypeError::TriggerNotCovering(
-                interner.resolve(&bv.name.0).to_string(),
-            ));
+            return Err(Message::unsupported(format!(
+                "a trigger without the variable `{}`",
+                interner.resolve(&bv.name.0)
+            ))
+            .note("each trigger must mention every variable of the quantifier"));
         }
     }
     Ok(())
@@ -2912,6 +2964,12 @@ enum Reads {
     Rejected,
 }
 
+fn bad_subterm(position: Position) -> Message {
+    Message::unsupported("this expression in a trigger")
+        .at(position)
+        .note("it may have variables, literals, applications, and field reads outside of `old`")
+}
+
 /// Walk a trigger term, rejecting any subterm that is not a variable, a literal,
 /// an application or (if `reads` allows) a field read, and recording every
 /// variable it mentions in `seen` (the bound ones among these are what the
@@ -2920,7 +2978,7 @@ fn check_trigger_subterms<Ext: PureExt>(
     term: &TypedPureExp<Ext>,
     reads: Reads,
     seen: &mut HashSet<Spur>,
-) -> Result<(), TypeError> {
+) -> Result<(), Message> {
     use PureExpKind as P;
     match term.exp.as_ref() {
         P::Ident(id) => {
@@ -2954,7 +3012,7 @@ fn check_trigger_subterms<Ext: PureExt>(
                 check_trigger_subterms(base, reads, seen)
             }
             TrigNode::Read(..) | TrigNode::OldCall(_) | TrigNode::NotMatchable => {
-                Err(TypeError::TriggerBadSubterm)
+                Err(bad_subterm(term.pos))
             }
         },
         P::Unary(..)
@@ -2968,7 +3026,7 @@ fn check_trigger_subterms<Ext: PureExt>(
         | P::MapLit(_)
         | P::MapIndex(..)
         | P::MapDomain(_)
-        | P::MapRange(_) => Err(TypeError::TriggerBadSubterm),
+        | P::MapRange(_) => Err(bad_subterm(term.pos)),
     }
 }
 
@@ -2979,9 +3037,9 @@ fn check_axiom_function_calls(
     exp: &TypedPureExp<typed::AxiomExt>,
     fns_with_precond: &HashSet<Spur>,
     interner: &Interner,
-) -> Result<(), TypeError> {
+) -> Result<(), Message> {
     use PureExpKind as P;
-    let check_call = |call: &Call<typed::AxiomExt>| -> Result<(), TypeError> {
+    let check_call = |call: &Call<typed::AxiomExt>| -> Result<(), Message> {
         for arg in &call.args {
             check_axiom_function_calls(arg, fns_with_precond, interner)?;
         }
@@ -3030,9 +3088,11 @@ fn check_axiom_function_calls(
         }
         P::Ext(typed::AxiomExt::FunctionCall(typed::FunctionCall { call, .. })) => {
             if fns_with_precond.contains(&call.name.0) {
-                return Err(TypeError::PreconditionedFunctionInAxiom(
-                    interner.resolve(&call.name.0).to_string(),
-                ));
+                return Err(Message::unsupported(format!(
+                    "the function `{}`, which has a precondition, in an axiom",
+                    interner.resolve(&call.name.0)
+                ))
+                .at(exp.pos));
             }
             check_call(call)
         }
@@ -3055,29 +3115,26 @@ fn check_axiom_function_calls(
 // 12. Entry point
 // ==========================================
 
-/// Type-check `program`, consuming `interner` into the returned typed program
-/// (every `Spur` it holds resolves through that interner).
-/// Typecheck every declaration, returning what typechecked *and* what did not.
-/// A failing declaration is dropped from the returned program and reported by
-/// name; the rest is still lowered, so one unsupported method does not cost the
-/// file its other members. [`typecheck_program`] is the all-or-nothing wrapper.
-pub fn typecheck_program_reporting(
+/// Typecheck every declaration. Each error names the declaration it was found in, and
+/// one does not hide those of the others. `interner` goes into the typed program, whose
+/// every `Spur` resolves through it.
+pub fn typecheck_program(
     program: &mut viper::Program,
     mut interner: Interner,
     globals: &Globals,
-) -> (typed::Program, Vec<(String, TypeError)>) {
+) -> Result<typed::Program, Vec<Message>> {
     let mut decls = Vec::new();
-    let mut errors: Vec<(String, TypeError)> = Vec::new();
+    let mut errors: Vec<Message> = Vec::new();
 
     // Silver's `wildcard` placement rules come first, and those of
     // `@helium.depth`: a declaration that breaks them is malformed, whatever
     // else typechecking would say about it.
     let mut misplaced: HashSet<usize> = HashSet::default();
     for (i, decl) in program.0.iter().enumerate() {
-        let placed = wildcard::check_wildcard_usage(decl)
-            .and_then(|()| Ok(annotations::check_depths(decl)?));
+        let placed =
+            wildcard::check_wildcard_usage(decl).and_then(|()| annotations::check_depths(decl));
         if let Err(e) = placed {
-            errors.push((unit_name_interned(decl, &interner), e));
+            errors.push(e.about(unit_name_interned(decl, &interner)));
             misplaced.insert(i);
         }
     }
@@ -3094,7 +3151,7 @@ pub fn typecheck_program_reporting(
             let params = params.expect("a declared domain");
             match typecheck_domain_function(df, params, globals, &interner) {
                 Ok(f) => domain_fns.entry(de.domain.id()).or_default().push(f),
-                Err(e) => errors.push((interner.resolve(&de.domain.id()).to_string(), e)),
+                Err(e) => errors.push(e.about(interner.resolve(&de.domain.id()))),
             }
         }
     }
@@ -3134,7 +3191,7 @@ pub fn typecheck_program_reporting(
             });
             match result {
                 Ok(a) => domain_axioms.entry(de.domain.id()).or_default().push(a),
-                Err(e) => errors.push((interner.resolve(&de.domain.id()).to_string(), e)),
+                Err(e) => errors.push(e.about(interner.resolve(&de.domain.id()))),
             }
         }
     }
@@ -3175,29 +3232,14 @@ pub fn typecheck_program_reporting(
         match result {
             Ok(Some(d)) => decls.push(d),
             Ok(None) => {}
-            Err(e) => errors.push((unit_name_interned(decl, &interner), e)),
+            Err(e) => errors.push(e.about(unit_name_interned(decl, &interner))),
         }
     }
 
-    let errors = errors
-        .into_iter()
-        .map(|(name, e)| (name, e.with_names(&interner)))
-        .collect();
-    (typed::Program { decls, interner }, errors)
-}
-
-/// All-or-nothing typechecking: the whole program, or every error it found.
-/// Kept for callers that have no per-declaration reporting to do.
-pub fn typecheck_program(
-    program: &mut viper::Program,
-    interner: Interner,
-    globals: &Globals,
-) -> Result<typed::Program, Vec<TypeError>> {
-    let (typed, errors) = typecheck_program_reporting(program, interner, globals);
     if errors.is_empty() {
-        Ok(typed)
+        Ok(typed::Program { decls, interner })
     } else {
-        Err(errors.into_iter().map(|(_, e)| e).collect())
+        Err(errors)
     }
 }
 
@@ -3208,12 +3250,13 @@ pub fn typecheck_program(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::position::Expansions;
     use crate::viper::{
         GlobalsCollector, IdentCollector, disambiguate, inline_macros, viper_parser,
         visit::{AstVisitor, AstVisitorMut},
     };
 
-    fn run_pipeline(input: &str) -> Result<typed::Program, Vec<TypeError>> {
+    fn run_pipeline(input: &str) -> Result<typed::Program, Vec<Message>> {
         let mut program = viper_parser::vpr_program(input).expect("parse failed");
         let mut ident_collector = IdentCollector::default();
         ident_collector.visit(&mut program);
@@ -3221,7 +3264,8 @@ mod tests {
         let mut globals_collector = GlobalsCollector::new(&interner);
         globals_collector.visit(&program);
         let globals = globals_collector.finalize().expect("globals error");
-        inline_macros(&mut program, &interner).expect("macro inline failed");
+        inline_macros(&mut program, &interner, &mut Expansions::of(input))
+            .expect("macro inline failed");
         disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
         typecheck_program(&mut program, interner, &globals)
     }
@@ -3318,7 +3362,7 @@ domain D { axiom p { pos(1) == 1 } }
         assert!(
             result.as_ref().is_err_and(|es| es
                 .iter()
-                .any(|e| matches!(e, TypeError::PreconditionedFunctionInAxiom(_)))),
+                .any(|e| e.text.contains("which has a precondition, in an axiom"))),
             "expected PreconditionedFunctionInAxiom, got: {result:?}"
         );
     }
@@ -3332,9 +3376,9 @@ domain D { axiom a { null.f == 0 } }
 "#,
         );
         assert!(
-            result.as_ref().is_err_and(|es| es
-                .iter()
-                .any(|e| matches!(e, TypeError::FieldAccessInAxiom))),
+            result
+                .as_ref()
+                .is_err_and(|es| es.iter().any(|e| e.text.contains("cannot read a field"))),
             "expected FieldAccessInAxiom, got: {result:?}"
         );
     }
@@ -3360,7 +3404,7 @@ domain D { function f(i: Int): Bool  axiom q { forall x: Int :: f(x) } }
         assert!(
             result
                 .as_ref()
-                .is_err_and(|es| es.iter().any(|e| matches!(e, TypeError::MissingTrigger))),
+                .is_err_and(|es| es.iter().any(|e| e.text.contains("without a trigger"))),
             "expected MissingTrigger, got: {result:?}"
         );
     }
@@ -3375,35 +3419,28 @@ domain D { function f(i: Int): Bool  axiom q { forall x: Int :: {x == x} f(x) } 
         assert!(
             result.as_ref().is_err_and(|es| es
                 .iter()
-                .any(|e| matches!(e, TypeError::TriggerNotAnApplication))),
+                .any(|e| e.text.contains("not the application of a function"))),
             "expected TriggerNotAnApplication, got: {result:?}"
         );
     }
 
     #[test]
     fn old_call_triggers_keep_context_and_pattern_restrictions() {
-        let check = |clause: &str, trigger: &str| {
-            run_pipeline(&format!(
+        let check = |clause: &str, trigger: &str, expected: &str| {
+            let errors = run_pipeline(&format!(
                 "field f: Int
                  function g(i: Int): Int
                  function k(i: Int, j: Int): Int
                  method m(r: Ref) {clause} forall i: Int :: {{ {trigger} }} g(i) > 0"
             ))
-            .unwrap_err()
+            .unwrap_err();
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].text.contains(expected), "{}", errors[0].text);
         };
-        assert!(matches!(
-            check("requires", "old(g(i))").as_slice(),
-            [TypeError::IllegalOldUsage]
-        ));
-        assert!(matches!(
-            check("ensures", "old(g(0))").as_slice(),
-            [TypeError::TriggerNotCovering(_)]
-        ));
+        check("requires", "old(g(i))", "`old` is not allowed");
+        check("ensures", "old(g(0))", "a trigger without the variable `i`");
         for trigger in ["old(k(i, r.f))", "old(g(i + 1))", "g(old(g(i)))"] {
-            assert!(matches!(
-                check("ensures", trigger).as_slice(),
-                [TypeError::TriggerBadSubterm]
-            ));
+            check("ensures", trigger, "this expression in a trigger");
         }
     }
 
@@ -3416,9 +3453,9 @@ domain D { function f(i: Int): Bool  axiom q { forall x: Int :: {f(x + 1)} f(x) 
 "#,
         );
         assert!(
-            result
-                .as_ref()
-                .is_err_and(|es| es.iter().any(|e| matches!(e, TypeError::TriggerBadSubterm))),
+            result.as_ref().is_err_and(|es| es
+                .iter()
+                .any(|e| e.text.contains("this expression in a trigger"))),
             "expected TriggerBadSubterm, got: {result:?}"
         );
     }
@@ -3451,9 +3488,9 @@ domain D { function h(x: Ref): Bool axiom a { forall x: Ref :: {P(x)} h(x) } }
 "#,
         );
         assert!(
-            result.as_ref().is_err_and(|es| es
-                .iter()
-                .any(|e| matches!(e, TypeError::PredicateInPureContext(_)))),
+            result
+                .as_ref()
+                .is_err_and(|es| es.iter().any(|e| e.text.contains("is used as a value"))),
             "expected PredicateInPureContext, got: {result:?}"
         );
     }
@@ -3471,9 +3508,8 @@ method m(s: Set[Ref]) { assert forall x: Ref :: {g(P(x))} x in s ==> true }
 "#,
         );
         assert!(
-            pred.as_ref().is_err_and(|es| es
-                .iter()
-                .any(|e| matches!(e, TypeError::PredicateInPureContext(_)))),
+            pred.as_ref()
+                .is_err_and(|es| es.iter().any(|e| e.text.contains("is used as a value"))),
             "expected PredicateInPureContext, got: {pred:?}"
         );
         let field = run_pipeline(
@@ -3512,7 +3548,7 @@ method m(s: Set[Ref], y: Ref) { assert forall x: Ref :: {P(y)} x in s ==> true }
         assert!(
             uncovering.as_ref().is_err_and(|es| es
                 .iter()
-                .any(|e| matches!(e, TypeError::TriggerNotCovering(_)))),
+                .any(|e| e.text.contains("a trigger without the variable "))),
             "expected TriggerNotCovering, got: {uncovering:?}"
         );
     }
@@ -3533,7 +3569,7 @@ domain D {
         assert!(
             result.as_ref().is_err_and(|es| es
                 .iter()
-                .any(|e| matches!(e, TypeError::TriggerNotCovering(v) if v == "y"))),
+                .any(|e| e.text.contains("a trigger without the variable `y`"))),
             "expected TriggerNotCovering(y), got: {result:?}"
         );
     }
@@ -3616,9 +3652,9 @@ domain D { function h(x: Ref): Bool axiom a { forall x: Ref :: {h(x)} h(x) ==> x
 "#,
         );
         assert!(
-            axiom.as_ref().is_err_and(|es| es
-                .iter()
-                .any(|e| matches!(e, TypeError::FieldAccessInAxiom))),
+            axiom
+                .as_ref()
+                .is_err_and(|es| es.iter().any(|e| e.text.contains("cannot read a field"))),
             "expected FieldAccessInAxiom, got: {axiom:?}"
         );
 
@@ -3630,7 +3666,7 @@ method m(i: Int) requires forall x: Int :: old(i) == x { }
         );
         assert!(
             old.as_ref()
-                .is_err_and(|es| es.iter().any(|e| matches!(e, TypeError::IllegalOldUsage))),
+                .is_err_and(|es| es.iter().any(|e| e.text.contains("`old` is not allowed"))),
             "expected IllegalOldUsage, got: {old:?}"
         );
 
@@ -3641,9 +3677,9 @@ method m(i: Int) ensures forall x: Int :: old[L](i) == x { label L }
 "#,
         );
         assert!(
-            labelled.as_ref().is_err_and(|es| es
-                .iter()
-                .any(|e| matches!(e, TypeError::IllegalLabeledOldUsage))),
+            labelled
+                .as_ref()
+                .is_err_and(|es| es.iter().any(|e| e.text.contains("a labelled `old`"))),
             "expected IllegalLabeledOldUsage, got: {labelled:?}"
         );
 
@@ -3656,7 +3692,7 @@ function g(i: Int): Int requires forall x: Int :: result == x { i }
         assert!(
             res.as_ref().is_err_and(|es| es
                 .iter()
-                .any(|e| matches!(e, TypeError::IllegalResultUsage))),
+                .any(|e| e.text.contains("`result` is not allowed"))),
             "expected IllegalResultUsage, got: {res:?}"
         );
     }
@@ -3672,7 +3708,7 @@ function g(i: Int): Int requires forall x: Int :: result == x { i }
             assert!(
                 res.as_ref().is_err_and(|es| es
                     .iter()
-                    .any(|e| matches!(e, TypeError::IllegalResultUsage))),
+                    .any(|e| e.text.contains("`result` is not allowed"))),
                 "expected IllegalResultUsage for `{axiom}`, got: {res:?}"
             );
         }
@@ -3688,7 +3724,7 @@ method m() { inhale exists x: Int :: x == 0 }
         assert!(
             result
                 .as_ref()
-                .is_err_and(|es| es.iter().any(|e| matches!(e, TypeError::MissingTrigger))),
+                .is_err_and(|es| es.iter().any(|e| e.text.contains("without a trigger"))),
             "expected MissingTrigger, got: {result:?}"
         );
     }
@@ -3706,7 +3742,7 @@ domain D { axiom b { full(emp()) } }
         assert!(
             result.as_ref().is_err_and(|es| es
                 .iter()
-                .any(|e| matches!(e, TypeError::UnconstrainedTypeParamInAxiom(_)))),
+                .any(|e| e.text.contains("leaves the type parameter"))),
             "expected UnconstrainedTypeParamInAxiom, got: {result:?}"
         );
     }
@@ -3947,9 +3983,9 @@ function f(x: Ref): Bool
 "#,
         );
         assert!(
-            result.as_ref().is_err_and(|errs| errs
-                .iter()
-                .any(|e| matches!(e, TypeError::PredicateInPureContext(_)))),
+            result
+                .as_ref()
+                .is_err_and(|errs| errs.iter().any(|e| e.text.contains("is used as a value"))),
             "expected PredicateInPureContext error, got: {result:?}"
         );
     }
@@ -3965,7 +4001,7 @@ function f(x: Int): Int
         assert!(
             result.as_ref().is_err_and(|errs| errs
                 .iter()
-                .any(|e| matches!(e, TypeError::IllegalResultUsage))),
+                .any(|e| e.text.contains("`result` is not allowed"))),
             "expected IllegalResultUsage, got: {result:?}"
         );
     }
@@ -3993,7 +4029,7 @@ function bad(a: Int, b: Bool): Int
         assert!(
             result
                 .as_ref()
-                .is_err_and(|errs| errs.iter().any(|e| matches!(e, TypeError::Mismatch(..)))),
+                .is_err_and(|errs| errs.iter().any(|e| e.text.contains("mismatched types"))),
             "expected type constraint error, got: {result:?}"
         );
     }
@@ -4007,9 +4043,9 @@ function f(x: Int): Int
 "#,
         );
         assert!(
-            result.as_ref().is_err_and(|errs| errs
-                .iter()
-                .any(|e| matches!(e, TypeError::UndefinedVariable(_)))),
+            result
+                .as_ref()
+                .is_err_and(|errs| errs.iter().any(|e| e.text.contains("cannot find `"))),
             "expected UndefinedVariable, got: {result:?}"
         );
     }
@@ -4036,9 +4072,9 @@ function f(x: Int): Int
 "#,
         );
         assert!(
-            result.as_ref().is_err_and(|errs| errs
-                .iter()
-                .any(|e| matches!(e, TypeError::IllegalLabeledOldUsage))),
+            result
+                .as_ref()
+                .is_err_and(|errs| errs.iter().any(|e| e.text.contains("a labelled `old`"))),
             "expected IllegalLabeledOldUsage, got: {result:?}"
         );
     }
@@ -4052,9 +4088,9 @@ method m(x: Int) returns (r: Int)
 "#,
         );
         assert!(
-            result.as_ref().is_err_and(|errs| errs
-                .iter()
-                .any(|e| matches!(e, TypeError::IllegalLabeledOldUsage))),
+            result
+                .as_ref()
+                .is_err_and(|errs| errs.iter().any(|e| e.text.contains("a labelled `old`"))),
             "expected IllegalLabeledOldUsage, got: {result:?}"
         );
     }
@@ -4081,7 +4117,7 @@ function f(x: Int): Int
         assert!(
             result
                 .as_ref()
-                .is_err_and(|errs| errs.iter().any(|e| matches!(e, TypeError::ShadowedName(_)))),
+                .is_err_and(|errs| errs.iter().any(|e| e.text.contains("is declared already"))),
             "expected ShadowedName, got: {result:?}"
         );
     }
@@ -4121,7 +4157,7 @@ domain D {
         assert!(
             result.as_ref().is_err_and(|errs| errs
                 .iter()
-                .any(|e| matches!(e, TypeError::UniqueFunctionWithParams(n) if n == "u"))),
+                .any(|e| e.text.contains("the unique function `u`"))),
             "expected UniqueFunctionWithParams, got: {result:?}"
         );
     }
@@ -4137,7 +4173,7 @@ function f(x: Int): Int
         assert!(
             result
                 .as_ref()
-                .is_err_and(|errs| errs.iter().any(|e| matches!(e, TypeError::ShadowedName(_)))),
+                .is_err_and(|errs| errs.iter().any(|e| e.text.contains("is declared already"))),
             "expected ShadowedName, got: {result:?}"
         );
     }
@@ -4157,13 +4193,7 @@ method test()
         assert!(
             result
                 .as_ref()
-                .is_err_and(|errs| errs.iter().any(|e| matches!(
-                    e,
-                    TypeError::WrongReturnCount {
-                        expected: 1,
-                        found: 2
-                    }
-                ))),
+                .is_err_and(|errs| errs.iter().any(|e| e.text.contains("assigned to"))),
             "expected WrongReturnCount, got: {result:?}"
         );
     }
@@ -4183,13 +4213,7 @@ method test()
         assert!(
             result
                 .as_ref()
-                .is_err_and(|errs| errs.iter().any(|e| matches!(
-                    e,
-                    TypeError::WrongReturnCount {
-                        expected: 1,
-                        found: 2
-                    }
-                ))),
+                .is_err_and(|errs| errs.iter().any(|e| e.text.contains("assigned to"))),
             "expected WrongReturnCount, got: {result:?}"
         );
     }
@@ -4211,13 +4235,7 @@ method test(a: Int)
         assert!(
             result
                 .as_ref()
-                .is_err_and(|errs| errs.iter().any(|e| matches!(
-                    e,
-                    TypeError::WrongReturnCount {
-                        expected: 1,
-                        found: 2
-                    }
-                ))),
+                .is_err_and(|errs| errs.iter().any(|e| e.text.contains("assigned to"))),
             "expected WrongReturnCount, got: {result:?}"
         );
     }
@@ -4270,11 +4288,12 @@ method client() { assert len((nil(): List[Int])) == 0 }
 
     /// Assert `input` fails typechecking with an error matching `pred`, and
     /// that the error counts as ill-typed input rather than unsupported.
-    fn assert_rejected(input: &str, pred: impl Fn(&TypeError) -> bool) {
+    fn assert_rejected(input: &str, pred: impl Fn(&Message) -> bool) {
         let result = run_pipeline(input);
         let errs = result.as_ref().expect_err("expected a type error");
         assert!(
-            errs.iter().any(|e| pred(e) && !e.is_unsupported()),
+            errs.iter()
+                .any(|e| pred(e) && e.level == crate::message::Level::Error),
             "unexpected errors: {errs:?}"
         );
     }
@@ -4290,10 +4309,7 @@ adt s_Ref { s_Ref_cons(s_Ref_0: Ref, s_Ref_1: s_Param) }
 function p_Dyn_snap(self: Ref): s_Dyn
 method m(x: Ref) { var r: s_Ref := s_Ref_cons(x, p_Dyn_snap(x)) }
 "#,
-            |e| {
-                matches!(e, TypeError::Mismatch(..))
-                    && e.to_string() == "type mismatch: cannot unify `s_Dyn` and `s_Param`"
-            },
+            |e| e.place.label == "expected `s_Param`, found `s_Dyn`",
         );
     }
 
@@ -4302,22 +4318,21 @@ method m(x: Ref) { var r: s_Ref := s_Ref_cons(x, p_Dyn_snap(x)) }
         for (src, msg) in [
             (
                 "method m() { var p: Perm := 1/2; var i: Int := p }",
-                "type mismatch: cannot unify `Perm` and `Int`",
+                "expected `Int`, found `Perm`",
             ),
             (
                 "function f(b: Bool): Int { b + 1 }",
-                "type mismatch: cannot unify `Bool` and a number (`Int` or `Perm`)",
+                "expected a number (`Int` or `Perm`), found `Bool`",
             ),
             (
                 "adt A[T] { A1(x: T) }\nmethod m(a: A[Int]) { var r: Ref := a }",
-                "type mismatch: cannot unify `A[_]` and `Ref`",
+                "expected `Ref`, found `A[_]`",
             ),
         ] {
             let errs = run_pipeline(src).expect_err("expected a type error");
             assert!(
-                errs.iter().any(|e| e.to_string() == msg),
-                "{src}: expected `{msg}`, got {:?}",
-                errs.iter().map(|e| e.to_string()).collect::<Vec<_>>()
+                errs.iter().any(|e| e.place.label == msg),
+                "{src}: expected `{msg}`, got {errs:?}"
             );
         }
     }
@@ -4338,7 +4353,7 @@ function TryFromBytes_impl(Self$0_trait: Type): Bool
     ((let O$0_impl == (Self$0_trait) in Sized_impl(O$0_impl)) ||
      Self$0_trait == s_Option_type(s_FnPtr_type()) && Sized_impl(M$0_impl))
 "#,
-            |e| matches!(e, TypeError::UndefinedVariable(n) if n == "M$0_impl"),
+            |e| e.text.contains("cannot find `M$0_impl`"),
         );
     }
 
@@ -4362,12 +4377,9 @@ function TryFromBytes_impl(Self$0_trait: Type): Bool
         ] {
             let result = run_pipeline(decl);
             assert!(
-                result
-                    .as_ref()
-                    .is_err_and(|errs| errs.iter().any(|e| matches!(
-                        e,
-                        TypeError::UndeclaredType(n) if n == "Foo" || n == "T"
-                    ))),
+                result.as_ref().is_err_and(|errs| errs
+                    .iter()
+                    .any(|e| e.text.contains("cannot find the type"))),
                 "{decl}: expected an undeclared type, got {result:?}"
             );
         }
@@ -4380,41 +4392,35 @@ function TryFromBytes_impl(Self$0_trait: Type): Bool
             "adt A { A1(a: Int) }\nmethod m(x: A[Int])",
             "adt A[T] { A1(a: T) }\nmethod m(x: A)",
         ] {
-            assert_rejected(decl, |e| matches!(e, TypeError::WrongTypeArgCount { .. }));
+            assert_rejected(decl, |e| e.text.contains("type argument"));
         }
     }
 
     #[test]
     fn seq_with_wrong_type_argument_count_rejected() {
         for decl in ["method m(x: Seq)", "method m(x: Seq[Int, Int])"] {
-            assert_rejected(
-                decl,
-                |e| matches!(e, TypeError::WrongTypeArgCount { name, expected: 1, .. } if name == "Seq"),
-            );
+            assert_rejected(decl, |e| e.text.contains("`Seq` takes 1 type argument"));
         }
     }
 
     #[test]
     fn uninferable_empty_seq_rejected() {
         assert_rejected("method m() { assert |Seq()| == 0 }", |e| {
-            matches!(e, TypeError::CannotInferType)
+            e.text.contains("the type of an expression is not known")
         });
     }
 
     #[test]
     fn set_with_wrong_type_argument_count_rejected() {
         for decl in ["method m(x: Set)", "method m(x: Set[Int, Int])"] {
-            assert_rejected(
-                decl,
-                |e| matches!(e, TypeError::WrongTypeArgCount { name, expected: 1, .. } if name == "Set"),
-            );
+            assert_rejected(decl, |e| e.text.contains("`Set` takes 1 type argument"));
         }
     }
 
     #[test]
     fn uninferable_empty_set_rejected() {
         assert_rejected("method m() { assert |Set()| == 0 }", |e| {
-            matches!(e, TypeError::CannotInferType)
+            e.text.contains("the type of an expression is not known")
         });
     }
 
@@ -4449,7 +4455,7 @@ method m(s: Set[Int], q: Seq[Int], x: Int, b: Bool) returns (r: Set[Int])
             let src = format!("method m(s: Set[Int], q: Seq[Int]) {{ assert |{exp}| >= 0 }}");
             let ok = run_pipeline(&src);
             assert!(ok.is_err(), "`{exp}` must not typecheck");
-            assert_rejected(&src, |e| matches!(e, TypeError::Mismatch(..)));
+            assert_rejected(&src, |e| e.text.contains("mismatched types"));
         }
     }
 
@@ -4461,22 +4467,21 @@ method m(s: Set[Int], q: Seq[Int], x: Int, b: Bool) returns (r: Set[Int])
             "method m(s: Set[Int]) { assert Set(1, true) == s }",
             "method m() { assert |5| == 1 }",
         ] {
-            assert_rejected(src, |e| matches!(e, TypeError::Mismatch(..)));
+            assert_rejected(src, |e| e.text.contains("mismatched types"));
         }
     }
 
     #[test]
     fn map_with_wrong_type_argument_count_rejected() {
-        assert_rejected(
-            "method m(x: Map[Int])",
-            |e| matches!(e, TypeError::WrongTypeArgCount { name, expected: 2, .. } if name == "Map"),
-        );
+        assert_rejected("method m(x: Map[Int])", |e| {
+            e.text.contains("`Map` takes 2 type argument")
+        });
     }
 
     #[test]
     fn uninferable_empty_map_rejected() {
         assert_rejected("method m() { assert |Map()| == 0 }", |e| {
-            matches!(e, TypeError::CannotInferType)
+            e.text.contains("the type of an expression is not known")
         });
     }
 
@@ -4504,7 +4509,7 @@ method m(s: Set[Int], q: Seq[Int], x: Int, b: Bool) returns (r: Set[Int])
             let src = |t: &str| format!("method m({params}) {{ var x: {t} := {exp} }}");
             let ok = run_pipeline(&src(ty));
             assert!(ok.is_ok(), "`{exp}`: {ty}: {ok:?}");
-            assert_rejected(&src(wrong), |e| matches!(e, TypeError::Mismatch(..)));
+            assert_rejected(&src(wrong), |e| e.text.contains("mismatched types"));
         }
     }
 
@@ -4555,24 +4560,23 @@ method m(a: Map[Ref, Int], k: Ref, b: Bool) returns (r: Map[Ref, Int])
             "method m(a: Map[Int, Int]) { assert a ++ a == a }",
             "method m(a: Map[Int, Int]) { assert a union a == a }",
         ] {
-            assert_rejected(src, |e| matches!(e, TypeError::Mismatch(..)));
+            assert_rejected(src, |e| e.text.contains("mismatched types"));
         }
     }
 
     #[test]
     fn multiset_with_wrong_type_argument_count_rejected() {
         for decl in ["method m(x: Multiset)", "method m(x: Multiset[Int, Int])"] {
-            assert_rejected(
-                decl,
-                |e| matches!(e, TypeError::WrongTypeArgCount { name, expected: 1, .. } if name == "Multiset"),
-            );
+            assert_rejected(decl, |e| {
+                e.text.contains("`Multiset` takes 1 type argument")
+            });
         }
     }
 
     #[test]
     fn uninferable_empty_multiset_rejected() {
         assert_rejected("method m() { assert |Multiset()| == 0 }", |e| {
-            matches!(e, TypeError::CannotInferType)
+            e.text.contains("the type of an expression is not known")
         });
     }
 
@@ -4626,7 +4630,7 @@ method m(a: Multiset[Int], x: Int, b: Bool) returns (r: Multiset[Int])
             let src = |t: &str| format!("method m({params}) {{ var x: {t} := {exp} }}");
             let ok = run_pipeline(&src(ty));
             assert!(ok.is_ok(), "`{exp}`: {ty}: {ok:?}");
-            assert_rejected(&src(wrong), |e| matches!(e, TypeError::Mismatch(..)));
+            assert_rejected(&src(wrong), |e| e.text.contains("mismatched types"));
         }
     }
 
@@ -4651,7 +4655,7 @@ method m(a: Multiset[Int], x: Int, b: Bool) returns (r: Multiset[Int])
             // The set operators take no sequence or map.
             "method m(q: Seq[Int]) { assert q union q == q }",
         ] {
-            assert_rejected(src, |e| matches!(e, TypeError::Mismatch(..)));
+            assert_rejected(src, |e| e.text.contains("mismatched types"));
         }
     }
 
@@ -4720,10 +4724,7 @@ method m(x: A[A[Bool]], p: Perm) returns (r: D)
                  method n2() returns (a: Int, b: Int)\n\
                  method m(x: Int) returns (r: Int) {{ r := 0; {body} }}"
             );
-            assert_rejected(
-                &src,
-                |e| matches!(e, TypeError::NotAssignable(n) if n == "x"),
-            );
+            assert_rejected(&src, |e| e.text.contains("the parameter `x`"));
         }
     }
 
@@ -4734,7 +4735,7 @@ method m(x: A[A[Bool]], p: Perm) returns (r: D)
 method n() returns (a: Int, b: Int)
 method m() { var x: Int; x, x := n() }
 "#,
-            |e| matches!(e, TypeError::DuplicateTarget(n) if n == "x"),
+            |e| e.text.contains("`x` is a target twice"),
         );
     }
 
@@ -4745,7 +4746,7 @@ method m() { var x: Int; x, x := n() }
             "method m() { label l; while (true) { label l } }",
             "function f(): Int\nmethod m() { label f }",
         ] {
-            assert_rejected(src, |e| matches!(e, TypeError::ShadowedName(_)));
+            assert_rejected(src, |e| e.text.contains("is declared already"));
         }
         // Labels are per method.
         let result = run_pipeline("method m() { label l }\nmethod n() { label l }");
@@ -4767,7 +4768,7 @@ method m() { var x: Int; x, x := n() }
             // Duplicate domain-function parameters.
             "domain D { function d(x: Int, x: Int): Int }",
         ] {
-            assert_rejected(src, |e| matches!(e, TypeError::ShadowedName(_)));
+            assert_rejected(src, |e| e.text.contains("is declared already"));
         }
     }
 
@@ -4824,12 +4825,7 @@ function h(b: B): Bool { b.f }
         // So reading it as an Int is a type error, naming both types.
         assert_rejected(
             "adt A { A1(f: Int) }\nadt B { B1(f: Bool) }\nfunction h(b: B): Int { b.f }",
-            |e| {
-                let msg = e.to_string();
-                matches!(e, TypeError::Mismatch(..))
-                    && msg.contains("`Bool`")
-                    && msg.contains("`Int`")
-            },
+            |e| e.place.label == "expected `Int`, found `Bool`",
         );
     }
 
@@ -4844,7 +4840,7 @@ adt A { A1(f: Int) }
 adt B { B1(f: Int) }
 method m() { assume P0().p.f == 0 }
 "#,
-            |e| matches!(e, TypeError::AmbiguousAdtField(n) if n == "f"),
+            |e| e.text.contains("`f` is a field of several ADTs"),
         );
     }
 
@@ -4856,10 +4852,7 @@ method m() { assume P0().p.f == 0 }
             "{ var x: Int := 1 } assert x == 1",
         ] {
             let src = format!("method m(b: Bool) {{ {body} }}");
-            assert_rejected(
-                &src,
-                |e| matches!(e, TypeError::UndefinedVariable(n) if n == "x"),
-            );
+            assert_rejected(&src, |e| e.text.contains("cannot find `x`"));
         }
         // Still visible inside its block, nested blocks included.
         let result =
@@ -4868,7 +4861,7 @@ method m() { assume P0().p.f == 0 }
         // Silicon also rejects reusing the name in the enclosing block.
         assert_rejected(
             "method m(b: Bool) { if (b) { var x: Int } var x: Int }",
-            |e| matches!(e, TypeError::ShadowedName(n) if n == "x"),
+            |e| e.text.contains("the name `x`"),
         );
     }
 
@@ -4950,17 +4943,11 @@ method m(a: A) {
         for (src, want) in cases {
             let res = run_pipeline(&format!("{PRELUDE}{src}"));
             let got = match &res {
+                Err(es) if es.iter().any(|e| e.text.contains("the whole amount")) => compound,
                 Err(es)
                     if es
                         .iter()
-                        .any(|e| matches!(e, TypeError::WildcardInCompoundPermission)) =>
-                {
-                    compound
-                }
-                Err(es)
-                    if es
-                        .iter()
-                        .any(|e| matches!(e, TypeError::WildcardOutsideAccessPredicate)) =>
+                        .any(|e| e.text.contains("only allowed in an access")) =>
                 {
                     outside
                 }

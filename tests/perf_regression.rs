@@ -102,8 +102,9 @@ fn verification_cost_matches_baseline() {
     let mut failures = Vec::new();
     for bench in benches {
         let name = bench.file_stem().unwrap().to_str().unwrap().to_string();
-        let outcome = pipeline::run_file(&bench, &Config::default())
-            .unwrap_or_else(|e| panic!("{name}: pipeline {e}"));
+        let source = std::fs::read_to_string(&bench).expect("read benchmark");
+        let outcome = pipeline::run(&bench, &source, &Config::default())
+            .unwrap_or_else(|errors| panic!("{name}: {errors:?}"));
         // A benchmark must verify clean — a failing program has no stable cost.
         for (unit, status) in &outcome.results {
             assert!(

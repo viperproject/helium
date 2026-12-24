@@ -5,10 +5,10 @@ method calls_rejected() //~ NOTE: depends on `rejected`, which was not verified
   decreases
 { rejected() }
 
-method rejected() //~ ERROR: unsupported construct: local define
+method rejected()
   decreases
 {
-  define L(i) { while (i > 0) decreases i { i := i - 1 } }
+  define L(i) { while (i > 0) decreases i { i := i - 1 } } //~ ERROR: a local `define` is not supported
 }
 
 method fails()

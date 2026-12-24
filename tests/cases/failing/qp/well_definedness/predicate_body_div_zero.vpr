@@ -5,7 +5,7 @@
 field f: Int
 
 predicate P(s: Set[Ref], n: Int) {
-  forall x: Ref :: x in s && 10 / n > 0 ==> acc(x.f) //~ ERROR: side condition may not hold: divisor may be zero
+  forall x: Ref :: x in s && 10 / n > 0 ==> acc(x.f) //~ ERROR: divisor may be zero
 }
 
 method predicate_body_div_zero(s: Set[Ref]) //~ NOTE: depends on `P#body`, which was not verified

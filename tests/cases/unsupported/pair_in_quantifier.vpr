@@ -3,6 +3,6 @@
 field f: Int
 
 method m(s: Set[Ref])
-  requires forall r: Ref :: {r in s} r in s ==> [acc(r.f), true] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` inside a quantifier
+  requires forall r: Ref :: {r in s} r in s ==> [acc(r.f), true] //~ ERROR: a pair `[A, B]` in a quantifier is not supported
 {
 }

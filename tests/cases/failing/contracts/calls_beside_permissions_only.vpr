@@ -13,7 +13,7 @@ predicate Behind(x: Ref, b: Bool) { b ==> acc(x.f, half_if(b)) }
 // A predicate can be held at any share, so two permissions do not show that `x` and `y`
 // differ.
 predicate Different(x: Ref, y: Ref, z: Ref) {
-  acc(x.f) && acc(y.f) && acc(z.g, half_if(x != y)) //~ ERROR: assertion failed
+  acc(x.f) && acc(y.f) && acc(z.g, half_if(x != y)) //~ ERROR: the precondition of `half_if` may not hold
 }
 
 function read(x: Ref, b: Bool): Int

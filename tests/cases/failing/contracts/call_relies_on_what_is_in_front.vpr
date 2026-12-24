@@ -38,19 +38,19 @@ method from_two_permissions(x: Ref, y: Ref, z: Ref)
 method call_between(x: Ref, y: Ref, b: Bool)
   requires acc(x.f) && acc(y.f)
 {
-  between(x, y, b) //~ ERROR: assertion failed
+  between(x, y, b) //~ ERROR: the precondition of `between` may not hold
 }
 
 method call_before(x: Ref, b: Bool)
   requires acc(x.f)
 {
-  before(x, b) //~ ERROR: assertion failed
+  before(x, b) //~ ERROR: the precondition of `before` may not hold
 }
 
 method call_behind(x: Ref, b: Bool)
   requires acc(x.f)
 {
-  behind(x, b) //~ ERROR: assertion failed
+  behind(x, b) //~ ERROR: the precondition of `behind` may not hold
 }
 
 // The call itself is right: the arm is taken only if `b` holds.

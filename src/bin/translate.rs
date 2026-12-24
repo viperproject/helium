@@ -12,12 +12,14 @@
 mod cli;
 
 use clap::Parser;
-use helium::translate;
+use helium::message::Message;
+use helium::position::{Expansions, Lines};
 use helium::viper::{
-    GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
+    GlobalsCollector, IdentCollector, disambiguate, inline_macros, parse, typecheck_program,
     visit::{AstVisitor, AstVisitorMut},
 };
-use std::{error::Error, fs, path::PathBuf};
+use helium::{Config, translate, vmir};
+use std::{error::Error, fs, path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
 struct Args {
@@ -29,12 +31,38 @@ struct Args {
     settings: cli::Settings,
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<ExitCode, Box<dyn Error>> {
     let args = Args::parse();
     let (config, _, _) = args.settings.load()?;
-    let input = fs::read_to_string(args.file)?;
+    let source = fs::read_to_string(&args.file)?;
 
-    let mut program = viper_parser::vpr_program(&input)?;
+    let mut expansions = Expansions::of(&source);
+    let vmir = match lower(&source, &config, &mut expansions) {
+        Ok(vmir) => vmir,
+        Err(errors) => {
+            let (path, lines) = (args.file.to_string_lossy(), Lines::of(&source));
+            for error in errors {
+                let error = error.resolved(&expansions);
+                anstream::eprintln!("{}\n", error.draw(&path, &lines));
+            }
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+
+    println!("{}", vmir);
+    if args.derived {
+        println!("\n; --- derived members ---");
+        print!("{}", vmir.derived_dump());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn lower(
+    source: &str,
+    config: &Config,
+    expansions: &mut Expansions,
+) -> Result<vmir::Program, Vec<Message>> {
+    let mut program = parse(source).map_err(|error| vec![error])?;
 
     let mut ident_collector = IdentCollector::default();
     ident_collector.visit(&mut program);
@@ -42,24 +70,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut globals_collector = GlobalsCollector::new(&interner);
     globals_collector.visit(&program);
-    let globals = globals_collector
-        .finalize()
-        .map_err(|e| format!("globals error: {e:?}"))?;
+    let globals = globals_collector.finalize()?;
 
-    inline_macros(&mut program, &interner).map_err(|e| format!("macro inlining failed: {e:?}"))?;
-    disambiguate(&mut program, &interner, &globals)
-        .map_err(|e| format!("disambiguation failed: {e:?}"))?;
-
-    let typed = typecheck_program(&mut program, interner, &globals)
-        .map_err(|e| format!("typecheck failed: {e:?}"))?;
-
-    let vmir =
-        translate::translate(&typed, &config).map_err(|e| format!("translation failed: {e:?}"))?;
-
-    println!("{}", vmir);
-    if args.derived {
-        println!("\n; --- derived members ---");
-        print!("{}", vmir.derived_dump());
-    }
-    Ok(())
+    inline_macros(&mut program, &interner, expansions)?;
+    disambiguate(&mut program, &interner, &globals)?;
+    let typed = typecheck_program(&mut program, interner, &globals)?;
+    translate::translate(&typed, config)
 }

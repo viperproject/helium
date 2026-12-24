@@ -67,5 +67,5 @@ predicate Same(x: Ref, y: Ref) {
 method foldNotSame(x: Ref, y: Ref)
   requires acc(x.s) && (forall r: Ref :: { r in x.s } r in x.s ==> acc(r.f))
 {
-  fold Same(x, y) //~ ERROR: assertion failed
+  fold Same(x, y) //~ ERROR: the body of `Same` may not hold
 }

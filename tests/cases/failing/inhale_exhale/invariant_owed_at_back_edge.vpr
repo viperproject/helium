@@ -2,7 +2,7 @@
 method m() {
   var i: Int := 0
   while (i < 10)
-    invariant [true, i == 0] //~ ERROR: assertion failed
+    invariant [true, i == 0] //~ ERROR: an invariant may not hold after the body of the loop
   {
     i := i + 1
   }

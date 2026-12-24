@@ -5,7 +5,7 @@ field f: Int
 field g: Int
 
 predicate P(x: Ref) {
-  [acc(x.f) && acc(x.g), acc(x.g) && acc(x.f)] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` in a predicate body
+  [acc(x.f) && acc(x.g), acc(x.g) && acc(x.f)] //~ ERROR: a pair `[A, B]` in a predicate body is not supported
 }
 
 method m(x: Ref) //~ NOTE: depends on `P`, which was not verified

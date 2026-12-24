@@ -13,7 +13,7 @@ predicate Two(x: Ref, y: Ref) { acc(x.f) && acc(y.f) }
 // In a function every positive amount means `wildcard`, so this opens some share of
 // `Two(x, y)`, not the whole.
 function different(x: Ref, y: Ref): Bool //~ NOTE: depends on `different#requires`, which was not verified
-  requires Two(x, y) && (unfolding Two(x, y) in body(x != y)) //~ ERROR: assertion failed
+  requires Two(x, y) && (unfolding Two(x, y) in body(x != y)) //~ ERROR: the precondition of `body` may not hold
   ensures x != y //~ NOTE: depends on `different#requires`, which was not verified
 { true }
 
@@ -32,7 +32,7 @@ method by_definition(x: Ref) //~ NOTE: depends on `different#requires`, which wa
 
 method half_ensures(x: Ref, y: Ref) //~ NOTE: depends on `half_ensures#ensures`, which was not verified
   requires acc(Two(x, y), 1/2)
-  ensures acc(Two(x, y), 1/2) && (unfolding acc(Two(x, y), 1/2) in body(x != y)) //~ ERROR: assertion failed
+  ensures acc(Two(x, y), 1/2) && (unfolding acc(Two(x, y), 1/2) in body(x != y)) //~ ERROR: the precondition of `body` may not hold
 { }
 
 method calls_half_ensures(x: Ref) //~ NOTE: depends on `half_ensures#ensures`, which was not verified
@@ -44,20 +44,20 @@ method calls_half_ensures(x: Ref) //~ NOTE: depends on `half_ensures#ensures`, w
 }
 
 method half_requires(x: Ref, y: Ref) //~ NOTE: depends on `half_requires#requires`, which was not verified
-  requires acc(Two(x, y), 1/2) && (unfolding acc(Two(x, y), 1/2) in body(x != y)) //~ ERROR: assertion failed
+  requires acc(Two(x, y), 1/2) && (unfolding acc(Two(x, y), 1/2) in body(x != y)) //~ ERROR: the precondition of `body` may not hold
 {
   assert x != y
 }
 
 method some_requires(x: Ref, y: Ref) //~ NOTE: depends on `some_requires#requires`, which was not verified
-  requires acc(Two(x, y), wildcard) && (unfolding acc(Two(x, y), wildcard) in body(x != y)) //~ ERROR: assertion failed
+  requires acc(Two(x, y), wildcard) && (unfolding acc(Two(x, y), wildcard) in body(x != y)) //~ ERROR: the precondition of `body` may not hold
 {
   assert x != y
 }
 
 method variable_requires(x: Ref, y: Ref, q: Perm) //~ NOTE: depends on `variable_requires#requires`, which was not verified
   requires q > none && acc(Two(x, y), q)
-  requires unfolding acc(Two(x, y), q) in body(x != y) //~ ERROR: assertion failed
+  requires unfolding acc(Two(x, y), q) in body(x != y) //~ ERROR: the precondition of `body` may not hold
 {
   assert x != y
 }
@@ -69,7 +69,7 @@ predicate Other(x: Ref) { acc(x.f) }
 // At `none` nothing of `Field(x)` is held, so it does not say what `x.f` is.
 function value_is(x: Ref, q: Perm, n: Int): Bool //~ NOTE: depends on `value_is#requires`, which was not verified
   requires q >= none && acc(Field(x), q) && Other(x) && (unfolding Other(x) in x.f == n)
-  requires body(unfolding acc(Field(x), q) in (unfolding Other(x) in x.f == n)) //~ ERROR: side condition may not hold: permission must be positive
+  requires body(unfolding acc(Field(x), q) in (unfolding Other(x) in x.f == n)) //~ ERROR: permission must be positive
   ensures unfolding acc(Field(x), q) in (unfolding Other(x) in x.f == n) //~ NOTE: depends on `value_is#requires`, which was not verified
 {
   body(unfolding acc(Field(x), q) in (unfolding Other(x) in x.f == n))
@@ -89,12 +89,12 @@ method two_values(x: Ref, y: Ref) //~ NOTE: depends on `value_is#requires`, whic
 // Only what is known of `q` itself makes its share positive.
 function share_of_none(x: Ref, q: Perm): Bool //~ NOTE: depends on `share_of_none#requires`, which was not verified
   requires q >= none && acc(Half(x), q)
-  requires unfolding acc(Half(x), q) in x.f == 0 //~ ERROR: side condition may not hold: permission must be positive
+  requires unfolding acc(Half(x), q) in x.f == 0 //~ ERROR: permission must be positive
 { true }
 
 function another_share(x: Ref, p: Perm, q: Perm): Bool //~ NOTE: depends on `another_share#requires`, which was not verified
   requires p > none && q >= none && acc(Half(x), q)
-  requires unfolding acc(Half(x), q) in x.f == 0 //~ ERROR: side condition may not hold: permission must be positive
+  requires unfolding acc(Half(x), q) in x.f == 0 //~ ERROR: permission must be positive
 { true }
 
 function read_of_another_share(x: Ref, p: Perm, q: Perm): Bool //~ NOTE: depends on `read_of_another_share#requires`, which was not verified

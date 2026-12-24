@@ -9,6 +9,7 @@
 
 use crate::config::TriggerConfig;
 use crate::dhash::HashMap;
+use crate::message::Message;
 
 use lasso::Spur;
 
@@ -118,6 +119,12 @@ impl<'a> TranslationContext<'a> {
             decl_generics: Vec::new(),
             domain_fn_sigs: HashMap::default(),
         }
+    }
+
+    /// An error for a `name` that is not declared.
+    pub(crate) fn unknown(&self, name: Spur) -> Message {
+        let name = self.interner.resolve(&name);
+        Message::error(format!("cannot find `{name}` in this scope"))
     }
 
     /// The `#requires` contract resource of method `m`, if it has one.

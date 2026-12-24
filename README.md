@@ -88,9 +88,22 @@ Useful option:
 cargo run --bin verify -- --breakdown tests/cases/passing/field.vpr
 ```
 
-This prints the verification status of each member, with the line and column of what could not be proven, and, with `--breakdown`, the slowest verification steps, rule timings, and the time the SMT rung spent building and solving its problems. The SMT rung is on by default; turn it off in the [configuration](#configuration) to see what the e-graph tiers prove on their own.
+Errors and warnings are drawn as rustc draws them, on stderr:
 
-For tools, `--json` prints one JSON object instead (statuses, positions of failures, phase timings, per-member times, all verifier counters, peak memory, the build's git commit):
+```text
+error: insufficient permission: the precondition of `set` may not hold
+ --> account.vpr:9:3
+  |
+4 |   requires acc(x.f)
+  |            -------- not enough permission for this
+...
+9 |   set(x)
+  |   ^^^^^^
+```
+
+Stdout has one line for each member with its status, such as `[FAIL] client: 9:3: insufficient permission: ..`. With `--breakdown` this also prints the VMIR instruction that failed, the slowest verification steps, rule timings, and the time the SMT rung spent building and solving its problems. The SMT rung is on by default; turn it off in the [configuration](#configuration) to see what the e-graph tiers prove on their own.
+
+For tools, `--json` prints one JSON object instead (statuses, errors and warnings with their positions, phase timings, per-member times, all verifier counters, peak memory, the build's git commit):
 
 ```bash
 cargo run --release --bin verify -- --json tests/cases/passing/field.vpr
@@ -106,10 +119,16 @@ function f(n: Int): Int
 { f(n) }
 ```
 
-Silicon and Carbon accept this function too, but they check termination where a `decreases` clause asks for it. Helium does not check it yet: it ignores the clause, so `f` also verifies with `decreases n`. A line below the results says so, with the number of functions and methods that have such a clause, in the contract or at a loop. `--json` names them under `warnings`. Members reported as `UNSUPPORTED` or `ERROR`, and those that depend on them, do not count:
+Silicon and Carbon accept this function too, but they check termination where a `decreases` clause asks for it. Helium does not check it yet: it ignores the clause, so `f` also verifies with `decreases n`. A warning says so once for the file. It shows the first such clause, in a contract or at a loop, and `--json` names every function and method that has one. Members reported as `UNSUPPORTED` or `ERROR`, and those that depend on them, do not count:
 
 ```text
-[WARNING] `decreases` is ignored, termination is not checked (members: 1, `--json` names them)
+warning: `decreases` is ignored, termination is not checked
+ --> f.vpr:3:3
+  |
+3 |   decreases n
+  |   ^^^^^^^^^^^
+  |
+  = note: a postcondition holds only if the call returns
 ```
 
 A warning never changes a result or the exit code.

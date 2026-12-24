@@ -35,13 +35,13 @@ method summed(x: Ref, y: Ref, b: Bool)
 }
 
 method in_requires(x: Ref, b: Bool) //~ NOTE: depends on `in_requires#requires`, which was not verified
-  requires acc(x.f) && (b ==> Field(x)) && (b ==> (unfolding Field(x) in x.f == 0)) && body(false) //~ ERROR: assertion failed
+  requires acc(x.f) && (b ==> Field(x)) && (b ==> (unfolding Field(x) in x.f == 0)) && body(false) //~ ERROR: the precondition of `body` may not hold
 {
   assert false
 }
 
 method alone_in_requires(x: Ref, y: Ref, b: Bool) //~ NOTE: depends on `alone_in_requires#requires`, which was not verified
-  requires (b ==> Two(x, y)) && (b ==> (unfolding Two(x, y) in x.f == 0)) && body(x != y) //~ ERROR: assertion failed
+  requires (b ==> Two(x, y)) && (b ==> (unfolding Two(x, y) in x.f == 0)) && body(x != y) //~ ERROR: the precondition of `body` may not hold
 {
   assert x != y
 }

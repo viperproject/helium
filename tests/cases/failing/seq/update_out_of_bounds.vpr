@@ -1,4 +1,4 @@
 // Seq well-definedness: `s[i := v]` needs `0 <= i < |s|`, like indexing.
 method update_out_of_bounds(s: Seq[Int]) {
-  var t: Seq[Int] := s[|s| := 0] //~ ERROR: side condition may not hold: sequence index may be out of bounds
+  var t: Seq[Int] := s[|s| := 0] //~ ERROR: sequence index may be out of bounds
 }

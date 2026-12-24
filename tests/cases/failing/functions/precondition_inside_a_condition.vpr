@@ -13,19 +13,19 @@ function get(x: Ref): Int
 
 method in_assert(x: Int)
 {
-  assert half(x) < x && //~ ERROR: the precondition of a called function may not hold
+  assert half(x) < x && //~ ERROR: the precondition of `half` may not hold
     half(x) <= x
 }
 
 method with_a_permission(x: Ref)
   requires acc(x.f)
 {
-  assert get(x) > 0 && //~ ERROR: the precondition of a called function may not hold
+  assert get(x) > 0 && //~ ERROR: the precondition of `get` may not hold
     get(x) >= 1
 }
 
 method in_a_postcondition(x: Int) //~ NOTE: depends on `in_a_postcondition#ensures`
-  ensures half(x) < x && //~ ERROR: the precondition of a called function may not hold
+  ensures half(x) < x && //~ ERROR: the precondition of `half` may not hold
     half(x) <= x
 { }
 
@@ -33,7 +33,7 @@ method in_an_invariant(x: Int)
 {
   var i: Int := 0
   while (i < 3)
-    invariant half(x) < x && //~ ERROR: the precondition of a called function may not hold
+    invariant half(x) < x && //~ ERROR: the precondition of `half` may not hold
       half(x) <= x
   { i := i + 1 }
 }

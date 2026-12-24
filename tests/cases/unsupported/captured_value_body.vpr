@@ -42,7 +42,7 @@ method old_body(x: Ref)
 method unfolding_body(x: Ref)
   requires P(x)
 {
-  inhale forall i: Int :: { t(i) } unfolding P(x) in x.g //~ ERROR: unsupported: `unfolding` inside a quantifier
+  inhale forall i: Int :: { t(i) } unfolding P(x) in x.g //~ ERROR: `unfolding` inside a quantifier is not supported
   assume t(0)
   unfold P(x)
   assert x.g

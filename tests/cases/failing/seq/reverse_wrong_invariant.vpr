@@ -11,7 +11,7 @@ method reverse(s: Seq[Int]) returns (r: Seq[Int])
   while (i < |s|)
     invariant 0 <= i && i <= |s|
     invariant |r| == i
-    invariant forall j: Int :: { r[j] } 0 <= j && j < i ==> r[j] == s[i - 1 - j] //~ ERROR: assertion failed: an invariant may not hold
+    invariant forall j: Int :: { r[j] } 0 <= j && j < i ==> r[j] == s[i - 1 - j] //~ ERROR: an invariant may not hold after the body of the loop
   {
     r := r ++ Seq(s[i])
     i := i + 1

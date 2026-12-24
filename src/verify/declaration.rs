@@ -1,5 +1,5 @@
 use crate::dhash::HashMap;
-use crate::position::Position;
+use crate::position::Positions;
 use crate::verify::egraph::Id;
 use crate::verify::eval::{
     EvalState, InstPc, OPERAND_RECIPE, check_forall_wd, collect_pc_lits, display_heaps, eval_perm,
@@ -147,7 +147,7 @@ fn eval_heap_inst(
     state: &EvalState,
     inst: &HeapInst,
     pc: &PathConds,
-    pos: Position,
+    pos: &Positions,
 ) -> Result<Heap, VerifyError> {
     match inst {
         // Heap SUM: both heaps are held at once, so permissions at a shared
@@ -290,7 +290,7 @@ fn eval_heap_inst(
                         addr: addr_r,
                         perm: perm_r,
                     },
-                    pos,
+                    pos.clone(),
                 ));
             }
             base_h.produce(ctx, access, value, &pc_lits)
@@ -346,7 +346,7 @@ fn eval_heap_inst(
                             guards,
                             locs,
                         },
-                        pos,
+                        pos.clone(),
                     );
                     Value {
                         id: ctx.fresh_symbolic_value(map_ty),
@@ -434,7 +434,7 @@ fn eval_resource_body_inst(
             eval_resource_op(ctx, state, inst, certs)?;
         }
         InstKind::Heap(hi) => {
-            let heap = eval_heap_inst(ctx, state, hi, &inst.pc, inst.pos)?;
+            let heap = eval_heap_inst(ctx, state, hi, &inst.pc, &inst.pos)?;
             state.push_heap(heap);
         }
         InstKind::Perm(pi) => {
@@ -519,7 +519,7 @@ fn eval_method_inst(
             eval_resource_op(ctx, state, inst, certs)?;
         }
         InstKind::Heap(hi) => {
-            let heap = eval_heap_inst(ctx, state, hi, &inst.pc, inst.pos)?;
+            let heap = eval_heap_inst(ctx, state, hi, &inst.pc, &inst.pos)?;
             state.push_heap(heap);
         }
         InstKind::Perm(pi) => {
@@ -688,7 +688,7 @@ fn walk_footprint(
     // bit — its one `true` caller passes `frame_only` — so it is now that bit.
     frame_only: bool,
     // Whether `resource` is the contract of the member that is verified. A missing permission
-    // then has the position of its `acc`, else that of the use.
+    // then has the position of its `acc`, else that of the use, and its `acc` is context.
     is_own: bool,
 ) -> Result<FootprintResult, VerifyError> {
     let def = certs.get(&resource).ok_or(VerifyError::DependencyFailed)?;
@@ -767,7 +767,10 @@ fn walk_footprint(
                 )
             }
         }
-        .map_err(|err| if is_own { err.at(slot.pos) } else { err })?;
+        .map_err(|err| match is_own {
+            true => err.at(slot.pos.clone()),
+            false => err.demanded(slot.pos.clone()),
+        })?;
         members.push(member);
         values.push(value);
         recipes.push(recipe);
@@ -2540,7 +2543,7 @@ fn walk_body(
                     let heaps = display_heaps(state, &inst.kind, heaps_before);
                     snap.snapshot(ctx, &heaps, &format!("FAIL: {}", inst_text), Some(goal));
                 }
-                return Err(err.with_inst(inst.pos, inst_text, inst_idx, insts.len()));
+                return Err(err.with_inst(inst_text, inst_idx, insts, program));
             }
         }
         // A quantifier's own side conditions, discharged once per syntactic
@@ -2562,7 +2565,7 @@ fn walk_body(
                         let heaps = display_heaps(state, &inst.kind, heaps_before);
                         snap.snapshot(ctx, &heaps, &format!("FAIL: {}", inst_text), None);
                     }
-                    return Err(err.with_inst(inst.pos, inst_text, inst_idx, insts.len()));
+                    return Err(err.with_inst(inst_text, inst_idx, insts, program));
                 }
             }
         }
@@ -2570,16 +2573,13 @@ fn walk_body(
         crate::verify::qp_trace::flush_instances(ctx);
         // A framing decided for this instruction never serves a later one.
         state.framed_read.take();
-        if let Err(mut err) = evaluated {
-            if let (VerifyError::AssertionFailed, Some(what)) = (&err, checked_contract(inst)) {
-                err = VerifyError::ClauseFailed(what);
-            }
+        if let Err(err) = evaluated {
             let inst_text = inst_text(program);
             if snap.enabled() {
                 let heaps = display_heaps(state, &inst.kind, heaps_before);
                 snap.snapshot(ctx, &heaps, &format!("FAIL: {}", inst_text), None);
             }
-            return Err(err.with_inst(inst.pos, inst_text, inst_idx, insts.len()));
+            return Err(err.with_inst(inst_text, inst_idx, insts, program));
         }
         stats::bump(|s| s.insts_processed += 1);
         if snap.enabled() {
@@ -2590,21 +2590,6 @@ fn walk_body(
         }
     }
     Ok(())
-}
-
-/// What `inst` checks a clause of, if that is a contract or an invariant of the member itself.
-fn checked_contract(inst: &Inst) -> Option<&'static str> {
-    use vmir::Origin as O;
-    match &inst.kind {
-        InstKind::Assert(_) => {}
-        InstKind::Heap(hi @ HeapInst::Exhale { .. }) if hi.frame_exhale().is_none() => {}
-        _ => return None,
-    }
-    match inst.origin {
-        O::MethodPost | O::FunctionPost => Some("a postcondition"),
-        O::LoopInvEntry | O::LoopInvPreserve => Some("an invariant"),
-        _ => None,
-    }
 }
 
 pub(crate) fn verify_method(

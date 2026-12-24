@@ -4,12 +4,13 @@
 //! `Type::Addr` return type published in `addr_types` during `declare`/`meta`.
 
 use crate::dhash::HashMap;
+use crate::message::Message;
 
 use lasso::Spur;
 
+use crate::translate::TranslationContext;
 use crate::translate::pure_exp::{self, HeapCtx, PureExt};
 use crate::translate::sink::Sink;
-use crate::translate::{TranslationContext, TranslationError};
 use crate::viper::typed;
 use crate::vmir::{self, PureInst, Val};
 
@@ -22,7 +23,7 @@ pub(crate) fn lower_resource_addr<Ext: PureExt>(
     sink: &mut Sink,
     hctx: HeapCtx<'_>,
     res: &typed::ResourceExp<Ext>,
-) -> Result<Val, TranslationError> {
+) -> Result<Val, Message> {
     use typed::ResourceExpKind as R;
     match &*res.exp {
         R::Field(base, fname) => {
@@ -49,8 +50,8 @@ pub(crate) fn addr_call(
     sink: &mut Sink,
     name: Spur,
     args: Vec<Val>,
-) -> Result<Val, TranslationError> {
-    let unknown = || TranslationError::UnknownIdent(b.interner.resolve(&name).to_string());
+) -> Result<Val, Message> {
+    let unknown = || b.unknown(name);
     let id = *b.name_map.get(&name).ok_or_else(unknown)?;
     let ret_ty = b.addr_types.get(&name).cloned().ok_or_else(unknown)?;
     Ok(sink.emit_pure(
@@ -71,7 +72,7 @@ pub(crate) fn addr_call(
 pub(crate) fn resource_addr_type<Ext>(
     b: &TranslationContext<'_>,
     res: &typed::ResourceExp<Ext>,
-) -> Result<vmir::Type, TranslationError> {
+) -> Result<vmir::Type, Message> {
     use typed::ResourceExpKind as R;
     let name = match &*res.exp {
         R::Field(_, f) => f.0,
@@ -80,7 +81,7 @@ pub(crate) fn resource_addr_type<Ext>(
     b.addr_types
         .get(&name)
         .cloned()
-        .ok_or_else(|| TranslationError::UnknownIdent(b.interner.resolve(&name).to_string()))
+        .ok_or_else(|| b.unknown(name))
 }
 
 /// Emit `field(base)`: the field's heap-independent address function applied to
@@ -91,6 +92,6 @@ pub(crate) fn field_addr(
     sink: &mut Sink,
     base: Val,
     fname: Spur,
-) -> Result<Val, TranslationError> {
+) -> Result<Val, Message> {
     addr_call(b, sink, fname, vec![base])
 }

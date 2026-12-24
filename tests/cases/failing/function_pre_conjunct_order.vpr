@@ -9,5 +9,5 @@ function empty(x: Int): Bool
 { x == 0 }
 
 function rm(x: Int): Int //~ NOTE: depends on `rm#requires`
-  requires !empty(x) && valid(x) //~ ERROR: assertion failed
+  requires !empty(x) && valid(x) //~ ERROR: the precondition of `empty` may not hold
 { x - 1 }

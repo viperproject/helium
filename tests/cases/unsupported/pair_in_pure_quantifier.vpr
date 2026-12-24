@@ -2,6 +2,6 @@
 function g(i: Int): Bool
 
 method m()
-  requires forall i: Int :: {g(i)} [g(i), true] //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` outside an assertion
+  requires forall i: Int :: {g(i)} [g(i), true] //~ ERROR: a pair `[A, B]` in an expression is not supported
 {
 }

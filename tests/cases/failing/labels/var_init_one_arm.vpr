@@ -8,6 +8,6 @@ method m(x: Ref, c: Bool)
     x.f := 3
     label l
   }
-  var v: Int := old[l](x.f) //~ ERROR: side condition may not hold: label may not have been reached
+  var v: Int := old[l](x.f) //~ ERROR: label may not have been reached
   assert v == 3
 }

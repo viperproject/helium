@@ -22,7 +22,7 @@ function f(n: Int): Int
 {
   (forall i: Int :: { t(i) }
     0 < i && i <= n && (forall m: Int :: { h(m) } 0 <= m && m < i && i <= n ==> h(m) == f(m))
-      ==> positive(h(0)) > 0) ? 1 : 2 //~ ERROR: assertion failed
+      ==> positive(h(0)) > 0) ? 1 : 2 //~ ERROR: the precondition of a called function may not hold
 }
 
 function holds(x: Int): Bool {
@@ -39,5 +39,5 @@ function five(x: Int): Bool
 function carried_out(n: Int): Int
   ensures n > 0 ==> g(n) == 5
 {
-  (forall m: Int :: { g(m) } m > 0 && holds(carried_out(m)) && five(g(m))) ? 3 : 3 //~ ERROR: assertion failed
+  (forall m: Int :: { g(m) } m > 0 && holds(carried_out(m)) && five(g(m))) ? 3 : 3 //~ ERROR: the precondition of a called function may not hold
 }

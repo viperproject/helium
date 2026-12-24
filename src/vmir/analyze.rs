@@ -80,7 +80,7 @@ impl std::fmt::Display for Cycle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "circular dependency: `{}`",
+            "circular dependency of `{}`",
             self.declarations.join("`, `")
         )
     }
@@ -346,7 +346,7 @@ mod tests {
             heap: None,
             origin: crate::vmir::Origin::Body,
             kind: InstKind::Pure(Type::Int, PureInst::FunctionCall(call)),
-            pos: Position::NOWHERE,
+            pos: Position::NOWHERE.into(),
         };
         Declaration::Function(Function {
             ty_params: 0.into(),
@@ -356,6 +356,7 @@ mod tests {
             body: Some(FunctionBody {
                 insts: vec![inst],
                 res: Val::Temp(0),
+                pos: Position::NOWHERE.into(),
             }),
             requires: None,
             ensures: None,
@@ -379,6 +380,7 @@ mod tests {
                     HeapVal::Empty,
                     Val::Literal(crate::vmir::Literal::Bool(true)),
                 ),
+                pos: Position::NOWHERE.into(),
             },
         })
     }

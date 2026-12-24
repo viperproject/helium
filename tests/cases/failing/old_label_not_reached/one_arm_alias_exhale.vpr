@@ -15,5 +15,5 @@ method l01(x: Ref, y: Ref, c: Bool)
     exhale acc(y.f, 1/1)
     label l
   }
-  assert old[l](perm(x.f)) == none //~ ERROR: side condition may not hold: label may not have been reached
+  assert old[l](perm(x.f)) == none //~ ERROR: label may not have been reached
 }

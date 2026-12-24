@@ -1,6 +1,6 @@
 // The body must prove `B`, whatever its callers assume.
 function id(x: Int): Int
-  ensures [true, result > 0] //~ ERROR: assertion failed
+  ensures [true, result > 0] //~ ERROR: a postcondition may not hold
 {
   x
 }

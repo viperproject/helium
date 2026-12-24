@@ -6,24 +6,24 @@ predicate P(x: Ref) { acc(x.f) }
 function in_function(x: Ref, p: Perm): Int
   requires none <= p && acc(x.f, 1/2) && acc(P(x), p)
 {
-  unfolding acc(P(x), p) in x.f //~ ERROR: side condition may not hold: permission must be positive
+  unfolding acc(P(x), p) in x.f //~ ERROR: permission must be positive
 }
 
 function in_precondition(x: Ref, p: Perm): Int
   requires none <= p && acc(x.f, 1/2) && acc(P(x), p)
-  requires unfolding acc(P(x), p) in x.f == 0 //~ ERROR: side condition may not hold: permission must be positive
+  requires unfolding acc(P(x), p) in x.f == 0 //~ ERROR: permission must be positive
 
 method in_method(x: Ref, p: Perm)
   requires none <= p && acc(x.f, 1/2) && acc(P(x), p)
 {
-  assert unfolding acc(P(x), p) in x.f == x.f //~ ERROR: side condition may not hold: permission must be positive
+  assert unfolding acc(P(x), p) in x.f == x.f //~ ERROR: permission must be positive
 }
 
 // The amount is reported before the missing predicate.
 function not_held(x: Ref): Int
   requires acc(x.f, 1/2)
 {
-  unfolding acc(P(x), none) in x.f //~ ERROR: side condition may not hold: permission must be positive
+  unfolding acc(P(x), none) in x.f //~ ERROR: permission must be positive
 }
 
 predicate Q(x: Ref) { acc(x.f) }
@@ -33,7 +33,7 @@ function get(x: Ref, p: Perm): Int
   requires none <= p && acc(P(x), p) && Q(x)
   ensures result == unfolding Q(x) in x.f
 {
-  unfolding acc(P(x), p) in unfolding Q(x) in x.f //~ ERROR: side condition may not hold: permission must be positive
+  unfolding acc(P(x), p) in unfolding Q(x) in x.f //~ ERROR: permission must be positive
 }
 
 method two_values(x: Ref, y: Ref)

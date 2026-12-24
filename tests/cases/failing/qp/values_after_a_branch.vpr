@@ -13,7 +13,7 @@ method eitherSide(s: Set[Ref], a: Ref, b: Bool)
 {
   var k: Int := sum(s)
   if (!b) { a.f := 1 }
-  need(s, k) //~ ERROR: assertion failed
+  need(s, k) //~ ERROR: the precondition of `need` may not hold
 }
 
 method theWrongSide(s: Set[Ref], a: Ref, b: Bool)

@@ -6,7 +6,7 @@ field f: Int
 
 method entry_of_a_body_that_never_returns(c: Bool) {
   while (c)
-    invariant false //~ ERROR: assertion failed
+    invariant false //~ ERROR: an invariant may not hold at the start of the loop
   {
     goto out
   }
@@ -18,7 +18,7 @@ method inner_body_that_never_returns(c: Bool, d: Bool) {
     invariant true
   {
     while (d)
-      invariant false //~ ERROR: assertion failed
+      invariant false //~ ERROR: an invariant may not hold at the start of the loop
     {
       goto next
     }

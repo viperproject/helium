@@ -3,6 +3,6 @@
 field f: Int
 
 method m(x: Ref, b: Bool)
-  requires [b, true] ==> acc(x.f) //~ ERROR: unsupported construct: inhale-exhale expression `[A, B]` outside an assertion
+  requires [b, true] ==> acc(x.f) //~ ERROR: a pair `[A, B]` in an expression is not supported
 {
 }

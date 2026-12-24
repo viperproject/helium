@@ -12,8 +12,9 @@
 //!
 //! `ERROR` is a member that failed, was rejected or uses an unsupported
 //! construct. `NOTE` is a member skipped because of another one. The text
-//! after the colon must occur in the reported message. Every report needs an
-//! annotation of its own. `//~^` annotates the line above.
+//! after the colon must occur in the message, followed by the names of its members and
+//! the label of its place. Every report needs an annotation of its own. `//~^`
+//! annotates the line above.
 //!
 //! Helium proves some conditions together, such as all postconditions of a
 //! method, and does not know which one fails. The annotation of such a failure
@@ -37,12 +38,13 @@
 //! [`CASE`] to verify a single file.
 
 use helium::{
+    message,
     pipeline::{self, MemberStatus, Outcome},
-    position::{LineColumn, Lines, Position},
+    position::Lines,
     verify::VerifyError,
     viper::{
         BinOp, Clause, ConstKind, Exp, ExpKind, Function, Method, Program, Statement,
-        StatementKind, viper_parser, visit::AstVisitorMut,
+        StatementKind, parse, visit::AstVisitorMut,
     },
 };
 use std::{
@@ -120,18 +122,20 @@ fn config(category: &str, verifies: bool, annotated: bool) -> Config {
     config
 }
 
-/// Verify one case with the suite's settings and report each warning and each
-/// member that did not verify on stderr, in the form [`diagnostics`] reads
-/// back. A case that could not be run is reported in a form no annotation
-/// matches.
+/// Verify one case with the suite's settings and report each message and each skipped
+/// member on a line of stderr, in the form [`diagnostics`] reads back. A case that could
+/// not be run is reported in a form no annotation matches.
 fn run_case(path: &Path) -> ExitCode {
-    let outcome = pipeline::run_file(path, &helium::Config::for_suite(path));
+    let source = std::fs::read_to_string(path).unwrap();
+    let outcome = pipeline::run(path, &source, &helium::Config::for_suite(path));
     let Outcome {
-        results, warnings, ..
+        results, messages, ..
     } = match outcome {
         Ok(outcome) => outcome,
-        Err(e) => {
-            eprintln!("pipeline error: {e}");
+        Err(errors) => {
+            for error in errors {
+                eprintln!("pipeline error: {}", error.text);
+            }
             return ExitCode::FAILURE;
         }
     };
@@ -139,34 +143,35 @@ fn run_case(path: &Path) -> ExitCode {
         eprintln!("pipeline error: no members to verify");
         return ExitCode::FAILURE;
     }
-    for warning in &warnings {
-        eprintln!(
-            "warning: {}: {}",
-            warning.message,
-            warning.members.join(", ")
-        );
+    let lines = Lines::of(&source);
+    for message in &messages {
+        let level = match message.level {
+            message::Level::Error | message::Level::Unsupported => "error",
+            message::Level::Warning => "warning",
+        };
+        let place = message.place.pos.as_ref().expect("a message has a place");
+        let at = lines.find(place.first().start());
+        let members = message.members.join(", ");
+        let text = &message.text;
+        // Every other error is reported on the line of what it is about.
+        let is_group = |(name, status): &(String, MemberStatus)| match status {
+            MemberStatus::Failed { error, .. } if *name == members => {
+                matches!(error.root_cause(), VerifyError::AssertionFailed)
+            }
+            _ => false,
+        };
+        let line = match results.iter().any(is_group) {
+            true => condition_that_fails(path, &source, message),
+            false => Ok(at.line),
+        };
+        match line {
+            Ok(line) => eprintln!("{level}:{line}: {text}: {members}: {}", message.place.label),
+            Err(reason) => eprintln!("{level}:{}: {members}: {reason}", at.line),
+        }
     }
     for (member, status) in &results {
-        match status {
-            MemberStatus::Verified => {}
-            MemberStatus::Skipped { .. } => eprintln!("note: {member}: {status}"),
-            // A failure continues on a second line with the instruction it
-            // occurred at, which `diagnostics` skips.
-            MemberStatus::Failed(error, at) => {
-                let at = at.expect("a failure has a position");
-                // Every other error is reported on the line of what it is about.
-                let line = match error.root_cause() {
-                    VerifyError::AssertionFailed | VerifyError::ClauseFailed(_) => {
-                        condition_that_fails(path, member, at)
-                    }
-                    _ => Ok(at.line),
-                };
-                match line {
-                    Ok(line) => eprintln!("error:{line}: {member}: {status}"),
-                    Err(reason) => eprintln!("error:{}: {member}: {reason}", at.line),
-                }
-            }
-            _ => eprintln!("error: {member}: {status}"),
+        if let MemberStatus::Skipped { .. } = status {
+            eprintln!("note: {member}: {status}");
         }
     }
     if results.iter().all(|(_, status)| status.is_ok()) {
@@ -176,38 +181,43 @@ fn run_case(path: &Path) -> ExitCode {
     }
 }
 
-/// The line that the annotation of the failure of `member` at `at` has to stand on, or why
+/// The line that the annotation of `failure`, that of an assertion, has to stand on, or why
 /// there is none.
 ///
 /// If the failure is that of conditions on several lines, it is the annotated one of them,
-/// provided that `member` verifies without having to prove that condition.
-fn condition_that_fails(path: &Path, member: &str, at: LineColumn) -> Result<usize, String> {
-    let source = std::fs::read_to_string(path).unwrap();
-    let mut program = viper_parser::vpr_program(&source).expect("it was verified");
-    let lines = assume_condition(&mut program, &source, at, None);
-    let Some(&first) = lines.first() else {
-        return Ok(at.line);
-    };
-    if lines.iter().all(|&line| line == first) {
-        return Ok(first);
+/// provided that the member verifies without having to prove that condition.
+fn condition_that_fails(
+    path: &Path,
+    source: &str,
+    failure: &message::Message,
+) -> Result<usize, String> {
+    // A clause that is a macro is found where the macro is used.
+    let places = std::iter::once(&*failure.place).chain(&failure.context);
+    let pieces = places.flat_map(|place| place.pieces());
+    let places: Vec<_> = pieces.map(|(piece, _)| piece.start()).collect();
+    let mut program = parse(source).expect("it was verified");
+    let lines = assume_condition(&mut program, source, &places, None);
+    if lines.windows(2).all(|pair| pair[0] == pair[1]) {
+        // Also a call or a `fold`, which has none.
+        return Ok(Lines::of(source).find(places[0]).line);
     }
-    let line = annotations(&source)
+    let line = annotations(source)
         .into_iter()
         .filter(|(_, level, _)| *level == Level::Error)
         .find_map(|(line, ..)| lines.contains(&line).then_some(line))
         .ok_or("annotate the line where the failing condition starts")?;
 
     let config = helium::Config::for_suite(path);
-    let changed = pipeline::run_file_with(path, &config, |program| {
-        assume_condition(program, &source, at, Some(line));
+    let changed = pipeline::run_with(path, source, &config, |program| {
+        assume_condition(program, source, &places, Some(line));
     });
     // The reason must not fit an annotation, so the new failure is on a line of its own.
     let reason = format!("it also fails if the condition on line {line} need not be proven");
-    let changed = changed.map_err(|e| format!("{reason}\n    {e}"))?;
+    let changed = changed.map_err(|errors| format!("{reason}\n    {}", errors[0].text))?;
     let (_, status) = changed
         .results
         .iter()
-        .find(|(name, _)| name == member)
+        .find(|(name, _)| failure.members.contains(name))
         .expect("the member is still there");
     if !status.is_ok() {
         return Err(format!("{reason}\n    {status}"));
@@ -216,7 +226,7 @@ fn condition_that_fails(path: &Path, member: &str, at: LineColumn) -> Result<usi
 }
 
 /// Replace the conditions that start on the line `assumed` by `[E, true]`, if they belong to
-/// the group whose failure is reported at `at`. Returns the line of each condition of this
+/// the group with a clause at one of `places`. Returns the line of each condition of this
 /// group.
 ///
 /// A group is the postconditions of a member, the invariants of a loop, or the assertion of
@@ -228,12 +238,12 @@ fn condition_that_fails(path: &Path, member: &str, at: LineColumn) -> Result<usi
 fn assume_condition(
     program: &mut Program,
     source: &str,
-    at: LineColumn,
+    places: &[usize],
     assumed: Option<usize>,
 ) -> Vec<usize> {
     let mut groups = Groups {
         lines: Lines::of(source),
-        at,
+        places,
         assumed,
         conditions: Vec::new(),
     };
@@ -244,28 +254,22 @@ fn assume_condition(
 /// See [`assume_condition`].
 struct Groups<'a> {
     lines: Lines<'a>,
-    at: LineColumn,
+    places: &'a [usize],
     assumed: Option<usize>,
     conditions: Vec<usize>,
 }
 
 impl Groups<'_> {
-    /// Visit the group of `clauses` that belong to the member or the loop at `whole`.
-    fn clauses(&mut self, whole: Position, clauses: &mut [Clause]) {
-        // As in `combine_spatial`: only several clauses are reported at `whole`.
-        let reported = match clauses {
-            [clause] => clause.exp.pos,
-            _ => whole,
-        };
-        for clause in clauses {
-            self.group(reported, &mut clause.exp);
+    /// Visit the conditions of `exp` if it is the group or one clause of it.
+    fn group(&mut self, exp: &mut Exp) {
+        if self.places.contains(&exp.pos.start()) {
+            self.conditions_of(exp);
         }
     }
 
-    /// Visit the conditions of `exp`, a group or a part of it that is reported at `reported`.
-    fn group(&mut self, reported: Position, exp: &mut Exp) {
-        if self.lines.find(reported.start()) == self.at {
-            self.conditions_of(exp);
+    fn clauses(&mut self, clauses: &mut [Clause]) {
+        for clause in clauses {
+            self.group(&mut clause.exp);
         }
     }
 
@@ -287,19 +291,19 @@ impl Groups<'_> {
 
 impl AstVisitorMut for Groups<'_> {
     fn enter_function(&mut self, function: &mut Function) {
-        self.clauses(function.pos, &mut function.contract.postcondition);
+        self.clauses(&mut function.contract.postcondition);
     }
 
     fn enter_method(&mut self, method: &mut Method) {
-        self.clauses(method.pos, &mut method.contract.postcondition);
+        self.clauses(&mut method.contract.postcondition);
     }
 
     fn enter_statement(&mut self, statement: &mut Statement) {
         match &mut statement.kind {
             StatementKind::While(_, invariants, ..) | StatementKind::Label(_, invariants) => {
-                self.clauses(statement.pos, invariants);
+                self.clauses(invariants);
             }
-            StatementKind::Assert(exp) | StatementKind::Exhale(exp) => self.group(exp.pos, exp),
+            StatementKind::Assert(exp) | StatementKind::Exhale(exp) => self.group(exp),
             _ => {}
         }
     }
@@ -307,8 +311,8 @@ impl AstVisitorMut for Groups<'_> {
 
 /// Read back what [`run_case`] reported.
 ///
-/// A report without a line, such as a type error or a skipped member, is put on an
-/// annotation it satisfies, which leaves the line of that annotation unchecked.
+/// A skipped member has no line. It is put on an annotation it satisfies, which leaves the
+/// line of that annotation unchecked.
 ///
 /// The pairing reads `//~ LEVEL: text` and `//~^ LEVEL: text` only. An
 /// annotation in another form that `ui_test` accepts stays unmatched.

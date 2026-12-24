@@ -7,5 +7,5 @@ field f: Int
 method exhale_cond_div_zero(s: Set[Ref], n: Int)
   requires forall x: Ref :: x in s ==> acc(x.f)
 {
-  exhale forall x: Ref :: x in s && 10 / n > 0 ==> acc(x.f) //~ ERROR: side condition may not hold: divisor may be zero
+  exhale forall x: Ref :: x in s && 10 / n > 0 ==> acc(x.f) //~ ERROR: divisor may be zero
 }

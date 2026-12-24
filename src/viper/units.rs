@@ -15,6 +15,7 @@
 //! once a unit is rejected, which other units cannot be verified either?
 
 use crate::dhash::{HashMap, HashSet};
+use crate::position::Position;
 
 use crate::viper::parsed::ast::*;
 use crate::viper::visit::AstVisitor;
@@ -24,6 +25,8 @@ pub struct Unit {
     /// The name this unit is reported under (`m` for `method m`, `D` for
     /// `domain D`, `import <file>` for an import).
     pub name: String,
+    /// Where that name stands.
+    pub position: Position,
     /// Indices into `Program.0` of the declarations that make up this unit.
     pub decls: Vec<usize>,
     /// Global names this unit introduces.
@@ -60,6 +63,7 @@ impl Units {
                         // rather than dropping it.
                         None => units.push(Unit {
                             name: owner,
+                            position: name_position(decl),
                             decls: vec![idx],
                             provides: provided_names(decl),
                             uses,
@@ -75,6 +79,7 @@ impl Units {
                     }
                     None => units.push(Unit {
                         name: unit_name(decl),
+                        position: name_position(decl),
                         decls: vec![idx],
                         provides: provided_names(decl),
                         uses,
@@ -90,6 +95,7 @@ impl Units {
                     }
                     units.push(Unit {
                         name,
+                        position: name_position(decl),
                         decls: vec![idx],
                         provides: provided_names(decl),
                         uses,
@@ -170,6 +176,24 @@ fn unit_name_with(decl: &Declaration, ident: impl Fn(&Ident) -> String) -> Strin
         Declaration::Adt(a) => ident(&a.name.0),
         Declaration::AdtConstructor(c) => ident(&c.signature.name.0),
     }
+}
+
+/// Where the name of a declaration stands, or an import as a whole. For a part of a domain it
+/// is the name of the domain.
+fn name_position(decl: &Declaration) -> Position {
+    let name = match decl {
+        Declaration::Import(import) => return import.pos,
+        Declaration::DomainElement(element) => return element.domain.pos,
+        Declaration::Define(d) => &d.name,
+        Declaration::Domain(d) => &d.name,
+        Declaration::Field(f) => &f.decl.idn,
+        Declaration::Function(f) => &f.signature.name,
+        Declaration::Predicate(p) => &p.signature.name,
+        Declaration::Method(m) => &m.signature.name,
+        Declaration::Adt(a) => &a.name,
+        Declaration::AdtConstructor(c) => &c.signature.name,
+    };
+    name.0.pos
 }
 
 /// The global names a declaration introduces. An `adt` provides its own name,

@@ -6,16 +6,16 @@
 field f: Int
 
 function sum(x: Ref, p: Perm, q: Perm): Int
-  requires p >= none && q >= none && acc(x.f, p + q) //~ ERROR: side condition may not hold: permission may be negative
+  requires p >= none && q >= none && acc(x.f, p + q) //~ ERROR: permission may be negative
 
 function difference(x: Ref, p: Perm, q: Perm): Int
-  requires p <= q && acc(x.f, q - p) //~ ERROR: side condition may not hold: permission may be negative
+  requires p <= q && acc(x.f, q - p) //~ ERROR: permission may be negative
 
 function product(x: Ref, p: Perm, q: Perm): Int
-  requires p >= none && q >= none && acc(x.f, p * q) //~ ERROR: side condition may not hold: permission may be negative
+  requires p >= none && q >= none && acc(x.f, p * q) //~ ERROR: permission may be negative
 
 function reciprocal(x: Ref, d: Int): Int
-  requires d >= 2 && acc(x.f, 1 / d) //~ ERROR: side condition may not hold: permission may be negative
+  requires d >= 2 && acc(x.f, 1 / d) //~ ERROR: permission may be negative
 
 method difference_in_a_method(x: Ref, p: Perm, q: Perm)
-  requires p <= q && acc(x.f, q - p) //~ ERROR: side condition may not hold: permission may be negative
+  requires p <= q && acc(x.f, q - p) //~ ERROR: permission may be negative

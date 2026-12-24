@@ -22,12 +22,13 @@
 //! convention.
 
 use crate::dhash::HashMap;
+use crate::message::Message;
 use std::marker::PhantomData;
 
 use lasso::Spur;
 
 use crate::translate::{DeclSlot, Declarator, Definer};
-use crate::translate::{Declared, Metaed, TranslationContext, TranslationError, spatial};
+use crate::translate::{Declared, Metaed, TranslationContext, spatial};
 use crate::viper::typed;
 use crate::vmir;
 
@@ -105,7 +106,7 @@ impl PredicateTranslator<'_, Metaed> {
         self,
         ctx: &TranslationContext<'_>,
         definer: &mut impl Definer,
-    ) -> Result<(), TranslationError> {
+    ) -> Result<(), Message> {
         let p = self.src;
         let params: Vec<vmir::Type> = p.params.iter().map(|pp| ctx.lower_type(&pp.ty)).collect();
         let name_str = ctx.interner.resolve(&self.silver_name).to_owned();
