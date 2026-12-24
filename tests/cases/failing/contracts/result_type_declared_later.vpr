@@ -1,0 +1,37 @@
+// A call gives any value of the type that the method declares, also where that type is
+// declared below the method.
+
+method any_shape() returns (res: Shape)
+
+method any_color() returns (res: Color)
+
+method an_adt() {
+  var s: Shape
+  s := any_shape()
+  assert s.isCircle || s.isSquare
+  assert s.isCircle //~ ERROR: assertion failed
+}
+
+method a_domain(other: Color) {
+  var c: Color
+  c := any_color()
+  assume c == other
+  assert dark(c) //~ ERROR: assertion failed
+}
+
+method two_calls() {
+  var a: Color
+  var b: Color
+  a := any_color()
+  b := any_color()
+  assert a == b //~ ERROR: assertion failed
+}
+
+function dark(c: Color): Bool
+
+domain Color {}
+
+adt Shape {
+  Circle(radius: Int)
+  Square(side: Int)
+}

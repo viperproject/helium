@@ -10,7 +10,8 @@ use crate::vmir;
 
 /// Lower a typed Viper type to a VMIR type.
 ///
-/// `names` resolves a domain/ADT name `Spur` to its VMIR declaration id;
+/// `names` resolves a domain/ADT name `Spur` to its VMIR declaration id. It must be
+/// complete, so this is called in `meta` or `define`, never in `declare`;
 /// `generics` is the enclosing generic declaration's type-parameter list (used
 /// to map a `Type::Generic` to its 0-based index). Only an **ADT declaration**
 /// has type parameters — everywhere else (`TranslationContext::lower_type`)
@@ -32,20 +33,18 @@ pub(crate) fn lower_type(
                 .expect("generic type parameter not in the enclosing declaration's scope");
             vmir::Type::Generic(idx)
         }
-        typed::Type::Domain(id, args) => match names.get(&id.0) {
-            // An ADT (or a modeled domain): keep the head + recurse on args so
-            // the monomorphization key `(head, args)` is faithful.
-            Some(&head) => {
-                let args = args
-                    .iter()
-                    .map(|a| lower_type(names, generics, a))
-                    .collect();
-                vmir::Type::Domain(head, args)
-            }
-            // A domain with no VMIR declaration (not yet modeled). Fall back to
-            // Ref, as before; ADTs are always present (declared in pass 1).
-            None => vmir::Type::Ref,
-        },
+        typed::Type::Domain(id, args) => {
+            // Keep the head and recurse on the arguments, so the monomorphization key
+            // `(head, args)` is faithful.
+            let head = names
+                .get(&id.0)
+                .expect("domain or ADT type lowered before all declarations were registered");
+            let args = args
+                .iter()
+                .map(|a| lower_type(names, generics, a))
+                .collect();
+            vmir::Type::Domain(*head, args)
+        }
         typed::Type::Collection(BuiltinCollection::Seq(ty)) => {
             vmir::Type::seq(lower_type(names, generics, ty))
         }

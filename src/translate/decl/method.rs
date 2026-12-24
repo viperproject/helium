@@ -79,13 +79,12 @@ impl<'a> MethodTranslator<'a, Declared> {
         } else {
             None
         };
-        let rets = m.rets.iter().map(|r| ctx.lower_type(&r.ty)).collect();
         ctx.contracts.insert(
             m.name.0,
             MethodContracts {
                 requires,
                 ensures,
-                rets,
+                rets: &m.rets,
                 in_place: in_place.then_some(m),
                 ..MethodContracts::default()
             },
@@ -1104,7 +1103,9 @@ fn lower_stmt(
                     )
                 })
                 .rets
-                .clone();
+                .iter()
+                .map(|r| b.lower_type(&r.ty))
+                .collect();
             assert_eq!(
                 ret_types.len(),
                 ret_names.len(),

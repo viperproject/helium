@@ -1,0 +1,56 @@
+// What a call gives has the type that the method declares, also where that type is declared
+// below the method.
+
+method any_shape() returns (res: Shape)
+
+method any_box() returns (res: Box[Ref, Color])
+  ensures good(res)
+
+method any_boxes() returns (res: Set[Box[Ref, Color]], n: Int)
+
+method an_adt() {
+  var s: Shape
+  s := any_shape()
+  assert s.isCircle || s.isSquare
+  assert s.isCircle ==> s == Circle(s.radius)
+}
+
+method a_domain() {
+  var b: Box[Ref, Color]
+  b := any_box()
+  assert good(b)
+  assert make(first(b), second(b)) == b
+}
+
+method in_a_collection() {
+  var b: Set[Box[Ref, Color]]
+  var n: Int
+  b, n := any_boxes()
+  assert b union b == b
+}
+
+function good(b: Box[Ref, Color]): Bool
+
+domain Box[A, B] {
+  function first(b: Box[A, B]): A
+  function second(b: Box[A, B]): B
+  function make(a: A, b: B): Box[A, B]
+  axiom { forall b: Box[A, B] :: { second(b) } make(first(b), second(b)) == b }
+}
+
+domain Color {}
+
+adt Shape {
+  Circle(radius: Int)
+  Square(side: Int)
+}
+
+// The other way round: the method stands below the type.
+
+method shape_above() returns (res: Shape)
+
+method an_adt_above() {
+  var s: Shape
+  s := shape_above()
+  assert s.isCircle || s.isSquare
+}
