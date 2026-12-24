@@ -53,21 +53,21 @@
 //! The cases in `tests/cases/failing/heap_fact_guard/` and `join_location_axioms/`
 //! show what goes wrong when a fact reaches a path where it does not hold.
 //!
-//! **Assume the token of a call only where its precondition was checked.** The
-//! definition and the postcondition of a function are stated for a call `f(args)`
-//! *behind its token*, the term `f%pre(args)`: as `f%pre(args) ==> fact`
-//! ([`rewrite::function`]). The body of an opaque function is behind another token,
-//! `f%open(args)`, which only an open call has beside the first; both follow this rule.
-//! While a recursion cycle is verified, its calls have the token `f%made` instead.
-//! Evaluating a call assumes the token without checking the precondition: translation
-//! has put that check in front of the call, under the same path condition. Code that
-//! builds a body later (a definition, a contract, an instance of a quantifier) has to
-//! guard the tokens of the calls in it by a condition under which those calls were
-//! checked. The truth of the formula they occur in is no such condition: `forall i ::
-//! f(i) == f(i)` is true also where nothing shows the precondition of `f`. A quantifier
-//! therefore has a token of its own, assumed where its body was checked for every value
-//! ([`assume_calls_checked`](context::VerifyContext::assume_calls_checked)). Axioms are
-//! trusted. They can only call functions without a precondition.
+//! **Assume the tokens of a call only where its precondition was checked.** What is
+//! known of a function is stated for a call `f(args)` *behind a token*, a term of the same
+//! arguments: the postcondition as `f%pre(args) ==> fact`, the definition as
+//! `f%open(args) ==> f(args) == body` ([`rewrite::function`]). Only an
+//! [open](crate::vmir::Opening::Open) call has the second token. While a recursion cycle
+//! is verified, its calls have the token `f%made` instead. Evaluating a call assumes
+//! its tokens without checking the precondition: translation has put that check in
+//! front of the call, under the same path condition. Code that builds a body later (a
+//! definition, a contract, an instance of a quantifier) has to guard the tokens of
+//! the calls in it by a condition under which those calls were checked. The truth of
+//! the formula they occur in is no such condition: `forall i :: f(i) == f(i)` is true
+//! also where nothing shows the precondition of `f`. A quantifier therefore has a
+//! token of its own, assumed where its body was checked for every value
+//! ([`assume_calls_checked`](context::VerifyContext::assume_calls_checked)). Axioms
+//! are trusted. They can only call functions without a precondition.
 //!
 //! **What a unit leaves for later ones has to hold on all their paths.** What is kept
 //! of a body is its *recipe* ([`cert`]), the steps that build its terms again for
@@ -75,12 +75,12 @@
 //! never carries what the body assumed. Besides terms it has
 //! - the tokens of its calls, and what the check of a call has shown about the
 //!   locations that the call reads (`heap::restrict`). Both are stated only under the
-//!   condition of the use, for a function behind the token of its call;
+//!   condition of the use, for a function behind the tokens of its call;
 //! - definitions of helper functions that the verifier made up (`heap::spread`,
 //!   `heap::restrict`), which hold for all arguments.
 //!
 //! The postcondition of a function is not taken from its body either. It is built from
-//! the declaration and stated behind the token of the call.
+//! the declaration and stated behind the token `f%pre` of the call.
 //!
 //! **An id made in a copy of an e-graph means nothing outside of it.** Every term has a
 //! number, its id. A copy keeps the ids it starts with, and from then on the two graphs
@@ -217,7 +217,7 @@ pub fn verify_with_stats(
     // `declaration::grow_base` installs one lazy unfold rule per entry here, in the
     // graph that every later unit starts from (see `rewrite::install_unfold`). The
     // rule installs the definitional equality `f(args) == body` (behind the call's
-    // `f%pre(args)` token) once a called `FuncApp(f, ..)` occurrence is seen during
+    // `f%open(args)` token) once a called `FuncApp(f, ..)` occurrence is seen during
     // that unit's own saturation.
     let mut fn_certs: crate::dhash::HashMap<vmir::MemberId, rewrite::PublishedDef> =
         crate::dhash::HashMap::default();

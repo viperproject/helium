@@ -41,11 +41,11 @@ pub(crate) struct FunctionDefinition {
     /// recursive calls already target `f'` (uninterpreted) so unfolding halts
     /// after one level. `None` for a non-recursive function (unchanged behavior).
     pub(crate) limited: Option<FuncId>,
-    /// Temps holding a nested callee's `g%pre(gargs)` token — Silicon's
+    /// Temps holding a nested callee's tokens, `g%pre(gargs)` and `g%open(gargs)` — Silicon's
     /// `bodyPreconditionPropagation`, emitted as an ordinary `App` step whose
     /// value is never read (see [`RecipeBuilder::token_steps`]). Rebuilding a step
     /// only *adds* the node, which makes `g` materializable here; the unfold rule
-    /// additionally releases each of these under the enclosing `f%pre` truth, so a
+    /// additionally releases each of these under the enclosing `f%open` truth, so a
     /// nested callee's axioms activate exactly when this body's own do, and onlyg
     /// under the body-internal condition guarding the nested call.
     pub(crate) token_steps: Vec<TokenStep>,
@@ -77,9 +77,8 @@ pub(crate) struct PostRecipe {
     pub(crate) res: Val,
     /// The tokens of an open call of the `#ensures` member
     /// ([`FuncRegistry::call_tokens`](crate::verify::func_registry::FuncRegistry::call_tokens)):
-    /// `f#ensures%pre(link_args, f(params))`, and `%open` if the member is opaque,
-    /// which the translator never makes it. Each is one more step of `steps`, so
-    /// replaying the recipe *adds* the node, and the unfold rule additionally
+    /// `f#ensures%open(link_args, f(params))`. Each is one more step of `steps`, so
+    /// replaying the recipe *adds* the node, and the post rule additionally
     /// releases its truth under the call-site `f%pre`.
     ///
     /// A `#ensures` is an ordinary function whose only occurrence is here: no
@@ -94,12 +93,12 @@ pub(crate) struct PostRecipe {
     pub(crate) tokens: Vec<Val>,
 }
 
-/// One propagated token: a nested callee's `g%pre(gargs)`, or the token of a
+/// One propagated token: a nested callee's `g%pre(gargs)` or `g%open(gargs)`, or the token of a
 /// quantifier that makes calls ([`Calls`](crate::verify::rewrite::Calls)), plus
 /// the **callee-internal** path condition guarding what produced it.
 /// Released as `guards ==> token` (and, in a function definition, additionally
-/// under the enclosing `f%pre` — see `rewrite::function`), giving
-/// `f_pre(a) ==> (b[x:=a] ==> g_pre(gargs[x:=a]))` for a body
+/// under the enclosing `f%open` — see `rewrite::function`), giving
+/// `f_open(a) ==> (b[x:=a] ==> g_pre(gargs[x:=a]))` for a body
 /// `f(x) { b ? g(x) : .. }`. Without the guards the release is too eager: `g`'s
 /// own axioms would fire at args where this body never calls it.
 ///
@@ -157,7 +156,7 @@ pub(crate) struct BodyRecipe {
     /// the node; [`Self::build`] additionally releases each token's truth, which is
     /// what lets a contract-introduced function application unfold at a client.
     /// Released under the **graft site's** path condition, which the caller passes
-    /// to [`Self::build`]: a resource has no enclosing `f%pre` to inherit, but a
+    /// to [`Self::build`]: a resource has no enclosing `f%open` to inherit, but a
     /// graft on one arm of a branch must no more release its callees' axioms on the
     /// other arm than a function call's own token may. Each token's body-internal
     /// guards apply inside that (see [`TokenStep`]).
@@ -376,7 +375,7 @@ pub(crate) struct RecipeBuilder {
     /// twin so a downstream unfold halts after one level.
     recursive_scc: Option<crate::dhash::HashSet<MemberId>>,
     /// Set when the walked body is a postcondition (`f#ensures`). A recursive
-    /// call there propagates no `f%pre` token (see
+    /// call there propagates no token (see
     /// [`Self::propagates_recursive_token`]).
     post_contract: bool,
     /// Footprint slots recorded by a resource body's `acc`s, in body order:
@@ -541,9 +540,9 @@ impl RecipeBuilder {
         self.recursive_scc.as_ref().is_some_and(|s| s.contains(&m))
     }
 
-    /// Whether a recursive call in this body propagates its `f%pre` token.
+    /// Whether a recursive call in this body propagates its tokens.
     ///
-    /// In a function body it must: that token is what gates the post the
+    /// In a function body it must: `f%pre` is what gates the post the
     /// limited twin's rule replays at the recursive unroll (Silicon's
     /// `bodyPreconditionPropagation` covers recursive calls too). In a
     /// postcondition it must not: the posts of an SCC whose members mention each

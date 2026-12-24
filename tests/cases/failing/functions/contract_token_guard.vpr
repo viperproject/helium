@@ -2,7 +2,7 @@
 // condition — the `requires` twin of `propagated_token_guard.vpr`.
 //
 // `f`'s precondition names `g`, so `f#requires`'s definition carries a
-// propagated token step for `g%pre(x)`, released under `f#requires%pre`. That
+// propagated token step for `g%pre(x)`, released under `f#requires%open`. That
 // token is minted by the obligation call, which is why the obligation call
 // carries its lowering pc (`call_contract` uses `emit_call`). Mint it
 // unguarded and `g`'s vacuously-false postcondition escapes onto the `!b` arm,

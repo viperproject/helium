@@ -3,8 +3,8 @@
 //
 // The client has to prove `f#requires(3)`, i.e. `g(3) == 4`, and has no other
 // route to `g`'s definition. A contract function is an ordinary function and
-// occurs here as a call, so the obligation call mints `f#requires%pre(3)` and
-// the contract body propagates `g%pre(3)`.
+// occurs here as a call, so the obligation call mints `f#requires%open(3)` and
+// the contract body propagates `g%open(3)`.
 //
 // Silicon reaches the same place by evaluating the precondition expression at
 // the call site (`consumes(pres)` recurses into the `FuncApp` case and stamps

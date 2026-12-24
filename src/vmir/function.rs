@@ -49,9 +49,6 @@ pub struct Function {
     /// arguments. Nothing beyond that: it may equal a literal or any non-unique
     /// term. Only the domain translator sets this.
     pub unique: bool,
-    /// Whether calls may leave the function closed ([`Opening::Closed`]) although it has a
-    /// body. Every call of a function with a body that is not opaque is open.
-    pub opaque: bool,
 }
 
 /// An argument of a postcondition link: a value over the owning function's params,
@@ -117,16 +114,16 @@ pub struct FunctionCall {
     pub function: MemberId,
     pub type_args: Vec<Type>,
     pub args: Args,
-    /// **Export** this call's callee precondition token: when the body containing
-    /// this call is replayed at a call site, release the callee's `%pre(args)`
-    /// there under this call's path condition (Silicon's
+    /// **Export** this call's tokens: when the body containing this call is
+    /// replayed at a call site, release the callee's `%pre(args)` and, if the call
+    /// is open, `%open(args)` there under this call's path condition (Silicon's
     /// `bodyPreconditionPropagation`). Rendered as a leading `export`.
     ///
     /// Set by the translator, which knows why it emitted the call, rather than
     /// re-derived by the verifier from the call's shape. It is `true` for a
     /// genuine value-position use of a Viper `function` — the one whose result
     /// flows onward, so whose application really is materialized at the caller
-    /// and really does need its token. A **contract** definition
+    /// and really does need its tokens. A **contract** definition
     /// (`#requires` / `#ensures`) is no exception: it is an ordinary function and
     /// a call in its body is an ordinary value position, or the fact the contract
     /// carries is stranded at the client. It is `false` for:
@@ -158,17 +155,16 @@ pub struct FunctionCall {
 /// stated it, since both are one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Opening {
-    /// The call knows only the postcondition of `f`. If `f` has a body, it must be
-    /// [`opaque`](Function::opaque). The translator writes it for a call of an `@opaque()`
-    /// function without `@reveal()`, for a domain function, and for the address of a
-    /// field or a predicate.
+    /// The call knows only the postcondition of `f`. The translator writes it for a call of
+    /// an `@opaque()` function without `@reveal()`, for a domain function, and for the
+    /// address of a field or a predicate.
     Closed,
     /// The call also knows `f(args) == body`, if `f` has a body. Rendered as a leading
     /// `open`.
     ///
-    /// A recursive call in a body is closed whatever this says, unless it stands in a
-    /// quantifier, so that one call unfolds one step: it goes to a limited copy of `f`,
-    /// which has no definition.
+    /// One call unfolds one step of a recursive function: outside of a quantifier, a
+    /// recursive call in its body goes to a limited copy of `f`, which has no definition.
+    /// So an open one opens `f(args)` only where the program itself has made that call.
     Open,
 }
 
@@ -212,9 +208,6 @@ impl VmirDisplay<'_, &Function> {
         let ret = &self.item.ret;
         if self.item.unique {
             write!(f, "unique ")?;
-        }
-        if self.item.opaque {
-            write!(f, "opaque ")?;
         }
         write!(
             f,

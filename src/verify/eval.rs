@@ -20,7 +20,7 @@ use crate::{
     },
     vmir::{
         self, BinOp, CollOp, Declaration, HeapInst, HeapVal, Inst, InstKind, Literal, MapOp,
-        MemberId, Opening, PathConds, Polarity, PureInst, SeqOp, Type, Val,
+        MemberId, PathConds, Polarity, PureInst, SeqOp, Type, Val,
     },
 };
 
@@ -764,8 +764,8 @@ pub(crate) const OPERAND_RECIPE: &str = "purify: operand without a recipe";
 /// is the path condition of the owning instruction. A `Deref` consults it to
 /// resolve an address that only aliases a held chunk under the branch (e.g.
 /// `y.f` where `x == y` holds on this path); a `FunctionCall` assumes the
-/// callee's `f%pre` token under it (the token's truth is what releases the
-/// callee's body equality and exported facts), or in a recursion cycle its
+/// callee's tokens under it (their truth is what releases the callee's body
+/// equality and postcondition, see `rewrite::function`), or in a recursion cycle its
 /// `f%made` token, which releases the induction hypothesis, and a `Forall` the
 /// tokens of its calls. Every other variant ignores it.
 ///
@@ -897,13 +897,12 @@ pub(crate) fn eval_pure_inst(
             let args: Vec<Id> = fc.args.iter().map(|v| state.get_val(ctx, v)).collect();
             let func_id = crate::verify::func_registry::func_id_for_member(fc.function);
             let id = ctx.add_func_app_id(func_id, fc.type_args.clone().into(), args.clone().into());
-            // Silicon's `f%pre`, assumed only at call sites. A genuine
-            // value-position call mints the callee's `f%pre(args)` token node,
-            // whose *presence* lets `rewrite::function` materialize the
-            // callee's body here, and whose *truth* is what releases the resulting
-            // axioms (`tok ==> f == body`, `tok ==> each exported fact`). For an
-            // opaque callee the body needs `f%open` as well, which an open call
-            // mints beside it. The one
+            // The callee's tokens (`FuncRegistry::call_tokens`; Silicon has one,
+            // `f%pre`), assumed only at call sites. A genuine
+            // value-position call mints their nodes, whose *presence* lets
+            // `rewrite::function` materialize the callee's body and
+            // postcondition here, and whose *truth* is what releases them
+            // (`f%open ==> f == body`, `f%pre ==> each exported fact`). The one
             // non-value position is a **contract-function body** (a lowered
             // pre/post), handled below.
             //
@@ -931,13 +930,10 @@ pub(crate) fn eval_pure_inst(
                     .fn_certs
                     .is_none_or(|certs| certs.contains_key(&fc.function))
             {
-                let name = ctx.member_name(fc.function);
                 let tokens: Vec<FuncId> = if in_scc {
                     ctx.alloc.made_token(fc.function).into_iter().collect()
                 } else {
-                    ctx.alloc
-                        .call_tokens(fc.function, &name, fc.opening)
-                        .collect()
+                    ctx.alloc.call_tokens(fc.function, fc.opening).collect()
                 };
                 for token in tokens {
                     let (types, args) = (fc.type_args.clone().into(), args.clone().into());
@@ -965,9 +961,9 @@ pub(crate) fn eval_pure_inst(
                     func_id
                 };
                 // Precondition propagation (Silicon's `bodyPreconditionPropagation`):
-                // emit the callee's `g%pre(gargs)` token as an orphan recipe step so
+                // emit the callee's tokens as orphan recipe steps so
                 // that when *this* body is unfolded (its own token present), the
-                // nested token re-materializes and `g` may unfold in turn — the
+                // nested ones re-materialize and `g` may unfold in turn — the
                 // cascade proceeds down genuine value chains.
                 //
                 // Which calls those are is the **translator's** call, carried on the
@@ -981,18 +977,9 @@ pub(crate) fn eval_pure_inst(
                 // (`rewrite::function`), and nothing else may. Except in a
                 // postcondition, which is a verifier fact (SCC membership) rather
                 // than the translator's: see
-                // `RecipeBuilder::propagates_recursive_token`. The twin has no
-                // definition, so the call is closed whatever it says: an `f%open` would
-                // open a call of `f` with the same arguments that is made elsewhere.
+                // `RecipeBuilder::propagates_recursive_token`.
                 let propagate = fc.export && (!recursive || propagates_recursive);
-                let tokens = propagate.then(|| {
-                    let name = ctx.member_name(fc.function);
-                    let opening = match recursive {
-                        true => Opening::Closed,
-                        false => fc.opening,
-                    };
-                    ctx.alloc.call_tokens(fc.function, &name, opening)
-                });
+                let tokens = propagate.then(|| ctx.alloc.call_tokens(fc.function, fc.opening));
                 let rb = ctx.recipe.as_mut().unwrap();
                 let call = rb.emit(AxiomPure::App {
                     func,
@@ -1001,7 +988,7 @@ pub(crate) fn eval_pure_inst(
                 });
                 for token in tokens.into_iter().flatten() {
                     // The callee-internal pc of *this* call, in recipe space: the
-                    // release becomes `f%pre(a) ==> (pc[x:=a] ==> g%pre(gargs))`, so
+                    // release becomes `f%open(a) ==> (pc[x:=a] ==> g%pre(gargs))`, so
                     // a conditionally-called callee's axioms do not fire at args the
                     // body never calls it at.
                     let guards = state.recipe_pc(pc_lits.own)?;
@@ -1032,12 +1019,8 @@ pub(crate) fn eval_pure_inst(
             }
             // Compile the quantifier the first time the walk reaches it. Its
             // capture list is derived, not stored — see `Forall::free_temps`.
-            // Name resolution rides on copies of the two shared refs, so it does
-            // not borrow `ctx` across the `&mut ctx.alloc`.
-            let (interner, decls) = (ctx.interner, ctx.decls);
-            let names = move |m| crate::verify::context::member_name_in(interner, decls, m);
             let (recipe_id, free) =
-                crate::verify::quant::intern(ctx.alloc, &names, q, &reads.shape(), ctx.certs)?;
+                crate::verify::quant::intern(ctx.alloc, q, &reads.shape(), ctx.certs)?;
             let free: Vec<Val> = free.iter().map(|&k| Val::Temp(k)).collect();
             // Children: the captured temps, then the read stand-ins and call
             // snapshots (`Canonical`).

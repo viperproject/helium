@@ -59,7 +59,7 @@ panic-freedom incompleteness, and the Prusti corpus is the constraint that gover
   `unreachable!()` is caught.
 - **`probe_unreachable_nonarith`: 13/14.** Was 9/14. `frame_other_field`,
   `write_then_read` and `enum_rematch` were all one bug: a function application
-  introduced by a *resource* body (a method contract) lost its `f%pre` token to
+  introduced by a *resource* body (a method contract) lost its `f%open` token to
   `RecipeBuilder::slice`'s backward closure, so the predicate snap function never
   unfolded and two reads of one unchanged field stayed unrelated. `eq_two_literals` then
   fell to the negation-proven-false mirror (`8f0125d`): Prusti spells a taken branch as
@@ -133,7 +133,7 @@ the contradiction is `0 < x` against `x < 0`, an order fact. Its equality twin
 `probe_unreachable_nonarith.rs` asks whether anything fails for a reason *other* than the
 missing order fact. It did: five members failed with no arithmetic anywhere in the
 contradiction. Three of them (`frame_other_field`, `write_then_read`, `enum_rematch`)
-were one bug -- a resource-body function application losing its `f%pre` token to
+were one bug -- a resource-body function application losing its `f%open` token to
 `RecipeBuilder::slice` -- fixed 2026-08-03. Two remain, both boolean reification.
 
 | member | contradiction | status |

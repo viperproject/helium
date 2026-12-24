@@ -827,11 +827,11 @@ fn lower_func_app<Ext: PureExt>(
     // verifier as a guarded rewrite keyed on `f` (the pre-token is the passed
     // `assert f#requires(args)` above), so transitive call sites get it too.
     // `emit_pure_under_pc`, not `emit_pure`: the inst must carry its lowering pc so the
-    // verifier can assume the callee's `f%pre` token under it (the token's truth
-    // is what releases the callee's body equality and postcondition facts).
+    // verifier can assume the callee's tokens under it (their truth is what
+    // releases the callee's body equality and postcondition facts).
     // The one call in this file that exports: a genuine value-position use whose
     // result flows onward, so the callee's application really is materialized at
-    // a client of the enclosing body and really does need its `%pre` token there.
+    // a client of the enclosing body and really does need its tokens there.
     // A contract definition (`f#requires` / `f#ensures`) is no exception — it is
     // an ordinary function, and a call in its body is a value position like any
     // other. Without the token the fact the contract carries is stranded: a
@@ -1600,7 +1600,7 @@ pub(crate) struct SnapEntry {
 /// Emit a heap-free boolean contract call `func(args)` and return its `Val`.
 ///
 /// `emit_pure_under_pc`, not `emit_pure`: a contract function is an ordinary function, so
-/// the verifier assumes its `%pre` token here, and that token's truth is what
+/// the verifier assumes its `%open` token here, and that token's truth is what
 /// releases the callees the contract names. A `g#requires(1)` check under `b`
 /// must therefore carry `b` — otherwise the release is unconditional and `g`'s
 /// own postcondition leaks onto sibling paths.

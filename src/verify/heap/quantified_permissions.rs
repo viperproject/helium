@@ -268,11 +268,8 @@ fn mint_and_assume_inverse_axiom(
 
     let free: Vec<usize> = caps.temps.iter().map(|&(k, _)| k).collect();
     let shape = caps.reads.shape();
-    let (interner, decls) = (ctx.interner, ctx.decls);
-    let names = move |m| crate::verify::context::member_name_in(interner, decls, m);
     let mut c = Canonical::new(
         ctx.alloc,
-        &names,
         ctx.certs,
         q.binder_base,
         q.bound.len(),

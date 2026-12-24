@@ -3,7 +3,7 @@
 // `mk`'s postcondition mentions `h5`, so a client that calls `mk` sees an `h5`
 // application arrive through `mk#ensures`. Since Stage 6 of
 // `design/function-facts/` that occurrence is tokened: the export releases
-// `mk#ensures%pre`, the contract body propagates `h5%pre`, and the ladder
+// `mk#ensures%open`, the contract body propagates `h5%open`, and the ladder
 // materializes at the client. That is the cost of the fact being *usable* —
 // `mk(x) == h5(x)` says nothing a client can act on while `h5` stays opaque —
 // and Silicon pays the same cascade through its

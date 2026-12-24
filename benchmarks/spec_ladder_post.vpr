@@ -8,8 +8,8 @@
 // caller's share of the cost back to what the control pays.
 //
 // Since Stage 6 the `h5` occurrence arriving through `mk#ensures` *is* tokened
-// (the export releases `mk#ensures%pre` and the contract body propagates
-// `h5%pre`), so the ladder materializes at the client on purpose. What this file
+// (the export releases `mk#ensures%open` and the contract body propagates
+// `h5%open`), so the ladder materializes at the client on purpose. What this file
 // still guards is the gap against the control: the vacuous `ensures true` per
 // level must not cost more than the chain itself.
 function h0(x: Int): Int ensures true { x + 1 }

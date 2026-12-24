@@ -398,12 +398,9 @@ fn define(
     slots: &[Type],
 ) -> Result<RecipeId, VerifyError> {
     let free: Vec<usize> = caps.temps.iter().map(|&(k, _)| k).collect();
-    let (interner, decls) = (ctx.interner, ctx.decls);
-    let names = move |m| crate::verify::context::member_name_in(interner, decls, m);
-    intern_nested(ctx.alloc, &names, &q.body.insts)?;
+    intern_nested(ctx.alloc, &q.body.insts)?;
     let mut set = Canonical::new(
         ctx.alloc,
-        &names,
         ctx.certs,
         q.binder_base,
         q.bound.len(),

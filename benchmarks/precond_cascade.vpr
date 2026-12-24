@@ -6,7 +6,7 @@
 // Before Stage 2 of `design/function-facts/` every one of those asserts was
 // *also* exported as a guarded fact, so the `#requires` formula inlined and
 // cascaded at each occurrence. An assert is now a pure obligation and publishes
-// nothing; the propagated `%pre` token still rides down the chain.
+// nothing; the propagated `%open` token still rides down the chain.
 function step0(x: Int): Int
   requires 0 < x
 { x }

@@ -32,7 +32,7 @@ pub(crate) enum Table {
     Field,
     /// `(projection, types, x) -> 0`: somebody asks for that field.
     Wanted,
-    /// `(function, its pre-token) -> definition` to unfold.
+    /// `(function, its open-token) -> definition` to unfold.
     Unfold,
     /// `(function, its pre-token) -> definition` whose postcondition to state.
     Post,

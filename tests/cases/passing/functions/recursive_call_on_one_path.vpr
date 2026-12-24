@@ -1,0 +1,47 @@
+// suite: no-z3
+// Showing the body of a recursive function also opens the recursive call in it, if the
+// method has made that call before, even on another path.
+
+adt List {
+  Nil()
+  Cons(head: Int, tail: List)
+}
+
+function len(l: List): Int
+{ l.isNil ? 0 : 1 + len(l.tail) }
+
+// Silicon and Carbon refuse this one.
+method on_one_path(a: Int, b: Int, l: List, c: Bool)
+{
+  var x: Int
+  if (c) { x := len(Cons(b, l)) }
+  assert len(Cons(a, Cons(b, l))) == 1 + (1 + len(l))
+}
+
+method on_both_paths(a: Int, b: Int, l: List, c: Bool)
+{
+  var x: Int
+  if (c) { x := len(Cons(b, l)) } else { x := len(Cons(b, l)) + 1 }
+  assert len(Cons(a, Cons(b, l))) == 1 + (1 + len(l))
+}
+
+field next: Ref
+
+predicate list(r: Ref)
+{ acc(r.next) && (r.next != null ==> list(r.next)) }
+
+function size(r: Ref): Int
+  requires list(r)
+{ unfolding list(r) in r.next == null ? 1 : 1 + size(r.next) }
+
+method of_a_predicate(r: Ref, c: Bool)
+  requires list(r) && (unfolding list(r) in r.next != null)
+{
+  label l
+  unfold list(r)
+  var x: Int
+  if (c) { x := size(r.next) }
+  unfold list(r.next)
+  assume r.next.next == null
+  assert old[l](size(r)) == 2
+}

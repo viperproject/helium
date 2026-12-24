@@ -242,7 +242,6 @@ impl FunctionTranslator<'_, Metaed> {
                             requires: None,
                             ensures: None,
                             unique: false,
-                            opaque: false,
                         },
                     );
                 }
@@ -327,7 +326,6 @@ impl FunctionTranslator<'_, Metaed> {
                     requires: meta_requires,
                     ensures: None,
                     unique: false,
-                    opaque: false,
                 },
             );
         }
@@ -409,7 +407,6 @@ impl FunctionTranslator<'_, Metaed> {
                 requires: meta_requires,
                 ensures: ensures_link,
                 unique: false,
-                opaque: f.opaque,
             },
         );
         Ok(())

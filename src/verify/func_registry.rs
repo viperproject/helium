@@ -82,27 +82,6 @@ pub struct ValueFunction {
     pub within: FuncId,
 }
 
-/// A function's precondition token, as [`FuncRegistry::fn_pre_token`] hands it
-/// out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FuncPreToken {
-    /// `f%pre`, minted on first use.
-    PreToken(FuncId),
-    /// An uninterpreted function with no contract: no precondition, no
-    /// postcondition and no body. A token would gate nothing (no unfold rule, no
-    /// post fact), so none is minted and none is released at its calls. Decided
-    /// once, for every function, in [`FuncRegistry::new`].
-    Unconstrained,
-}
-
-impl FuncPreToken {
-    /// Whether a function declaration gets no pre-token at all (see
-    /// [`FuncPreToken::Unconstrained`]).
-    fn is_unconstrained(f: &crate::vmir::Function) -> bool {
-        f.requires.is_none() && f.ensures.is_none() && f.body.is_none()
-    }
-}
-
 /// The id minted for `key`, which starts with the ADT's head.
 fn adt_function<K: Eq + Hash + Debug>(ids: &HashMap<K, FuncId>, what: &str, key: K) -> FuncId {
     *ids.get(&key).unwrap_or_else(|| {
@@ -133,15 +112,8 @@ pub struct FuncRegistry {
     /// [`FuncRegistry::limited`]): an uninterpreted `f'` with no unfold rule,
     /// used to break recursive unfolding.
     limited: HashMap<MemberId, FuncId>,
-    /// Precondition-token id keyed on the **function member**, over the
-    /// function's own args `fargs`. Minted identically for every function flavour
-    /// except an unconstrained one ([`FuncPreToken::Unconstrained`], entered up
-    /// front by [`FuncRegistry::new`]): it is the `forall`-style presence trigger
-    /// that gates the definitional body-unfold (`rewrite::function`), unless the
-    /// function has an [`open_token`](FuncRegistry::open_token), and its *truth*,
-    /// released at the call under that call's pc, is what lets the function's
-    /// facts fire. The one and only precondition token.
-    fn_pre_token: HashMap<MemberId, FuncPreToken>,
+    /// See [`FuncRegistry::pre_token`].
+    pre_token: HashMap<MemberId, FuncId>,
     /// See [`FuncRegistry::made_token`].
     made_token: HashMap<MemberId, FuncId>,
     /// See [`FuncRegistry::open_token`].
@@ -248,15 +220,12 @@ impl FuncRegistry {
                     if contracts.contains(&id) {
                         registry.roles.insert(func, Role::Contract);
                     }
-                    // The uninterpreted functions are recorded explicitly now; every other
-                    // function's `f%pre` is minted lazily by `fn_pre_token`, so the ids
-                    // of the tokens actually used keep their first-use order.
-                    if FuncPreToken::is_unconstrained(f) {
-                        registry
-                            .fn_pre_token
-                            .insert(id, FuncPreToken::Unconstrained);
+                    if f.ensures.is_some() {
+                        let name = format!("{}%pre", program.name(id));
+                        let token = registry.mint(name, FuncKind::PreToken(id));
+                        registry.pre_token.insert(id, token);
                     }
-                    if f.body.is_some() && f.opaque {
+                    if f.body.is_some() {
                         let name = format!("{}%open", program.name(id));
                         let token = registry.mint(name, FuncKind::OpenToken(id));
                         registry.open_token.insert(id, token);
@@ -346,7 +315,7 @@ impl FuncRegistry {
             proj: HashMap::default(),
             adt_is: HashMap::default(),
             limited: HashMap::default(),
-            fn_pre_token: HashMap::default(),
+            pre_token: HashMap::default(),
             made_token: HashMap::default(),
             open_token: HashMap::default(),
             fn_value_map: Default::default(),
@@ -397,25 +366,6 @@ impl FuncRegistry {
         id
     }
 
-    /// The uniform **function** precondition token `f%pre` (minting it on first
-    /// use), keyed on the function member and applied to the function's own args
-    /// `fargs`. Uninterpreted — no unfold rule — it is only ever *added* (present)
-    /// at a genuine value-position call line; its presence is the trigger that
-    /// lets [`crate::verify::rewrite::function`] unfold `f(fargs)==body` (for an
-    /// opaque function `f%open` does that, see [`Self::open_token`]).
-    /// Identical for heap-free and heap-dep functions. A function with no
-    /// precondition, no postcondition and no body is [`FuncPreToken::Unconstrained`]
-    /// (recorded by [`FuncRegistry::new`]) and never gets a token.
-    pub fn fn_pre_token(&mut self, func: MemberId, name: &str) -> FuncPreToken {
-        if let Some(&token) = self.fn_pre_token.get(&func) {
-            return token;
-        }
-        let token =
-            FuncPreToken::PreToken(self.mint(format!("{name}%pre"), FuncKind::PreToken(func)));
-        self.fn_pre_token.insert(func, token);
-        token
-    }
-
     /// Mint a quantifier's token `name` (see [`FuncKind::ForallToken`]).
     pub(crate) fn forall_token(&mut self, name: &str) -> FuncId {
         self.mint(name.to_string(), FuncKind::ForallToken)
@@ -441,41 +391,39 @@ impl FuncRegistry {
         self.made_token.get(&func).copied()
     }
 
-    /// The token `f%open(args)`: a call `f(args)` that is open ([`Opening::Open`]) was made.
-    /// It takes the place of `f%pre(args)` in the definition of `f`:
+    /// The token `f%pre(args)`: a call `f(args)` was made, and its precondition checked. The
+    /// postcondition of `f` stands behind it, and behind [`Self::open_token`] the definition:
     ///
     /// ```text
-    /// f%open(args) ==> f(args) == body,    f%pre(args) ==> post(args, f(args))
+    /// f%pre(args) ==> post(args, f(args)),    f%open(args) ==> f(args) == body
     /// ```
     ///
-    /// That is sound because `f%open(args)` never holds where the precondition of
-    /// `f(args)` was not shown: only [`Self::call_tokens`] hands the token out to be
-    /// stated, and always together with `f%pre`, to one instruction that states both of
-    /// the same arguments and under the same path condition.
-    ///
-    /// `None` if `f` has no body or is not [`opaque`](crate::vmir::Function::opaque). A
-    /// body then stands behind `f%pre`.
+    /// The *presence* of a token lets [`rewrite::function`](crate::verify::rewrite) build
+    /// what stands behind it, and its *truth* is what that is stated under. `None` if `f` has
+    /// no postcondition: a token exists only for what stands behind it.
+    pub(crate) fn pre_token(&self, func: MemberId) -> Option<FuncId> {
+        self.pre_token.get(&func).copied()
+    }
+
+    /// The token `f%open(args)`: a call `f(args)` that is open ([`Opening::Open`]) was made,
+    /// and its precondition checked (see [`Self::pre_token`]). `None` if `f` has no body.
     pub(crate) fn open_token(&self, func: MemberId) -> Option<FuncId> {
         self.open_token.get(&func).copied()
     }
 
     /// The tokens that a call `func(args)` states, each of `args` and under the path
-    /// condition of the call.
+    /// condition of the call. A caller states them only for a call whose precondition is
+    /// checked, so none holds where that of `func(args)` was not shown.
     pub(crate) fn call_tokens(
-        &mut self,
+        &self,
         func: MemberId,
-        name: &str,
         opening: Opening,
     ) -> impl Iterator<Item = FuncId> + use<> {
-        let pre = match self.fn_pre_token(func, name) {
-            FuncPreToken::PreToken(token) => Some(token),
-            FuncPreToken::Unconstrained => None,
-        };
         let open = match opening {
             Opening::Open => self.open_token(func),
             Opening::Closed => None,
         };
-        pre.into_iter().chain(open)
+        self.pre_token(func).into_iter().chain(open)
     }
 
     /// Mint a skolem function `name` of signature `sig` (see [`FuncKind::Skolem`]).

@@ -127,7 +127,6 @@ impl PredicateTranslator<'_, Metaed> {
                 requires: None,
                 ensures: None,
                 unique: false,
-                opaque: false,
             },
         );
         match self.slots.contents {

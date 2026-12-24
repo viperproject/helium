@@ -90,7 +90,7 @@ pub(crate) struct Sink {
     /// (pc-dependent obligations) are never memoized.
     ///
     /// The `pc` component exists for [`Sink::emit_pure_under_pc`]: a call inst carries its
-    /// lowering pc (the verifier assumes the callee's `f%pre` token under it), so
+    /// lowering pc (the verifier assumes the callee's tokens under it), so
     /// two occurrences of the same call under *different* pcs must not collide —
     /// see that method for what a collision would cost. It is the **full** pc
     /// ([`Sink::full_guard`]), ambient cube included, not the delta written onto
@@ -408,8 +408,8 @@ impl Sink {
     /// Emit a **function call** or a `perm` carrying the running path condition, which
     /// both need, unlike every other total pure inst. A `perm` reads a heap that may
     /// exist only there. For a call the verifier assumes
-    /// the callee's `f%pre` token under it, and that token's *truth* is what
-    /// releases the callee's definitional equality and exported facts. A call
+    /// the callee's tokens under it, and their *truth* is what releases the
+    /// callee's definitional equality and postcondition. A call
     /// under a ternary or an implication must therefore not claim an
     /// unconditional occurrence's pc, and vice versa.
     ///
@@ -426,7 +426,7 @@ impl Sink {
         // Emit the delta, but key the memo on the **full** pc. The memo is shared
         // across every block of a method, so `f(x)` in `bb1 <e1>` and `f(x)` in
         // `bb2 <!e1>` have equal deltas (both empty) and would collide on the
-        // delta — reintroducing exactly the `f%pre` damage described above.
+        // delta — reintroducing exactly the damage described above.
         self.emit_pure_gated(ty, inst, self.guard(), self.full_guard())
     }
 

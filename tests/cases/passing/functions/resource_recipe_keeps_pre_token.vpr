@@ -1,8 +1,8 @@
 // A function application introduced by a *resource* body (a method contract) must
-// carry its `f%pre` presence token, or the callee's body never unfolds there.
+// carry its `f%open` presence token, or the callee's body never unfolds there.
 //
 // `RecipeBuilder::slice` builds a resource's body recipe by backward closure from the
-// result value. The `g%pre` token emitted alongside a callee application is deliberately
+// result value. The `g%open` token emitted alongside a callee application is deliberately
 // an *orphan* -- nothing consumes its value -- so reachability pruned it, and a resource
 // recipe replayed at a client minted `p_S_snap(a, h)` with no token. The definitional
 // union is gated on that token, so `p_S_snap` stayed opaque and never connected to
