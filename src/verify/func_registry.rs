@@ -175,11 +175,6 @@ pub struct FuncRegistry {
     coll_skolems: [Option<crate::verify::builtin_axioms::Skolems>; 4],
     /// See [`Self::spread_definitions`].
     spread_maps: HashMap<FuncId, Vec<(crate::verify::lang::RecipeId, Vec<usize>)>>,
-    /// What every unit's e-graph starts from (`declaration::unit_context`):
-    /// the program's axioms, assumed and saturated by the first unit, and the
-    /// facts later units added (`declaration::grow_base`). Here because the
-    /// registry is the one piece of state per program that every unit is handed.
-    pub(crate) program_base: Option<crate::verify::context::ProgramBase>,
 }
 
 /// The quantifier, the types of its captured temps, and of what stands for each read.
@@ -365,7 +360,6 @@ impl FuncRegistry {
             skolems: Vec::new(),
             coll_skolems: [None, None, None, None],
             spread_maps: HashMap::default(),
-            program_base: None,
         }
     }
 

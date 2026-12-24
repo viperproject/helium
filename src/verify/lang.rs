@@ -163,7 +163,7 @@ mod tests {
     use crate::verify::types::type_of;
     use crate::vmir::{MapOp, MultisetOp, SeqOp, SetOp};
 
-    fn graph() -> EGraph {
+    fn graph() -> EGraph<'static> {
         EGraph::new(FuncRegistry::empty().symbols(), &[])
     }
 

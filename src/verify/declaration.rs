@@ -1969,44 +1969,42 @@ fn decls_use_coll(
 ///
 /// The part that is the same for every unit ([`assume_program_axioms`]) is
 /// assumed and saturated **once per program**, by the first unit, and every
-/// unit starts from a clone of it
-/// ([`AxiomBase`](crate::verify::context::AxiomBase)). Sound because each of
+/// unit starts from it ([`AxiomBase`](crate::verify::context::AxiomBase)). Sound because each of
 /// its facts follows from the axioms alone, which every unit assumes. What
 /// becomes known as units are verified ([`grow_base`]) is added to that base by
-/// the next unit, once, and not by every unit to its own clone.
+/// the next unit, once, and not by every unit to its own graph. `base` is `None` until
+/// the first unit has made it.
 fn unit_context<'a>(
     program: &'a vmir::Program,
     config: &'a crate::Config,
     certs: &'a HashMap<MemberId, ResourceDefinition>,
     fn_certs: &'a HashMap<MemberId, PublishedDef>,
+    base: &'a mut Option<ProgramBase>,
     alloc: &'a mut crate::verify::func_registry::FuncRegistry,
     amounts: vmir::Amounts,
 ) -> Result<VerifyContext<'a>, VerifyError> {
     let (interner, decls, groups) = (&program.interner, &program.decls, &program.groups);
-    let base = match alloc.program_base.take() {
-        Some(base) => base,
+    let program_base = match base.take() {
+        Some(program_base) => program_base,
         None => {
-            let mut base = VerifyContext::new(interner, decls, groups, config, &mut *alloc);
-            ground_timed(|| assume_program_axioms(&mut base, program))?;
-            base.saturate();
-            ProgramBase::new(base.into_axiom_base())
+            let mut ctx = VerifyContext::new(interner, decls, groups, config, &mut *alloc);
+            ground_timed(|| assume_program_axioms(&mut ctx, program))?;
+            ctx.saturate();
+            ProgramBase::new(ctx.into_axiom_base())
         }
     };
     Ok(ground_timed(|| {
-        let base = grow_base(base, program, config, certs, fn_certs, alloc);
-        let state = base.axioms.clone();
-        alloc.program_base = Some(base);
+        let program_base = grow_base(program_base, program, config, certs, fn_certs, alloc);
+        let start = base.insert(program_base).axioms.lend();
         let mut ctx =
-            VerifyContext::start_from(state, interner, decls, groups, config, alloc, amounts);
+            VerifyContext::start_from(start, interner, decls, groups, config, alloc, amounts);
         ctx.fn_certs = Some(fn_certs);
         ctx.certs = Some(certs);
         ctx
     }))
 }
 
-/// Run `f` as ground-graph work. Seeding the ground graph is a large share of
-/// the verify phase on a file with many units and axioms, and it ran under no
-/// timer at all.
+/// Run `f` as work on the ground graph (`graph_timing.ground`).
 fn ground_timed<T>(f: impl FnOnce() -> T) -> T {
     let t = std::time::Instant::now();
     let out = f();
@@ -2656,6 +2654,7 @@ pub(crate) fn verify_method(
     method: &Method,
     certs: &HashMap<MemberId, ResourceDefinition>,
     fn_certs: &HashMap<MemberId, PublishedDef>,
+    base: &mut Option<ProgramBase>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<(), VerifyError> {
     let _origin =
@@ -2665,6 +2664,7 @@ pub(crate) fn verify_method(
         config,
         certs,
         fn_certs,
+        base,
         alloc,
         vmir::Amounts::Exact,
     )?;
@@ -2788,6 +2788,7 @@ pub(crate) fn verify_resource(
     resource: &Resource,
     certs: &HashMap<MemberId, ResourceDefinition>,
     fn_certs: &HashMap<MemberId, PublishedDef>,
+    base: &mut Option<ProgramBase>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<ResourceDefinition, VerifyError> {
     let body = &resource.body;
@@ -2800,6 +2801,7 @@ pub(crate) fn verify_resource(
         config,
         certs,
         fn_certs,
+        base,
         alloc,
         program.amounts(self_id),
     )?;
@@ -2880,6 +2882,7 @@ pub(crate) fn verify_function(
     // retargeted to their limited twin in the recipe, and this function's own
     // limited twin is recorded so its unfold rule frames `f(x) == f'(x)`.
     recursive_scc: Option<&RecursiveScc>,
+    base: &mut Option<ProgramBase>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<Option<PublishedDef>, VerifyError> {
     let Some(body) = function.body.as_ref() else {
@@ -2902,6 +2905,7 @@ pub(crate) fn verify_function(
         config,
         certs,
         fn_certs,
+        base,
         alloc,
         program.amounts(self_id),
     )?;

@@ -290,7 +290,7 @@ impl Goal {
 
 /// Reads comparisons off booleans whose value is known.
 struct Known<'g> {
-    g: &'g EGraph,
+    g: &'g EGraph<'g>,
     /// The classes read, and the value each was read for.
     read: HashSet<(Id, bool)>,
     /// What else has a value once a class has the given one. A fact assumed in a branch
@@ -415,7 +415,7 @@ impl Equation {
 
 /// The line of each class below some comparisons.
 struct Lines<'g> {
-    g: &'g EGraph,
+    g: &'g EGraph<'g>,
     of: HashMap<Id, Line>,
     /// The classes known to be integers, also those that are no unknowns.
     int: HashSet<Id>,
@@ -439,7 +439,7 @@ impl<'g> Lines<'g> {
     /// Most of the `unequal` are not about numbers, and there can be very many. Only those
     /// whose sides are in one of the others, or are sums, multiples or literals, are kept.
     fn new<'c>(
-        g: &'g EGraph,
+        g: &'g EGraph<'g>,
         goals: impl Iterator<Item = &'c Comparison>,
         facts: &'c [Comparison],
         unequal: &[[Id; 2]],

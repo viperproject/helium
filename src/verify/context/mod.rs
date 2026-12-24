@@ -40,7 +40,7 @@ pub(crate) struct VerifyContext<'a> {
     /// The terms and facts of the unit, with the rules over them: the structural
     /// rules, those of every quantifier that reached it, and those of every
     /// function that unfolds (`declaration::unit_context`).
-    pub(crate) egraph: EGraph,
+    pub(crate) egraph: EGraph<'a>,
     /// Monotonic source of symbolic ids — both `Symbolic::Fresh(n)` and
     /// `Symbolic::Wildcard(n)`. A plain counter now that nothing mints either at
     /// saturation time: both certificate kinds are add-only recipes, so `transplant`
@@ -103,7 +103,7 @@ pub(crate) struct VerifyContext<'a> {
     /// The live per-block scratch, built for the block's first goal that folding leaves
     /// open and discarded at block exit. `None` when no goal has needed it yet (or
     /// outside a method block).
-    scratch: Option<BlockScratch>,
+    scratch: Option<BlockScratch<'a>>,
     /// Whether the current block's control cube is unsatisfiable — the block is
     /// unreachable, so every obligation in it holds vacuously. Set where a goal
     /// finds it out ([`Self::prove_under_pc`]), cleared per block. Unlike
@@ -118,20 +118,31 @@ pub(crate) struct VerifyContext<'a> {
 /// The program-wide start of every unit's context: the facts that hold in
 /// every unit from here on, each assumed once, with the fresh values and types their
 /// evaluation minted. Taken out of the context that built it
-/// ([`VerifyContext::into_axiom_base`]) and cloned into each unit's
-/// ([`VerifyContext::start_from`]); ids carry over, since a clone keeps them.
-#[derive(Clone)]
-pub(crate) struct AxiomBase {
-    egraph: EGraph,
+/// ([`VerifyContext::into_axiom_base`]) and lent to the context of each unit
+/// ([`VerifyContext::start_from`]), where every id means the same.
+pub(crate) struct AxiomBase<'b> {
+    egraph: EGraph<'b>,
     fresh_counter: u32,
     fresh_types: HashMap<u32, Type>,
 }
 
+impl AxiomBase<'_> {
+    /// The start of one unit ([`EGraph::lend`]).
+    pub(crate) fn lend(&self) -> AxiomBase<'_> {
+        AxiomBase {
+            egraph: self.egraph.lend(),
+            fresh_counter: self.fresh_counter,
+            fresh_types: self.fresh_types.clone(),
+        }
+    }
+}
+
 /// The [`AxiomBase`] the next unit starts from, and which of the facts that
 /// become known as units are verified it already holds
-/// (`declaration::grow_base`).
+/// (`declaration::grow_base`). Owned by the loop over the units (`verify_with_stats`), so
+/// it outlives each unit that borrows it. It grows only before a unit starts.
 pub(crate) struct ProgramBase {
-    pub(crate) axioms: AxiomBase,
+    pub(crate) axioms: AxiomBase<'static>,
     /// The functions it lets unfold.
     pub(crate) functions: crate::dhash::HashSet<MemberId>,
     /// The resources of which it defines the slots' locations (`heap::restrict`).
@@ -140,7 +151,7 @@ pub(crate) struct ProgramBase {
 
 impl ProgramBase {
     /// A base of the program's axioms alone.
-    pub(crate) fn new(axioms: AxiomBase) -> Self {
+    pub(crate) fn new(axioms: AxiomBase<'static>) -> Self {
         Self {
             axioms,
             functions: Default::default(),
@@ -181,7 +192,7 @@ impl<'a> VerifyContext<'a> {
 
     /// A context that holds `base` and nothing else.
     pub(crate) fn start_from(
-        base: AxiomBase,
+        base: AxiomBase<'a>,
         interner: &'a Rodeo,
         decls: &'a TiVec<MemberId, Declaration>,
         groups: &'a Rodeo<Spur>,
@@ -213,9 +224,9 @@ impl<'a> VerifyContext<'a> {
     }
 
     /// This context's axiom state as an [`AxiomBase`], for units to start from.
-    pub(crate) fn into_axiom_base(self) -> AxiomBase {
+    pub(crate) fn into_axiom_base(self) -> AxiomBase<'static> {
         AxiomBase {
-            egraph: self.egraph,
+            egraph: self.egraph.into_owned(),
             fresh_counter: self.fresh_counter,
             fresh_types: self.fresh_types,
         }

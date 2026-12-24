@@ -120,7 +120,7 @@ predicate enumeration(x: Ref) {{ acc(x.f) && 0 <= x.f && ({}) && {} }}
             slots.join(" && ")
         ));
         let mut alloc = crate::verify::func_registry::FuncRegistry::new(&program);
-        let (certs, _) = build_all_certs(&program, &crate::Config::default(), &mut alloc);
+        let (certs, _, _) = build_all_certs(&program, &crate::Config::default(), &mut alloc);
         let definition = &certs[&program.id("enumeration").expect("the predicate")];
         assert_eq!(definition.footprint.len(), arms + 1);
         let tokens = definition
