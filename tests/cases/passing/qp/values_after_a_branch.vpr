@@ -1,0 +1,36 @@
+// suite: no-z3
+// A branch that writes to a location of a set leaves two maps of values, one for each side.
+// Where it is known which side was taken, the values are those of that side, also for a
+// function that reads all of them.
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+
+method need(s: Set[Ref], k: Int)
+  requires (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)) && sum(s) == k
+
+method writtenOnTheOther(s: Set[Ref], a: Ref, b: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var k: Int
+  if (b) { k := sum(s) } else { a.f := 1 }
+  if (b) { need(s, k) }
+}
+
+method nested(s: Set[Ref], a: Ref, b: Bool, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var k: Int := sum(s)
+  if (b) { if (c) { a.f := 1 } } else { a.f := 2 }
+  if (b && !c) { need(s, k) }
+}
+
+// One side also gives a part away.
+method aPartOnOneSide(s: Set[Ref], a: Ref, b: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var k: Int
+  if (b) { a.f := 3 k := sum(s) } else { a.f := 4 exhale acc(a.f, 1/4) }
+  if (b) { need(s, k) assert a.f == 3 }
+}

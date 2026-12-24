@@ -482,9 +482,8 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
     }
 
     if n == 2 {
-        // A read of a map that is `c ? m1 : m2`, as the snapshot after a branch gives it, is
-        // the reads of the two. One read per address and map, however they are nested. For
-        // the join of two maps an axiom says the same (`builtin_axioms::value_map`).
+        // A read of a map that is `c ? m1 : m2`, as after a branch, is the reads of the two.
+        // One read per address and map, however they are nested.
         g.rule(Phase::Instantiate, "read-ite", |r| {
             let [m, at, x, c, m1, m2] = r.classes();
             let [read, tys] = r.symbols();

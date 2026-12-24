@@ -4,22 +4,21 @@
 //! ```text
 //! forall m, a, v, r :: {lookup(store(m, a, v), r)}
 //!     lookup(store(m, a, v), r) == (r == a ? v : lookup(m, r))
-//! forall c, m1, m2, r :: {lookup(join(c, m1, m2), r)}
-//!     lookup(join(c, m1, m2), r) == (c ? lookup(m1, r) : lookup(m2, r))
 //! forall m, T, S :: {covers(restrict(m, T), S) is true}
 //!     covers(restrict(m, T), S) ==> within(S, T)
 //! forall m, T, S :: {restrict(restrict(m, T), S), within(S, T) is true}
 //!     within(S, T) ==> restrict(restrict(m, T), S) == restrict(m, S)
 //! ```
 //!
-//! Read-over-write and read-over-join are each one unconditional equation: the
-//! e-graph's `ite` rule picks the branch once its condition is decided either
-//! way. For the last two, see `heap::restrict`; what `lookup` gives of a restricted
-//! map is said where its locations are defined. Ground per location kind (the map,
-//! address and value types are fixed by it), so the recipes have no type parameters.
+//! Read-over-write is one unconditional equation: the e-graph's `ite` rule picks the
+//! branch once its condition is decided either way. The values after a branch are an
+//! `ite` of two maps, and the rule `read-ite` reads through it. For the last two axioms,
+//! see `heap::restrict`; what `lookup` gives of a restricted map is said where its
+//! locations are defined. Ground per location kind (the map, address and value types are
+//! fixed by it), so the recipes have no type parameters.
 //!
 //! Each axiom comes with the outermost function that no other axiom is about (`store`,
-//! `join`, `covers`, `within`): it is stated where that function occurs, and nowhere else.
+//! `covers`, `within`): it is stated where that function occurs, and nowhere else.
 
 use super::{STerm, Skolems, Steps, eq, implies, ite, trigger, v};
 use crate::verify::func_registry::ValueFunction;
@@ -51,18 +50,6 @@ pub(crate) fn recipes(kind: &LocationKind, f: ValueFunction) -> Vec<(FuncId, Qua
         &body,
     );
 
-    // Read-over-join. Binders: c, m1, m2, r.
-    let (c, m1, m2, r) = (v(0), v(1), v(2), v(3));
-    let joined = STerm::App(f.join, vec![c.clone(), m1.clone(), m2.clone()]);
-    let read = lookup(joined, r.clone());
-    let body = eq(read.clone(), ite(c, lookup(m1, r.clone()), lookup(m2, r)));
-    let over_join = axiom(
-        kind,
-        Box::new([Type::Bool, map.clone(), map.clone(), addr.clone()]),
-        &[(&read, None)],
-        &body,
-    );
-
     // The parts of a restricted map. Binders: m, T, S.
     let (m, all, part) = (v(0), v(1), v(2));
     let locs = Type::Locations(Box::new(addr));
@@ -87,7 +74,6 @@ pub(crate) fn recipes(kind: &LocationKind, f: ValueFunction) -> Vec<(FuncId, Qua
 
     vec![
         (f.store, over_write),
-        (f.join, over_join),
         (f.covers, covered),
         (f.within, of_part),
     ]

@@ -10,7 +10,7 @@
 //!
 //! | operation | value                                  | recipe                       |
 //! |-----------|----------------------------------------|------------------------------|
-//! | join      | one of them, or [`Repr::join`]         | method bodies only: none     |
+//! | join      | one of them, or an `ite` of both       | method bodies only: none     |
 //! | sum       | `joint_value` (see [`Value::sum`])     | `Ternary(held_a, ra, rb)`    |
 //! | write     | [`Repr::store_at`]                     | method bodies only: none     |
 //! | read      | the value, or [`Map::read_at`]         | the recipe, or [`Map::read_recipe`] |
@@ -39,9 +39,6 @@ use crate::vmir::{self, Val};
 
 /// How a holder's value term stands for the values of the locations it holds.
 pub(super) trait Repr {
-    /// The value term holding `a` where `cond` holds and `b` elsewhere.
-    fn join(&self, ctx: &mut VerifyContext<'_>, cond: Id, a: Id, b: Id) -> Id;
-
     /// The value term `v` after `new` is written at the location `at`.
     fn store_at(&self, ctx: &mut VerifyContext<'_>, v: Id, at: Id, new: Id) -> Id;
 }
@@ -53,10 +50,6 @@ pub(super) struct Scalar {
 }
 
 impl Repr for Scalar {
-    fn join(&self, ctx: &mut VerifyContext<'_>, cond: Id, a: Id, b: Id) -> Id {
-        expr!(ctx, if {cond} then {a} else {b})
-    }
-
     /// `new` when `at` is the chunk's own address, else `ite(addr == at, new,
     /// v)`: a write through a possibly aliasing address.
     fn store_at(&self, ctx: &mut VerifyContext<'_>, v: Id, at: Id, new: Id) -> Id {
@@ -94,17 +87,6 @@ impl Map<'_> {
 }
 
 impl Repr for Map<'_> {
-    /// `join(cond, a, b)`, read through the read-over-join axiom
-    /// (`builtin_axioms::value_map`).
-    fn join(&self, ctx: &mut VerifyContext<'_>, cond: Id, a: Id, b: Id) -> Id {
-        let join = ctx.alloc.value_map(self.0).join;
-        ctx.add(Symbolic::FuncApp(
-            join,
-            Box::new([]),
-            Box::new([cond, a, b]),
-        ))
-    }
-
     /// `store(map, at, new)`. Outside the set's domain its map is never read,
     /// so the store is unconditional.
     fn store_at(&self, ctx: &mut VerifyContext<'_>, v: Id, at: Id, new: Id) -> Id {
@@ -128,20 +110,14 @@ pub(super) fn assert_no_recipe_walk(ctx: &VerifyContext<'_>, what: &str) {
 
 impl Value {
     /// The value at a join on `cond` of two arms holding `a` and `b`: `a` when
-    /// the two are one e-class already, else [`Repr::join`]. Method bodies
-    /// only.
-    pub(super) fn join(
-        ctx: &mut VerifyContext<'_>,
-        repr: &impl Repr,
-        cond: Id,
-        a: &Value,
-        b: &Value,
-    ) -> Value {
+    /// the two are one e-class already, else `cond ? a : b`, of a value map as of a
+    /// single value. Method bodies only.
+    pub(super) fn join(ctx: &mut VerifyContext<'_>, cond: Id, a: &Value, b: &Value) -> Value {
         assert_no_recipe_walk(ctx, "a heap join");
         if ctx.egraph.find(a.id) == ctx.egraph.find(b.id) {
             return a.clone();
         }
-        Value::plain(repr.join(ctx, cond, a.id, b.id))
+        Value::plain(ctx.add(Symbolic::Ite([cond, a.id, b.id])))
     }
 
     /// `self` after `new` is written at the location `at`
