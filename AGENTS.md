@@ -88,10 +88,9 @@ the pass part of a review round. It has two steps:
 
 1. Give them only the draft PR description, not the diff. From that alone they
    say in their own words what main does today and what is wrong with it, what
-   changes, how Silicon and Carbon compare if a verdict changes, and what no
-   longer works. Whatever they get wrong, have to guess or have to piece
-   together is a finding. If they cannot answer after one reading, rewrite the
-   description and give it to a new reader.
+   changes, and what no longer works. Whatever they get wrong, have to guess or
+   have to piece together is a finding. If they cannot answer after one
+   reading, rewrite the description and give it to a new reader.
 2. Then give them the final refs. They read the diff as a human reviewer
    would. For changed output, check that the description includes a minimal
    input and relevant before-and-after excerpts.
