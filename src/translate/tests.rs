@@ -178,18 +178,29 @@ method add(this: Ref, other: Ref) returns (res: Ref)
         .collect();
     use vmir::ExhaleOutputs::{Heap, HeapAndSnapshot};
     assert_eq!(outputs, [HeapAndSnapshot, HeapAndSnapshot, Heap]);
-    assert!(
-        kinds
-            .iter()
-            .any(|k| matches!(k, vmir::InstKind::Heap(vmir::HeapInst::Inhale { .. }))),
-        "add body must contain an inhale (ensures)"
-    );
-    assert!(
-        !kinds
-            .iter()
-            .any(|k| matches!(k, vmir::InstKind::Assert(_) | vmir::InstKind::Assume(_))),
-        "resource bools are now implicit in the combine; no standalone Assert/Assume"
-    );
+    // Each inhale (own precondition, and the `#ensures` of the three calls) yields the
+    // Boolean of its resource, which is assumed right behind it. An exhale asserts it by
+    // itself.
+    let mut assumed = 0;
+    let mut vals = 0;
+    for (i, k) in kinds.iter().enumerate() {
+        match k {
+            vmir::InstKind::Heap(vmir::HeapInst::Inhale { .. }) => {
+                let next = &kinds[i + 1];
+                assert!(
+                    matches!(next, vmir::InstKind::Assume(v) if *v == vmir::Val::Temp(vals)),
+                    "an inhale must be followed by the assumption of its Boolean, not {next:?}"
+                );
+                assumed += 1;
+                vals += 1;
+            }
+            vmir::InstKind::Heap(h) if h.yields_val() => vals += 1,
+            vmir::InstKind::Pure(..) => vals += 1,
+            vmir::InstKind::Assert(_) => panic!("an exhale asserts its Boolean by itself"),
+            _ => {}
+        }
+    }
+    assert_eq!(assumed, 4);
 
     // Display smoke: must not panic.
     let _ = format!("{p}");
@@ -883,8 +894,8 @@ fn heap_dependent_function_lowers_to_snapshot_passing() {
     // A function whose precondition grants permission (`acc`) is heap-dependent:
     // - `get#requires` is a self-framed Resource (footprint + bool);
     // - `get` gains a trailing snapshot parameter `Snap(get#requires)`; its body
-    //   opens with a bound `inhale` (no boolean entry assume — the resource bool is
-    //   assumed implicitly) and closes with `assert get#ensures(x, result, s)`;
+    //   opens with a bound `inhale`, assumes the resource bool that this yields, and
+    //   closes with `assert get#ensures(x, result, s)`;
     // - `get#ensures` is a boolean Function over (params ++ [result, snap]) whose
     //   body also opens with a bound `inhale`, so it can read the precondition heap.
     let input = r#"
@@ -932,14 +943,14 @@ function get(x: Ref): Int
         ),
         "body must open with a bound inhale of get#requires"
     );
-    // No boolean entry assume — the inhale assumes the resource bool implicitly.
-    assert!(
-        !body
-            .insts
-            .iter()
-            .any(|i| matches!(i.kind, vmir::InstKind::Assume(_))),
-        "heap-dep body has no boolean entry assume"
-    );
+    // The inhale yields the resource bool. It is the only thing that the body assumes,
+    // directly behind the inhale.
+    let assumed = body.insts.iter().filter_map(|i| match &i.kind {
+        vmir::InstKind::Assume(v) => Some(v),
+        _ => None,
+    });
+    assert_eq!(assumed.collect::<Vec<_>>(), [&vmir::Val::Temp(2)]);
+    assert!(matches!(&body.insts[1].kind, vmir::InstKind::Assume(_)));
     // Exit: `assert get#ensures(params, result, s)` — the snapshot rides along,
     // so the postcondition can read the precondition heap.
     let ens_id = p.id("get#ensures").expect("missing get#ensures");

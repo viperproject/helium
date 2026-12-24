@@ -293,9 +293,9 @@ pub(crate) fn lower_method(
     // Inhale this method's own precondition into the linear heap that every
     // block threads. The pre-state handle is **minted here** and bound into the
     // inhale, rather than being read back off it: an inhale takes its values in
-    // through `bind` and yields nothing. Binding to `s` is what makes this heap
-    // and the pre-state the `#ensures` reconstructs from `s` name the *same*
-    // terms (`unwrap(proj_i(s))`), which is how `old(...)` connects.
+    // through `bind`. Binding to `s` is what makes this heap and the pre-state
+    // the `#ensures` reconstructs from `s` name the *same* terms
+    // (`unwrap(proj_i(s))`), which is how `old(...)` connects.
     //
     // `s` is opaque (`fresh`) because a method's caller decides the pre-state:
     // it is deterministic — two reconstructions from the same `s` agree — but

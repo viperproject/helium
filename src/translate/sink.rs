@@ -534,7 +534,11 @@ impl Sink {
         self.push_inst(node);
     }
 
-    /// Inhale takes its values through `bind` and returns only the new heap.
+    /// Add the footprint of a resource, with the values from `bind`, and assume its
+    /// Boolean (`h, e := base inhale ..; assume e`), both under the running pc.
+    ///
+    /// The Boolean needs no `0 < perm` in front of it, since the inhale demands that
+    /// `perm` is positive.
     pub fn emit_resource_inhale(
         &mut self,
         base: HeapVal,
@@ -542,12 +546,15 @@ impl Sink {
         perm: PermVal,
         bind: crate::vmir::Bind,
     ) -> HeapVal {
-        self.emit_heap_guarded(HeapInst::Inhale {
+        let heap = self.emit_heap_guarded(HeapInst::Inhale {
             base,
             bind,
             call,
             perm,
-        })
+        });
+        let holds = self.next_val_temp();
+        self.emit_assume(holds);
+        heap
     }
 
     /// A value-yielding slot consume: `h1, e1 := h0 - <loc> @ <perm>`. Removes
