@@ -1,9 +1,9 @@
 //! Lower a `typed::Method` body into a **block-structured** `vmir::Method`.
 //! The basic-block CFG (`viper::cfg`) is preserved (not linearized): blocks are
 //! emitted in topological order, each with a join phase (phi `ite` nodes
-//! reconciling predecessors) and a body phase (its lowered statements), threaded
-//! by a single linear heap for now. Joins are binary; an n-ary (multi-goto)
-//! merge is normalised into a chain of synthetic binary-join blocks.
+//! reconciling predecessors, and a `Merge` of their heaps) and a body phase (its
+//! lowered statements). Joins are binary; an n-ary (multi-goto) merge is
+//! normalised into a chain of synthetic binary-join blocks.
 
 use crate::dhash::{HashMap, HashSet};
 use std::marker::PhantomData;

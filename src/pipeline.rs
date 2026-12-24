@@ -2,10 +2,10 @@
 //!
 //! ## What a failure costs
 //!
-//! Only a *parse* failure is fatal to the whole file: with no AST there is
-//! nothing to attribute an error to. Everything after that is reported per
-//! **unit** — one method, function, predicate, field, `domain`, `adt`, macro or
-//! `import`, as split by [`viper::units`].
+//! A failure is reported per **unit** — one method, function, predicate, field,
+//! `domain`, `adt`, macro or `import`, as split by [`viper::units`] — where it can
+//! be attributed to one. Any other rejects the whole file ([`PipelineError`]), for
+//! example a parse error or a global name declared twice.
 //!
 //! A unit is rejected when it mentions a construct this verifier does not
 //! implement ([`viper::unsupported::scan_declaration`]), when it misuses an
