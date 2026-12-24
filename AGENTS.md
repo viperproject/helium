@@ -23,14 +23,12 @@
 - Make bugs visible. If a case should never happen, fail loudly with a message
   saying which assumption broke. Do not add a fallback that lets the program
   carry on, because it hides the bug and can make the verifier unsound.
-- Base a proof rule on what the program means, not on how it is written. For
-  example, a rule that needs a range to be finite must not search the condition
-  for `0 <= i && i < n`, because it would miss `0 <= i && 2 * i < n`. State the
-  fact as a goal and prove it. A syntactic check may save work, but the proof
-  it skips must reach the same verdict. To test a rule, rewrite a case in
-  equivalent ways. The verdict should change only if a quantifier's trigger no
-  longer matches, or if the prover is not able to prove the fact in its new
-  form.
+- Base a proof rule on what a program means, not on how the program is written.
+  For example, a rule that needs a range to be finite must not search the
+  condition for `0 <= i && i < n`, because that misses `0 <= i && 2 * i < n`.
+  State the fact as a goal and prove it. A syntactic check may save work, but
+  must not change the verdict. To test a rule, rewrite a case in equivalent
+  ways and check that the verdict stays the same.
 
 ## Checking verdicts
 
