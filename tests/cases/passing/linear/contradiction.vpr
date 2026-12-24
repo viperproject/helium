@@ -1,0 +1,37 @@
+// suite: no-z3
+// Two known comparisons that exclude each other prove every comparison, also one that has
+// nothing to do with them.
+domain D {
+  function next(a: Int, b: Int): Bool
+  axiom { forall a: Int, b: Int :: { next(a, b) } next(a, b) ==> b == a + 1 }
+}
+
+method unrelated_goal(a: Int, b: Int, u: Int, v: Int) {
+  inhale a <= b && a != b
+  if (b <= a) {
+    assert u < v
+  }
+}
+
+method no_unequal(a: Int, b: Int, u: Int, v: Int) {
+  inhale a + 2 <= b && b <= a + 1
+  assert u < v
+}
+
+// The rules find out that `w` is `z + 1`, so the goal is `1 <= 0`. The comparisons are
+// `z + 1 <= y` and `y <= z`.
+method goal_that_cannot_hold(w: Int, z: Int, y: Int) {
+  inhale next(z, w)
+  inhale w <= y && y <= z
+  assert w <= z
+}
+
+// `a < b`, `b < c` and `d <= a + 2` give `d <= c`. So both `c < d` and `d < c` come out of
+// `c != d`.
+method chain_too_long(a: Int, b: Int, c: Int, d: Int, u: Int, v: Int) {
+  inhale a <= b && b <= c && c <= d
+  inhale a != b && b != c && c != d
+  if (d <= a + 2) {
+    assert u < v
+  }
+}

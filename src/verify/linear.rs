@@ -36,7 +36,8 @@
 //!   is the condition of a quantifier, of a quantified permission or of a `? :`.
 //! - Known comparisons that contradict each other prove a goal only if the search from it
 //!   reaches the contradiction, or if the goal is `false`. A known comparison that cannot
-//!   hold on its own, as `x < x`, proves every goal.
+//!   hold on its own, as `x < x`, or two between the same places that exclude each other, as
+//!   `x < y` and `y < x`, prove every goal that has a comparison.
 //!
 //! Rules that derive every comparison in the e-graph would find both, but derive all pairs
 //! of a chain, which few goals need.
@@ -47,6 +48,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::Add;
 
 use num::{BigRational, One, Signed, Zero};
+use petgraph::algo::kosaraju_scc;
+use petgraph::prelude::DiGraphMap;
 
 use crate::dhash::{HashMap, HashSet};
 use crate::verify::egraph::{EGraph, FALSE, Id, Node, TRUE};
@@ -105,8 +108,15 @@ pub(crate) fn prove(
                 },
             ),
         };
+        if proven(&steps) {
+            return Some(proof);
+        }
         // Few goals need a `!=`, so those are used only once the steps are not enough.
-        if proven(&steps) || steps.tighten(lines.unequal(&same)) && proven(&steps) {
+        let goals = goal.iter().flat_map(Goal::comparisons);
+        let goals = goals.flat_map(|c| lines.steps_of(c));
+        let goals = goals.map(|step| same.step(&step));
+        let unequal = steps.useful(lines.unequal(&same), goals);
+        if steps.tighten(unequal) && proven(&steps) {
             return Some(proof);
         }
     }
@@ -821,17 +831,22 @@ impl Same {
 }
 
 /// The known steps, by where they start. Of two between the same places, the higher.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Steps {
     from: BTreeMap<Place, BTreeMap<Place, Height>>,
-    /// Whether one of them puts a place above itself. Then everything follows.
+    /// Whether one of them puts a place above itself, or two that go back and forth do. Then
+    /// everything follows.
     impossible: bool,
 }
 
 impl Steps {
     fn add(&mut self, step: Step) {
-        self.impossible |= step.low == step.high && step.by > Height::zero();
-        self.from.entry(step.high).or_default();
+        let back = self.from.entry(step.high).or_default().get(&step.low);
+        self.impossible |= if step.low == step.high {
+            step.by > Height::zero()
+        } else {
+            back.is_some_and(|back| back + &step.by > Height::zero())
+        };
         let to = self.from.entry(step.low).or_default();
         let by = to.entry(step.high).or_insert_with(|| step.by.clone());
         if step.by > *by {
@@ -847,17 +862,52 @@ impl Steps {
             })
     }
 
+    /// Drops most of the `unequal`, given as `a <= b` and `a < b`, that cannot help to prove
+    /// one of the `goals` or `false`. [`Self::tighten`] asks all it is given again and again.
+    ///
+    /// `a < b` is kept if there is a step from or to both, and
+    /// 1. a proof can go over it. With a step from the end of each goal back to its start,
+    ///    every proof is a circle, so `a` and `b` must lead to each other.
+    /// 2. a chain can lead from `a` to `b`: `a` does not come after `b` in an order of all
+    ///    places that the steps follow. Places that lead to each other count as one.
+    ///
+    /// The steps that [`Self::tighten`] adds do not change this, as a chain leads from `a` to
+    /// `b` already. The exception is an `a` that leads to a circle that climbs. There all that
+    /// starts at `a` follows without `a < b`, too. Leaving it out can only miss that it and a
+    /// step from `b` to `a` exclude each other ([`Self::add`]).
+    fn useful(
+        &self,
+        mut unequal: Vec<[Step; 2]>,
+        goals: impl Iterator<Item = Step>,
+    ) -> Vec<[Step; 2]> {
+        // Mostly this leaves none. Nothing leads to or from a place without steps, but a known
+        // equality can have made the two sides one place: then `a < a` is a contradiction.
+        let known = |place: &Place| self.from.contains_key(place);
+        unequal.retain(|[Step { low, high, .. }, _]| low == high || known(low) && known(high));
+        if unequal.is_empty() {
+            return unequal;
+        }
+        let steps = self.from.iter();
+        let steps = steps.flat_map(|(low, to)| to.keys().map(|high| (*low, *high)));
+        let chains: DiGraphMap<Place, ()> = steps.collect();
+        let mut with_goals = chains.clone();
+        with_goals.extend(goals.map(|goal| (goal.high, goal.low)));
+        // One place twice is always kept. It has no group if it has no steps.
+        let group = groups(&with_goals);
+        unequal.retain(|[Step { low, high, .. }, _]| group.get(low) == group.get(high));
+        if unequal.is_empty() {
+            return unequal;
+        }
+        // A group has a higher number than those it leads to.
+        let group = groups(&chains);
+        unequal.retain(|[Step { low, high, .. }, _]| group.get(low) >= group.get(high));
+        unequal
+    }
+
     /// Adds `a < b` for each of the `unequal`, given as `a <= b` and `a < b`, whose
     /// `a <= b` follows. One can bring out another: `0 <= x`, `x != 0` and `x != 1` give
     /// `2 <= x`. Whether any was added.
     fn tighten(&mut self, mut unequal: Vec<[Step; 2]>) -> bool {
-        // Nothing follows about a place without steps, except from itself.
-        unequal.retain(|[weak, _]| {
-            weak.low == weak.high
-                || [weak.low, weak.high]
-                    .iter()
-                    .all(|x| self.from.contains_key(x))
-        });
         let mut added = false;
         loop {
             let before = unequal.len();
@@ -925,6 +975,15 @@ impl Steps {
         }
         false
     }
+}
+
+/// A number for each place in `steps`. Two have the same if each leads to the other. If only
+/// one does, it has the higher one. (`tarjan_scc` gives the same, but recurses along a chain.)
+fn groups(steps: &DiGraphMap<Place, ()>) -> HashMap<Place, usize> {
+    let groups = kosaraju_scc(steps).into_iter().enumerate();
+    groups
+        .flat_map(|(i, places)| places.into_iter().map(move |place| (place, i)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1243,6 +1302,72 @@ mod tests {
             assert!(!under(FALSE, &[a_is_c, a_is_b, d_is_0, d_is_1]));
             assert!(under(FALSE, &[a_is_c, c_up_to_a]));
         }
+    }
+
+    /// The `!=` that [`Steps::useful`] leaves out change no answer: three numbers, between each
+    /// two no step, `a <= b` or `a - 1 <= b`, any `!=`, and the goal that the first is below the
+    /// second.
+    #[test]
+    fn useful() {
+        let step = |low: usize, high: usize, by: i64, strict| Step {
+            low: Some((Id::from(low), 0)),
+            high: Some((Id::from(high), 0)),
+            by: Height::new(BigRational::from_integer(by.into()), strict, false),
+        };
+        let pairs = [(0, 1), (1, 2), (2, 0), (1, 0), (2, 1), (0, 2)];
+        let goal = step(0, 1, 0, true);
+        let (mut proven, mut left_out) = (0, 0);
+        // For each pair no step, one down or one that stays, as a number to the base three.
+        for known in 0..3_u32.pow(6) {
+            let mut steps = Steps::default();
+            for (i, (a, b)) in (0..).zip(pairs) {
+                let by = known / 3_u32.pow(i) % 3;
+                if by > 0 {
+                    steps.add(step(a, b, i64::from(by) - 2, false));
+                }
+            }
+            for unequal in 0..8 {
+                let all = (0..).zip(&pairs[..3]);
+                let all = all.filter(|(i, _)| unequal >> i & 1 == 1);
+                let all = all.flat_map(|(_, (a, b))| [(*a, *b), (*b, *a)]);
+                let all = all.map(|(a, b)| [step(a, b, 0, false), step(a, b, 0, true)]);
+                let all: Vec<_> = all.collect();
+                let useful = steps.useful(all.clone(), std::iter::once(goal.clone()));
+                left_out += all.len() - useful.len();
+                let for_false = steps.useful(all.clone(), std::iter::empty());
+                let answer = |unequal| {
+                    let mut steps = steps.clone();
+                    steps.tighten(unequal);
+                    (steps.give(&goal), steps.contradictory())
+                };
+                let with_all = answer(all);
+                assert_eq!(answer(useful), with_all);
+                assert_eq!(answer(for_false).1, with_all.1);
+                proven += usize::from(with_all.0);
+            }
+        }
+        assert!(proven > 0 && left_out > 0);
+    }
+
+    /// Of `a <= b <= c` with `a != b`, `b != c` and `a != c`, only the first is kept for the goal
+    /// `a < b`, and only as `a < b`, not as `b < a`.
+    #[test]
+    fn only_on_the_way() {
+        let step = |low: usize, high: usize, strict| Step {
+            low: Some((Id::from(low), 0)),
+            high: Some((Id::from(high), 0)),
+            by: Height::new(BigRational::zero(), strict, false),
+        };
+        let mut steps = Steps::default();
+        steps.add(step(0, 1, false));
+        steps.add(step(1, 2, false));
+        let unequal = [(0, 1), (1, 0), (1, 2), (2, 1), (0, 2), (2, 0)];
+        let unequal = unequal.map(|(a, b)| [step(a, b, false), step(a, b, true)]);
+        let useful = steps.useful(unequal.to_vec(), std::iter::once(step(0, 1, true)));
+        let [[weak, _]] = &useful[..] else {
+            panic!("{} are left", useful.len());
+        };
+        assert_eq!((weak.low, weak.high), (Some((Id(0), 0)), Some((Id(1), 0))));
     }
 
     /// `x == 5` as a fact: for terms of `x`, against another number, and not as something
