@@ -1,0 +1,17 @@
+// As `call_on_binder_absent_location.vpr`, where only several holders together frame the
+// location. This needs Z3.
+field f: Int
+
+function value(x: Ref): Int
+  requires x != null ==> acc(x.f)
+{ x != null ? x.f : 0 }
+
+method several_holders(s: Set[Ref], t: Set[Ref], y: Ref, z: Ref)
+  requires forall x: Ref :: { x in s } x in s && x != null ==> acc(x.f, 1/2)
+  requires forall x: Ref :: { x in t } x in t && x != null ==> acc(x.f, 1/2)
+  requires y in s && y != null && z in t && z != null
+{
+  inhale forall x: Ref :: { value(x) } x in s || x in t ==> value(x) == (x == null ? 0 : 4)
+  assert value(y) == 4 && value(z) == 4
+  assert y.f == 4 && z.f == 4
+}

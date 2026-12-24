@@ -1,0 +1,108 @@
+// The counterpart of `passing/qp/call_on_binder_absent_location.vpr`: where the
+// location is present, it must be held. Where it is absent, the call gives no fact
+// about its value, and no contradiction.
+field f: Int
+field next: Ref
+
+function value(x: Ref): Int
+  requires x != null ==> acc(x.f)
+{ x != null ? x.f : 0 }
+
+function value_if(x: Ref, b: Bool): Int
+  requires b ==> acc(x.f)
+{ b ? x.f : 0 }
+
+function share(x: Ref, p: Perm): Int
+  requires p >= none && acc(x.f, p)
+
+function successor(x: Ref, b: Bool): Int
+  requires b ==> acc(x.next)
+  requires b ==> x.next != null ==> acc(x.next.f)
+{ b ? (x.next != null ? x.next.f : 1) : 0 }
+
+function in_a_quantifier(s: Set[Ref], b: Bool): Bool
+{ forall y: Ref :: { value_if(y, b) } y in s ==> value_if(y, b) == 0 } //~ ERROR: insufficient permission
+
+method present_but_not_held(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s && x != null ==> acc(x.f)
+{
+  inhale forall x: Ref :: { value(x) } value(x) == 5 //~ ERROR: insufficient permission
+}
+
+method another_permission_is_held(s: Set[Ref], y: Ref)
+  requires acc(y.f)
+{
+  inhale forall x: Ref :: { value(x) } x in s ==> value(x) == 5 //~ ERROR: insufficient permission
+}
+
+method held_on_the_other_path(s: Set[Ref], b: Bool)
+  requires !b ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  inhale forall x: Ref :: { value_if(x, b) } x in s ==> value_if(x, b) == 5 //~ ERROR: insufficient permission
+}
+
+method not_held_at_a_positive_amount(s: Set[Ref], p: Perm)
+  requires p > none
+{
+  inhale forall x: Ref :: { share(x, p) } x in s ==> share(x, p) == 1 //~ ERROR: insufficient permission
+}
+
+method no_contradiction_one_absent(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in s } x in s && x != null ==> acc(x.f)
+  requires y in s && y != null && null in s
+{
+  inhale forall x: Ref :: { value(x) } x in s ==> value(x) == (x == null ? 0 : 5)
+  assert value(y) == y.f && y.f == 5
+  assert value(null) == 0
+  assert false //~ ERROR: assertion failed
+}
+
+// The held chunk stands for `value(x)` where the location is present. Its value
+// is not the one of `null`.
+method no_contradiction_another_is_held(s: Set[Ref], y: Ref)
+  requires acc(y.f) && y.f == 7
+  requires forall x: Ref :: { x in s } x in s ==> x == null || x == y
+  requires null in s
+{
+  inhale forall x: Ref :: { value(x) } x in s ==> value(x) == (x == null ? 0 : 7)
+  assert value(null) == 0
+  assert false //~ ERROR: assertion failed
+}
+
+method no_contradiction_all_absent(s: Set[Ref], y: Ref)
+  requires acc(y.f) && y.f == 7 && y in s
+{
+  inhale forall x: Ref :: { value_if(x, false) } x in s ==> value_if(x, false) == 0
+  assert value_if(y, false) == 0
+  assert false //~ ERROR: assertion failed
+}
+
+method absent_says_nothing_about_the_value(s: Set[Ref], y: Ref, b: Bool)
+  requires b ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  requires !b ==> acc(y.f)
+  requires y in s
+{
+  inhale forall x: Ref :: { value_if(x, b) } x in s ==> value_if(x, b) == (b ? 3 : 0)
+  assert value_if(y, b) == (b ? 3 : 0)
+  assert y.f == 3 //~ ERROR: assertion failed
+}
+
+method second_location_is_not_held(s: Set[Ref], z: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.next)
+  requires acc(z.f)
+{
+  inhale forall x: Ref, b: Bool :: { successor(x, b) } x in s ==> successor(x, b) == 0 //~ ERROR: insufficient permission
+}
+
+method no_contradiction_in_an_old_heap(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in s } x in s && x != null ==> acc(x.f)
+  requires y in s && y != null && null in s
+{
+  label before
+  y.f := y.f + 1
+  inhale forall x: Ref :: { x in s } x in s ==>
+    old[before](value(x)) == (x == null ? 0 : 5)
+  assert old[before](value(y)) == 5
+  assert y.f == 6
+  assert false //~ ERROR: assertion failed
+}

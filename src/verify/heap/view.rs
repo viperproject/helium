@@ -409,6 +409,22 @@ impl Shares {
         self.shares.is_empty()
     }
 
+    /// The first of these holders whose share is positive on its own under the
+    /// pc, with its value. A probe per share: all but that one are expected to
+    /// fail.
+    pub(super) fn holder_alone(&self, ctx: &mut VerifyContext<'_>) -> Option<(HolderAt, Id)> {
+        let alone = self.shares.iter().find(|s| {
+            prove_perm_positive(
+                ctx,
+                &PermSum::of(&s.perm),
+                &self.pc,
+                Effort::Probe,
+                crate::verify::origin::Obligation::PermPositive,
+            )
+        });
+        alone.map(|s| (s.at, s.value))
+    }
+
     /// Take `needed` at `addr` from these holders in `out`, and hand back the
     /// value of what was taken; `Err(InsufficientPermission)` when they are not
     /// shown to hold enough under the pc, and then nothing has been changed.

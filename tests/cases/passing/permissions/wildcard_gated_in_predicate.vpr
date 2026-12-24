@@ -6,10 +6,9 @@
 //
 //     Perm::Ite(b, Wildcard, Amount(0))
 //
-// which is why `has_wildcard` has to recurse through `Ite` rather than look at a
-// single leaf. This case pins that recursion: get it wrong and the slot silently
-// takes the concrete consume rule (`prove_sufficient`) instead of the wildcard one
-// (`debit_wildcard`).
+// so the consume has to treat each arm by itself: the `wildcard` arm asks for some
+// share (`debit_wildcard`), the other for nothing. A slot that is taken as one
+// amount gets the rule for concrete amounts instead (`prove_sufficient`).
 //
 // `fold_when_gated_off` holds NO permission and must still verify: with the gate
 // false the slot's amount is `0`, so nothing is demanded. The companion rejection --

@@ -574,7 +574,7 @@ pub(crate) struct ResolvedCall {
 }
 
 /// One footprint slot of a quantifier body's call, resolved like a read: the
-/// one holder that frames it for every binding.
+/// one holder that frames it for every binding where it is present.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedSlot {
     pub(crate) kind: crate::verify::heap::LocationKind,
@@ -1403,8 +1403,8 @@ pub(crate) fn slot_presence(
 }
 
 /// Whether a footprint slot of permission `perm` (at `v`) is present, as a
-/// step of `out`: `None` when it always is (a `wildcard`, as every amount of
-/// a function's precondition is).
+/// step of `out`: `None` when it always is (a `wildcard`). In a function's
+/// precondition every amount is a `wildcard`, or `0` where nothing is asked for.
 pub(crate) fn presence(
     out: &mut Vec<AxiomInst>,
     first: usize,

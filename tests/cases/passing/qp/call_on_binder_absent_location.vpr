@@ -1,0 +1,133 @@
+// suite: no-z3
+// A location of a function's precondition may be absent for some bindings, or
+// for all. There the call asks for nothing, as outside a quantifier.
+field f: Int
+field next: Ref
+
+predicate P(x: Ref) { acc(x.f) }
+
+function value(x: Ref): Int
+  requires x != null ==> acc(x.f)
+{ x != null ? x.f : 0 }
+
+function value_if(x: Ref, b: Bool): Int
+  requires b ==> acc(x.f)
+{ b ? x.f : 0 }
+
+function share(x: Ref, p: Perm): Int
+  requires p >= none && acc(x.f, p)
+
+function nothing(x: Ref): Int
+  requires acc(x.f, none)
+
+// The second location depends on the value of the first.
+function successor(x: Ref, b: Bool): Int
+  requires b ==> acc(x.next)
+  requires b ==> x.next != null ==> acc(x.next.f)
+{ b ? (x.next != null ? x.next.f : 1) : 0 }
+
+function in_predicate(x: Ref, b: Bool): Int
+  requires b ==> P(x)
+{ b ? unfolding P(x) in x.f : 0 }
+
+// The same in the bodies of functions and predicates, and in contracts.
+function in_a_quantifier(s: Set[Ref]): Bool
+{ forall y: Ref :: { value_if(y, false) } y in s ==> value_if(y, false) == 0 }
+
+predicate SaysForAll(s: Set[Ref])
+{ forall y: Ref :: { value_if(y, false) } y in s ==> value_if(y, false) == 0 }
+
+method in_a_quantifier_of_a_contract(s: Set[Ref], y: Ref)
+  requires forall r: Ref :: { value_if(r, false) } r in s ==> value_if(r, false) == 0
+  requires SaysForAll(Set(y))
+  requires y in s
+{
+  assert value_if(y, false) == 0
+  unfold SaysForAll(Set(y))
+}
+
+method absent_for_one_binding(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in s } x in s && x != null ==> acc(x.f)
+  requires y in s && y != null && null in s
+{
+  inhale forall x: Ref :: { value(x) } x in s ==> value(x) == (x == null ? 0 : 5)
+  assert value(y) == y.f && y.f == 5
+  assert value(null) == 0
+}
+
+method another_permission_is_held(s: Set[Ref], y: Ref)
+  requires acc(y.f) && y.f == 7
+  requires forall x: Ref :: { x in s } x in s ==> x == null || x == y
+  requires null in s
+{
+  inhale forall x: Ref :: { value(x) } x in s ==> value(x) == (x == null ? 0 : 7)
+  assert value(null) == 0
+  assert y.f == 7
+}
+
+method absent_for_all_bindings(s: Set[Ref], y: Ref)
+  requires y in s
+{
+  inhale forall x: Ref :: { value_if(x, false) } x in s ==> value_if(x, false) == 0
+  assert value_if(y, false) == 0
+}
+
+method amount_is_none(s: Set[Ref], y: Ref)
+  requires y in s
+{
+  inhale forall x: Ref :: { share(x, none) } x in s ==> share(x, none) == 1
+  inhale forall x: Ref :: { nothing(x) } x in s ==> nothing(x) == 1
+  assert share(y, none) == 1
+  assert nothing(y) == 1
+}
+
+method second_location_depends_on_the_first(s: Set[Ref], y: Ref, z: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.next)
+  requires forall x: Ref :: { x in s } x in s ==> x.next == z || x.next == null
+  requires acc(z.f) && z != null
+  requires y in s && y.next == z
+{
+  inhale forall x: Ref, b: Bool :: { successor(x, b) } x in s ==>
+    successor(x, b) == (b ? (x.next == null ? 1 : 6) : 0)
+  assert successor(y, false) == 0
+  assert successor(y, true) == 6
+  assert z.f == 6
+}
+
+method location_is_a_predicate(s: Set[Ref], y: Ref)
+  requires y in s
+{
+  inhale forall x: Ref :: { in_predicate(x, false) } x in s ==> in_predicate(x, false) == 0
+  assert in_predicate(y, false) == 0
+}
+
+method in_an_old_heap(s: Set[Ref], y: Ref)
+  requires forall x: Ref :: { x in s } x in s && x != null ==> acc(x.f)
+  requires y in s && y != null
+{
+  label before
+  y.f := y.f + 1
+  inhale forall x: Ref :: { x in s } x in s ==>
+    old[before](value(x)) == (x == null ? 0 : 5)
+  assert old[before](value(y)) == 5
+  assert y.f == 6
+}
+
+// Here it is open whether the location is absent.
+method absent_on_one_path(s: Set[Ref], y: Ref, b: Bool)
+  requires b ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  requires y in s
+{
+  inhale forall x: Ref :: { value_if(x, b) } x in s ==> value_if(x, b) == (b ? 3 : 0)
+  assert value_if(y, b) == (b ? 3 : 0)
+  assert b ==> y.f == 3
+}
+
+method amount_may_be_none(s: Set[Ref], y: Ref, p: Perm)
+  requires p >= none
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, p)
+  requires y in s
+{
+  inhale forall x: Ref :: { share(x, p) } x in s ==> share(x, p) == 1
+  assert share(y, p) == 1
+}

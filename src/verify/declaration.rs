@@ -40,7 +40,8 @@ enum WildcardAs {
     /// Full permission `1`, so a gated wildcard builds the slot's **presence**
     /// indicator `ite(guard, 1, 0)` whose `0 < …` folds to `guard`. Used by a
     /// frame-only exhale, which needs presence but no amount: building the wildcard
-    /// would leave un-collapsible `ite` residue in the persistent graph.
+    /// would leave un-collapsible `ite` residue in the persistent graph. The only
+    /// other amount in a function's precondition is `0`, where nothing is asked for.
     One,
 }
 
@@ -610,18 +611,20 @@ struct FootprintResult {
     /// The recipe of what each slot's member has where the slot is present
     /// ([`SlotOut::named`]), in slot order.
     slot_named: Vec<Option<Val>>,
-    /// How a frame-only walk framed each slot, in slot order; `None` for a
-    /// quantified slot of any other walk.
+    /// How the check of a frame-only walk framed each slot, in slot order;
+    /// `None` in any other walk and in a rebuild ([`Direction::Build`]).
     slot_frames: Vec<Option<SlotFrame>>,
     /// What each slot's snapshot member was built from, in slot order
     /// (frame-only walks; [`SnapSlot::Untracked`] otherwise).
     slot_snaps: Vec<SnapSlot>,
 }
 
-/// How a frame-only exhale framed one footprint slot: the location of a single
-/// slot, or the kind of a quantified one and which holders cover it.
+/// How a frame-only exhale framed one footprint slot.
 pub(crate) enum SlotFrame {
-    Single(Loc),
+    /// The location of a single slot. It is framed only where `present` holds:
+    /// elsewhere the slot asks for nothing, and there may be no holder.
+    Single { loc: Loc, present: Id },
+    /// The kind of a quantified slot, and which holders cover its set.
     Set {
         kind: LocationKind,
         cover: crate::verify::heap::SetCover,
@@ -659,11 +662,10 @@ fn walk_footprint(
     // `[0 < scale]` since it carries no path condition.
     bool_guard: &[(Id, Polarity)],
     // A **frame-only** exhale (a heap-dependent function call's implicit
-    // precondition check): a bare-wildcard footprint slot skips building the
-    // wildcard perm and subtracting — sufficiency becomes a "holds a positive
-    // share" prove, presence is unconditional. Keeps the wildcard `ite` residue
-    // out of the persistent e-graph. `false` for
-    // the consuming/producing walks.
+    // precondition check): a single slot skips building its permission and
+    // subtracting — sufficiency becomes a "holds a positive share where the slot
+    // is present" prove. Keeps the wildcard `ite` residue out of the persistent
+    // e-graph. `false` for the consuming/producing walks.
     //
     // This was `is_snap` while `PureInst::Snap` existed. Stage 3b turned that
     // into a frame-only exhale and the flag became a second name for the same
@@ -834,8 +836,8 @@ struct SlotOut {
     /// Where the member has it.
     present: Id,
     member: Id,
-    /// How a frame-only walk framed the slot; always the location of a single
-    /// slot (see [`FootprintResult::slot_frames`]).
+    /// How a frame-only walk framed the slot (see
+    /// [`FootprintResult::slot_frames`]).
     frame: Option<SlotFrame>,
     /// What the member was built from (see [`FootprintResult::slot_snaps`]).
     snap: SnapSlot,
@@ -884,7 +886,7 @@ fn snapshot_value(
 /// Walk footprint slot `i`, a single `acc(addr, perm)`: rebuild its address and
 /// permission from their recipes, take its value from `w.source`, and apply its
 /// effect to `heap` (subtract for `Consume`, union for `Produce`, or only prove
-/// a positive share for a wildcard slot at a frame-only exhale).
+/// a positive share where it is present at a frame-only exhale).
 #[allow(clippy::too_many_arguments)]
 fn walk_single_slot(
     ctx: &mut VerifyContext<'_>,
@@ -911,15 +913,11 @@ fn walk_single_slot(
     // recipe is add-only, so if `build` added no e-node then every term it named
     // was already present, hence already normalized. Reducing unconditionally
     // per slot re-runs the ADT rule set over the whole graph and costs ~3.5x.
-    // A wildcard slot at a frame-only exhale (bare or gated): build its
-    // **presence** indicator rather than the wildcard perm — the same shape with
-    // the wildcard leaf built as full permission `1`, so `ite(guard, 1, 0)`
-    // whose `0 < …` folds to the gating guard (see [`frame_wildcard_slot`]).
     let resolve = |r: &SeedRef| r.resolve(w.args, values, &[]);
-    let wc_slot = w.frame_only && perm_r.has_wildcard();
     let before = ctx.egraph.len();
     let addr = addr_r.build(ctx, resolve, w.pc_lits);
-    let wildcard_as = if wc_slot {
+    // A frame-only exhale needs only where the slot is present, not its amount.
+    let wildcard_as = if w.frame_only {
         WildcardAs::One
     } else {
         WildcardAs::Fresh
@@ -940,7 +938,6 @@ fn walk_single_slot(
         kind: kind.clone(),
         addr,
     };
-    let slot_loc = loc.clone();
     // Where the slot is there. At a frame check of a wildcard that is the gating guard.
     let present = perm.is_held(ctx);
     // The slot's value matters only where it is present: the member is
@@ -966,22 +963,19 @@ fn walk_single_slot(
             }
         }),
     };
-    if wc_slot {
+    let mut frame = None;
+    if w.frame_only {
         // A frame check: no heap effect.
         if !matches!(w.direction, Direction::Build) {
             let access = Access::Single {
-                loc,
+                loc: loc.clone(),
                 perm,
                 held: None,
             };
             heap.consume(ctx, access, ConsumeMode::Frame, w.pc_lits)?;
+            frame = Some(SlotFrame::Single { loc, present });
         }
     } else {
-        // A function's precondition is read-only: every amount is a wildcard.
-        assert!(
-            !matches!(w.direction, Direction::Build),
-            "a snapshot is built only for a function precondition, whose slots are wildcards"
-        );
         let value = Value {
             id: value,
             recipe: recipe.clone(),
@@ -1002,7 +996,7 @@ fn walk_single_slot(
         named,
         present,
         member,
-        frame: Some(SlotFrame::Single(slot_loc)),
+        frame,
         snap: if w.frame_only {
             SnapSlot::Single
         } else {
@@ -1518,10 +1512,9 @@ fn eval_resource_op(
 
     let is_inhale = matches!(hi, HeapInst::Inhale { .. });
     // A frame-only exhale is the implicit precondition check of a
-    // heap-dependent function call: sufficiency is proven on a scratch
-    // subtraction chain (so aliased slots require their sum) whose result
-    // is discarded, and a bare-wildcard slot takes the presence path
-    // rather than materializing a wildcard permission.
+    // heap-dependent function call. It takes nothing and asks only for some
+    // share at each location, so two slots at one location can be framed by the
+    // same permission.
     let frame_only = hi.frame_exhale().is_some();
     let pc_lits = collect_pc_lits(ctx, state, inst);
     // The instruction's own path condition, not only the block's: the heap an
