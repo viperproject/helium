@@ -1,12 +1,12 @@
 saturations=1
 reduces=6
-sat_iterations=12
+sat_iterations=15
 egraph_nodes_peak=35
 egraph_classes_peak=29
-rule_applications=27
+rule_applications=33
 prove_calls=20
 prove_probe=0
-rule.accessor=7
+rule.accessor=13
 rule.is=0
 rule.proj=7
 rule.proj-ite-demand=13

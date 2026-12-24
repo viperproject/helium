@@ -15,6 +15,7 @@
 //! * [`classes`]: an e-class's constant, and the query over them.
 //! * [`sorts`], [`functions`], [`collections`], [`quantifiers`]: one kind of
 //!   Helium object each, as SMT-LIB. [`mod@expr`]: the sorted terms they build.
+//! * [`injective`]: the inverses of functions with injective parameters.
 //! * [`lazy`]: the solver, made for the first query.
 //! * [`scratch`]: the solver scope of a throwaway graph.
 //! * [`failed`]: the queries not worth sending again.
@@ -25,6 +26,7 @@ mod collections;
 mod expr;
 mod failed;
 mod functions;
+mod injective;
 mod instantiate;
 mod lazy;
 pub(crate) mod log;

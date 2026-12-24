@@ -12,12 +12,12 @@
 
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
-use indexmap::{IndexMap, IndexSet};
+use indexmap::IndexSet;
 use rustc_hash::FxBuildHasher;
 use typed_index_collections::TiVec;
 
 use super::generation::{GenerationId, Generations, TriggerSet};
-use crate::dhash::HashMap;
+use crate::dhash::{HashMap, HashSet};
 use crate::verify::analysis::{AdtData, ClassValue, Data, UniqueConst};
 use crate::verify::lang::{FuncId, RecipeId};
 use crate::verify::quant::RecipeTable;
@@ -96,27 +96,26 @@ pub(crate) enum Role {
     /// Constructor of an ADT, with its field projections in field order.
     Ctor {
         adt: MemberId,
-        projections: Arc<[FuncId]>,
+        projections: Box<[FuncId]>,
     },
-    /// Tester `is_ctor` of an ADT, with every constructor of the ADT. The tester
-    /// of an only constructor always holds.
-    Tester {
-        adt: MemberId,
-        ctor: FuncId,
-        ctors: Arc<[FuncId]>,
-    },
+    /// Tester `is_ctor` of an ADT. The tester of an only constructor always holds.
+    Tester { adt: MemberId, ctor: FuncId },
     /// Field projection of a constructor.
     Projection,
     /// A `unique` domain constant.
     Unique,
-    /// The precondition or the postcondition of another function.
-    Contract,
+    /// A function with injective parameters ([`Params`](crate::vmir::Params)).
+    Injective {
+        positions: Box<[usize]>,
+        /// Whether these are all of its parameters.
+        all: bool,
+    },
 }
 
 #[derive(Default)]
 struct Inner {
     lits: IndexSet<Literal, FxBuildHasher>,
-    heads: IndexMap<Head, Option<Role>, FxBuildHasher>,
+    heads: IndexSet<Head, FxBuildHasher>,
     tys: IndexSet<Box<[Type]>, FxBuildHasher>,
     values: IndexSet<ClassValue, FxBuildHasher>,
     /// [`ClassValue::merge`] and the `ite` join, by operand ids.
@@ -135,6 +134,10 @@ struct Inner {
 /// read them, must be `Send + Sync`, and get no context of ours.
 pub(crate) struct Symbols {
     roles: HashMap<FuncId, Role>,
+    /// The constructors of each ADT, in no particular order.
+    ctors: HashMap<MemberId, Vec<FuncId>>,
+    /// The preconditions and postconditions of other functions, whatever their role.
+    contracts: HashSet<FuncId>,
     inner: RwLock<Inner>,
     /// The program's quantifiers, compiled when the registry adds them.
     recipes: RwLock<TiVec<RecipeId, Arc<CompiledRecipe>>>,
@@ -145,14 +148,14 @@ pub(crate) struct Symbols {
 
 impl Default for Symbols {
     fn default() -> Self {
-        Self::new(HashMap::default())
+        Self::new(HashMap::default(), HashSet::default())
     }
 }
 
 const POISON: &str = "a thread panicked while interning";
 
 impl Symbols {
-    pub(crate) fn new(roles: HashMap<FuncId, Role>) -> Self {
+    pub(crate) fn new(roles: HashMap<FuncId, Role>, contracts: HashSet<FuncId>) -> Self {
         let mut inner = Inner::default();
         for lit in builtin_literals() {
             inner.lits.insert(lit);
@@ -161,8 +164,16 @@ impl Symbols {
         for value in [Data::Unknown, Data::Inconsistent] {
             inner.values.insert(ClassValue::of(value));
         }
+        let mut ctors: HashMap<_, Vec<_>> = HashMap::default();
+        for (&func, role) in &roles {
+            if let Role::Ctor { adt, .. } = role {
+                ctors.entry(*adt).or_default().push(func);
+            }
+        }
         Self {
             roles,
+            ctors,
+            contracts,
             inner: RwLock::new(inner),
             recipes: Default::default(),
             generations: Default::default(),
@@ -201,18 +212,7 @@ impl Symbols {
         if let Some(i) = self.read().heads.get_index_of(&head) {
             return HeadId(i as u32);
         }
-        let role = match head {
-            Head::Func(f) => self.roles.get(&f).cloned(),
-            _ => None,
-        };
-        HeadId(
-            self.inner
-                .write()
-                .expect(POISON)
-                .heads
-                .insert_full(head, role)
-                .0 as u32,
-        )
+        HeadId(self.inner.write().expect(POISON).heads.insert_full(head).0 as u32)
     }
 
     pub(crate) fn func(&self, func: FuncId) -> HeadId {
@@ -225,11 +225,13 @@ impl Symbols {
             .heads
             .get_index(head.0 as usize)
             .expect("interned head")
-            .0
     }
 
-    pub(crate) fn role(&self, head: HeadId) -> Option<Role> {
-        self.read().heads[head.0 as usize].clone()
+    pub(crate) fn role(&self, head: HeadId) -> Option<&Role> {
+        match self.head_of(head) {
+            Head::Func(f) => self.roles.get(&f),
+            _ => None,
+        }
     }
 
     /// Whether `head` applies a function (not a collection operation or a
@@ -239,11 +241,19 @@ impl Symbols {
     }
 
     pub(crate) fn is_contract(&self, head: HeadId) -> bool {
-        matches!(self.read().heads[head.0 as usize], Some(Role::Contract))
+        matches!(self.head_of(head), Head::Func(f) if self.contracts.contains(&f))
+    }
+
+    /// The positions of the injective parameters of `f`.
+    pub(crate) fn injective_positions(&self, f: FuncId) -> &[usize] {
+        match self.roles.get(&f) {
+            Some(Role::Injective { positions, .. }) => positions,
+            _ => &[],
+        }
     }
 
     pub(crate) fn is_projection(&self, head: HeadId) -> bool {
-        matches!(self.read().heads[head.0 as usize], Some(Role::Projection))
+        matches!(self.role(head), Some(Role::Projection))
     }
 
     pub(crate) fn tys(&self, tys: &[Type]) -> TysId {
@@ -425,24 +435,25 @@ impl Symbols {
     /// The value an application node starts with: a constructor is its own
     /// variant, a unique constant is itself.
     pub(crate) fn initial_value(&self, head: HeadId, tys: TysId) -> ValueId {
-        let (func, role) = match self.read().heads.get_index(head.0 as usize) {
-            Some((Head::Func(f), Some(role))) => (*f, role.clone()),
-            _ => return ValueId::UNKNOWN,
+        let Head::Func(func) = self.head_of(head) else {
+            return ValueId::UNKNOWN;
         };
-        match role {
-            Role::Ctor { adt, .. } => self.value(ClassValue::of(Data::Adt(AdtData {
-                head: adt,
+        match self.roles.get(&func) {
+            Some(Role::Ctor { adt, .. }) => self.value(ClassValue::of(Data::Adt(AdtData {
+                head: *adt,
                 tys: self.types(tys),
                 possible: [func].into(),
             }))),
-            Role::Unique => self.value(ClassValue {
+            Some(Role::Unique) => self.value(ClassValue {
                 value: Data::Unknown,
                 unique: Some(UniqueConst {
                     func,
                     tys: self.types(tys),
                 }),
             }),
-            Role::Tester { .. } | Role::Projection | Role::Contract => ValueId::UNKNOWN,
+            Some(Role::Tester { .. } | Role::Projection | Role::Injective { .. }) | None => {
+                ValueId::UNKNOWN
+            }
         }
     }
 
@@ -454,11 +465,10 @@ impl Symbols {
     /// Whether the tester `head` holds of an argument described by `arg`, if the
     /// variants it may still be decide it.
     pub(crate) fn test(&self, head: HeadId, arg: ValueId) -> Option<bool> {
-        let inner = self.read();
-        let Some(Role::Tester { ctor, .. }) = &inner.heads[head.0 as usize] else {
+        let Some(Role::Tester { ctor, .. }) = self.role(head) else {
             return None;
         };
-        match &inner.values[arg.0 as usize].value {
+        match &self.read().values[arg.0 as usize].value {
             Data::Adt(adt) if !adt.possible.contains(ctor) => Some(false),
             Data::Adt(adt) if adt.possible.len() == 1 => Some(true),
             _ => None,
@@ -467,26 +477,25 @@ impl Symbols {
 
     /// Whether `head` tests for the only constructor of its ADT.
     pub(crate) fn is_sole_tester(&self, head: HeadId) -> bool {
-        matches!(&self.read().heads[head.0 as usize],
-            Some(Role::Tester { ctors, .. }) if ctors.len() == 1)
+        matches!(self.role(head), Some(Role::Tester { adt, .. }) if self.ctors[adt].len() == 1)
     }
 
     /// What the tester `head`, decided as `holds`, says about its argument: it is
     /// the tested variant, or any of the others. `None` if `head` is no tester.
     pub(crate) fn narrowing(&self, head: HeadId, tys: TysId, holds: bool) -> Option<ValueId> {
-        let Some(Role::Tester { adt, ctor, ctors }) = self.role(head) else {
+        let Some(Role::Tester { adt, ctor }) = self.role(head) else {
             return None;
         };
-        let possible: std::collections::BTreeSet<FuncId> = ctors
+        let possible: std::collections::BTreeSet<FuncId> = self.ctors[adt]
             .iter()
             .copied()
-            .filter(|&c| (c == ctor) == holds)
+            .filter(|&c| (c == *ctor) == holds)
             .collect();
         if possible.is_empty() {
             return Some(ValueId::INCONSISTENT);
         }
         Some(self.value(ClassValue::of(Data::Adt(AdtData {
-            head: adt,
+            head: *adt,
             tys: self.types(tys),
             possible,
         }))))

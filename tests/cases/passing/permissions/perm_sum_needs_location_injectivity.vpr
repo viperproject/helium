@@ -2,9 +2,9 @@
 // two locations to coincide. `perm(x.f)` is the Σ-ite summary
 // `1/2 + ite(y@addr == x@addr, 1/2, 0)`, so assuming it equals `1/1` pins the gate
 // `y@addr == x@addr` to true. Getting from there to `x == y` needs **location
-// injectivity** — `f@addr(p) == f@addr(q) <==> p == q` — which
-// `rewrite::address_injectivity_rule` states for every field and predicate address
-// function: the address equality's class holds `y == x`, so it is true too.
+// injectivity** — `f@addr(p) == f@addr(q) <==> p == q` — which the marks on the
+// parameters of every field and predicate address function say (`vmir::Params`): the
+// address equality's class holds `y == x`, so it is true too.
 //
 // Was a known limitation (found 2026-08-09, when `perm()` started summing over the
 // whole location group) until that rule landed. The state is consistent, which

@@ -6,7 +6,7 @@ use num::{BigInt, BigRational};
 
 use super::symbols::{Role, Symbols};
 use super::*;
-use crate::dhash::HashMap;
+use crate::dhash::{HashMap, HashSet};
 use crate::verify::egraph::generation::{GenerationId, TriggerSet};
 use crate::verify::lang::RecipeId;
 use crate::verify::quant::{Guard, QuantRecipe, RecipeTable};
@@ -16,7 +16,7 @@ use crate::verify::rewrite::{
 use crate::vmir::{BinOp, CollKind, MemberId, SeqOp, SetOp, Val};
 
 fn graph_of(roles: HashMap<FuncId, Role>, recipes: RecipeTable) -> EGraph<'static> {
-    let symbols = Symbols::new(roles);
+    let symbols = Symbols::new(roles, HashSet::default());
     (0..recipes.len()).for_each(|i| symbols.add_recipe(&recipes, RecipeId(i)));
     EGraph::new(Arc::new(symbols), &[])
 }
@@ -727,10 +727,11 @@ fn one_time_keys_are_exact() {
         &[],
     ];
     for key in keys {
-        assert!(g.host.taken_at(key).is_none() && g.host.first_time(key));
+        assert!(g.host.taken_at(key).is_none());
+        g.host.take_at(key, GenerationId::INPUT);
     }
     for key in keys {
-        assert!(g.host.taken_at(key).is_some() && !g.host.first_time(key));
+        assert!(g.host.taken_at(key).is_some());
     }
 }
 
@@ -848,7 +849,6 @@ fn contra_congruence_needs_exactly_one_open_pair() {
 /// An `Option`-like ADT: `some(x)` is 0, `none` is 1, their testers 2 and 3, the
 /// projection of `some` 4.
 fn option_roles() -> HashMap<FuncId, Role> {
-    let ctors: Arc<[FuncId]> = Arc::from([FuncId(0), FuncId(1)]);
     let adt = MemberId(0);
     let ctor = |fields: &[usize]| Role::Ctor {
         adt,
@@ -856,8 +856,7 @@ fn option_roles() -> HashMap<FuncId, Role> {
     };
     let tester = |v: usize| Role::Tester {
         adt,
-        ctor: ctors[v],
-        ctors: Arc::clone(&ctors),
+        ctor: FuncId(v),
     };
     let roles = [
         (FuncId(0), ctor(&[4])),
@@ -954,6 +953,70 @@ fn generation_is_max_at_creation_and_min_at_union() {
     g.union(gfa, a);
     g.rebuild();
     assert_eq!(depth(&g, gfa), 0);
+}
+
+/// The function 0 is injective in the parameters at `positions`, and in no others.
+fn injective_graph(positions: &[usize], all: bool) -> EGraph<'static> {
+    let positions = positions.into();
+    let roles = [(FuncId(0), Role::Injective { positions, all })];
+    graph_of(roles.into_iter().collect(), RecipeTable::default())
+}
+
+/// `f(a, b) == f(c, d)` is `a == c && b == d` if `f` is injective in both.
+#[test]
+fn an_equality_of_injective_applications_is_that_of_their_arguments() {
+    let mut g = injective_graph(&[0, 1], true);
+    let [a, b, c, d] = fresh(&mut g);
+    let [l, r] = [[a, b], [c, d]].map(|args| g.add(app(0, &args)));
+    let same = g.add(bin(BinOp::Eq, l, r));
+    saturate(&mut g);
+    assert_eq!(g.truth(same), None);
+    let mut differ = g.clone();
+    // They differ, and the first arguments do not: the second do.
+    differ.union(same, FALSE);
+    differ.union(a, c);
+    saturate(&mut differ);
+    let second = differ.add(bin(BinOp::Eq, b, d));
+    assert_eq!(differ.truth(second), Some(false));
+    g.union(same, TRUE);
+    saturate(&mut g);
+    assert_eq!([g.find(a), g.find(b)], [g.find(c), g.find(d)]);
+}
+
+/// An equality that is never asked: the applications become one class.
+#[test]
+fn merged_injective_applications_have_the_same_arguments() {
+    let mut g = injective_graph(&[0, 1], true);
+    let [a, b, c, d] = fresh(&mut g);
+    let [l, r] = [[a, b], [c, d]].map(|args| g.add(app(0, &args)));
+    saturate(&mut g);
+    g.union(l, r);
+    saturate(&mut g);
+    assert_eq!([g.find(a), g.find(b)], [g.find(c), g.find(d)]);
+}
+
+/// A parameter without the mark says nothing, and hides nothing of the others.
+#[test]
+fn only_the_marked_parameters_are_injective() {
+    let mut g = injective_graph(&[1], false);
+    let [a, b, c, d] = fresh(&mut g);
+    let [l, r] = [[a, b], [c, d]].map(|args| g.add(app(0, &args)));
+    let same = g.add(bin(BinOp::Eq, l, r));
+    let mut differ = g.clone();
+    let second = differ.add(bin(BinOp::Eq, b, d));
+    differ.union(second, FALSE);
+    saturate(&mut differ);
+    assert_eq!(differ.truth(same), Some(false));
+    // They can differ although the second arguments are equal.
+    let mut unequal = g.clone();
+    unequal.union(b, d);
+    unequal.union(same, FALSE);
+    saturate(&mut unequal);
+    assert!(!unequal.is_inconsistent());
+    g.union(same, TRUE);
+    saturate(&mut g);
+    assert_eq!(g.find(b), g.find(d));
+    assert_ne!(g.find(a), g.find(c));
 }
 
 /// A term that is built again is as shallow as the shallowest that built it:

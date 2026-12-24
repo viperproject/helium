@@ -1,0 +1,25 @@
+// `b.f` and `a.f` are two locations, as `a != b`. The solver has to know it: only in one
+// of its cases (`z == wrap(1)`) is there a term `unwrap(wrap(1))`, so only there does the
+// first axiom give it `t(1)`, which is `b`, and with it the last precondition reads `b.f`.
+domain W {
+  function wrap(n: Int): W
+  function unwrap(w: W): Int
+  function t(n: Int): Ref
+  function seen(r: Ref): Bool
+  function good(r: Ref): Bool
+  function done(): Bool
+  axiom { forall n: Int :: { unwrap(wrap(n)) } seen(t(n)) }
+  axiom { forall r: Ref :: { good(r) } good(r) ==> done() }
+}
+
+field f: Int
+
+method m(a: Ref, b: Ref, z: W)
+  requires acc(a.f, 1/2) && acc(b.f, 1/2) && a != b && a.f == 1 && b.f == 2
+  requires t(1) == b
+  requires z == wrap(1) || z == wrap(2)
+  requires forall r: Ref :: { seen(r) } (r == a || r == b) && r.f == 2 ==> good(r)
+{
+  assume unwrap(z) == 0
+  assert done()
+}

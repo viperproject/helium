@@ -39,8 +39,9 @@ pub(crate) enum Table {
     /// `(function) -> what holds at every application of it`: it equals its limited
     /// twin, or the closed quantifier that defines it is true.
     Everywhere,
-    /// `(function) -> 0`: an address function.
-    Address,
+    /// `(function, i, types, x) -> class`: the argument at the `i`-th injective
+    /// parameter, of the application of the function that is in the class `x`.
+    InjectiveArg,
     /// `(function) -> 0`: it reads a value map, its first argument, at its second.
     MapRead,
     /// `(head, types, args..) -> class`, one table per number of arguments.
@@ -65,7 +66,7 @@ const FIXED: [Table; 12] = [
     Table::Unfold,
     Table::Post,
     Table::Everywhere,
-    Table::Address,
+    Table::InjectiveArg,
     Table::MapRead,
 ];
 
@@ -82,7 +83,7 @@ impl Table {
             Table::Unfold => 7,
             Table::Post => 8,
             Table::Everywhere => 9,
-            Table::Address => 10,
+            Table::InjectiveArg => 10,
             Table::MapRead => 11,
             Table::App(n) => FIXED.len() + 2 * n,
             Table::Depth(n) => FIXED.len() + 2 * n + 1,
@@ -101,7 +102,8 @@ impl Table {
             Table::Field => vec![false, false, true, true],
             Table::Wanted => vec![false, false, true, false],
             Table::Unfold | Table::Post => vec![false; 3],
-            Table::Everywhere | Table::Address | Table::MapRead => vec![false; 2],
+            Table::Everywhere | Table::MapRead => vec![false; 2],
+            Table::InjectiveArg => vec![false, false, false, true, true],
             Table::App(n) => {
                 let mut cols = vec![false; 2];
                 cols.resize(n + 3, true);

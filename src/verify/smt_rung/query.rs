@@ -9,6 +9,7 @@
 
 use super::classes::build_query;
 use super::failed::QueryKey;
+use super::injective::assert_inverses;
 use super::instantiate::{assert_program_foralls, has_program_foralls};
 use super::log;
 use super::new_solver;
@@ -103,6 +104,7 @@ pub(crate) fn prove(
             let t_retry = std::time::Instant::now();
             ctxt.smt.solver.push();
             assert_program_foralls(ctxt);
+            assert_inverses(ctxt);
             // The scope is this query's alone, so the path condition and the
             // negated goal are asserted rather than assumed: Z3 simplifies
             // with an assertion before it instantiates, where an assumption

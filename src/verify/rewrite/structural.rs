@@ -45,7 +45,7 @@ const RULES: [&str; 21] = [
     "read-ite",
     "contra-congruence",
     "distinguishing-observation",
-    "address-injectivity",
+    "compare-arguments",
 ];
 
 /// The names `rewrite.drop_rules` may use.
@@ -62,7 +62,8 @@ pub(crate) struct Prims {
     test: ExternalFunctionId,
     /// `(head, types, true or false) -> value`, for a tester.
     narrowing: ExternalFunctionId,
-    is_ctor: ExternalFunctionId,
+    /// Whether a head is a constructor or has injective parameters.
+    has_injective_args: ExternalFunctionId,
     is_projection: ExternalFunctionId,
     is_func: ExternalFunctionId,
     is_lt: ExternalFunctionId,
@@ -74,7 +75,8 @@ pub(crate) struct Prims {
 
     /// `(x, value)`.
     refine: ExternalFunctionId,
-    /// `(head, types, arg.., x)`: state the fields of the construction `x`.
+    /// `(head, types, generation, arg.., x)`: state the fields of the construction
+    /// `x`, or the injective arguments of any other application `x`.
     accessors: ExternalFunctionId,
     /// `(projection, types, x, c, a, b)`: the field of `x` is `c ? a : b`.
     field_of_ite: ExternalFunctionId,
@@ -89,8 +91,9 @@ pub(crate) struct Prims {
     arms_differ: ExternalFunctionId,
     /// `(a.., b..)`: some `f(a..)` and `f(b..)` differ.
     args_differ: ExternalFunctionId,
-    /// `(head, l, r, x, a.., b..)`: `x`, which is `l == r`, is also `a == b`.
-    inject: ExternalFunctionId,
+    /// `(function, types, x, y, eq)`: compare the injective arguments of which the
+    /// function made `x` and `y`. `eq` is `x == y`.
+    compare: ExternalFunctionId,
 }
 
 impl Prims {
@@ -118,9 +121,9 @@ impl Prims {
             narrowing: prim!(|s, [head, tys, x]| s
                 .narrowing(HeadId(head), TysId(tys), Id(x) == TRUE)
                 .map(|v| v.0)),
-            is_ctor: prim!(|s, [head]| holds(matches!(
+            has_injective_args: prim!(|s, [head]| holds(matches!(
                 s.role(HeadId(head)),
-                Some(Role::Ctor { .. })
+                Some(Role::Ctor { .. } | Role::Injective { .. })
             ))),
             is_projection: prim!(|s, [head]| holds(s.is_projection(HeadId(head)))),
             is_func: prim!(|s, [head]| holds(s.is_func(HeadId(head)))),
@@ -140,19 +143,27 @@ impl Prims {
                 act.host.refine(x, ValueId(value.0));
             }),
             accessors: action(db, |act, args| {
-                let [head, tys, generation, fields @ .., x] = args else {
+                let [head, tys, generation, args @ .., x] = args else {
                     unreachable!()
                 };
                 let symbols = Arc::clone(act.host.symbols());
-                let Some(Role::Ctor { projections, .. }) = symbols.role(HeadId(head.0)) else {
-                    unreachable!("the rule checks for constructors");
+                let projections = match symbols.role(HeadId(head.0)) {
+                    Some(Role::Ctor { projections, .. }) => projections,
+                    Some(Role::Injective { positions, .. }) => {
+                        for (i, &position) in (0..).zip(positions.iter()) {
+                            let row = [*head, Id(i), *tys, *x, args[position]];
+                            act.insert(Table::InjectiveArg, &row);
+                        }
+                        return;
+                    }
+                    _ => unreachable!("the rule checks for injective functions"),
                 };
                 assert_eq!(
-                    fields.len(),
+                    args.len(),
                     projections.len(),
                     "a constructor applied to the wrong number of fields"
                 );
-                for (&projection, &field) in projections.iter().zip(fields) {
+                for (&projection, &field) in projections.iter().zip(args) {
                     let projection = symbols.func(projection);
                     let mut b = act.builder();
                     as_deep_as(&mut b, GenerationId(generation.0), |b| {
@@ -227,31 +238,37 @@ impl Prims {
                 let eq = b.host.bin(&b.rows, BinOp::Eq, l, r);
                 b.host.union(eq, FALSE);
             }),
-            inject: action(db, |act, args| {
-                let [head, l, r, class, args @ ..] = args else {
+            compare: action(db, |act, args| {
+                let &[head, tys, x, y, eq] = args else {
                     unreachable!()
                 };
-                let (l, r) = (act.host.find(*l), act.host.find(*r));
-                let (a, b) = args.split_at(args.len() / 2);
-                if l == r {
-                    // One address, so the arguments are equal. The equality became true, and
-                    // merged its sides, before this rule ran.
-                    for (&a, &b) in a.iter().zip(b) {
-                        act.host.union(a, b);
-                    }
+                let mut build = act.builder();
+                let symbols = Arc::clone(build.host.symbols());
+                let Some(Role::Injective { positions, all }) = symbols.role(HeadId(head.0)) else {
+                    unreachable!("only functions with injective parameters have rows");
+                };
+                let eq = build.host.find(eq);
+                // If it is true, `x` and `y` are one class and share their rows. If it is
+                // false, some argument differs, but it can be one without a mark.
+                if eq == TRUE || (eq == FALSE && !all) {
                     return;
                 }
-                let key = [Id(u32::MAX), *head, l.min(r), l.max(r)];
-                if !act.host.first_time(&key) {
-                    return;
+                let mut same = TRUE;
+                for i in (0..positions.len() as u32).rev() {
+                    let [a, b] = [x, y].map(|x| {
+                        let row = [head, Id(i), tys, x];
+                        let arg = build.rows.get(Table::InjectiveArg, &row);
+                        arg.expect("the rows of an application are written together")
+                    });
+                    let eq_arg = build.host.bin(&build.rows, BinOp::Eq, a, b);
+                    same = build.host.ite(&build.rows, eq_arg, same, FALSE);
                 }
-                let build = act.builder();
-                let mut all = TRUE;
-                for (&a, &b) in a.iter().zip(b).rev() {
-                    let eq = build.host.bin(&build.rows, BinOp::Eq, a, b);
-                    all = build.host.ite(&build.rows, eq, all, FALSE);
+                if *all {
+                    build.host.union(eq, same);
+                } else {
+                    let fact = build.implies(eq, same);
+                    build.assume(fact);
                 }
-                build.host.union(*class, all);
             }),
         }
     }
@@ -356,6 +373,24 @@ pub(crate) fn install_structural(g: &mut EGraph) {
     });
 
     // ---- Disequality -------------------------------------------------------------
+
+    // `f(a, x) == f(b, y)` gives `a == b` where the first parameter of `f` is
+    // injective. So where somebody asks for the equality of the applications, build
+    // `a == b`: if that is false, they differ. If every parameter is injective, the
+    // applications are equal exactly if all their arguments are, by congruence.
+    g.rule(Phase::Simplify, "compare-arguments", |r| {
+        let [x, y, eq, a, b] = r.classes();
+        let [head, tys] = r.symbols();
+        let first = r.sym(0);
+        for (x, a) in [(&x, a), (&y, b)] {
+            r.row(
+                Table::InjectiveArg,
+                &[head.clone(), first.clone(), tys.clone(), x.clone(), a],
+            );
+        }
+        eq_row(r, false, &x, &y, &eq);
+        r.run(p.compare, &[head, tys, x, y, eq]);
+    });
 
     // Unit propagation from a refuted equality through an `ite`: `(c ? x : y) ==
     // x` being false means the condition is false, and `y == x` is false too.
@@ -510,6 +545,10 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
     // fields would go on for ever (`as_deep_as`). The rule is found again when
     // the construction becomes shallower (`Host::built_again`), and building
     // the fields again makes them as shallow.
+    //
+    // An application of a function with injective parameters gets rows in
+    // `InjectiveArg` instead: no expression of the program reads its arguments, so
+    // they need no terms.
     g.rule(Phase::Reduce, "accessor", |r| {
         let args: Vec<Term> = (0..n).map(|_| r.class()).collect();
         let x = r.class();
@@ -517,7 +556,7 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
         let mut key = vec![head.clone(), tys.clone()];
         key.extend_from_slice(&args);
         let generation = applied(r, key, Some(&x));
-        r.check(p.is_ctor, std::slice::from_ref(&head));
+        r.check(p.has_injective_args, std::slice::from_ref(&head));
         let mut row = vec![head, tys, generation];
         row.extend(args);
         row.push(x);
@@ -546,23 +585,5 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
         r.check(p.is_func, &[head]);
         args.extend(others);
         r.run(p.args_differ, &args);
-    });
-
-    // Field and predicate addresses are equal exactly when their arguments are:
-    // `g(a1, a2) == g(b1, b2)` is `a1 == b1 && a2 == b2`.
-    g.rule(Phase::Simplify, "address-injectivity", |r| {
-        let a: Vec<Term> = (0..n).map(|_| r.class()).collect();
-        let b: Vec<Term> = (0..n).map(|_| r.class()).collect();
-        let [l, rhs, x] = r.classes();
-        let [head, tys] = r.symbols();
-        let no = r.sym(0);
-        r.row(Table::Address, &[head.clone(), no]);
-        eq_row(r, false, &l, &rhs, &x);
-        app(r, &head, &tys, &a, &l);
-        app(r, &head, &tys, &b, &rhs);
-        let mut row = vec![head, l, rhs, x];
-        row.extend(a);
-        row.extend(b);
-        r.run(p.inject, &row);
     });
 }

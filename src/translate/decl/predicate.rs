@@ -121,7 +121,7 @@ impl PredicateTranslator<'_, Metaed> {
             vmir::Function {
                 ty_params: 0.into(),
                 name,
-                params: params.clone().into(),
+                params: vmir::Params::injective(params.clone()),
                 ret,
                 body: None,
                 requires: None,

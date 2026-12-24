@@ -324,9 +324,8 @@ pub(crate) struct Host {
     /// ([`RecipeTable::quantifier`](crate::verify::quant::RecipeTable::quantifier)):
     /// the recipe this graph saw it as first.
     stated: HashMap<RecipeId, RecipeId>,
-    /// Instances already built and other one-time actions (see
-    /// [`Self::first_time`]), and the generation each was taken at
-    /// ([`Self::taken_at`]).
+    /// Instances already built and other one-time actions, and the generation each
+    /// was taken at ([`Self::taken_at`]).
     done: KeySet,
     done_at: Vec<GenerationId>,
     /// Matches found but not instantiated yet. Each copy of a graph has its own:
@@ -502,17 +501,6 @@ impl Host {
         let (table, skip) = table_of(key)?;
         key.drain(..skip);
         Some(table)
-    }
-
-    /// Whether this is the first time `key` is asked about: for actions that need
-    /// not be repeated. Recorded as taken from the input, so that
-    /// [`Self::taken_at`] never calls for one of these again.
-    pub(crate) fn first_time(&mut self, key: &[Id]) -> bool {
-        let first = self.done.insert(key);
-        if first {
-            self.done_at.push(GenerationId::INPUT);
-        }
-        first
     }
 
     /// The generation the action `key` was last taken at, if it was taken.
