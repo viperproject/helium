@@ -1,0 +1,4 @@
+method m() //~ ERROR: unknown identifier: nowhere
+{
+  goto nowhere
+}

@@ -2,30 +2,30 @@
 //!
 //! Builds a basic-block CFG from the structured `If`/`Block` statements and the
 //! `Label`/`Goto` jumps. We analyse Viper here; VMIR is always emitted flat, so
-//! a later linearization pass walks this CFG (topologically — it is a DAG) to
-//! emit PathCond-gated straight-line VMIR.
+//! a later linearization pass walks this CFG (topologically, with the back edges
+//! cut) to emit PathCond-gated straight-line VMIR.
 //!
 //! Loops are **detected**, not rejected: a `goto` forming a back edge (and a
 //! `while`, which is desugared into that same shape here) makes the block graph
 //! cyclic, and [`viper::loops`](crate::viper::loops) identifies the back edges.
-//! Cutting them leaves a DAG, so [`Cfg::topo_order`] and [`Cfg::predecessors`]
+//! Cutting them leaves a DAG, so [`Loops::order`] and [`Cfg::predecessors`]
 //! — and hence the `preds precede` invariant the VMIR lowering and the verifier
 //! both assume — stay valid whether or not the method loops. Every loop head is
-//! normalised to a single in-edge by a pre-header.
+//! normalised to a single in-edge by a pre-header, and an edge that leaves a loop is
+//! the only one into its block.
 //!
-//! Only genuinely irreducible control flow (a cycle entered at more than one
-//! point) is rejected, as [`CfgError::Irreducible`].
+//! Only a loop that is entered at more than one point is rejected, as
+//! [`CfgError::JumpIntoLoop`]: a cycle, or a `while` with a jump past its head.
 
 use crate::dhash::{HashMap, HashSet};
+use std::collections::BTreeSet;
 
 use derive_more::{From, Into};
 use lasso::Spur;
-use petgraph::algo::toposort;
 use petgraph::prelude::DiGraphMap;
 use typed_index_collections::TiVec;
 
-use crate::viper::loops::LoopError;
-use crate::viper::typed::{PureMethodExp, SpatialMethodExp, Statement, StmtBlock};
+use crate::viper::typed::{PureMethodExp, SpatialMethodExp, Statement, StmtBlock, TypedIdent};
 
 /// The loop structure of a method body, over its block ids.
 pub type Loops = crate::viper::loops::Loops<BlockId>;
@@ -64,26 +64,29 @@ pub struct BasicBlock {
     /// The invariant declared on this `while` head or label (`label L invariant A`),
     /// all clauses conjoined.
     pub invariant: Option<SpatialMethodExp>,
+    /// The head of the innermost `while` whose body has this block.
+    pub in_while: Option<BlockId>,
 }
 
 /// The basic-block control-flow graph of a method body. Cyclic exactly when the
-/// method loops; `loops.back_edges` are the edges to cut to get a DAG back.
+/// method can loop; `loops.back_edges` are the edges to cut to get a DAG back.
 #[derive(Debug, Clone)]
 pub struct Cfg {
     pub blocks: TiVec<BlockId, BasicBlock>,
     pub entry: BlockId,
     pub labels: HashMap<Spur, BlockId>,
-    /// Loop structure. Empty for a loop-free method, which is the case every
-    /// ordering question below degenerates to.
+    /// Loop structure and order of the blocks that can be reached. Dead code
+    /// behind a `goto` stays in `blocks` and `labels`, but it is in no loop, not in
+    /// the order, and nobody's predecessor.
     pub loops: Loops,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CfgError {
-    /// A cycle entered at more than one point, carrying those entries. Rust MIR
-    /// from `loop`/`while`/`for` is always reducible, so this only arises from
-    /// hand-written `goto` spaghetti.
-    Irreducible(Vec<BlockId>),
+    /// A loop entered at more than one point. The label is one in the loop, not
+    /// always the target of the jump. Rust MIR from `loop`/`while`/`for` is always reducible, so this only
+    /// arises from hand-written `goto` spaghetti.
+    JumpIntoLoop(Spur),
     /// A `goto` targets a label that is never declared.
     UndefinedLabel(Spur),
 }
@@ -99,18 +102,8 @@ pub enum EdgeSide {
 }
 
 impl Cfg {
-    /// Blocks in topological (dependency) order — every block precedes its
-    /// successors.
-    ///
-    /// Taken over the graph with back edges cut, so this is total even for a
-    /// looping method: a loop head precedes its body, and the body's back-edge
-    /// tail is a leaf. Infallible, since cutting the back edges of a reducible
-    /// CFG always leaves a DAG.
-    pub fn topo_order(&self) -> Vec<BlockId> {
-        toposort(&forward_graph(self), None).expect("cutting back edges leaves a DAG")
-    }
-
-    /// For each block, its predecessors paired with the edge that reaches it.
+    /// For each block, its predecessors in the order of their ids, paired with
+    /// the edge that reaches it.
     ///
     /// **Back edges are excluded.** A loop head's entry state is the cut state —
     /// the havoc plus the invariant — not a merge of where control came from, so
@@ -119,13 +112,15 @@ impl Cfg {
     pub fn predecessors(&self) -> TiVec<BlockId, Vec<(BlockId, EdgeSide)>> {
         let mut preds: TiVec<BlockId, Vec<(BlockId, EdgeSide)>> =
             self.blocks.iter().map(|_| Vec::new()).collect();
-        for (id, blk) in self.blocks.iter_enumerated() {
+        let mut live = self.loops.order.clone();
+        live.sort();
+        for id in live {
             let mut push = |t: BlockId, side| {
                 if !self.loops.is_back_edge(id, t) {
                     preds[t].push((id, side));
                 }
             };
-            match &blk.term {
+            match &self.blocks[id].term {
                 Terminator::Goto(t) => push(*t, EdgeSide::Goto),
                 Terminator::Branch { then_, else_, .. } => {
                     push(*then_, EdgeSide::Then);
@@ -137,22 +132,23 @@ impl Cfg {
         preds
     }
 
-    /// The set of blocks reachable from the entry (the rest are dead code an
-    /// `if`/`goto` left behind and need not be lowered).
-    pub fn reachable(&self) -> HashSet<BlockId> {
-        let mut seen = HashSet::default();
-        let mut stack = vec![self.entry];
-        while let Some(b) = stack.pop() {
-            if seen.insert(b) {
-                stack.extend(successors(&self.blocks[b].term));
-            }
-        }
-        seen
+    /// The variables that are declared in code that is never reached.
+    pub fn skipped_declarations(&self) -> impl Iterator<Item = &TypedIdent> {
+        let live: HashSet<BlockId> = self.loops.order.iter().copied().collect();
+        let dead = self
+            .blocks
+            .iter_enumerated()
+            .filter(move |(id, _)| !live.contains(id));
+        let stmts = dead.flat_map(|(_, block)| &block.stmts);
+        stmts.flat_map(|stmt| match stmt {
+            Statement::Var(vars, _) => vars.as_slice(),
+            _ => &[],
+        })
     }
 }
 
-/// Build the basic-block CFG of a method body, rejecting loops (back-edge
-/// `goto`s) and `goto`s to undefined labels.
+/// Build the basic-block CFG of a method body, rejecting irreducible control
+/// flow and `goto`s to undefined labels.
 pub fn build_cfg(body: &StmtBlock) -> Result<Cfg, CfgError> {
     let mut builder = Builder::default();
     let entry = builder.new_block();
@@ -170,6 +166,8 @@ struct Builder {
     labels: HashMap<Spur, BlockId>,
     /// Labels actually declared by a `label` statement (a subset of `labels`).
     defined: HashSet<Spur>,
+    /// The head of the `while` whose body is being processed.
+    in_while: Option<BlockId>,
 }
 
 #[derive(Default)]
@@ -178,11 +176,15 @@ struct BlockData {
     term: Option<Terminator>,
     label: Option<Spur>,
     invariant: Option<SpatialMethodExp>,
+    in_while: Option<BlockId>,
 }
 
 impl Builder {
     fn new_block(&mut self) -> BlockId {
-        self.blocks.push_and_get_key(BlockData::default())
+        self.blocks.push_and_get_key(BlockData {
+            in_while: self.in_while,
+            ..Default::default()
+        })
     }
 
     /// The block for label `l`, created on first reference (a `goto` may precede
@@ -256,8 +258,9 @@ impl Builder {
                     let lb = self.label_block(*l);
                     // The block may already exist (a `goto` referenced the label
                     // before its declaration); the declaration is what carries
-                    // the invariant.
+                    // the invariant and says where the block belongs.
                     self.blocks[lb].invariant = invariant.clone();
+                    self.blocks[lb].in_while = self.in_while;
                     if let Some(b) = cur {
                         self.open_seal(b, Terminator::Goto(lb));
                     }
@@ -270,8 +273,8 @@ impl Builder {
                     cur = None;
                 }
                 // `while (c) invariant A { BODY }` becomes the block structure a
-                // hand-written `goto` loop already produces, so everything past
-                // this point sees exactly one loop shape:
+                // hand-written `goto` loop already produces. The blocks of the body
+                // also note their head, because a `while` is a loop as a whole:
                 //
                 //   pred ──> head[invs] ──c──> body ──> (back edge) ──> head
                 //                        └─!c─> exit
@@ -288,6 +291,7 @@ impl Builder {
 
                     let body_e = self.new_block();
                     let exit = self.new_block();
+                    self.blocks[body_e].in_while = Some(head);
                     self.open_seal(
                         head,
                         Terminator::Branch {
@@ -299,9 +303,11 @@ impl Builder {
                     // The back edge — the whole point of the construct. A body
                     // that ends unreachable (`goto`/`return`) has none, exactly
                     // as with an `if` arm.
+                    let outer = self.in_while.replace(head);
                     if let Some(bx) = self.process(&body.0, Some(body_e)) {
                         self.open_seal(bx, Terminator::Goto(head));
                     }
+                    self.in_while = outer;
                     cur = Some(exit);
                 }
                 // Everything else is straight-line: append to the current block.
@@ -319,6 +325,7 @@ impl Builder {
             blocks,
             labels,
             defined,
+            in_while: _,
         } = self;
 
         // Every referenced label must be declared.
@@ -336,12 +343,13 @@ impl Builder {
                 term: bd.term.unwrap_or(Terminator::Return),
                 label: bd.label,
                 invariant: bd.invariant,
+                in_while: bd.in_while,
             })
             .collect();
 
         // Detect loops rather than reject them. Cutting the back edges leaves a
-        // DAG, which is what keeps `topo_order` (and the `preds precede`
-        // invariant the VMIR lowering and verifier both assume) valid.
+        // DAG, which gives the order in which a block's predecessors precede it
+        // (the VMIR lowering and the verifier both assume that).
         let mut blocks = blocks;
         let mut loops = detect(&blocks, entry)?;
 
@@ -350,6 +358,9 @@ impl Builder {
         // in-edges would otherwise each carry their own residual heap.
         if insert_preheaders(&mut blocks, &loops, entry) {
             // Block ids moved; re-derive rather than patching the structure.
+            loops = detect(&blocks, entry)?;
+        }
+        if split_shared_exits(&mut blocks, &loops) {
             loops = detect(&blocks, entry)?;
         }
 
@@ -362,11 +373,35 @@ impl Builder {
     }
 }
 
-/// Natural-loop detection over the block graph, mapping the analysis' error into
-/// a [`CfgError`].
+/// Natural-loop detection over the block graph.
 fn detect(blocks: &TiVec<BlockId, BasicBlock>, entry: BlockId) -> Result<Loops, CfgError> {
-    Loops::detect(&block_graph(blocks), entry).map_err(|e| match e {
-        LoopError::Irreducible(doors) => CfgError::Irreducible(doors),
+    let graph = block_graph(blocks, entry);
+    // The heads of the `while`s around a block, the innermost first. One whose head is
+    // not reached is no loop; what is reached of its body belongs to those around it.
+    let whiles_around = |id: BlockId| {
+        std::iter::successors(blocks[id].in_while, |&head| blocks[head].in_while)
+            .filter(|&head| graph.contains_node(head))
+    };
+    let mut whiles: HashMap<BlockId, Vec<BlockId>> = HashMap::default();
+    for id in graph.nodes() {
+        if let Some(head) = whiles_around(id).next() {
+            whiles.entry(head).or_default().push(id);
+        }
+    }
+    Loops::detect(&graph, entry, &whiles).map_err(|cycle| {
+        // A jump from outside of a `while` into its body (the target of the edge from
+        // the head has no label). Without one, every way
+        // through a `while` passes its head, so what closes the cycle is a jump to a
+        // label in it.
+        let into_a_while = graph.all_edges().find_map(|(from, to, _)| {
+            let mut heads = whiles_around(to);
+            heads
+                .any(|head| whiles_around(from).all(|other| other != head))
+                .then_some(blocks[to].label?)
+        });
+        let in_the_cycle = || cycle.into_iter().find_map(|id| blocks[id].label);
+        let label = into_a_while.or_else(in_the_cycle);
+        CfgError::JumpIntoLoop(label.expect("only a jump gives a loop a second entry"))
     })
 }
 
@@ -388,28 +423,63 @@ fn insert_preheaders(
         let head = l.head;
         // Forward predecessors only: a back edge is the loop repeating, not an
         // entry into it.
-        let in_edges: Vec<BlockId> = blocks
-            .iter_enumerated()
-            .filter(|(id, b)| successors(&b.term).contains(&head) && !loops.is_back_edge(*id, head))
-            .map(|(id, _)| id)
-            .collect();
+        let is_entry = |&id: &BlockId| {
+            successors(&blocks[id].term).contains(&head) && !loops.is_back_edge(id, head)
+        };
+        let in_edges: Vec<BlockId> = loops.order.iter().copied().filter(is_entry).collect();
         // The entry block being the head means control also arrives from outside
         // the graph, which counts as an in-edge.
         if in_edges.len() + usize::from(head == entry) <= 1 {
             continue;
         }
-        let pre = blocks.push_and_get_key(BasicBlock {
-            stmts: Vec::new(),
-            term: Terminator::Goto(head),
-            label: None,
-            invariant: None,
-        });
-        for p in in_edges {
-            retarget(&mut blocks[p].term, head, pre);
-        }
+        insert_before(blocks, head, in_edges);
         inserted = true;
     }
     inserted
+}
+
+/// Give every edge that leaves a loop a block of its own if other edges enter its
+/// target too, so that the lowering has one place to give back the frame of the loop.
+///
+/// Returns whether anything was inserted.
+fn split_shared_exits(blocks: &mut TiVec<BlockId, BasicBlock>, loops: &Loops) -> bool {
+    let mut sources: TiVec<BlockId, Vec<BlockId>> = blocks.iter().map(|_| Vec::new()).collect();
+    for &id in &loops.order {
+        for target in successors(&blocks[id].term) {
+            sources[target].push(id);
+        }
+    }
+    let mut inserted = false;
+    for (target, sources) in sources.into_iter_enumerated() {
+        if sources.len() > 1 {
+            for source in sources {
+                if loops.classify(source, target).is_exit() {
+                    insert_before(blocks, target, [source]);
+                    inserted = true;
+                }
+            }
+        }
+    }
+    inserted
+}
+
+/// Send the edges from `sources` to `target` through a new block.
+fn insert_before(
+    blocks: &mut TiVec<BlockId, BasicBlock>,
+    target: BlockId,
+    sources: impl IntoIterator<Item = BlockId>,
+) {
+    let in_while = blocks[target].in_while;
+    let new = blocks.push_and_get_key(BasicBlock {
+        stmts: Vec::new(),
+        term: Terminator::Goto(target),
+        label: None,
+        invariant: None,
+        in_while,
+    });
+    for source in sources {
+        retarget(&mut blocks[source].term, target, new);
+    }
 }
 
 /// Repoint every `from` successor of a terminator at `to`.
@@ -441,25 +511,25 @@ fn successors(t: &Terminator) -> Vec<BlockId> {
     }
 }
 
-fn block_graph(blocks: &TiVec<BlockId, BasicBlock>) -> DiGraphMap<BlockId, ()> {
-    let mut g = DiGraphMap::new();
-    for (id, _) in blocks.iter_enumerated() {
-        g.add_node(id);
-    }
-    for (id, b) in blocks.iter_enumerated() {
-        for succ in successors(&b.term) {
-            g.add_edge(id, succ, ());
+/// The blocks that can be reached from `entry`, and the edges between them. Both
+/// are added in the order of the ids. Where several topological orders are possible,
+/// that decides which one is taken, and an `old[L]` can depend on it.
+fn block_graph(blocks: &TiVec<BlockId, BasicBlock>, entry: BlockId) -> DiGraphMap<BlockId, ()> {
+    let mut live = BTreeSet::new();
+    let mut stack = vec![entry];
+    while let Some(id) = stack.pop() {
+        if live.insert(id) {
+            stack.extend(successors(&blocks[id].term));
         }
     }
-    g
-}
-
-/// The block graph with every back edge removed — a DAG, even when the method
-/// loops. This is the graph every ordering question is asked of.
-fn forward_graph(cfg: &Cfg) -> DiGraphMap<BlockId, ()> {
-    let mut g = block_graph(&cfg.blocks);
-    for &(u, v) in &cfg.loops.back_edges {
-        g.remove_edge(u, v);
+    let mut g = DiGraphMap::new();
+    for &id in &live {
+        g.add_node(id);
+    }
+    for &id in &live {
+        for succ in successors(&blocks[id].term) {
+            g.add_edge(id, succ, ());
+        }
     }
     g
 }
@@ -565,15 +635,13 @@ mod tests {
         assert_eq!(cfg.loops.back_edges.len(), 1);
     }
 
-    /// The property the whole lowering strategy rests on: whatever the method
-    /// does, ordering questions are asked of a DAG.
     #[test]
-    fn topo_order_is_total_over_a_loop() {
+    fn order_is_total_over_a_loop() {
         let mut r = Rodeo::default();
         let l = r.get_or_intern("L");
         let body = block(vec![Statement::Label(l, None), nop(), Statement::Goto(l)]);
         let cfg = build_cfg(&body).unwrap();
-        assert_eq!(cfg.topo_order().len(), cfg.blocks.len());
+        assert_eq!(cfg.loops.order.len(), cfg.blocks.len());
     }
 
     /// A loop head's entry state is the cut state, so a back edge is not one of
@@ -648,12 +716,13 @@ mod tests {
             Statement::Label(b, None),
             Statement::Goto(a),
         ]);
-        assert!(matches!(build_cfg(&body), Err(CfgError::Irreducible(_))));
+        assert!(matches!(build_cfg(&body), Err(CfgError::JumpIntoLoop(_))));
     }
 
     /// The Prusti-emitted goto shape: an `if` whose arms both `goto` leaves an
     /// unreachable fall-through continuation, and the block it flows into sits in
     /// a loop. That dead edge is not a second entry, so the loop is reducible.
+    /// Nor is the dead block part of the loop.
     #[test]
     fn dead_if_continuation_flowing_into_a_loop_is_accepted() {
         let mut r = Rodeo::default();
@@ -683,6 +752,8 @@ mod tests {
         ]);
         let cfg = build_cfg(&body).expect("a dead in-edge does not make the loop irreducible");
         assert_eq!(cfg.loops.loops.len(), 1);
+        let body = &cfg.loops.loops[0].body;
+        assert!(body.iter().all(|b| cfg.loops.order.contains(b)));
     }
 
     #[test]

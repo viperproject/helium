@@ -1,0 +1,9 @@
+// The declaration never runs, so `x` does not have the initial value 2.
+
+method never_declared()
+{
+  goto start
+  var x: Int := 2
+  label start
+  assert x == 2 //~ ERROR: assertion failed
+}

@@ -1,0 +1,166 @@
+// The invariant of a `while` holds at its head, and it is all that the body may use,
+// also where the body leaves the loop by a `goto` or never returns to the head.
+// Silicon refuses the same methods.
+
+field f: Int
+
+method entry_of_a_body_that_never_returns(c: Bool) {
+  while (c) //~ ERROR: assertion failed
+    invariant false
+  {
+    goto out
+  }
+  label out
+}
+
+method inner_body_that_never_returns(c: Bool, d: Bool) {
+  while (c)
+    invariant true
+  {
+    while (d) //~ ERROR: assertion failed
+      invariant false
+    {
+      goto next
+    }
+    label next
+  }
+}
+
+method write_in_a_leaving_arm(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  while (c)
+    invariant true
+  {
+    if (b) {
+      x.f := 5 //~ ERROR: insufficient permission
+      goto out
+    }
+  }
+  label out
+}
+
+method inner_arm_uses_what_the_outer_loop_holds(x: Ref, b: Bool, c: Bool, d: Bool)
+  requires acc(x.f)
+{
+  while (c)
+    invariant acc(x.f)
+  {
+    while (d)
+      invariant true
+    {
+      if (b) {
+        x.f := 1 //~ ERROR: insufficient permission
+        goto out
+      }
+    }
+  }
+  label out
+}
+
+method outer_loop_holds_too_little(x: Ref, b: Bool, c: Bool, d: Bool)
+  requires acc(x.f)
+{
+  while (c)
+    invariant true
+  {
+    while (d)
+      invariant true
+    {
+      if (b) {
+        goto next
+      }
+    }
+    label next
+    x.f := 1 //~ ERROR: insufficient permission
+  }
+}
+
+method label_loop_in_a_body_that_leaves(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  while (c)
+    invariant true
+  {
+    label again
+      invariant true
+    if (b) {
+      goto again
+    }
+    x.f := 1 //~ ERROR: insufficient permission
+    goto out
+  }
+  label out
+}
+
+// What the loop set aside is back once, whichever way the loop was left.
+method set_aside_is_back_once(x: Ref, c: Bool, d: Bool)
+  requires acc(x.f, 1/2)
+{
+  while (c)
+    invariant true
+  {
+    if (d) {
+      goto out
+    }
+  }
+  label out
+  exhale acc(x.f) //~ ERROR: insufficient permission
+}
+
+// The second arm returns to the head, so `i` can have another value there.
+method variable_of_a_returning_arm(b: Bool, c: Bool) {
+  var i: Int := 0
+  while (c)
+    invariant true
+  {
+    assert i == 0 //~ ERROR: assertion failed
+    if (b) {
+      i := 1
+      goto out
+    } else {
+      i := 2
+    }
+  }
+  label out
+}
+
+// The inner head is not reached, so the block belongs to the outer loop alone.
+method body_of_an_inner_head_that_is_not_reached(x: Ref, c: Bool, d: Bool)
+  requires acc(x.f)
+{
+  while (c)
+    invariant true
+  {
+    goto inside
+    while (d)
+      invariant true
+    {
+      label inside
+      x.f := 1 //~ ERROR: insufficient permission
+      goto out
+    }
+  }
+  label out
+}
+
+// An arm that leaves both loops belongs to the inner one, so it has nothing that the
+// outer one set aside or holds.
+method out_of_a_while_in_a_label_loop(x: Ref, b: Bool, c: Bool, d: Bool)
+  requires acc(x.f)
+{
+  label again
+    invariant true
+  while (c)
+    invariant true
+  {
+    if (b) {
+      goto again
+    }
+    if (d) {
+      x.f := 1 //~ ERROR: insufficient permission
+      goto out
+    }
+  }
+  label out
+}
