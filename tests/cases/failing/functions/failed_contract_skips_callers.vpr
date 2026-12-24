@@ -36,7 +36,7 @@ method calls_s() { //~ NOTE: depends on `s#ensures`, which was not verified
 // `t` and `u` are in a cycle, and the contract of `t` is not well-defined. The false
 // contract of `u` must then not reach other members through the axiom.
 domain D {
-  axiom { u(1) == u(1) }
+  axiom { u(1) == u(1) } //~ WARN: an axiom needs recursive functions without a termination measure
 }
 
 function t(x: Int): Int

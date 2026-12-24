@@ -112,6 +112,8 @@ Silicon and Carbon accept this function too, but they check termination where a 
 [WARNING] `decreases` is ignored, termination is not checked (members: 1, `--json` names them)
 ```
 
+A second warning counts the recursive functions that an axiom uses and that do not claim by a `decreases` clause to end: if a call of one does not, the axiom [can prove `false`](docs/viper-semantics.md#recursive-functions-in-an-axiom).
+
 A warning never changes a result or the exit code.
 
 ## Configuration

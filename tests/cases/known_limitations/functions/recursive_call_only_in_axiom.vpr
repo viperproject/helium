@@ -7,7 +7,7 @@
 domain D {
   function g(n: Int): Int
   function h(n: Int): Int
-  axiom { forall n: Int :: { g(n) } g(n) == f(n) }
+  axiom { forall n: Int :: { g(n) } g(n) == f(n) } //~ WARN: an axiom needs recursive functions without a termination measure
   axiom { forall n: Int :: { h(n) } h(n) == itself(n) }
 }
 

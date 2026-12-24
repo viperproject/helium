@@ -1,6 +1,6 @@
 # What Helium does where Viper's verifiers disagree
 
-In a few places Silicon and Carbon, Viper's own verifiers, disagree about what a program means. This page says what Helium does there.
+In a few places Silicon and Carbon, Viper's own verifiers, disagree about what a program means. This page says what Helium does there, and where all three accept something surprising.
 
 ## `perm` inside `unfolding`
 
@@ -105,3 +105,30 @@ To be safe with infinitely many locations, write an amount in place of the `wild
 **It can be less than what is held in total.** Helium and Silicon keep permission in the pieces in which it was received, and a `wildcard` is below what one piece has. If no piece is known to be enough by itself, Helium may take it from several together. Carbon only takes it below all that is held at the location. For example, let `x.f` and `y.f` be held with a half each, and let nothing say whether `x == y`. Then `exhale acc(x.f, wildcard) && acc(y.f, 1/2)` verifies in Helium and Silicon and fails in Carbon. Carbon's may be the better rule, since it does not depend on how the permission was received.
 
 Tests: `qp/wildcard_is_one_amount.vpr` in `tests/cases/passing/` and `tests/cases/failing/`, `qp/wildcard_assumes_one_amount.vpr` in `tests/cases/passing/` for the assumption, and `permissions/wildcard_is_below_one_piece.vpr` there for the last example.
+
+## Recursive functions in an axiom
+
+An axiom is trusted, also in that the calls in it end. If one does not, `false` can follow in members that never call the function:
+
+```viper
+domain D {
+  function g(n: Int): Int
+  axiom { forall n: Int :: { g(n) } g(n) == up(n) }
+}
+function up(n: Int): Int { up(n) + 1 }
+
+method m() {
+  var y: Int := g(0)
+  assert false        // verifies
+}
+```
+
+Silicon and Carbon accept this, too. They reject `up` only if it has a clause such as `decreases n`, which Helium does not check. So Helium warns:
+
+```text
+[WARNING] an axiom needs recursive functions without a termination measure; if a call of one does not end, the axiom can prove `false` (members: 1, `--json` names them)
+```
+
+It names every recursive function that an axiom calls, itself or through the bodies and postconditions of other functions, if the function does not claim that it ends for all arguments: it has no `decreases` clause, or only ones with a condition (`decreases n if n > 0`) or a `*`.
+
+Test: `tests/cases/warnings/recursion_in_an_axiom.vpr`.

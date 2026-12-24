@@ -45,6 +45,7 @@ use crate::viper::parsed::ast::*;
         Statement,
         StatementKind,
         StmtBlock,
+        Trigger,
     ),
     drive(
         Annotation,
@@ -67,7 +68,6 @@ use crate::viper::parsed::ast::*;
         ResAccess,
         Signature,
         StarOrNames,
-        Trigger,
         Type,
         UnOp,
         Variant,
