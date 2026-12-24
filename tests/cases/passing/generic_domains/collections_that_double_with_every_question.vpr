@@ -1,0 +1,27 @@
+// As `types_that_grow_with_every_question`, with two new types for each: `Seq[T]` and `Set[T]`.
+// The solver is told their own axioms only near the types of the program, too.
+domain Tower[T] {
+  function size(t: Tower[T]): Int
+  function marked(t: Tower[T], n: Int): Bool
+  function up(t: Tower[T]): Tower[Seq[T]]
+  function vp(t: Tower[T]): Tower[Set[T]]
+  function s(t: Tower[T]): Seq[T]
+  function u(t: Tower[T]): Set[T]
+  axiom { forall t: Tower[T] :: { marked(t, 0) } size(t) == 1 + size(up(t)) + size(vp(t)) && |s(t)| >= 0 && |u(t)| >= 0 }
+}
+method many_questions(x: Int, y: Int, t0: Tower[Int], n0: Int, t1: Tower[Int], n1: Int, t2: Tower[Int], n2: Int, t3: Tower[Int], n3: Int, t4: Tower[Int], n4: Int, t5: Tower[Int], n5: Int)
+  requires x * y > 3
+{
+  assume size(t0) == x * y + 0 && marked(t0, n0) && 5 * n0 == 0
+  assert size(up(t0)) + size(vp(t0)) > 1
+  assume size(t1) == x * y + 1 && marked(t1, n1) && 5 * n1 == 0
+  assert size(up(t1)) + size(vp(t1)) > 2
+  assume size(t2) == x * y + 2 && marked(t2, n2) && 5 * n2 == 0
+  assert size(up(t2)) + size(vp(t2)) > 3
+  assume size(t3) == x * y + 3 && marked(t3, n3) && 5 * n3 == 0
+  assert size(up(t3)) + size(vp(t3)) > 4
+  assume size(t4) == x * y + 4 && marked(t4, n4) && 5 * n4 == 0
+  assert size(up(t4)) + size(vp(t4)) > 5
+  assume size(t5) == x * y + 5 && marked(t5, n5) && 5 * n5 == 0
+  assert size(up(t5)) + size(vp(t5)) > 6
+}

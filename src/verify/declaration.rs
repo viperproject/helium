@@ -1891,16 +1891,18 @@ fn unit_context<'a>(
             let mut ctx = VerifyContext::new(interner, decls, groups, config, &mut *alloc);
             ground_timed(|| assume_program_axioms(&mut ctx, program))?;
             ctx.saturate();
-            ProgramBase::new(ctx.into_axiom_base())
+            ProgramBase::new(ctx.into_axiom_base(), program.written_types())
         }
     };
     Ok(ground_timed(|| {
         let program_base = grow_base(program_base, program, config, certs, fn_certs, alloc);
-        let start = base.insert(program_base).axioms.lend();
+        let base: &'a ProgramBase = base.insert(program_base);
+        let start = base.axioms.lend();
         let mut ctx =
             VerifyContext::start_from(start, interner, decls, groups, config, alloc, amounts);
         ctx.fn_certs = Some(fn_certs);
         ctx.certs = Some(certs);
+        ctx.written_types = Some(&base.types);
         ctx
     }))
 }
@@ -2008,6 +2010,7 @@ fn grow_base<'a>(
         axioms,
         mut functions,
         mut resources,
+        types,
     } = base;
     let mut new_resources: Vec<_> = (certs.iter())
         .filter(|&(id, _)| resources.insert(*id))
@@ -2040,6 +2043,7 @@ fn grow_base<'a>(
             axioms,
             functions,
             resources,
+            types,
         };
     }
 
@@ -2073,6 +2077,7 @@ fn grow_base<'a>(
         axioms: ctx.into_axiom_base(),
         functions,
         resources,
+        types,
     }
 }
 

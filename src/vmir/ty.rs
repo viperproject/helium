@@ -135,6 +135,29 @@ impl Type {
         }
     }
 
+    /// The types that this one is made of: `K` and `V` of `Map[K, V]`.
+    pub fn args(&self) -> &[Type] {
+        match self {
+            Type::Domain(_, args) | Type::Coll(_, args) => args,
+            Type::Option(arg)
+            | Type::ValueMap(arg)
+            | Type::Locations(arg)
+            | Type::Addr { value: arg, .. } => std::slice::from_ref(arg),
+            Type::Int
+            | Type::Bool
+            | Type::Real
+            | Type::Ref
+            | Type::Reads
+            | Type::Snap(_)
+            | Type::Generic(_) => &[],
+        }
+    }
+
+    /// Whether this type mentions a type parameter.
+    pub fn is_open(&self) -> bool {
+        matches!(self, Type::Generic(_)) || self.args().iter().any(Type::is_open)
+    }
+
     /// Structurally match this (possibly generic) type against a `ground` type,
     /// binding each `Generic(i)` in `out[i]`. Returns `false` on a structural
     /// mismatch or on conflicting bindings for the same parameter.

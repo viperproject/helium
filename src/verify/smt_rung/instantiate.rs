@@ -3,6 +3,7 @@
 use super::classes::{class_const, class_fact};
 use super::expr::Expr;
 use super::quantifiers::{Says, forall_to_smt};
+use crate::dhash::HashSet;
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::lang::{FuncId, Symbolic};
@@ -35,13 +36,32 @@ pub(super) fn has_program_foralls(ctxt: &VerifyContext) -> bool {
     !ctxt.smt.program_foralls.is_empty()
 }
 
-/// Assert every program quantifier, at every type [`forall_type_args`] finds:
-/// the retry of a query the solver failed without them. The caller opens a
-/// solver scope first and closes it after the query, so a quantifier that
-/// loops costs only the queries that needed it.
+/// Whether `ty` is a type that the program writes, or one type constructor around such
+/// types. A type without type arguments counts as written: a program has only so many. `ty`
+/// has no type parameter, since the solver knows none.
+///
+/// Asserted at `T`, a quantifier may mention `L[T]` and `R[T]`. The next one would be
+/// asserted at these as well, and so the types would double with every quantifier, or grow
+/// with every query: `size(t) == 1 + size(up(t))` with `up(t: Tower[T]): Tower[Pair[T, T]]`.
+/// With this bound there are polynomially many, for a fixed number of type parameters. The
+/// number is Silicon's (`tcThreshold` in `DomainInstances.scala` of Silver), but the depth of
+/// a type is that of its deepest argument, not of its last one.
+fn near(written: &HashSet<Type>, ty: &Type) -> bool {
+    let is_written = |ty: &Type| ty.args().is_empty() || written.contains(ty);
+    is_written(ty) || ty.args().iter().all(is_written)
+}
+
+/// Assert every program quantifier, at every type [`forall_type_args`] finds that is
+/// [`near`] those that the program writes: the retry of a query the solver failed without
+/// them. The caller opens a solver scope first and closes it after the query, so a
+/// quantifier that loops costs only the queries that needed it.
 pub(super) fn assert_program_foralls(ctxt: &mut VerifyContext) {
+    let written = (ctxt.written_types).expect("only a unit asks with the program's quantifiers");
     for i in ctxt.smt.program_foralls.clone() {
         for tys in forall_type_args(ctxt, i) {
+            if !tys.iter().all(|ty| near(written, ty)) {
+                continue;
+            }
             let quantifier = forall_fact(ctxt, i, &tys);
             let shown = shown_fact(ctxt, i, &tys);
             ctxt.smt.assert(&quantifier);
@@ -97,19 +117,14 @@ fn forall_type_args(ctxt: &VerifyContext, i: usize) -> Vec<Box<[Type]>> {
     let Symbolic::Forall(rid, payload, _) = &ctxt.egraph.term(Id::from(i)) else {
         panic!("node {i} is listed as a quantifier but is not one");
     };
-    let open = |t: &Type| {
-        let mut g = crate::dhash::HashSet::default();
-        t.collect_generics(&mut g);
-        !g.is_empty()
-    };
-    if !payload.iter().any(open) {
+    if !payload.iter().any(Type::is_open) {
         return vec![payload.clone()];
     }
     let recipe = ctxt.alloc.recipes.get(*rid);
     // What a match must agree with: the entries an enclosing instance fixed.
     let fixed: Vec<Option<Type>> = payload
         .iter()
-        .map(|t| (!open(t)).then(|| t.clone()))
+        .map(|t| (!t.is_open()).then(|| t.clone()))
         .collect();
     let mut sort_pats: Vec<Type> = recipe.bound.to_vec();
     let mut func_pats: Vec<(FuncId, Box<[Type]>)> = Vec::new();
@@ -124,7 +139,7 @@ fn forall_type_args(ctxt: &VerifyContext, i: usize) -> Vec<Box<[Type]>> {
         }
     };
     for pat in sort_pats.iter().map(|p| p.subst_generics(payload)) {
-        if matches!(pat, Type::Generic(_)) || !open(&pat) {
+        if matches!(pat, Type::Generic(_)) || !pat.is_open() {
             continue;
         }
         for ty in ctxt.smt.sorts.keys() {

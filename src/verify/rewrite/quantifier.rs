@@ -40,7 +40,7 @@ use smallvec::SmallVec;
 
 use super::recipe::{Body, CompiledCalls, Operand, Step, operand};
 use super::{MAX_GENERATION, applied};
-use crate::dhash::{HashMap, HashSet};
+use crate::dhash::HashMap;
 use crate::verify::egraph::generation::{GenerationId, TriggerSet};
 use crate::verify::egraph::symbols::{Head, HeadId, LitId, Symbols, TysId, ValueId};
 use crate::verify::egraph::{
@@ -50,7 +50,6 @@ use crate::verify::egraph::{
 use crate::verify::lang::{FuncId, RecipeId};
 use crate::verify::quant::{QuantRecipe, RecipeTable, SetLimit};
 use crate::verify::{qp_trace, stats};
-use crate::vmir::visit::VmirVisitable;
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, Type};
 
 /// The head of a trigger application, resolved to what the e-graph speaks.
@@ -282,7 +281,7 @@ impl Group {
         };
         let (head, tys) = head.parts();
         let pattern = symbols.tys(tys);
-        let tys = if tys.iter().all(is_ground) {
+        let tys = if !tys.iter().any(Type::is_open) {
             r.sym(pattern.0)
         } else {
             self.generic
@@ -400,13 +399,6 @@ fn binders(term: &PreparedTerm, covered: &mut [bool]) {
     }
 }
 
-/// Whether `t` mentions no type parameter.
-fn is_ground(t: &Type) -> bool {
-    let mut g = HashSet::default();
-    t.collect_generics(&mut g);
-    g.is_empty()
-}
-
 // ---- Instantiating ------------------------------------------------------------------
 
 /// A trigger match.
@@ -463,7 +455,7 @@ impl Match<'_> {
         // parameter this level uses (translation-enforced, `check_typed`); one
         // only a nested quantifier uses may stay open.
         assert!(
-            recipe.source.own_tys.iter().all(|&i| is_ground(&tys[i])),
+            recipe.source.own_tys.iter().all(|&i| !tys[i].is_open()),
             "a trigger match of a generic quantifier must fix the types it uses"
         );
         let depth = symbols.generation_depth(generation);
