@@ -157,14 +157,14 @@ pub(crate) fn lower_spatial_ensures(
              args,
              snap,
          }| {
-            sink.emit_heap(HeapInst::Inhale {
-                base: HeapVal::Empty,
-                bind: vmir::Bind::Bound(snap),
-                call: vmir::ResourceCall { resource, args },
+            sink.emit_resource_inhale(
+                HeapVal::Empty,
+                vmir::ResourceCall { resource, args },
                 // `1/1`, NOT `wildcard`: at a whole the slots keep their own
                 // amounts. A wildcard scale would rewrite every slot to `w * p`.
-                perm: vmir::PermVal::write(),
-            })
+                vmir::PermVal::write(),
+                vmir::Bind::Bound(snap),
+            )
         },
     );
     let labeled: HashMap<Spur, HeapVal> = HashMap::default();

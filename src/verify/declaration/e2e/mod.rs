@@ -2886,8 +2886,8 @@ method client() {
 
 #[test]
 fn method_requires_forall_usable_in_body() {
-    // The entry inhale of `m#requires` assumes the resource bool — the
-    // occurrence — so the body can instantiate it.
+    // The `assume` behind the entry inhale of `m#requires` takes the resource
+    // bool, the occurrence, for true, so the body can instantiate it.
     let input = r#"
 domain D { function g(a: Int, i: Int): Bool }
 method m(x: Int)
@@ -2903,7 +2903,7 @@ method m(x: Int)
 
 #[test]
 fn callee_ensures_forall_inhaled_at_call_site() {
-    // The call inhales `producer#ensures`, assuming its occurrence; the caller
+    // The call inhales `producer#ensures` and assumes its occurrence; the caller
     // then instantiates it.
     let input = r#"
 domain D { function foo(i: Int): Bool }
@@ -3169,8 +3169,7 @@ method n(c: Bool, x: Int) {
 
 #[test]
 fn unconditional_inhale_bool_is_still_assumed() {
-    // Guarding must not break the common case: a straight-line inhale (perm
-    // `1/1`, guard `0 < 1` folds to `true`) still assumes its bool.
+    // A call outside any branch: the postcondition's bool is assumed without a guard.
     let input = r#"
 method give(x: Int) ensures x > 0
 method p1(x: Int) { give(x)  assert x > 0 }

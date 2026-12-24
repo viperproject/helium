@@ -394,9 +394,8 @@ fn eval_heap_inst(
 }
 
 /// Evaluate one instruction of a resource body (well-formedness pass). Resource
-/// bodies emit `Pure`/`Heap`; `unfold` is the one heap op handled specially
-/// (shared with method bodies), the rest go through `eval_heap_inst`. The
-/// effectful variants (`Assume`/`Assert`/`Refute`) are not produced here.
+/// bodies emit `Pure`, `Heap` and `Assume`; `unfold` is the one heap op handled specially
+/// (shared with method bodies), the rest go through `eval_heap_inst`.
 fn eval_resource_body_inst(
     ctx: &mut VerifyContext<'_>,
     state: &mut EvalState,
@@ -463,13 +462,20 @@ fn eval_resource_body_inst(
                 return Err(VerifyError::AssertionFailed);
             }
         }
-        InstKind::Assume(_) | InstKind::Refute(_) => {
-            return Err(VerifyError::Unimplemented(
-                "effectful inst in resource body",
-            ));
+        InstKind::Assume(val) => eval_assume(ctx, state, inst, val),
+        InstKind::Refute(_) => {
+            return Err(VerifyError::Unimplemented("`refute` in a resource body"));
         }
     }
     Ok(())
+}
+
+/// Take `val` for true, behind the path condition: an `assume` inside a branch holds only on
+/// that branch (reversed to match `implication`'s innermost-first fold).
+fn eval_assume(ctx: &mut VerifyContext<'_>, state: &EvalState, inst: &Inst, val: &Val) {
+    let id = state.get_val(ctx, val);
+    let pc_lits = collect_pc_lits(ctx, state, inst);
+    ctx.assume_guarded(id, pc_lits.iter().rev().copied());
 }
 
 fn eval_method_inst(
@@ -501,13 +507,7 @@ fn eval_method_inst(
             let p = eval_perm_inst(ctx, state, pi);
             state.push_perm(p, pi.clone());
         }
-        InstKind::Assume(val) => {
-            let id = state.get_val(ctx, val);
-            // Guard by the path condition: an `assume` inside a branch holds only
-            // on that branch (rev to match `implication`'s innermost-first fold).
-            let pc_lits = collect_pc_lits(ctx, state, inst);
-            ctx.assume_guarded(id, pc_lits.iter().rev().copied());
-        }
+        InstKind::Assume(val) => eval_assume(ctx, state, inst, val),
         InstKind::Assert(val) => {
             // TODO(heap-consolidation): `inst.heap` carries the heap this obligation
             // is checked in — once wired, consolidate it (materialise aliasing/
@@ -588,9 +588,9 @@ enum ValueSource {
 }
 
 /// The direction of a footprint walk: consume a held footprint and **assert** the
-/// resource's boolean (`fold`/`snap`), or produce one and **assume** it
-/// (`inhale`). `Build` only builds the snapshot a frame-only exhale
-/// yields, with no heap effect and no check (see [`frame_snapshot`]).
+/// resource's boolean (`fold`/`snap`), or produce one (`inhale`). `Build` only
+/// builds the snapshot a frame-only exhale yields, with no heap effect and no check
+/// (see [`frame_snapshot`]).
 enum Direction {
     Consume,
     Produce,
@@ -604,6 +604,8 @@ enum Direction {
 /// a `Produce` walk conses a snapshot exactly as a `Consume` walk does.
 struct FootprintResult {
     heap: Heap,
+    /// The resource's boolean for the slot values.
+    bool: Id,
     members: Vec<Id>,
     /// Recipe provenance of each slot value, in slot order (certificate walks
     /// only; all `None` otherwise).
@@ -637,9 +639,8 @@ pub(crate) enum SlotFrame {
 /// slot's heap effect to the `base` accumulator (subtract for `Consume`, union
 /// for `Produce`; permission scaled by `scale` when `Some`), and thread the
 /// actual value through `subst` so a value-dependent inner address (e.g.
-/// `P(this.next)`) resolves. Finally graft the body boolean and discharge it per
-/// `direction` (`Consume` asserts under `pc_lits`, `Produce` assumes it guarded
-/// by them).
+/// `P(this.next)`) resolves. Finally graft the body boolean, which `Consume` asserts
+/// under `pc_lits`.
 ///
 /// The caller owns everything *around* the slots: the predicate-chunk add/remove
 /// (bracketing differs — `fold` adds after, `unfold` removes before) and what to
@@ -657,10 +658,6 @@ fn walk_footprint(
     direction: Direction,
     scale: Option<Scale>,
     pc_lits: &[(Id, Polarity)],
-    // The guard under which the body boolean is discharged (asserted for
-    // `Consume`, assumed for `Produce`). Usually `pc_lits`; an `inhale` passes
-    // `[0 < scale]` since it carries no path condition.
-    bool_guard: &[(Id, Polarity)],
     // A **frame-only** exhale (a heap-dependent function call's implicit
     // precondition check): a single slot skips building its permission and
     // subtracting — sufficiency becomes a "holds a positive share where the slot
@@ -692,7 +689,6 @@ fn walk_footprint(
         direction: &direction,
         scale,
         pc_lits,
-        bool_guard,
         frame_only,
     };
     for (i, slot) in def.footprint.iter().enumerate() {
@@ -766,39 +762,33 @@ fn walk_footprint(
     }
     // The body boolean over params ++ all slot values.
     // Its calls are stated under `pc_lits`, each behind the conditions in front
-    // of it. That the boolean holds is proven or assumed under `bool_guard`.
+    // of it.
     let resolve = |r: &SeedRef| r.resolve(args, &values, &built);
     let bool_id = def.bool.build(ctx, resolve, pc_lits);
-    match direction {
-        // The precondition/predicate body must hold over the consumed values.
-        Direction::Consume => {
-            if !ctx.prove_under_pc(
-                bool_id,
-                bool_guard,
-                Effort::Obligation,
-                crate::verify::origin::Obligation::ResourceBool,
-            ) {
-                if std::env::var_os("HELIUM_TRACE_ASSERT").is_some() {
-                    eprintln!(
-                        "[assert-fail] resource-bool consume, pc={} lits:\n{}",
-                        bool_guard.len(),
-                        crate::verify::viz::dump_term(ctx, bool_id, 40),
-                    );
-                }
-                return Err(VerifyError::AssertionFailed);
-            }
+    // The precondition/predicate body must hold over the consumed values.
+    if let Direction::Consume = direction
+        && !ctx.prove_under_pc(
+            bool_id,
+            pc_lits,
+            Effort::Obligation,
+            crate::verify::origin::Obligation::ResourceBool,
+        )
+    {
+        if std::env::var_os("HELIUM_TRACE_ASSERT").is_some() {
+            eprintln!(
+                "[assert-fail] resource-bool consume, pc={} lits:\n{}",
+                pc_lits.len(),
+                crate::verify::viz::dump_term(ctx, bool_id, 40),
+            );
         }
-        // The reconstructed body facts hold only where this walk is reached.
-        Direction::Produce => {
-            ctx.assume_guarded(bool_id, bool_guard.iter().rev().copied());
-        }
-        Direction::Build => {}
+        return Err(VerifyError::AssertionFailed);
     }
     // Two slots that may hold one location need no fact here: the heap ties
     // their values itself, at a read that meets both or at an exhale that
     // takes from one (`Heap::consume`), as it does for any two holders.
     Ok(FootprintResult {
         heap,
+        bool: bool_id,
         members,
         slot_recipes: recipes,
         slot_named,
@@ -819,8 +809,6 @@ struct SlotWalk<'a> {
     direction: &'a Direction,
     scale: Option<Scale>,
     pc_lits: &'a [(Id, Polarity)],
-    /// `pc_lits`, and for a produce that its amount is positive.
-    bool_guard: &'a [(Id, Polarity)],
     frame_only: bool,
 }
 
@@ -1138,12 +1126,12 @@ fn walk_qp_slot(
             });
             let held = match (w.source, &locs) {
                 (ValueSource::ProjectSnap(..), Some(locs)) => {
-                    crate::verify::heap::unfolded(ctx, &kind, map, locs.id, w.bool_guard)
+                    crate::verify::heap::unfolded(ctx, &kind, map, locs.id, w.pc_lits)
                 }
                 _ => map,
             };
             // Well-formedness was proven by the certificate walk; the body
-            // boolean assumed after the slots carries the facts it relied on.
+            // boolean, assumed behind the inhale, carries the facts it relied on.
             let spec = QuantSpec {
                 q: q.clone(),
                 caps,
@@ -1489,7 +1477,7 @@ fn eval_sub_yield(
     Ok(())
 }
 
-/// Inhale produces the footprint and assumes its condition. Exhale checks
+/// Inhale produces the footprint and yields its boolean. Exhale checks
 /// both. Its [`vmir::ExhaleOutputs`] determine whether it consumes the
 /// footprint, returns a snapshot, or does both.
 fn eval_resource_op(
@@ -1522,10 +1510,9 @@ fn eval_resource_op(
     let base_h = get_heap(ctx, state, base, &pc_lits)?;
     let args: Vec<Id> = call.args.iter().map(|v| state.get_val(ctx, v)).collect();
     let scale = eval_perm(ctx, state, perm);
-    // Inhale: produce fresh chunks, assume the bool guarded by `0 < scale`
-    // (it carries no path condition — the branch lives in the perm scale).
+    // Inhale: produce fresh chunks, name the bool.
     // Exhale: consume the held chunks, assert the bool under `pc`.
-    let (source, direction, bool_guard) = if is_inhale {
+    let (source, direction) = if is_inhale {
         // The bind is the value source: `Fresh` havocs each slot, while
         // `Bound(s)` recovers it as `unwrap(proj_i(s))` so this heap and
         // any other reconstruction from `s` name the *same* terms.
@@ -1550,23 +1537,13 @@ fn eval_resource_op(
             }
             _ => ValueSource::Fresh,
         };
-        let pos = expr!(ctx, (0 / 1) < r { scale });
-        let mut guard = vec![(pos, Polarity::Positive)];
-        // Fork model: arms run unguarded (the branch no longer rides in
-        // the perm scale), so the block cube must guard the inhaled bool
-        // — otherwise a conditional `inhale` on one arm leaks its fact
-        // past the branch.
-        guard.extend_from_slice(&pc_lits);
-        (source, Direction::Produce, guard)
+        (source, Direction::Produce)
     } else {
-        (
-            ValueSource::ReadHeap(base_h.clone()),
-            Direction::Consume,
-            pc_lits.to_vec(),
-        )
+        (ValueSource::ReadHeap(base_h.clone()), Direction::Consume)
     };
     let FootprintResult {
         heap: out,
+        bool,
         members,
         slot_recipes,
         slot_named,
@@ -1592,11 +1569,13 @@ fn eval_resource_op(
             Some(Scale::Amount(scale))
         },
         &pc_lits,
-        &bool_guard,
         frame_only,
     )?;
     if hi.produces_heap() {
         state.push_heap(out);
+    }
+    if is_inhale {
+        state.push_val(bool, Type::Bool, None);
     }
     if let Some(res_id) = hi.snap_yield() {
         let s = build_snapshot(ctx, res_id, members.clone());
@@ -1790,7 +1769,7 @@ pub(crate) fn frame_snapshot(
         slot_frames,
         ..
     } = walk_footprint(
-        ctx, certs, resource, args, None, heap, source, direction, None, pc, pc, true,
+        ctx, certs, resource, args, None, heap, source, direction, None, pc, true,
     )?;
     let snap = build_snapshot(ctx, resource, members);
     Ok(FrameSnapshot {
@@ -2819,7 +2798,7 @@ pub(crate) fn verify_resource(
     // A two-state (`Ctx`) resource needs no special seeding: its pre-state
     // arrives as the trailing snapshot parameter (a fresh symbolic like any
     // other param) and its body's entry bound `inhale` reconstructs the pre-state
-    // heap, implicitly assuming the precondition resource's boolean.
+    // heap, whose boolean the body assumes.
     let mut state = EvalState::with_args(params, resource.params.clone());
 
     crate::verify::qp_trace::begin_unit("resource", resource_name);
@@ -3215,9 +3194,10 @@ fn inst_obligations(
             state.framed_read.set(Some((*hv, loc.clone(), framing)));
             vec![]
         }
-        // A resource op carries the resource's **boolean**, so at zero permission
-        // it would assume or assert facts about a footprint it transferred no
-        // share of. Viper also rejects `fold`, `unfold` and `unfolding` at a
+        // An exhale asserts the resource's **boolean**, and what an inhale names is
+        // assumed right behind it with no condition about the amount. So at zero
+        // permission they would state facts about a footprint of which no share was
+        // transferred. Viper also rejects `fold`, `unfold` and `unfolding` at a
         // possibly-zero amount. A `Sub` that yields its value is the first half
         // of an `unfold` or `unfolding`; checking it here reports the amount
         // before a missing predicate. A plain `wildcard` is positive (assumed

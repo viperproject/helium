@@ -9,8 +9,8 @@ use crate::translate::sink::{PcKind, Sink};
 use crate::translate::{TranslationContext, TranslationError};
 use crate::viper::typed::{self, TrigNode};
 use crate::vmir::{
-    self, CollKind, CollOp, FALSE, HeapInst, HeapVal, Literal, MapOp, MultisetOp, Opening,
-    Polarity, PureInst, ResourceCall, SeqOp, SetOp, TRUE, Val,
+    self, CollKind, CollOp, FALSE, HeapVal, Literal, MapOp, MultisetOp, Opening, Polarity,
+    PureInst, ResourceCall, SeqOp, SetOp, TRUE, Val,
 };
 
 /// Earlier heap states an `old(...)` expression can read from. `baseline` is the
@@ -62,15 +62,17 @@ impl<'a> HeapCtx<'a> {
 ///
 /// ```text
 /// h1, e1 : Option<Snap(P)> := h0 - acc(P@loc(args), pe)
-/// h2                       := h1 inhale P(args) pe with e1
+/// h2, e2                   := h1 inhale P(args) pe with e1
+/// assume e2
 /// ```
 ///
 /// The order is forced by permission accounting, not by the boolean: the
 /// predicate chunk must be gone before its body's slots are produced, or a
 /// self-referential predicate would briefly hold both. `Sub` and `Add` carry no
-/// boolean at all, so the body's facts land only on the resource op -- assumed
-/// here, asserted on the `fold` side -- which is why neither ordering can
-/// produce a boolean the other instruction was supposed to have justified.
+/// boolean at all, so the body's facts land only on the resource op -- named by the
+/// inhale and assumed right behind it here, asserted by the exhale on the `fold` side --
+/// which is why neither ordering can produce a boolean the other instruction was supposed
+/// to have justified.
 pub(crate) fn emit_unfold_pair(
     b: &TranslationContext<'_>,
     sink: &mut Sink,
@@ -1601,8 +1603,8 @@ impl PureExt for typed::FuncEnsuresExt {
 /// The contract functions to stitch around a function body: `assume
 /// requires(params)` at entry, `assert ensures(params, result)` at exit.
 /// `requires`/`ensures` are `None` when the function omits that clause; for a
-/// heap-dependent function `requires` is `None` (the precondition is assumed
-/// implicitly by the entry bound `inhale`) and `ensures` is `None` too (the
+/// heap-dependent function `requires` is `None` (the precondition is inhaled
+/// at entry, and its Boolean assumed there) and `ensures` is `None` too (the
 /// snapshot-taking exit check is deferred). `params` are the function's
 /// parameter `Val`s (`Temp(0..n_params)`), `is_caller` the flag both contracts
 /// take if the function has a pair `[A, B]` (`MethodContracts::has_pair`).
@@ -1660,7 +1662,7 @@ fn call_contract(sink: &mut Sink, func: vmir::MemberId, args: Vec<Val>) -> Val {
 /// heap-dependent function, occupy the lower temps); `heap` is the context heap
 /// the body reads from (`HeapVal::Empty` for a heap-free body). When `snap_entry` is `Some`, the
 /// body opens with its bound `inhale` — reconstructing the precondition heap from
-/// the snapshot parameter (implicitly assuming the resource bool) — and that
+/// the snapshot parameter, and the `assume` of the resource bool — and that
 /// heap replaces `heap` as the body's value/perm heap. When `contract` is
 /// `Some`, the body **assumes** `requires(params)` at entry and **asserts**
 /// `ensures(params ++ [body_result] ++ [snap])` at exit.
@@ -1682,18 +1684,18 @@ pub(crate) fn lower_function_body(
             resource,
             args,
             snap,
-        }) => sink.emit_heap(HeapInst::Inhale {
-            base: HeapVal::Empty,
-            bind: vmir::Bind::Bound(snap),
-            call: vmir::ResourceCall { resource, args },
+        }) => sink.emit_resource_inhale(
+            HeapVal::Empty,
+            vmir::ResourceCall { resource, args },
             // `1/1`, NOT `wildcard`: at a whole the slots keep their own
             // amounts. A wildcard scale would rewrite every slot to `w * p`.
-            perm: vmir::PermVal::write(),
-        }),
+            vmir::PermVal::write(),
+            vmir::Bind::Bound(snap),
+        ),
         None => heap,
     };
-    // Entry: assume the precondition. (Heap-dependent bodies skip this — the
-    // the bound `inhale` above assumes the requires resource's bool implicitly.)
+    // Entry: assume the precondition. (Heap-dependent bodies skip this: the
+    // requires resource's bool is assumed with the bound `inhale` above.)
     if let Some(FnContract {
         requires: Some(req),
         params,

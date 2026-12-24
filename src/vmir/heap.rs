@@ -145,7 +145,7 @@ pub enum ExhaleOutputs {
 pub enum HeapInst {
     /// `h := base + <loc> @ <perm> with <bind>`. Adds the single location
     /// chunk at `loc` with permission `perm` to `base`. Pure heap accounting —
-    /// no boolean is assumed or asserted (cf. `Inhale`/`Exhale`).
+    /// no boolean is assumed or asserted (cf. `Exhale`).
     ///
     /// `bind` says where the chunk's **value** comes from. It is always written
     /// and never defaulted: producing a value is the operation with soundness
@@ -159,7 +159,7 @@ pub enum HeapInst {
     },
     /// `h := base - <loc> @ <perm>`. Subtracts the single location chunk at
     /// `loc` with permission `perm` from `base`. Pure heap accounting — no
-    /// boolean is assumed or asserted (cf. `Inhale`/`Exhale`).
+    /// boolean is assumed or asserted (cf. `Exhale`).
     Sub {
         base: HeapVal,
         loc: Val,
@@ -183,8 +183,13 @@ pub enum HeapInst {
         q: Box<QuantChunks>,
     },
 
-    /// Add the scaled footprint and assume its condition.
-    /// The caller supplies the values through `bind`.
+    /// `h, e := base inhale R(args) @ perm with bind`. Adds the scaled footprint of `R`,
+    /// with the values from `bind`, and yields the Boolean of `R` for them.
+    ///
+    /// The inhale does not assume the Boolean: `assume e` has to follow it directly, under
+    /// the same path condition. The inhale relies on it, because `R` was shown to have no
+    /// negative amount, and no location twice in a set, only where its Boolean holds. Nothing
+    /// checks that the `assume` is there.
     Inhale {
         base: HeapVal,
         /// Where the produced footprint's values come from. `Fresh` havocs each
@@ -195,7 +200,8 @@ pub enum HeapInst {
         call: ResourceCall,
         perm: PermVal,
     },
-    /// Check the scaled footprint and assert its condition.
+    /// Check the scaled footprint and assert its Boolean, both in this one instruction, so
+    /// that nobody can take the one and forget the other (cf. [`Self::Inhale`]).
     Exhale {
         outputs: ExhaleOutputs,
         base: HeapVal,
@@ -250,7 +256,7 @@ impl HeapInst {
             HeapInst::Sub {
                 yields_value: true,
                 ..
-            }
+            } | HeapInst::Inhale { .. }
         ) || self.snap_yield().is_some()
     }
 
