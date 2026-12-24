@@ -219,3 +219,33 @@ method opened(x: Ref, y: Ref, b: Bool)
     assert x != y
   }
 }
+
+// Two amounts that fit, until one of them grows.
+method aHalfBecomesAWhole(x: Ref, y: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  inhale acc(x.f, 1/2)
+  assert x != y
+}
+
+method aHalfBecomesAWholeOnABranch(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  if (b) { inhale acc(x.f, 1/2) }
+  assert b ==> x != y
+}
+
+// They fit where `b` holds, and are too much where it does not.
+method theyFitUnderACondition(x: Ref, y: Ref, b: Bool)
+  requires (b ==> acc(x.f, 1/2)) && (!b ==> acc(x.f)) && acc(y.f, 1/2)
+{
+  assert !b ==> x != y
+}
+
+// What is held after a join is one amount with two branches, and no more than the whole.
+method anotherAmountOnEachBranch(x: Ref, b: Bool, p: Perm, q: Perm)
+  requires none < p && none < q
+{
+  if (b) { inhale acc(x.f, p) } else { inhale acc(x.f, q) }
+  assert perm(x.f) <= write
+}

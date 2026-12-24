@@ -177,3 +177,31 @@ method opened(x: Ref, y: Ref, b: Bool)
     assert x != y //~ ERROR: assertion failed
   }
 }
+
+method aHalfBecomesMoreButFits(x: Ref, y: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/4)
+{
+  inhale acc(x.f, 1/4)
+  assert x != y //~ ERROR: assertion failed
+}
+
+method aHalfBecomesAWholeOnABranch(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  if (b) { inhale acc(x.f, 1/2) }
+  assert x != y //~ ERROR: assertion failed
+}
+
+method theyFitUnderACondition(x: Ref, y: Ref, b: Bool)
+  requires (b ==> acc(x.f, 1/2)) && (!b ==> acc(x.f)) && acc(y.f, 1/2)
+{
+  assert x != y //~ ERROR: assertion failed
+}
+
+// The amount after a join may be a whole.
+method anotherAmountOnEachBranch(x: Ref, b: Bool, p: Perm, q: Perm)
+  requires none < p && none < q
+{
+  if (b) { inhale acc(x.f, p) } else { inhale acc(x.f, q) }
+  assert perm(x.f) < write //~ ERROR: assertion failed
+}
