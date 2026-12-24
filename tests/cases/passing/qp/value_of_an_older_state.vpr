@@ -1,0 +1,63 @@
+// A call has the value of any earlier one that saw the same values in its set, not only of one
+// of the last few, and wherever the maps come from.
+// suite: no-z3
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+predicate P(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function value(s: Set[Ref]): Int
+  requires P(s)
+
+// Only the first call agrees with the one in `l`, and six others come between.
+method many_calls_between(s: Set[Ref], t: Set[Ref], y: Ref, z: Ref)
+  requires s subset t && y in s && z in t && !(z in s)
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.f)
+{
+  var v: Int := sum(s)
+  z.f := 0
+  label l
+  y.f := 1
+  var v1: Int := sum(s)
+  y.f := 2
+  var v2: Int := sum(s)
+  y.f := 3
+  var v3: Int := sum(s)
+  y.f := 4
+  var v4: Int := sum(s)
+  y.f := 5
+  var v5: Int := sum(s)
+  y.f := 6
+  var v6: Int := sum(s)
+  assert old[l](sum(s)) == v
+}
+
+// The same for the value of a predicate.
+method folded_again(s: Set[Ref], t: Set[Ref], z: Ref)
+  requires s subset t && z in t && !(z in s)
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.f)
+{
+  fold P(s)
+  var v: Int := value(s)
+  unfold P(s)
+  z.f := 0
+  fold P(s)
+  assert value(s) == v
+}
+
+// The call in the branch agrees with the first one only there, the last one with that.
+method agrees_in_a_branch(s: Set[Ref], t: Set[Ref], z: Ref, b: Bool)
+  requires s subset t && z in t && (b ==> !(z in s))
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.f)
+{
+  var v: Int := sum(s)
+  z.f := 0
+  if (b) {
+    var w: Int := sum(s)
+    assert w == v
+  }
+  var u: Int := sum(s)
+  assert b ==> u == v
+}

@@ -75,19 +75,16 @@
 //! its quantifiers. These are verified before the methods and their contracts, which name only
 //! a quantifier that has a name by then: nothing else compares it over two maps.
 //!
-//! # Relating two calls
+//! # Two maps with the same values on a set
 //!
-//! The terms alone never make two snapshots equal when their maps differ.
-//! [`relate_call_snapshot`] does: a call's snapshot is compared with the
-//! snapshots of earlier calls of the same resource on the same arguments, and
-//! where every member that differs is a quantified slot whose maps agree on
-//! its locations (proven at a fresh binding, so the goal is ground), the two
-//! snapshots are assumed equal under the call's path condition.
+//! The terms alone never make `restrict(m1, S)` and `restrict(m2, S)` equal if the maps
+//! differ. [`relate`] does: where a map is restricted to a slot's locations, it is
+//! compared with the ones that were restricted to them before. If the two agree at a new
+//! location of the set, which stands for any, they are assumed to be equal on it.
 //!
 //! [`Heap::part_of`]: crate::verify::heap::Heap::part_of
 
-use crate::verify::egraph::Id;
-use std::rc::Rc;
+use crate::verify::egraph::{FALSE, Id, TRUE};
 use std::sync::Arc;
 
 use crate::verify::cert::{BodyRecipe, SeedRef, map_operands};
@@ -101,7 +98,7 @@ use crate::verify::heap::value::{Map, emit};
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::quant::{Canonical, QuantRecipe, Resolved, Stand, intern_nested, splice};
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, PreparedTrigger};
-use crate::vmir::{self, BinOp, InstKind, MemberId, PermInst, Polarity, Type, Val};
+use crate::vmir::{self, BinOp, InstKind, PermInst, Polarity, Type, Val};
 
 /// The locations of a quantified footprint slot, as a function of the call
 /// (see the module docs).
@@ -548,187 +545,115 @@ fn apply(ctx: &mut VerifyContext<'_>, func: FuncId, args: &[Value]) -> Value {
     Value { id, recipe }
 }
 
-/// What one footprint slot of a frame-only exhale's snapshot was built from,
-/// for [`relate_call_snapshot`].
+/// A map that was restricted to some locations, as [`relate`] keeps it.
 #[derive(Clone)]
-pub(crate) enum SnapSlot {
-    /// A single location: its member is compared as a term.
-    Single,
-    /// A chunk set of `q` at the captures `caps`, whose locations are `locs`, framed by `map`.
-    /// `present` says where the snapshot has a member for it.
-    Set {
-        q: Rc<vmir::QuantChunks>,
-        caps: Captures,
-        locs: Id,
-        map: Id,
-        present: Id,
-    },
-    /// Not a frame-only exhale's slot.
-    Untracked,
+pub(crate) struct Restricted {
+    /// The locations and, to find them faster, the function that names them.
+    func: FuncId,
+    locs: Id,
+    map: Id,
+    /// The map on these locations.
+    value: Id,
 }
 
-/// A heap-dependent call's snapshot, as [`relate_call_snapshot`] keeps it.
-#[derive(Clone)]
-pub(crate) struct CallSnap {
-    pub(crate) resource: MemberId,
-    pub(crate) args: Vec<Id>,
-    pub(crate) snap: Id,
-    pub(crate) members: Vec<Id>,
-    pub(crate) slots: Vec<SnapSlot>,
-}
-
-/// How many earlier calls a call's snapshot is compared with: each comparison
-/// that fails costs a proof per differing slot.
-const EARLIER_CALLS: usize = 4;
-
-/// Relate the snapshot of a call to those of earlier calls of the same
-/// resource on the same arguments (see the module docs): the first that
-/// agrees with it on every footprint is assumed equal to it under `pc`.
-/// Otherwise the call is kept for later calls to compare with.
-pub(crate) fn relate_call_snapshot(
+/// Relate the map `map` on the locations `locs`, those of the set `q` at `caps`, to the earlier
+/// maps that were restricted to the same locations (see the module docs). If one of them has the
+/// same values there, the two are assumed to be equal on them under `pc`.
+pub(crate) fn relate(
     ctx: &mut VerifyContext<'_>,
-    new: CallSnap,
+    func: FuncId,
+    (q, caps): (&vmir::QuantChunks, &Captures),
+    map: Id,
+    locs: Id,
     pc: &[(Id, Polarity)],
 ) {
-    let same_args = |ctx: &VerifyContext<'_>, a: &[Id], b: &[Id]| {
-        a.len() == b.len()
-            && a.iter()
-                .zip(b)
-                .all(|(&x, &y)| ctx.egraph.find(x) == ctx.egraph.find(y))
-    };
-    let earlier: Vec<CallSnap> = ctx
-        .call_snaps
-        .iter()
-        .rev()
-        .filter(|old| old.resource == new.resource && same_args(ctx, &old.args, &new.args))
-        .take(EARLIER_CALLS)
-        .cloned()
-        .collect();
-    for old in earlier {
-        if ctx.egraph.find(old.snap) == ctx.egraph.find(new.snap) {
-            return;
-        }
-        if agree_on_footprints(ctx, &old, &new, pc) {
-            crate::verify::qp_trace::note(|| {
-                "call snapshot: agrees with an earlier call's on every footprint".to_string()
-            });
-            if pc.is_empty() {
-                ctx.union(old.snap, new.snap);
-            } else {
-                let (a, b) = (old.snap, new.snap);
-                let eq = expr!(ctx, { a } == { b });
-                ctx.assume_guarded(eq, pc.iter().rev().copied());
-            }
-            return;
-        }
-    }
-    ctx.call_snaps.push(new);
-}
-
-/// Whether every member in which `old` and `new` differ is a quantified slot
-/// that is present in both alike and whose two maps provably agree on its locations under
-/// `pc`.
-///
-/// The locations of a slot can depend on the values of the slots before it. So the slots are
-/// compared in order, and those that agree already count as equal for the ones after them.
-fn agree_on_footprints(
-    ctx: &mut VerifyContext<'_>,
-    old: &CallSnap,
-    new: &CallSnap,
-    pc: &[(Id, Polarity)],
-) -> bool {
-    let mut agreed: Vec<[Id; 2]> = Vec::new();
-    let slots = old.slots.iter().zip(&new.slots);
-    let members = old.members.iter().zip(&new.members);
-    slots.zip(members).all(|((old, new), (&a, &b))| {
-        if ctx.egraph.find(a) == ctx.egraph.find(b) {
-            return true;
-        }
-        let (
-            &SnapSlot::Set {
-                locs: old_locs,
-                map: old_map,
-                present: was_present,
-                ..
-            },
-            SnapSlot::Set {
-                q,
-                caps,
-                locs,
-                map,
-                present,
-            },
-        ) = (old, new)
-        else {
-            return false;
-        };
-        let present_alike = expr!(ctx, { was_present } == { *present });
-        let agree = equal_after(ctx, [old_locs, *locs], &agreed)
-            && ctx.prove_under_pc(
-                present_alike,
-                pc,
-                Effort::Probe,
-                crate::verify::origin::Obligation::ValueAgree,
-            )
-            && agree_on_footprint(ctx, q, caps, old_map, *map, pc);
-        if agree {
-            let kind = LocationKind::from_addr_type(&q.loc_ty).expect("QP loc_ty must be Addr");
-            let values = [(old_map, old_locs), (*map, *locs)].map(|(map, locs)| {
-                restricted(ctx, &kind, &Value::plain(map), &Value::plain(locs)).id
-            });
-            agreed.extend([values, [a, b]]);
-        }
-        agree
-    })
-}
-
-/// Whether the terms `a` and `b` are equal if both of each pair in `equal` are.
-fn equal_after(ctx: &mut VerifyContext<'_>, [a, b]: [Id; 2], equal: &[[Id; 2]]) -> bool {
-    if ctx.egraph.find(a) == ctx.egraph.find(b) {
-        return true;
-    }
-    !equal.is_empty()
-        && ctx.with_scratch_graph(|ctx| {
-            for &[l, r] in equal {
-                ctx.union(l, r);
-            }
-            ctx.egraph.rebuild();
-            ctx.egraph.find(a) == ctx.egraph.find(b)
-        })
-}
-
-/// Whether `m1` and `m2` agree on the footprint of `q` at `caps` under `pc`:
-/// at a fresh binding, where it holds a positive amount.
-fn agree_on_footprint(
-    ctx: &mut VerifyContext<'_>,
-    q: &vmir::QuantChunks,
-    caps: &Captures,
-    m1: Id,
-    m2: Id,
-    pc: &[(Id, Polarity)],
-) -> bool {
     let kind = LocationKind::from_addr_type(&q.loc_ty).expect("QP loc_ty must be Addr");
+    let value = restricted(ctx, &kind, &Value::plain(map), &Value::plain(locs)).id;
+    let new = Restricted {
+        func,
+        locs,
+        map,
+        value,
+    };
+    let same = |ctx: &VerifyContext<'_>, a, b| ctx.egraph.find(a) == ctx.egraph.find(b);
+    let earlier = ctx.restricted.iter().rev().filter(|old| old.func == func);
+    let earlier: Vec<Restricted> = earlier.cloned().collect();
+    if earlier.iter().any(|old| same(ctx, old.value, value)) {
+        return;
+    }
+    if !earlier.is_empty()
+        && let Some(old) = one_that_agrees(ctx, (q, caps), &earlier, &new, pc)
+    {
+        crate::verify::qp_trace::note(|| {
+            "restricted map: agrees with an earlier one on its locations".to_string()
+        });
+        let eq = expr!(ctx, { old } == { value });
+        ctx.assume_guarded(eq, pc.iter().rev().copied());
+        ctx.egraph.rebuild();
+        if same(ctx, old, value) {
+            return;
+        }
+    }
+    // Also where it equals an earlier one under a condition only: behind that, a later map can
+    // agree with this one and not with the other.
+    ctx.restricted.push(new);
+}
+
+/// One of `earlier` that has the locations of `new`, and there the same values under `pc`.
+///
+/// Whether there is one is a single question: each is read at a new location of its own, and
+/// one of them is to agree there. So a map that agrees with none costs one question, however
+/// many there are. Which one it is, is then asked by halves. The last question is about one map
+/// alone, and what holds at a new location holds at all.
+fn one_that_agrees(
+    ctx: &mut VerifyContext<'_>,
+    (q, caps): (&vmir::QuantChunks, &Captures),
+    earlier: &[Restricted],
+    new: &Restricted,
+    pc: &[(Id, Polarity)],
+) -> Option<Id> {
+    let same = |ctx: &VerifyContext<'_>, a, b| ctx.egraph.find(a) == ctx.egraph.find(b);
+    let kind = LocationKind::from_addr_type(&q.loc_ty).expect("QP loc_ty must be Addr");
+    let map = Map(&kind);
     ctx.with_scratch_graph(|ctx| {
-        let xs = fresh_binders(ctx, q);
-        // An instance the walk cannot evaluate proves nothing here.
-        let Ok(inst) = eval_qp_instance(ctx, caps, q, &xs, pc) else {
-            return false;
+        // Which locations a later slot has can depend on the values of the ones before it, of
+        // which only `pc` says that they are equal.
+        for &(lit, p) in pc {
+            ctx.union(lit, if p == Polarity::Positive { TRUE } else { FALSE });
+        }
+        ctx.egraph.rebuild();
+        let mut open: Vec<(Id, Id)> = Vec::new();
+        for old in earlier {
+            if !same(ctx, old.locs, new.locs) {
+                continue;
+            }
+            let xs = fresh_binders(ctx, q);
+            // An instance the walk cannot evaluate proves nothing here.
+            let inst = eval_qp_instance(ctx, caps, q, &xs, pc).ok()?;
+            let held = inst.perm.is_held(ctx);
+            let there = map.read_at(ctx, old.map, inst.addr);
+            let here = map.read_at(ctx, new.map, inst.addr);
+            let equal = expr!(ctx, { there } == { here });
+            open.push((expr!(ctx, if {held} then {equal} else true), old.value));
+        }
+        let one_of = |ctx: &mut VerifyContext<'_>, of: &[(Id, Id)]| {
+            let mut any = expr!(ctx, false);
+            for &(agrees, _) in of {
+                any = expr!(ctx, if {agrees} then true else {any});
+            }
+            let obligation = crate::verify::origin::Obligation::ValueAgree;
+            ctx.prove_under_pc(any, pc, Effort::Obligation, obligation)
         };
-        let p = inst.perm.to_id(ctx);
-        let held = expr!(ctx, (0 / 1) < r { p });
-        let map = Map(&kind);
-        let (v1, v2) = (
-            map.read_at(ctx, m1, inst.addr),
-            map.read_at(ctx, m2, inst.addr),
-        );
-        let eq = expr!(ctx, { v1 } == { v2 });
-        let mut pc = pc.to_vec();
-        pc.push((held, Polarity::Positive));
-        ctx.prove_under_pc(
-            eq,
-            &pc,
-            Effort::Obligation,
-            crate::verify::origin::Obligation::ValueAgree,
-        )
+        let mut open = &open[..];
+        if open.is_empty() || !one_of(ctx, open) {
+            return None;
+        }
+        while open.len() > 1 {
+            let halves = open.split_at(open.len() / 2);
+            open = [halves.0, halves.1]
+                .into_iter()
+                .find(|half| one_of(ctx, half))?;
+        }
+        open.first().map(|&(_, value)| value)
     })
 }

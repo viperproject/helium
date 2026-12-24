@@ -6,8 +6,7 @@ use crate::verify::eval::{
     get_heap_unrehomed, pc_lits_raw, perm_recipe, pure_obligations,
 };
 use crate::verify::heap::{
-    Access, ConsumeMode, HeldRecipe, Loc, Locations, QpCheck, QuantSpec, ReadRecipe, SnapSlot,
-    Value,
+    Access, ConsumeMode, HeldRecipe, Loc, Locations, QpCheck, QuantSpec, ReadRecipe, Value,
 };
 use std::rc::Rc;
 
@@ -616,9 +615,6 @@ struct FootprintResult {
     /// How the check of a frame-only walk framed each slot, in slot order;
     /// `None` in any other walk and in a rebuild ([`Direction::Build`]).
     slot_frames: Vec<Option<SlotFrame>>,
-    /// What each slot's snapshot member was built from, in slot order
-    /// (frame-only walks; [`SnapSlot::Untracked`] otherwise).
-    slot_snaps: Vec<SnapSlot>,
 }
 
 /// How a frame-only exhale framed one footprint slot.
@@ -679,7 +675,6 @@ fn walk_footprint(
     // What the locations of later slots name of each slot.
     let mut named: Vec<Value> = Vec::with_capacity(def.footprint.len());
     let mut frames: Vec<Option<SlotFrame>> = Vec::with_capacity(def.footprint.len());
-    let mut snaps: Vec<SnapSlot> = Vec::with_capacity(def.footprint.len());
     let mut members = Vec::with_capacity(def.footprint.len());
     let walk = SlotWalk {
         resource,
@@ -704,7 +699,6 @@ fn walk_footprint(
             present,
             member,
             frame,
-            snap,
         } = match &slot.shape {
             SlotShape::Single { addr, perm } => walk_single_slot(
                 ctx, &walk, i, &slot.kind, &slot.elem, addr, perm, &values, &recipes, &mut heap,
@@ -758,7 +752,6 @@ fn walk_footprint(
             false => in_member,
         });
         frames.push(frame);
-        snaps.push(snap);
     }
     // The body boolean over params ++ all slot values.
     // Its calls are stated under `pc_lits`, each behind the conditions in front
@@ -793,7 +786,6 @@ fn walk_footprint(
         slot_recipes: recipes,
         slot_named,
         slot_frames: frames,
-        slot_snaps: snaps,
     })
 }
 
@@ -827,8 +819,6 @@ struct SlotOut {
     /// How a frame-only walk framed the slot (see
     /// [`FootprintResult::slot_frames`]).
     frame: Option<SlotFrame>,
-    /// What the member was built from (see [`FootprintResult::slot_snaps`]).
-    snap: SnapSlot,
 }
 
 /// The value of `slot` as the locations of later slots name it: a function of the snapshot,
@@ -985,11 +975,6 @@ fn walk_single_slot(
         present,
         member,
         frame,
-        snap: if w.frame_only {
-            SnapSlot::Single
-        } else {
-            SnapSlot::Untracked
-        },
     })
 }
 
@@ -1066,14 +1051,13 @@ fn walk_qp_slot(
     // compared with others; that of a method's contract keeps the map.
     let slot_locs = locs.as_ref();
     let locs = slot_locs.map(|locs| slot_locations(ctx, w, locs, named));
-    let out = |ctx: &mut VerifyContext<'_>, value: Value, named: Value, frame, snap| SlotOut {
+    let out = |ctx: &mut VerifyContext<'_>, value: Value, named: Value, frame| SlotOut {
         member: ctx.option_member(elem.clone(), present, named.id),
         value: value.id,
         recipe: value.recipe,
         named,
         present,
         frame,
-        snap,
     };
     // A rebuild takes the slot's value from what stands for it: the map of the
     // holders that framed the set at the check, for every binding. Nothing is
@@ -1088,7 +1072,7 @@ fn walk_qp_slot(
         let locs = locs.expect("only a function's precondition is rebuilt");
         let map = Value::plain(map);
         let named = crate::verify::heap::restricted(ctx, &kind, &map, &locs);
-        return Ok(out(ctx, map, named, None, SnapSlot::Untracked));
+        return Ok(out(ctx, map, named, None));
     }
     let cap_recipes = caps_r
         .iter()
@@ -1143,7 +1127,7 @@ fn walk_qp_slot(
                 ..named.clone()
             };
             *heap = heap.produce(ctx, Access::Set(spec), value.clone(), w.pc_lits)?;
-            Ok(out(ctx, value, named, None, SnapSlot::Untracked))
+            Ok(out(ctx, value, named, None))
         }
         Direction::Consume => {
             let spec = QuantSpec {
@@ -1174,7 +1158,7 @@ fn walk_qp_slot(
                 (None, map, None)
             };
             let Some(locs) = locs else {
-                return Ok(out(ctx, map.clone(), map, frame, SnapSlot::Untracked));
+                return Ok(out(ctx, map.clone(), map, frame));
             };
             if let Some(all) = &part_of {
                 crate::verify::heap::within(ctx, &kind, &locs, all);
@@ -1192,14 +1176,13 @@ fn walk_qp_slot(
             }
             let pc_r = w.call_r.map(|call| &call.pc[..]);
             let named = crate::verify::heap::folded(ctx, &kind, &map, &locs, &pc, pc_r);
-            let snap = SnapSlot::Set {
-                q: q.clone(),
-                caps,
-                locs: locs.id,
-                map: map.id,
-                present,
-            };
-            Ok(out(ctx, map, named, frame, snap))
+            // In a method only: a certificate walk makes one call per position, and what a
+            // throwaway graph learns ends with it.
+            if ctx.recipe.is_none() && !ctx.egraph.is_scratch() {
+                let (func, _) = slot_locs.expect("they are named").definition();
+                crate::verify::heap::relate(ctx, func, (q, &caps), map.id, locs.id, &pc);
+            }
+            Ok(out(ctx, map, named, frame))
         }
         Direction::Build => unreachable!("a rebuild returned above"),
     }
@@ -1547,7 +1530,6 @@ fn eval_resource_op(
         members,
         slot_recipes,
         slot_named,
-        slot_snaps,
         ..
     } = walk_footprint(
         ctx,
@@ -1578,7 +1560,7 @@ fn eval_resource_op(
         state.push_val(bool, Type::Bool, None);
     }
     if let Some(res_id) = hi.snap_yield() {
-        let s = build_snapshot(ctx, res_id, members.clone());
+        let s = build_snapshot(ctx, res_id, members);
         // A certificate walk mirrors the snapshot member by member (see
         // [`snapshot_recipe`]). Only a frame-only exhale (a function's
         // precondition check) is ever reached during a recipe walk; a
@@ -1595,19 +1577,6 @@ fn eval_resource_op(
             &pc_lits,
         )?;
         state.push_val(s, Type::Snap(res_id), recipe);
-        // A call's snapshot shares an earlier call's where they agree on every
-        // footprint (`heap::restrict`). Method walks only: a certificate walk
-        // makes one call per position, and a scratch graph's terms die with it.
-        if frame_only && ctx.recipe.is_none() && !ctx.egraph.is_scratch() {
-            let call = crate::verify::heap::CallSnap {
-                resource: res_id,
-                args: args.clone(),
-                snap: s,
-                members,
-                slots: slot_snaps,
-            };
-            crate::verify::heap::relate_call_snapshot(ctx, call, &pc_lits);
-        }
     }
     Ok(())
 }
