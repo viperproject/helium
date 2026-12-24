@@ -1,0 +1,69 @@
+// Must FAIL. What a call in a contract says is known only behind the conditions and the
+// permissions in front of it. Silicon rejects.
+field f: Int
+field z: Int
+
+predicate B(b: Bool) { b }
+
+function open(b: Bool): Int
+  requires B(b)
+  ensures b
+{ unfolding B(b) in 1 }
+
+method needs_a_permission(b: Bool)
+  requires B(b) && open(b) == 1
+
+// Nobody holds `B(false)`. If the call spoke before that is found, it would prove everything.
+method permission_is_missing()
+{
+  needs_a_permission(false) //~ ERROR: insufficient permission
+  assert false
+}
+
+method permission_is_missing_inline()
+{
+  exhale B(false) && open(false) == 1 //~ ERROR: insufficient permission
+}
+
+predicate P(t: Set[Ref]) { forall r: Ref :: { r in t } r in t ==> acc(r.f) }
+
+function at(s: Set[Ref], l: Ref): Int
+  requires l in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  ensures result == l.f
+{ l.f }
+
+// Inside of `P(t)`, `at` reads the locations of `s`: they are among those of `t`, because
+// `s subset t` stands in front. That must not prove `s subset t` where the contract is used.
+define body P(t) && s subset t && l in s && (unfolding P(t) in at(s, l) == at(s, l)) && acc(x.z)
+
+method needs_subset(s: Set[Ref], t: Set[Ref], l: Ref, x: Ref)
+  requires body
+
+function reads_subset(s: Set[Ref], t: Set[Ref], l: Ref, x: Ref): Int
+  requires body
+
+// `l` is in `s` and not in `t`, and `P(t)` is folded with two values of `l.f`.
+define not_a_subset {
+  l.f := 0
+  var a: Int := at(s, l)
+  fold acc(P(t), 1/2)
+  l.f := 1
+  var c: Int := at(s, l)
+  fold acc(P(t), 1/2)
+}
+
+method called(s: Set[Ref], t: Set[Ref], u: Set[Ref], l: Ref, x: Ref)
+  requires l in s && !(l in t) && u == s union t && acc(x.z)
+  requires forall r: Ref :: { r in u } r in u ==> acc(r.f)
+{
+  not_a_subset
+  needs_subset(s, t, l, x) //~ ERROR: assertion failed
+}
+
+method called_function(s: Set[Ref], t: Set[Ref], u: Set[Ref], l: Ref, x: Ref)
+  requires l in s && !(l in t) && u == s union t && acc(x.z)
+  requires forall r: Ref :: { r in u } r in u ==> acc(r.f)
+{
+  not_a_subset
+  var e: Int := reads_subset(s, t, l, x) //~ ERROR: assertion failed
+}

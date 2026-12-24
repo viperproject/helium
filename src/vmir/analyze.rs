@@ -507,10 +507,7 @@ mod tests {
             amounts: Amounts::Exact,
             body: ResourceBody {
                 insts: vec![],
-                res: (
-                    HeapVal::Empty,
-                    Val::Literal(crate::vmir::Literal::Bool(true)),
-                ),
+                res: HeapVal::Empty,
             },
         })
     }

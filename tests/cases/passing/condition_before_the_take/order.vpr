@@ -1,0 +1,23 @@
+// An exhale goes from left to right: a condition is proven where it stands, and holds for the
+// takes behind it. Values are those from before, `perm` is what is left.
+field f: Int
+
+method order(x: Ref, y: Ref, b: Bool, p: Perm)
+  requires acc(x.f) && x.f == 1 && acc(y.f)
+  requires p > none && p < 1/2
+{
+  exhale acc(x.f, 1/2) && perm(x.f) == 1/2 && x.f == 1
+    && (b ==> p > none && acc(x.f, p) && perm(x.f) == 1/2 - p && acc(y.f, b ? p : none - p))
+    && (b ? acc(y.f, 1/4) && y.f == y.f : acc(y.f, 1/2))
+  assert !b ==> perm(y.f) == 1/2
+  assert b ==> perm(x.f) == 1/2 - p && perm(y.f) == 3/4 - p
+}
+
+method set_behind_its_condition(s: Set[Ref], b: Bool, p: Perm)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/2)
+  requires b && p == 1/4
+{
+  exhale p == 1/4 && b
+    && (forall r: Ref :: { r in s } r in s ==> acc(r.f, b ? p : none - p))
+    && (forall r: Ref :: { r in s } r in s ==> acc(r.f, p))
+}

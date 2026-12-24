@@ -394,8 +394,9 @@ fn eval_heap_inst(
 
 /// Evaluate one instruction of a resource body (well-formedness pass). Resource
 /// bodies emit `Pure`/`Heap`; `unfold` is the one heap op handled specially
-/// (shared with method bodies), the rest go through `eval_heap_inst`. The
-/// effectful variants (`Assume`/`Assert`/`Refute`) are not produced here.
+/// (shared with method bodies), the rest go through `eval_heap_inst`. An `Assert` is an
+/// obligation of the body itself, such as the precondition of a call, and is proven here. An
+/// `Assume` is a condition of the resource and only recorded. `Refute` does not occur.
 fn eval_resource_body_inst(
     ctx: &mut VerifyContext<'_>,
     state: &mut EvalState,
@@ -462,7 +463,18 @@ fn eval_resource_body_inst(
                 return Err(VerifyError::AssertionFailed);
             }
         }
-        InstKind::Assume(_) | InstKind::Refute(_) => {
+        // A condition of the resource, where it stands. Whoever exhales the resource has to
+        // prove it before anything behind it is taken. It is only recorded: what stands
+        // behind it has it as a path condition. Were it a fact of this graph, a certificate
+        // could say something that rests on it (`restrict::within`) without that condition.
+        InstKind::Assume(val) => {
+            let v =
+                state.require_recipe(val, "purify: a condition of a resource without a recipe")?;
+            let conds = state.recipe_pc(&inst.pc)?;
+            let rb = ctx.recipe.as_mut().expect("resource walk builds a recipe");
+            rb.emit_condition(v, &conds);
+        }
+        InstKind::Refute(_) => {
             return Err(VerifyError::Unimplemented(
                 "effectful inst in resource body",
             ));
@@ -587,7 +599,7 @@ enum ValueSource {
 }
 
 /// The direction of a footprint walk: consume a held footprint and **assert** the
-/// resource's boolean (`fold`/`snap`), or produce one and **assume** it
+/// resource's conditions (`fold`/`snap`), or produce one and **assume** them
 /// (`inhale`). `Build` only builds the snapshot a frame-only exhale
 /// yields, with no heap effect and no check (see [`frame_snapshot`]).
 enum Direction {
@@ -634,9 +646,8 @@ pub(crate) enum SlotFrame {
 /// slot's heap effect to the `base` accumulator (subtract for `Consume`, union
 /// for `Produce`; permission scaled by `scale` when `Some`), and thread the
 /// actual value through `subst` so a value-dependent inner address (e.g.
-/// `P(this.next)`) resolves. Finally graft the body boolean and discharge it per
-/// `direction` (`Consume` asserts under `pc_lits`, `Produce` assumes it guarded
-/// by them).
+/// `P(this.next)`) resolves. The conditions of the resource are proven where they
+/// stand (`Consume`, see [`SlotWalk::between_slots`]) or assumed at the end (`Produce`).
 ///
 /// The caller owns everything *around* the slots: the predicate-chunk add/remove
 /// (bracketing differs — `fold` adds after, `unfold` removes before) and what to
@@ -654,7 +665,7 @@ fn walk_footprint(
     direction: Direction,
     scale: Option<Scale>,
     pc_lits: &[(Id, Polarity)],
-    // The guard under which the body boolean is discharged (asserted for
+    // The guard under which the conditions are discharged (asserted for
     // `Consume`, assumed for `Produce`). Usually `pc_lits`; an `inhale` passes
     // `[0 < scale]` since it carries no path condition.
     bool_guard: &[(Id, Polarity)],
@@ -675,6 +686,7 @@ fn walk_footprint(
     let mut heap = base;
     let mut values: Vec<Id> = Vec::with_capacity(def.footprint.len());
     let mut built: Vec<Id> = Vec::new();
+    let mut assumed: Vec<Id> = Vec::new();
     let mut recipes: Vec<Option<Val>> = Vec::with_capacity(def.footprint.len());
     let mut slot_named: Vec<Option<Val>> = Vec::with_capacity(def.footprint.len());
     // What the locations of later slots name of each slot.
@@ -694,11 +706,7 @@ fn walk_footprint(
         frame_only,
     };
     for (i, slot) in def.footprint.iter().enumerate() {
-        if !slot.tokens.token_steps.is_empty() {
-            let resolve = |r: &SeedRef| r.resolve(args, &values, &built);
-            let (steps, _) = slot.tokens.build_steps(ctx, resolve, pc_lits);
-            built.extend(steps);
-        }
+        walk.between_slots(ctx, &slot.front, &values, &mut built, &mut assumed)?;
         let SlotOut {
             value,
             recipe,
@@ -762,35 +770,15 @@ fn walk_footprint(
         frames.push(frame);
         snaps.push(snap);
     }
-    // The body boolean over params ++ all slot values.
-    // Its calls are stated under `pc_lits`, each behind the conditions in front
-    // of it. That the boolean holds is proven or assumed under `bool_guard`.
-    let resolve = |r: &SeedRef| r.resolve(args, &values, &built);
-    let bool_id = def.bool.build(ctx, resolve, pc_lits);
-    match direction {
-        // The precondition/predicate body must hold over the consumed values.
-        Direction::Consume => {
-            if !ctx.prove_under_pc(
-                bool_id,
-                bool_guard,
-                Effort::Obligation,
-                crate::verify::origin::Obligation::ResourceBool,
-            ) {
-                if std::env::var_os("HELIUM_TRACE_ASSERT").is_some() {
-                    eprintln!(
-                        "[assert-fail] resource-bool consume, pc={} lits:\n{}",
-                        bool_guard.len(),
-                        crate::verify::viz::dump_term(ctx, bool_id, 40),
-                    );
-                }
-                return Err(VerifyError::AssertionFailed);
-            }
-        }
-        // The reconstructed body facts hold only where this walk is reached.
-        Direction::Produce => {
-            ctx.assume_guarded(bool_id, bool_guard.iter().rev().copied());
-        }
-        Direction::Build => {}
+    walk.between_slots(ctx, &def.rest, &values, &mut built, &mut assumed)?;
+    // A produce assumes all conditions as one, since each fact repeats the path condition. They
+    // hold only where this walk is reached.
+    if let Some(all) = assumed
+        .into_iter()
+        .rev()
+        .reduce(|rest, v| expr!(ctx, if {v} then {rest} else false))
+    {
+        ctx.assume_guarded(all, bool_guard.iter().rev().copied());
     }
     // Two slots that may hold one location need no fact here: the heap ties
     // their values itself, at a read that meets both or at an exhale that
@@ -822,8 +810,51 @@ struct SlotWalk<'a> {
     frame_only: bool,
 }
 
+impl SlotWalk<'_> {
+    /// State what stands between two slots, or behind the last one: the calls, each behind the
+    /// conditions in front of it, and the conditions. A produce adds these to `assumed`. A
+    /// consume proves them, before the next slot is taken. Where a condition fails, the amount
+    /// of that slot can be anything. What a take says of the heap (there is room for what stays,
+    /// two holders have one value) would then be wrong, and prove `b` in
+    /// `b && acc(x.f, b ? p : -q)`.
+    fn between_slots(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        front: &BodyRecipe,
+        values: &[Id],
+        built: &mut Vec<Id>,
+        assumed: &mut Vec<Id>,
+    ) -> Result<(), VerifyError> {
+        if front.token_steps.is_empty() && front.res == vmir::TRUE {
+            return Ok(());
+        }
+        let resolve = |r: &SeedRef| r.resolve(self.args, values, built);
+        let (steps, holds) = front.build_steps(ctx, resolve, self.pc_lits);
+        built.extend(steps);
+        match self.direction {
+            _ if front.res == vmir::TRUE => {}
+            Direction::Consume => {
+                let what = crate::verify::origin::Obligation::ResourceBool;
+                if !ctx.prove_under_pc(holds, self.bool_guard, Effort::Obligation, what) {
+                    if std::env::var_os("HELIUM_TRACE_ASSERT").is_some() {
+                        eprintln!(
+                            "[assert-fail] resource-bool consume, pc={} lits:\n{}",
+                            self.bool_guard.len(),
+                            crate::verify::viz::dump_term(ctx, holds, 40),
+                        );
+                    }
+                    return Err(VerifyError::AssertionFailed);
+                }
+            }
+            Direction::Produce => assumed.push(holds),
+            Direction::Build => {}
+        }
+        Ok(())
+    }
+}
+
 /// What one walked footprint slot contributes: its value (seen by later slots
-/// and the body boolean), that value's recipe (certificate walks only), and its
+/// and conditions), that value's recipe (certificate walks only), and its
 /// snapshot member `present ? Some(value) : None`.
 struct SlotOut {
     value: Id,
@@ -1063,9 +1094,9 @@ fn walk_qp_slot(
     if ctx.egraph.len() != before {
         ctx.reduce()
     }
-    // The calls in the set say something only behind the conditions in front of it. The
-    // set is taken before the walk proves those. The ones that are known to hold already
-    // are dropped, so that the calls can be used now. The others stay as conditions.
+    // The calls in the set say something only behind the conditions in front of it. The ones
+    // that are known to hold already are dropped, so that the calls can be used now. The
+    // others, such as those of a branch, stay as conditions.
     if let Direction::Consume = w.direction {
         let mut pc = w.pc_lits.to_vec();
         guards.retain(|&guard| {
@@ -1148,8 +1179,8 @@ fn walk_qp_slot(
                 }
                 _ => map,
             };
-            // Well-formedness was proven by the certificate walk; the body
-            // boolean assumed after the slots carries the facts it relied on.
+            // Well-formedness was proven by the certificate walk; the conditions
+            // assumed after the slots carry the facts it relied on.
             let spec = QuantSpec {
                 q: q.clone(),
                 caps,
@@ -2825,7 +2856,7 @@ pub(crate) fn verify_resource(
     // A two-state (`Ctx`) resource needs no special seeding: its pre-state
     // arrives as the trailing snapshot parameter (a fresh symbolic like any
     // other param) and its body's entry bound `inhale` reconstructs the pre-state
-    // heap, implicitly assuming the precondition resource's boolean.
+    // heap, implicitly assuming the precondition resource's conditions.
     let mut state = EvalState::with_args(params, resource.params.clone());
 
     crate::verify::qp_trace::begin_unit("resource", resource_name);
@@ -2843,17 +2874,12 @@ pub(crate) fn verify_resource(
     )?;
 
     // Capture the body as a pure recipe (add-only; imports no e-classes). Each
-    // call site rebuilds the footprint addresses/permissions and the body boolean
+    // call site rebuilds the footprint addresses/permissions and the conditions
     // from the recipe and re-derives any merge it needs itself (Finding C).
-    // Slot address/permission recipes and the body boolean are sliced out of
+    // Slot address/permission recipes and the conditions are sliced out of
     // the shared step stream the walk built.
     let rb = ctx.recipe.take().expect("resource walk builds a recipe");
-    let bool_r = state
-        .recipe_of(&body.res.1)
-        .ok_or(VerifyError::Unimplemented(
-            "purify: resource bool without a recipe",
-        ))?;
-    rb.into_resource(&bool_r)
+    rb.into_resource()
 }
 
 /// Verify a non-recursive function and capture its body as a **pure term

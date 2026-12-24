@@ -1,7 +1,7 @@
 //! The instruction [`Sink`]: a mutable buffer of emitted VMIR `Inst`s plus the
 //! running SSA counters and path-condition stack. The instruction set is
 //! uniform; how the resulting stream is interpreted is the caller's concern
-//! (resource delta+bool, method effects, function result).
+//! (resource delta, method effects, function result).
 
 use crate::dhash::HashMap;
 
@@ -52,7 +52,7 @@ pub(crate) enum PairSide {
 
 /// A mutable sink for emitted instructions plus the running counters. The
 /// instruction set is uniform; how the resulting stream is interpreted is the
-/// caller's concern (resource delta+bool, method effects, function result).
+/// caller's concern (resource delta, method effects, function result).
 pub(crate) struct Sink {
     pub insts: Vec<Inst>,
     pub val_base: usize,
@@ -526,6 +526,20 @@ impl Sink {
         let pc = self.guard();
         let node = self.checked_inst(pc, InstKind::Assert(v));
         self.push_inst(node);
+    }
+
+    /// State `v`, conditions of an assertion: assume them, or assert them in the heap
+    /// `proven_in`. The earlier conditions (`Fact`) are left out of the path condition: they
+    /// are stated already.
+    pub fn emit_conditions(&mut self, v: Val, proven_in: Option<HeapVal>) {
+        let conds = self.pc[self.ambient..].iter();
+        let conds = conds.filter(|(_, _, kind)| *kind != PcKind::Fact);
+        let conds = conds.map(|(c, p, _)| (c.clone(), *p)).collect();
+        let pc = PathConds { conds };
+        self.push_inst(match proven_in {
+            None => Inst::new(pc, InstKind::Assume(v)),
+            Some(heap) => Inst::in_heap(pc, heap, InstKind::Assert(v)),
+        });
     }
 
     pub fn emit_refute(&mut self, v: Val) {

@@ -1,0 +1,66 @@
+// KNOWN LIMITATION: should verify, is rejected. Silicon verifies it.
+//
+// Two holders of one location have one value, and holders with different values are at
+// different locations. That is said when a permission for the location is taken, which stands
+// behind the condition, but not always at a read: one holder can be enough for it. An `assert`
+// of the condition fails for the same reason.
+field f: Int
+
+method callee(y: Ref, b: Bool)
+  requires b && acc(y.f, 1/8)
+
+method equal_values(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && x.f == 1 && acc(y.f, 1/2) && y.f == (b ? 1 : 2)
+{
+  inhale x == y
+  callee(y, b) //~ ERROR: assertion failed
+}
+
+method equal_values_exhaled(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && x.f == 1 && acc(y.f, 1/2) && y.f == (b ? 1 : 2)
+{
+  inhale x == y
+  exhale b && acc(y.f, 1/8) //~ ERROR: assertion failed
+}
+
+method same(x: Ref, y: Ref)
+  ensures x == y
+
+method equal_values_behind_a_call(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && x.f == 1 && acc(y.f, 1/2) && y.f == (b ? 1 : 2)
+{
+  same(x, y)
+  callee(y, b) //~ ERROR: assertion failed
+}
+
+method equal_values_behind_a_read(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && x.f == 1 && acc(y.f, 1/2) && y.f == (b ? 1 : 2)
+{
+  same(x, y)
+  var v: Int := y.f
+  callee(y, b) //~ ERROR: assertion failed
+}
+
+// This one verifies.
+method permission_in_front(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && x.f == 1 && acc(y.f, 1/2) && y.f == (b ? 1 : 2)
+{
+  inhale x == y
+  exhale acc(y.f, 1/8) && b
+}
+
+method equal_values_asserted(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && x.f == 1 && acc(y.f, 1/2) && y.f == (b ? 1 : 2)
+{
+  inhale x == y
+  assert b //~ ERROR: assertion failed
+}
+
+method different_callee(x: Ref, y: Ref)
+  requires x != y && acc(x.f, x == y ? write : 1/8)
+
+method different_values(x: Ref, y: Ref)
+  requires acc(x.f, 3/4) && acc(y.f, 1/4) && x.f == 1 && y.f == 2
+{
+  different_callee(x, y) //~ ERROR: assertion failed
+}

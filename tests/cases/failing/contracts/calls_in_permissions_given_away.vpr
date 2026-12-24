@@ -27,13 +27,13 @@ method in_a_branch(x: Ref, b: Bool, c: Bool)
 method calls_amount(x: Ref, b: Bool)
   requires acc(x.f)
 {
-  amount(x, b) //~ ERROR: insufficient permission
+  amount(x, b) //~ ERROR: assertion failed
 }
 
 method calls_location(x: Ref, b: Bool)
   requires acc(x.f)
 {
-  location(x, b) //~ ERROR: insufficient permission
+  location(x, b) //~ ERROR: assertion failed
 }
 
 method calls_in_a_branch(x: Ref, b: Bool, c: Bool)

@@ -7,7 +7,7 @@ use std::fmt::{self, Display, Formatter};
 
 /// A reusable unit of proof.
 ///
-/// A resource computes a heap delta and a boolean condition, and it **always has
+/// A resource computes a heap delta and assumes conditions, and it **always has
 /// a body** — a bodyless Viper predicate is not a resource at all, but the
 /// `function` + `domain` pair it implied (see `translate::decl::predicate`). Its
 /// address function and snapshot type are not stored — they are mechanically
@@ -140,10 +140,16 @@ impl Resource {
     }
 }
 
+/// The permissions and conditions of a resource, in the order of the assertion.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ResourceBody {
+    /// An `assume` states a condition of the resource. An exhale of the resource proves it
+    /// before it takes a permission behind it, and an inhale assumes it. The check of the
+    /// resource does not take it as a fact, so whatever relies on it needs it as a path
+    /// condition.
     pub insts: Vec<Inst>,
-    pub res: (HeapVal, Val),
+    /// The footprint.
+    pub res: HeapVal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -185,7 +191,7 @@ impl<'a> Display for VmirDisplay<'a, &'a Resource> {
             "{}",
             self.with((self.item.params.len(), 0usize, 0usize, &body.insts[..]))
         )?;
-        writeln!(f, "  result: ({}, {})", body.res.0, body.res.1)?;
+        writeln!(f, "  result: {}", body.res)?;
         write!(f, "}}")
     }
 }
@@ -198,7 +204,7 @@ impl<'a> Display for VmirDisplay<'a, &'a ResourceBody> {
             "{}",
             self.with((0usize, 0usize, 0usize, &self.item.insts[..]))
         )?;
-        writeln!(f, "  result: ({}, {})", self.item.res.0, self.item.res.1)?;
+        writeln!(f, "  result: {}", self.item.res)?;
         write!(f, "}}")
     }
 }

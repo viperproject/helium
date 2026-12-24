@@ -134,7 +134,8 @@ pub enum InstKind {
     /// never reach the e-graph as a term. Block-local — a permission has no
     /// join, so nothing carries one across a block boundary.
     Perm(PermInst),
-    /// Assume a boolean fact. Produces no value.
+    /// Assume a boolean fact. Produces no value. In a resource body it is a condition of the
+    /// resource (see [`ResourceBody`](crate::vmir::ResourceBody)).
     Assume(Val),
     /// Assert a boolean obligation. Produces no value.
     Assert(Val),

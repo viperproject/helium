@@ -72,7 +72,7 @@ pub(crate) fn lower_spatial_never<Ext: PureExt>(
     sink.read_only = read_only;
     sink.pair_side = pair_side;
     sink.in_resource_body = true;
-    let (h, bv) = lower_spatial(
+    let h = lower_spatial(
         b,
         env,
         &mut sink,
@@ -83,7 +83,7 @@ pub(crate) fn lower_spatial_never<Ext: PureExt>(
     )?;
     Ok(vmir::ResourceBody {
         insts: sink.insts,
-        res: (h, bv.unwrap_or(TRUE)),
+        res: h,
     })
 }
 
@@ -172,7 +172,7 @@ pub(crate) fn lower_spatial_ensures(
         baseline,
         labeled: &labeled,
     });
-    let (h, bv) = lower_spatial(
+    let h = lower_spatial(
         b,
         env,
         &mut sink,
@@ -183,15 +183,18 @@ pub(crate) fn lower_spatial_ensures(
     )?;
     Ok(vmir::ResourceBody {
         insts: sink.insts,
-        res: (h, bv.unwrap_or(TRUE)),
+        res: h,
     })
 }
 
-/// Lower a `SpatialExp` into a heap delta and an optional boolean.
+/// Lower a `SpatialExp` from left to right: its permissions are added or taken, and its
+/// conditions assumed or asserted. The result is the heap behind it.
 ///
-/// `None` means the spatial expression carries no logical content beyond its
-/// heap chunks — i.e. the boolean is trivially `true`, so an all-permission
-/// expression like `acc(..) && acc(..)` lowers to the heap delta alone.
+/// An `exhale` proves each condition where it stands, before it takes what is behind it. Where
+/// the condition fails, the amounts there can be anything, and what the verifier says of the
+/// heap at a take would be wrong. A resource body states them there for whoever exhales it. An
+/// `inhale` has nothing to prove and assumes them as one at its end: what stands behind a
+/// condition has it as a path condition, and each statement repeats that of its block.
 ///
 /// A branch is encoded into permission fractions rather than a heap multiplexer:
 /// the enclosing `with_cond` path condition gates every `acc`'s permission (see
@@ -207,10 +210,96 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
     mode: SpatialMode,
     old: Option<&OldHeaps>,
     exp: &typed::SpatialExp<Ext>,
+) -> Result<HeapVal, TranslationError> {
+    let at_end = !states_in_place(sink, mode);
+    let (heap, all) = lower_branch(b, env, sink, acc_heap, mode, old, exp, at_end)?;
+    if let Some(v) = all.filter(|_| at_end) {
+        sink.emit_assume(v);
+    }
+    Ok(heap)
+}
+
+/// Whether conditions are stated where they stand, see [`lower_spatial`].
+fn states_in_place(sink: &Sink, mode: SpatialMode) -> bool {
+    sink.in_resource_body || matches!(mode, SpatialMode::Exhale { .. })
+}
+
+/// [`lower_spatial`] for a whole assertion or one branch of it. If the caller needs its
+/// conditions (`needed`), they come back as one boolean; `None` if it has none, as
+/// `acc(..) && acc(..)`.
+fn lower_branch<Ext: PureExt>(
+    b: &TranslationContext<'_>,
+    env: &HashMap<Spur, Val>,
+    sink: &mut Sink,
+    acc_heap: HeapVal,
+    mode: SpatialMode,
+    old: Option<&OldHeaps>,
+    exp: &typed::SpatialExp<Ext>,
+    needed: bool,
+) -> Result<(HeapVal, Option<Val>), TranslationError> {
+    let mut open = states_in_place(sink, mode).then(Vec::new);
+    let out = lower_part(
+        b,
+        env,
+        sink,
+        acc_heap,
+        mode,
+        old,
+        exp,
+        needed,
+        open.as_mut(),
+    )?;
+    state_conditions(sink, mode, open.as_mut());
+    Ok(out)
+}
+
+/// State the conditions that are still `open`, those since the last permission. They are one
+/// statement, because each repeats the path condition of its block.
+fn state_conditions(sink: &mut Sink, mode: SpatialMode, open: Option<&mut Vec<Val>>) {
+    let Some(open) = open else { return };
+    let all = open.drain(..).rev().reduce(|rest, v| {
+        // v && rest  =  v ? rest : false
+        sink.emit_pure(Type::Bool, PureInst::Ternary(v, rest, FALSE))
+    });
+    if let Some(v) = all {
+        sink.emit_conditions(
+            v,
+            match mode {
+                SpatialMode::Inhale => None,
+                SpatialMode::Exhale { value_heap } => Some(value_heap),
+            },
+        );
+    }
+}
+
+/// [`lower_branch`] for a part of a branch. If conditions are stated in place, those after its
+/// last permission are added to `open`, and the caller states them before the next permission.
+fn lower_part<Ext: PureExt>(
+    b: &TranslationContext<'_>,
+    env: &HashMap<Spur, Val>,
+    sink: &mut Sink,
+    acc_heap: HeapVal,
+    mode: SpatialMode,
+    old: Option<&OldHeaps>,
+    exp: &typed::SpatialExp<Ext>,
+    needed: bool,
+    mut open: Option<&mut Vec<Val>>,
 ) -> Result<(HeapVal, Option<Val>), TranslationError> {
     use typed::SpatialExpKind as S;
     // Heaps to read heap-dependent sub-expressions from at this point.
     let hctx = mode.heap_ctx(acc_heap, old);
+    // The parts of an `&&` are asked one by one. To ask it as a whole would go through the rest
+    // of a long chain again at each conjunct.
+    if !matches!(&*exp.0, S::Conj(..)) {
+        if !spatial_contains_acc(exp) {
+            let condition = lower_condition(b, env, sink, hctx, exp)?;
+            if let Some(open) = open {
+                open.extend(condition.clone());
+            }
+            return Ok((acc_heap, condition));
+        }
+        state_conditions(sink, mode, open.as_deref_mut());
+    }
     match &*exp.0 {
         S::Acc(res, perm) => {
             let (loc, perm) = lower_acc(b, env, sink, hctx, res, perm)?;
@@ -257,19 +346,30 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
             Ok((sink.emit_heap_guarded(inst), None))
         }
         S::Conj(l, r) => {
-            let (h_mid, b_l) = lower_spatial(b, env, sink, acc_heap, mode, old, l)?;
+            let (h_mid, b_l) = lower_part(
+                b,
+                env,
+                sink,
+                acc_heap,
+                mode,
+                old,
+                l,
+                true,
+                open.as_deref_mut(),
+            )?;
             // `A && B`: by short-circuit semantics B is only reached when A
             // holds, so A's boolean is part of B's path condition. Threading it
             // lets B's side conditions (e.g. an `acc` permission ≥ 0) assume the
             // facts of A — e.g. `p >= none && acc(x.f, p)` discharges `p >= 0`.
             let (h_out, b_r) = match b_l.clone() {
                 Some(v) => sink.with_cond(v, Polarity::Positive, PcKind::Fact, |sink| {
-                    lower_spatial(b, env, sink, h_mid, mode, old, r)
+                    lower_part(b, env, sink, h_mid, mode, old, r, needed, open)
                 })?,
-                None => lower_spatial(b, env, sink, h_mid, mode, old, r)?,
+                None => lower_part(b, env, sink, h_mid, mode, old, r, needed, open)?,
             };
 
             let b_sum = match (b_l, b_r) {
+                _ if !needed => None,
                 (None, None) => None,
                 (Some(v), None) | (None, Some(v)) => Some(v),
                 (Some(vl), Some(vr)) => {
@@ -281,7 +381,7 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
         }
         S::LetIn(binder, value, body) => {
             let inner = pure_exp::bind_let(b, env, sink, hctx, *binder, value)?;
-            lower_spatial(b, &inner, sink, acc_heap, mode, old, body)
+            lower_branch(b, &inner, sink, acc_heap, mode, old, body, needed)
         }
         S::Implies(cond, body) => {
             let c = pure_exp::lower(b, env, sink, hctx, cond)?;
@@ -290,27 +390,26 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
             // gating (see `Sink::gate_perm`), so no separate guard value is built.
             let (h_out, b_b) =
                 sink.with_cond(c.clone(), Polarity::Positive, PcKind::Branch, |sink| {
-                    lower_spatial(b, env, sink, acc_heap, mode, old, body)
+                    lower_branch(b, env, sink, acc_heap, mode, old, body, needed)
                 })?;
             // c ==> b_b  =  c ? b_b : true. When body has no boolean, the
             // whole implication is trivially true.
-            let bv = b_b.map(|v| sink.emit_pure(Type::Bool, PureInst::Ternary(c, v, TRUE)));
+            let bv = b_b
+                .filter(|_| needed)
+                .map(|v| sink.emit_pure(Type::Bool, PureInst::Ternary(c, v, TRUE)));
             Ok((h_out, bv))
         }
         S::Ternary { if_, then, else_ } => {
             let c = pure_exp::lower(b, env, sink, hctx, if_)?;
-            lower_spatial_split(b, env, sink, acc_heap, mode, old, c, then, else_)
+            lower_spatial_split(b, env, sink, acc_heap, mode, old, c, then, else_, needed)
         }
         S::InhaleExhale(l, r) => match resolve_pair(sink, l, r) {
-            Pair::Side(side) => lower_spatial(b, env, sink, acc_heap, mode, old, side),
+            Pair::Side(side) => lower_branch(b, env, sink, acc_heap, mode, old, side, needed),
             Pair::Split(c, then, else_) => {
-                lower_spatial_split(b, env, sink, acc_heap, mode, old, c, then, else_)
+                lower_spatial_split(b, env, sink, acc_heap, mode, old, c, then, else_, needed)
             }
         },
-        S::Pure(p) => {
-            let v = pure_exp::lower(b, env, sink, hctx, p)?;
-            Ok((acc_heap, Some(v)))
-        }
+        S::Pure(_) => unreachable!("it holds no permission, so it is a condition"),
     }
 }
 
@@ -341,7 +440,7 @@ fn resolve_pair<'e, Ext>(
     }
 }
 
-/// Lower `c ? then : else_` for an already lowered `c` (see [`lower_spatial`]).
+/// Lower `c ? then : else_` for an already lowered `c` (see [`lower_branch`]).
 fn lower_spatial_split<Ext: PureExt>(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
@@ -352,18 +451,20 @@ fn lower_spatial_split<Ext: PureExt>(
     c: Val,
     then: &typed::SpatialExp<Ext>,
     else_: &typed::SpatialExp<Ext>,
+    needed: bool,
 ) -> Result<(HeapVal, Option<Val>), TranslationError> {
     // Both arms add their gated chunks to the same timeline, in order:
     // then onto `acc_heap`, else onto the then-result. No heap ternary;
     // the else arm's negative polarity is applied by flipping ternary
     // branches in `Sink::gate_perm`, not by materializing `!c`.
     let (h_mid, b_t) = sink.with_cond(c.clone(), Polarity::Positive, PcKind::Branch, |sink| {
-        lower_spatial(b, env, sink, acc_heap, mode, old, then)
+        lower_branch(b, env, sink, acc_heap, mode, old, then, needed)
     })?;
     let (h_out, b_e) = sink.with_cond(c.clone(), Polarity::Negative, PcKind::Branch, |sink| {
-        lower_spatial(b, env, sink, h_mid, mode, old, else_)
+        lower_branch(b, env, sink, h_mid, mode, old, else_, needed)
     })?;
     let bv = match (b_t, b_e) {
+        _ if !needed => None,
         (None, None) => None,
         (Some(vt), None) => Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, vt, TRUE))),
         (None, Some(ve)) => Some(sink.emit_pure(Type::Bool, PureInst::Ternary(c, TRUE, ve))),
@@ -515,32 +616,37 @@ pub(crate) fn lower_assertion_bool<Ext: PureExt>(
     old: Option<&OldHeaps>,
     exp: &typed::SpatialExp<Ext>,
 ) -> Result<Option<Val>, TranslationError> {
+    lower_condition(b, env, sink, SpatialMode::Inhale.heap_ctx(heap, old), exp)
+}
+
+/// [`lower_assertion_bool`] with the heaps that `hctx` reads.
+fn lower_condition<Ext: PureExt>(
+    b: &TranslationContext<'_>,
+    env: &HashMap<Spur, Val>,
+    sink: &mut Sink,
+    hctx: HeapCtx<'_>,
+    exp: &typed::SpatialExp<Ext>,
+) -> Result<Option<Val>, TranslationError> {
     use typed::SpatialExpKind as S;
-    let hctx = HeapCtx {
-        value: heap,
-        perm: heap,
-        old,
-        in_quantifier: false,
-    };
     match &*exp.0 {
         // acc(loc, p)  ==>  perm(loc) >= p  ==  not(perm(loc) < p)
         S::Acc(res, perm) => {
             let p = pure_exp::lower_perm(b, env, sink, hctx, perm)?;
             let addr = lower_resource_addr(b, env, sink, hctx, res)?;
-            let held = sink.emit_pure_under_pc(Type::Real, PureInst::Perm(heap, addr));
+            let held = sink.emit_pure_under_pc(Type::Real, PureInst::Perm(hctx.perm, addr));
             let lt = sink.emit_pure(Type::Bool, PureInst::Binary(vmir::BinOp::LtR, held, p));
             Ok(Some(
                 sink.emit_pure(Type::Bool, PureInst::Ternary(lt, FALSE, TRUE)),
             ))
         }
         S::Conj(l, r) => {
-            let bl = lower_assertion_bool(b, env, sink, heap, old, l)?;
+            let bl = lower_condition(b, env, sink, hctx, l)?;
             // As in lower_spatial, calls on the right can rely on the left conjunct.
             let br = match bl.clone() {
                 Some(v) => sink.with_cond(v, Polarity::Positive, PcKind::Fact, |sink| {
-                    lower_assertion_bool(b, env, sink, heap, old, r)
+                    lower_condition(b, env, sink, hctx, r)
                 })?,
-                None => lower_assertion_bool(b, env, sink, heap, old, r)?,
+                None => lower_condition(b, env, sink, hctx, r)?,
             };
             Ok(match (bl, br) {
                 (None, None) => None,
@@ -553,24 +659,24 @@ pub(crate) fn lower_assertion_bool<Ext: PureExt>(
         }
         S::LetIn(binder, value, body) => {
             let inner = pure_exp::bind_let(b, env, sink, hctx, *binder, value)?;
-            lower_assertion_bool(b, &inner, sink, heap, old, body)
+            lower_condition(b, &inner, sink, hctx, body)
         }
         S::Implies(cond, body) => {
             let c = pure_exp::lower(b, env, sink, hctx, cond)?;
             let bb = sink.with_cond(c.clone(), Polarity::Positive, PcKind::Branch, |sink| {
-                lower_assertion_bool(b, env, sink, heap, old, body)
+                lower_condition(b, env, sink, hctx, body)
             })?;
             // c ==> bb  =  c ? bb : true
             Ok(bb.map(|v| sink.emit_pure(Type::Bool, PureInst::Ternary(c, v, TRUE))))
         }
         S::Ternary { if_, then, else_ } => {
             let c = pure_exp::lower(b, env, sink, hctx, if_)?;
-            lower_assertion_split(b, env, sink, heap, old, c, then, else_)
+            lower_condition_split(b, env, sink, hctx, c, then, else_)
         }
         S::InhaleExhale(l, r) => match resolve_pair(sink, l, r) {
-            Pair::Side(side) => lower_assertion_bool(b, env, sink, heap, old, side),
+            Pair::Side(side) => lower_condition(b, env, sink, hctx, side),
             Pair::Split(c, then, else_) => {
-                lower_assertion_split(b, env, sink, heap, old, c, then, else_)
+                lower_condition_split(b, env, sink, hctx, c, then, else_)
             }
         },
         S::Pure(p) => Ok(Some(pure_exp::lower(b, env, sink, hctx, p)?)),
@@ -584,22 +690,21 @@ pub(crate) fn lower_assertion_bool<Ext: PureExt>(
 }
 
 /// Lower `c ? then : else_` for an already lowered `c` (see
-/// [`lower_assertion_bool`]).
-fn lower_assertion_split<Ext: PureExt>(
+/// [`lower_condition`]).
+fn lower_condition_split<Ext: PureExt>(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
     sink: &mut Sink,
-    heap: HeapVal,
-    old: Option<&OldHeaps>,
+    hctx: HeapCtx<'_>,
     c: Val,
     then: &typed::SpatialExp<Ext>,
     else_: &typed::SpatialExp<Ext>,
 ) -> Result<Option<Val>, TranslationError> {
     let bt = sink.with_cond(c.clone(), Polarity::Positive, PcKind::Branch, |sink| {
-        lower_assertion_bool(b, env, sink, heap, old, then)
+        lower_condition(b, env, sink, hctx, then)
     })?;
     let be = sink.with_cond(c.clone(), Polarity::Negative, PcKind::Branch, |sink| {
-        lower_assertion_bool(b, env, sink, heap, old, else_)
+        lower_condition(b, env, sink, hctx, else_)
     })?;
     Ok(match (bt, be) {
         (None, None) => None,

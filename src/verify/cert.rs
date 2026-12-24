@@ -124,8 +124,8 @@ pub(crate) enum SeedRef {
     /// value-dependent inner address (`list(this.next)`) references an earlier
     /// slot's value this way.
     SlotValue(usize),
-    /// Step `i` of those that this walk of the resource built for tokens already. Only in
-    /// [`SlotRecipe::tokens`] and [`ResourceDefinition::bool`].
+    /// Step `i` of those that this walk of the resource has built already, for earlier
+    /// conditions and tokens. Only in [`SlotRecipe::front`] and [`ResourceDefinition::rest`].
     Built(usize),
 }
 
@@ -281,10 +281,10 @@ pub(crate) struct SlotRecipe {
     /// slot, `ValueMap(loc_ty)` for a quantified one.
     pub(crate) elem: Type,
     pub(crate) shape: SlotShape<BodyRecipe, PermRecipe>,
-    /// The tokens of the calls between the slot before this one and this one, those in
-    /// this slot included. A walk states them before it builds the slot, so it states
-    /// each token of the resource once.
-    pub(crate) tokens: BodyRecipe,
+    /// The conditions between the previous slot and this one, as one boolean (`true` if there
+    /// are none). Its `token_steps` are the tokens of the calls there and in this slot. A walk
+    /// builds it before the slot, so it states each token of the resource once.
+    pub(crate) front: BodyRecipe,
 }
 
 /// What distinguishes a single `acc(e.f, p)` from a quantified
@@ -314,15 +314,14 @@ pub(crate) enum SlotShape<R, P> {
 }
 
 /// A resource's verified body as a **pure term recipe**. Each call site rebuilds
-/// the footprint addresses, permissions, and body boolean from these recipes
+/// the footprint addresses, permissions, and conditions from these recipes
 /// (params → args, slot values supplied by the caller), importing no e-classes;
 /// the caller re-derives any merge it needs via its own `heap_union` (Finding C).
 #[derive(Clone)]
 pub(crate) struct ResourceDefinition {
     pub(crate) footprint: Vec<SlotRecipe>,
-    /// The body boolean over the params and every footprint slot value, with the tokens
-    /// of the calls behind the last slot.
-    pub(crate) bool: BodyRecipe,
+    /// What stands behind the last slot, as [`SlotRecipe::front`].
+    pub(crate) rest: BodyRecipe,
 }
 
 impl ResourceDefinition {
@@ -354,12 +353,13 @@ impl SlotShape<BodyRecipe, PermRecipe> {
     }
 }
 
-/// A footprint slot in the temps of a [`RecipeBuilder`], and how many tokens were
-/// emitted before it.
+/// A footprint slot in the temps of a [`RecipeBuilder`], the conditions between the slot
+/// before it and this one, and how many tokens were emitted before it.
 struct PendingSlot {
     kind: LocationKind,
     elem: Type,
     shape: SlotShape<Val, PermRecipe<Val>>,
+    front: Val,
     tokens_before: usize,
 }
 
@@ -389,6 +389,8 @@ pub(crate) struct RecipeBuilder {
     /// address and permission (sliced into standalone [`SlotRecipe`]s at the
     /// end of the walk).
     pending_slots: Vec<PendingSlot>,
+    /// The conditions behind the last of these slots ([`Self::emit_condition`]).
+    front: Val,
     /// Steps that no result is computed from: the tokens of the calls and
     /// quantifiers. [`Self::slice_with_tokens`] keeps them. Without them a resource
     /// recipe replayed at a client mints the callee application without its token,
@@ -411,6 +413,7 @@ impl RecipeBuilder {
             recursive_scc,
             post_contract: false,
             pending_slots: Vec::new(),
+            front: vmir::TRUE,
             token_steps: Vec::new(),
         }
     }
@@ -447,6 +450,21 @@ impl RecipeBuilder {
             token: fact,
             guards: Vec::new(),
         });
+    }
+
+    /// The resource states here that `v` holds where all of `pc` do.
+    pub(crate) fn emit_condition(&mut self, v: Val, pc: &[(Val, Polarity)]) {
+        let holds = pc.iter().rev().fold(v, |holds, (c, p)| {
+            let (then, els) = match p {
+                Polarity::Positive => (holds, vmir::TRUE),
+                Polarity::Negative => (vmir::TRUE, holds),
+            };
+            self.emit(AxiomPure::Ternary(c.clone(), then, els))
+        });
+        self.front = match std::mem::replace(&mut self.front, vmir::TRUE) {
+            vmir::TRUE => holds,
+            front => self.emit(AxiomPure::Ternary(front, holds, vmir::FALSE)),
+        };
     }
 
     fn next_temp(&self) -> Val {
@@ -604,6 +622,7 @@ impl RecipeBuilder {
             kind,
             elem,
             shape,
+            front: std::mem::replace(&mut self.front, vmir::TRUE),
             tokens_before: self.token_steps.len(),
         });
         value
@@ -614,8 +633,8 @@ impl RecipeBuilder {
         self.pending_slots.iter().map(|s| s.elem.clone()).collect()
     }
 
-    /// The definition of the resource whose body was walked, `bool` being its boolean.
-    pub(crate) fn into_resource(self, bool: &Val) -> Result<ResourceDefinition, VerifyError> {
+    /// The definition of the resource whose body was walked.
+    pub(crate) fn into_resource(self) -> Result<ResourceDefinition, VerifyError> {
         let (mut stated, mut built) = (0, HashMap::default());
         let mut footprint = Vec::with_capacity(self.pending_slots.len());
         for slot in &self.pending_slots {
@@ -657,12 +676,12 @@ impl RecipeBuilder {
                 kind: slot.kind.clone(),
                 elem: slot.elem.clone(),
                 shape,
-                tokens: self.slice_with_tokens(&vmir::TRUE, tokens, &mut built)?,
+                front: self.slice_with_tokens(&slot.front, tokens, &mut built)?,
             });
         }
         Ok(ResourceDefinition {
             footprint,
-            bool: self.slice_with_tokens(bool, &self.token_steps[stated..], &mut built)?,
+            rest: self.slice_with_tokens(&self.front, &self.token_steps[stated..], &mut built)?,
         })
     }
 

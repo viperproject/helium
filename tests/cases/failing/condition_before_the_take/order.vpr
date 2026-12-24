@@ -1,0 +1,22 @@
+// What stands behind a take is not known at it. Each is rejected by Silicon.
+field f: Int
+
+method amount_before_its_condition(x: Ref, p: Perm)
+  requires acc(x.f)
+{
+  exhale acc(x.f, p) && p >= none && p <= write //~ ERROR: permission may be negative
+}
+
+method set_before_its_condition(s: Set[Ref], b: Bool)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/2)
+{
+  exhale b //~ ERROR: assertion failed
+    && (forall r: Ref :: { r in s } r in s ==> acc(r.f, b ? 1/4 : none - 1/2))
+    && (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/4))
+}
+
+method condition_inside_of_a_branch(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  exhale c ==> b && acc(x.f, b ? 1/4 : none - 1/2) //~ ERROR: assertion failed
+}

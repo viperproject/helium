@@ -1,7 +1,7 @@
 // A call on the binder whose precondition (`i < len(a)`) the antecedent
 // does not give at `i == len(a)`.
 //
-// Must FAIL (insufficient permission / precondition).
+// Must FAIL (precondition).
 field val: Int
 domain Array {
   function loc(a: Ref, i: Int): Ref
@@ -18,5 +18,5 @@ function elem(a: Ref, i: Int): Int
 method m(a: Ref)
   requires forall i: Int :: 0 <= i && i < len(a) ==> acc(loc(a, i).val)
 {
-  inhale forall i: Int :: { elem(a, i) } 0 <= i && i <= len(a) ==> elem(a, i) == 0 //~ ERROR: insufficient permission
+  inhale forall i: Int :: { elem(a, i) } 0 <= i && i <= len(a) ==> elem(a, i) == 0 //~ ERROR: assertion failed
 }

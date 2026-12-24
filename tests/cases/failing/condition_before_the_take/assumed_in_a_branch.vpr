@@ -1,0 +1,51 @@
+// What an assertion states in a branch says nothing where the branch is not taken. An inhale
+// assumes all conditions together at its end, each still under its branch.
+field f: Int
+
+method branch(x: Ref, c: Bool)
+  ensures c ==> acc(x.f) && x.f > 0
+
+method arms(x: Ref, c: Bool)
+  ensures c ? (acc(x.f) && x.f > 0) : (acc(x.f) && x.f < 0)
+
+predicate B(x: Ref, c: Bool) { c ==> acc(x.f) && x.f > 0 }
+
+method called(x: Ref, c: Bool)
+  requires acc(x.f, c ? none : write)
+{
+  branch(x, c)
+  assert x.f > 0 //~ ERROR: assertion failed
+}
+
+method unfolded(x: Ref, c: Bool)
+  requires acc(x.f, c ? none : write) && B(x, c)
+{
+  unfold B(x, c)
+  assert x.f > 0 //~ ERROR: assertion failed
+}
+
+method inhaled(x: Ref, c: Bool)
+  requires acc(x.f, c ? none : write)
+{
+  inhale c ==> acc(x.f) && x.f > 0
+  assert x.f > 0 //~ ERROR: assertion failed
+}
+
+method called_with_two_arms(x: Ref, c: Bool)
+{
+  arms(x, c)
+  assert false //~ ERROR: assertion failed
+}
+
+method inhaled_with_two_arms(x: Ref, c: Bool)
+{
+  inhale c ? (acc(x.f) && x.f > 0) : (acc(x.f) && x.f < 0)
+  assert false //~ ERROR: assertion failed
+}
+
+// The condition is about the heap where it stands, not about the one at the end.
+method between_two_permissions(x: Ref)
+{
+  inhale acc(x.f, 1/2) && perm(x.f) == 1/2 && acc(x.f, 1/2)
+  assert false //~ ERROR: assertion failed
+}

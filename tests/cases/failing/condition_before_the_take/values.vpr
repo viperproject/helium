@@ -1,0 +1,56 @@
+// Must FAIL: nothing says `b`. Silicon rejects.
+//
+// Where `b` fails, `x` and `y` are one, and the only permission is the one inhaled for `y.f`,
+// with the value 2. The first amount of the contract is negative there. Taking it would add a
+// share at `x.f` with the old value 1, and the next take would meet two values for one location.
+// That contradiction would prove `b`.
+field f: Int
+
+method callee(x: Ref, b: Bool)
+  requires b && acc(x.f, b ? 1/4 : none - 1/2) && acc(x.f, 1/4)
+
+predicate P(x: Ref, b: Bool) {
+  b && acc(x.f, b ? 1/4 : none - 1/2) && acc(x.f, 1/4)
+}
+
+method called(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && x.f == 1
+  requires !b ==> x == y
+{
+  exhale acc(x.f, b ? none : write)
+  inhale acc(y.f, b ? none : write)
+  inhale !b ==> y.f == 2
+  callee(x, b) //~ ERROR: assertion failed
+}
+
+method folded(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && x.f == 1
+  requires !b ==> x == y
+{
+  exhale acc(x.f, b ? none : write)
+  inhale acc(y.f, b ? none : write)
+  inhale !b ==> y.f == 2
+  fold P(x, b) //~ ERROR: assertion failed
+}
+
+method promised(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && x.f == 1
+  requires !b ==> x == y
+  ensures b && acc(x.f, b ? 1/4 : none - 1/2) //~ ERROR: assertion failed
+    && acc(x.f, 1/4)
+{
+  exhale acc(x.f, b ? none : write)
+  inhale acc(y.f, b ? none : write)
+  inhale !b ==> y.f == 2
+}
+
+// The state before the takes is possible.
+method before(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && x.f == 1
+  requires !b ==> x == y
+{
+  exhale acc(x.f, b ? none : write)
+  inhale acc(y.f, b ? none : write)
+  inhale !b ==> y.f == 2
+  assert b //~ ERROR: assertion failed
+}

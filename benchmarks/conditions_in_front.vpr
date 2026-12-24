@@ -1,0 +1,51 @@
+// Many conditions in front of one permission. The translator states them as one `assume`. If it
+// stated each under a path condition of all those before it, each would be a new term that
+// contains the others: 5 times the graph nodes here, 73 times with 32 sets.
+
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/64)
+
+method writes_outside_of_the_sets(
+  s: Set[Ref],
+  u0: Set[Ref], u1: Set[Ref], u2: Set[Ref], u3: Set[Ref],
+  u4: Set[Ref], u5: Set[Ref], u6: Set[Ref], u7: Set[Ref],
+  a0: Ref, a1: Ref, a2: Ref, a3: Ref, a4: Ref, a5: Ref, a6: Ref, a7: Ref)
+  requires a0 in s && a1 in s && a2 in s && a3 in s && a4 in s && a5 in s && a6 in s && a7 in s &&
+    u0 subset s && u1 subset s && u2 subset s && u3 subset s && u4 subset s && u5 subset s && u6 subset s && u7 subset s &&
+    !(a0 in u0) && !(a0 in u1) && !(a0 in u2) && !(a0 in u3) && !(a0 in u4) && !(a0 in u5) && !(a0 in u6) && !(a0 in u7) &&
+    !(a1 in u0) && !(a1 in u1) && !(a1 in u2) && !(a1 in u3) && !(a1 in u4) && !(a1 in u5) && !(a1 in u6) && !(a1 in u7) &&
+    !(a2 in u0) && !(a2 in u1) && !(a2 in u2) && !(a2 in u3) && !(a2 in u4) && !(a2 in u5) && !(a2 in u6) && !(a2 in u7) &&
+    !(a3 in u0) && !(a3 in u1) && !(a3 in u2) && !(a3 in u3) && !(a3 in u4) && !(a3 in u5) && !(a3 in u6) && !(a3 in u7) &&
+    !(a4 in u0) && !(a4 in u1) && !(a4 in u2) && !(a4 in u3) && !(a4 in u4) && !(a4 in u5) && !(a4 in u6) && !(a4 in u7) &&
+    !(a5 in u0) && !(a5 in u1) && !(a5 in u2) && !(a5 in u3) && !(a5 in u4) && !(a5 in u5) && !(a5 in u6) && !(a5 in u7) &&
+    !(a6 in u0) && !(a6 in u1) && !(a6 in u2) && !(a6 in u3) && !(a6 in u4) && !(a6 in u5) && !(a6 in u6) && !(a6 in u7) &&
+    !(a7 in u0) && !(a7 in u1) && !(a7 in u2) && !(a7 in u3) && !(a7 in u4) && !(a7 in u5) && !(a7 in u6) && !(a7 in u7) &&
+    forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var v0: Int := sum(u0)
+  var v1: Int := sum(u1)
+  var v2: Int := sum(u2)
+  var v3: Int := sum(u3)
+  var v4: Int := sum(u4)
+  var v5: Int := sum(u5)
+  var v6: Int := sum(u6)
+  var v7: Int := sum(u7)
+  a0.f := 0
+  a1.f := 1
+  a2.f := 2
+  a3.f := 3
+  a4.f := 4
+  a5.f := 5
+  a6.f := 6
+  a7.f := 7
+  assert sum(u0) == v0
+  assert sum(u1) == v1
+  assert sum(u2) == v2
+  assert sum(u3) == v3
+  assert sum(u4) == v4
+  assert sum(u5) == v5
+  assert sum(u6) == v6
+  assert sum(u7) == v7
+}

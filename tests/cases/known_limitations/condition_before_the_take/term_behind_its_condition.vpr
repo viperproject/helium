@@ -1,0 +1,27 @@
+// KNOWN LIMITATION: should verify, is rejected. Silicon rejects it as well.
+//
+// `x == y` follows from the axiom once `k(x)` and `k(y)` are there. They stand only behind it,
+// and an exhale goes from left to right.
+field f: Int
+
+domain D {
+  function k(r: Ref): Bool
+  function q(r: Ref): Bool
+  function c(): Ref
+  axiom { forall r: Ref :: { k(r) } q(r) ==> r == c() }
+}
+
+method callee(x: Ref, y: Ref)
+  requires x == y && acc(x.f, k(x) && k(y) ? 1/4 : 1/8)
+
+method called(x: Ref, y: Ref)
+  requires acc(x.f) && q(x) && q(y)
+{
+  callee(x, y) //~ ERROR: assertion failed
+}
+
+method exhaled(x: Ref, y: Ref)
+  requires acc(x.f) && q(x) && q(y)
+{
+  exhale x == y && acc(x.f, k(x) && k(y) ? 1/4 : 1/8) //~ ERROR: assertion failed
+}

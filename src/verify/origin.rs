@@ -45,8 +45,8 @@ pub(crate) enum Obligation {
     Assert,
     /// A `Refute` instruction's boolean (proven means the refute fails).
     Refute,
-    /// A consumed resource's boolean: a precondition, postcondition or
-    /// predicate body, checked over the consumed values.
+    /// The conditions of a consumed resource (a precondition, postcondition or predicate body)
+    /// between two of its permissions, checked over the consumed values.
     ResourceBool,
     /// A pure expression's side condition: divisor, map key, sequence index.
     WellDefinedness,

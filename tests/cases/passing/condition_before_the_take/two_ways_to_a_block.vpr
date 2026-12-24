@@ -1,0 +1,26 @@
+// suite: no-z3
+// The block behind `l` is reached in two ways, and `c` is proven once for each. Behind that it
+// is known in the whole block, so also at the second take.
+field f: Int
+method amount(x: Ref, y: Ref, z: Ref, a: Bool, b: Bool, p: Perm)
+  requires acc(x.f) && acc(y.f) && acc(z.f)
+  requires (a ==> p >= none) && (b ==> p > none) && p < 1/2
+{
+  if (a) { goto l }
+  if (b) { goto l }
+  goto m
+  label l
+  exhale (p >= none && acc(x.f, p)) && acc(y.f, p) && acc(z.f, p)
+  label m
+}
+method condition(x: Ref, y: Ref, a: Bool, b: Bool, c: Bool)
+  requires acc(x.f) && acc(y.f)
+  requires (a ==> c) && (b ==> c)
+{
+  if (a) { goto l }
+  if (b) { goto l }
+  goto m
+  label l
+  exhale (c && acc(x.f, 1/2)) && acc(y.f, c ? 1/4 : none - 1/4)
+  label m
+}

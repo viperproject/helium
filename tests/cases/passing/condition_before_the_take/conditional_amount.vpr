@@ -1,0 +1,47 @@
+// A conditional exhale of an amount that is positive only by arithmetic. What is held after
+// it is known on both paths.
+field f: Int
+
+method inhaled_later(x: Ref, y: Ref, u: Ref, t: Perm, c: Bool)
+  requires none < t && t < 1/4
+  requires acc(x.f) && acc(y.f)
+{
+  exhale c ==> acc(x.f, 1/4 - t)
+  inhale acc(u.f)
+  assert u != y
+}
+
+method allocated_later(x: Ref, y: Ref, t: Perm, c: Bool)
+  requires none < t && t < 1/4
+  requires acc(x.f) && acc(y.f)
+{
+  exhale c ==> acc(x.f, 1/4 - t)
+  var u: Ref
+  u := new(f)
+  assert u != y
+}
+
+method callee(u: Ref)
+  ensures acc(u.f, 1/2)
+
+method two_halves(x: Ref, y: Ref, u: Ref, t: Perm, c: Bool)
+  requires none < t && t < 1/4
+  requires acc(x.f) && acc(y.f, 1/2) && y.f == 1
+{
+  exhale c ==> acc(x.f, 1/4 - t)
+  callee(u)
+  inhale u == y
+  assert u.f == 1
+  assert perm(y.f) == write
+}
+
+method value_lost(y: Ref, u: Ref, t: Perm, c: Bool)
+  requires none < t && t < 1/4
+  requires acc(y.f, 1/2)
+{
+  exhale c ==> acc(y.f, 1/4 - t)
+  var v: Int := y.f
+  inhale u == y
+  inhale acc(u.f, 1/4) && u.f == 1
+  assert v == 1
+}

@@ -1,8 +1,6 @@
 // QP medium: the callee's precondition is a distinct sequence plus a QP over
 // its elements. A caller passing a sequence with a duplicate must be rejected,
 // and the callee's inverse axiom must not make that rejection vacuous.
-//
-// Must FAIL.
 field f: Int
 
 method callee(s: Seq[Ref])
@@ -12,5 +10,13 @@ method callee(s: Seq[Ref])
 method caller(a: Ref)
   requires acc(a.f)
 {
-  callee(Seq(a, a)) //~ ERROR: side condition may not hold: quantified permission might not be injective
+  callee(Seq(a, a)) //~ ERROR: assertion failed
+}
+
+// Nothing in front says that the elements are distinct.
+method exhales(a: Ref)
+  requires acc(a.f)
+{
+  var s: Seq[Ref] := Seq(a, a)
+  exhale forall j: Int :: 0 <= j && j < |s| ==> acc(s[j].f) //~ ERROR: side condition may not hold: quantified permission might not be injective
 }

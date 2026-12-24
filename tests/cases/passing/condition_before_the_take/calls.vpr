@@ -1,0 +1,25 @@
+// The true twins of `calls.vpr` in `failing`.
+field f: Int
+field z: Int
+
+predicate P(t: Set[Ref]) { forall r: Ref :: { r in t } r in t ==> acc(r.f) }
+
+function at(s: Set[Ref], l: Ref): Int
+  requires l in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  ensures result == l.f
+{ l.f }
+
+define body P(t) && s subset t && l in s && (unfolding P(t) in at(s, l) == at(s, l)) && acc(x.z)
+
+method needs_subset(s: Set[Ref], t: Set[Ref], l: Ref, x: Ref)
+  requires body
+
+function reads_subset(s: Set[Ref], t: Set[Ref], l: Ref, x: Ref): Int
+  requires body
+
+method called(s: Set[Ref], t: Set[Ref], l: Ref, x: Ref)
+  requires P(t) && s subset t && l in s && acc(x.z)
+{
+  var e: Int := reads_subset(s, t, l, x)
+  needs_subset(s, t, l, x)
+}

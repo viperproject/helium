@@ -109,7 +109,7 @@ method takes_half(b: Bool)
 method condition_is_missing(b: Bool)
   requires forall i: Int :: { loc(i) } acc(loc(i).f)
 {
-  takes_half(b) //~ ERROR: insufficient permission
+  takes_half(b) //~ ERROR: assertion failed
 }
 
 // The conjunct in front must not be proven by the set that needs it.

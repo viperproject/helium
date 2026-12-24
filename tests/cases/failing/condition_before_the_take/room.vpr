@@ -1,0 +1,60 @@
+// Must FAIL: nothing says `b`. Silicon rejects.
+//
+// `b` has to be proven before anything is taken. Where it fails, the first amount is negative,
+// so the take leaves more at `x.f` than anybody holds. `k(x)` and `k(y)` show that `x` and `y`
+// are one, and their permissions are folded into one. If the permissions were taken first, that
+// their sum is at most `write` would be a contradiction where `b` fails, and would prove `b`.
+field f: Int
+
+domain D {
+  function k(r: Ref): Bool
+  function q(r: Ref): Bool
+  function c(): Ref
+  axiom { forall r: Ref :: { k(r) } q(r) ==> r == c() }
+}
+
+method exhaled(x: Ref, y: Ref, b: Bool, n: Int)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && q(x) && q(y)
+{
+  exhale b && acc(x.f, b ? 1/4 : none - 1/2) //~ ERROR: assertion failed
+    && acc(x.f, k(x) && k(y) && n > 0 ? 1/8 : 1/16) && acc(x.f, 1/16)
+}
+
+method callee(x: Ref, y: Ref, b: Bool, n: Int)
+  requires b && acc(x.f, b ? 1/4 : none - 1/2)
+    && acc(x.f, k(x) && k(y) && n > 0 ? 1/8 : 1/16) && acc(x.f, 1/16)
+
+method called(x: Ref, y: Ref, b: Bool, n: Int)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && q(x) && q(y)
+  requires !b
+  ensures false
+{
+  callee(x, y, b, n) //~ ERROR: assertion failed
+}
+
+predicate P(x: Ref, y: Ref, b: Bool, n: Int) {
+  b && acc(x.f, b ? 1/4 : none - 1/2)
+    && acc(x.f, k(x) && k(y) && n > 0 ? 1/8 : 1/16) && acc(x.f, 1/16)
+}
+
+method folded(x: Ref, y: Ref, b: Bool, n: Int)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && q(x) && q(y)
+{
+  fold P(x, y, b, n) //~ ERROR: assertion failed
+}
+
+method promised(x: Ref, y: Ref, b: Bool, n: Int)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && q(x) && q(y)
+  ensures b && acc(x.f, b ? 1/4 : none - 1/2) //~ ERROR: assertion failed
+    && acc(x.f, k(x) && k(y) && n > 0 ? 1/8 : 1/16) && acc(x.f, 1/16)
+{
+}
+
+// What stays after a `wildcard` is taken is less than what was held. That is known only where
+// `b` holds: elsewhere nothing is held at `x.f`.
+method wildcard_taken(x: Ref, y: Ref, b: Bool, s: Seq[Int])
+  requires |s| > 0 && acc(x.f, b ? 1/2 : none) && acc(y.f, b ? 1/2 : write) && q(x) && q(y)
+{
+  exhale b && acc(x.f, wildcard) //~ ERROR: assertion failed
+    && (k(x) && k(y) ==> s[0] == s[0]) && acc(y.f, b ? 1/32 : none)
+}

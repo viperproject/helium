@@ -1,0 +1,31 @@
+// suite: no-z3
+// The true twins of `room.vpr` in `failing`: two permissions
+// are folded into one in the middle of an `exhale`, and what that says is known behind it.
+field f: Int
+
+domain D {
+  function k(r: Ref): Bool
+  function q(r: Ref): Bool
+  function c(): Ref
+  axiom { forall r: Ref :: { k(r) } q(r) ==> r == c() }
+}
+
+method exhaled(x: Ref, y: Ref, b: Bool, s: Seq[Int])
+  requires |s| > 0 && acc(x.f, 1/2) && acc(y.f, 1/2) && q(x) && q(y)
+  requires b && x.f == 1
+{
+  exhale b && acc(x.f, b ? 1/4 : none - 1/2)
+    && (k(x) && k(y) ==> s[0] == s[0]) && acc(x.f, b ? 1/32 : none)
+  assert x == y
+  assert perm(x.f) == 23/32
+  assert y.f == 1
+}
+
+// Folded only where `b` holds. Also where it does not, there is no room for `z.f`.
+method on_the_other_path(x: Ref, y: Ref, z: Ref, b: Bool)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && acc(z.f, 1/2) && x == y
+{
+  exhale b ==> acc(x.f, 1/4)
+  assert !b ==> x != z
+  assert !b ==> perm(x.f) == write
+}

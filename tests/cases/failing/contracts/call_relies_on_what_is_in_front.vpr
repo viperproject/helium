@@ -77,12 +77,12 @@ method call_from_two_permissions(x: Ref, y: Ref, z: Ref)
 method folds(x: Ref, y: Ref, b: Bool)
   requires acc(x.f) && acc(y.f)
 {
-  fold Both(x, y, b) //~ ERROR: insufficient permission
+  fold Both(x, y, b) //~ ERROR: assertion failed
 }
 
 method gives_back(x: Ref, y: Ref, b: Bool)
   requires acc(x.f) && acc(y.f)
-  ensures acc(x.f) && b && need(b) && acc(y.f, half(b)) //~ ERROR: insufficient permission
+  ensures acc(x.f) && b && need(b) && acc(y.f, half(b)) //~ ERROR: assertion failed
 { }
 
 method given_on_one_path(x: Ref, y: Ref, b: Bool, c: Bool)

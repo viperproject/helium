@@ -126,8 +126,8 @@ predicate enumeration(x: Ref) {{ acc(x.f) && 0 <= x.f && ({}) && {} }}
         let tokens = definition
             .footprint
             .iter()
-            .map(|slot| slot.tokens.steps.len());
-        tokens.sum::<usize>() + definition.bool.steps.len()
+            .map(|slot| slot.front.steps.len());
+        tokens.sum::<usize>() + definition.rest.steps.len()
     };
     let (four, eight, twelve) = (steps(4), steps(8), steps(12));
     assert!(four < eight, "the arms have steps: {four}, {eight}");

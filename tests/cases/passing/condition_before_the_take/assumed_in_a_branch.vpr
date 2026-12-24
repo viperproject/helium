@@ -1,0 +1,60 @@
+// The true twins of `assumed_in_a_branch.vpr` in `failing`.
+field f: Int
+
+function positive(x: Ref): Int
+  requires acc(x.f, wildcard) && x.f > 0
+{ x.f }
+
+method branch(x: Ref, c: Bool)
+  ensures c ==> acc(x.f) && x.f > 0
+
+method arms(x: Ref, c: Bool)
+  ensures c ? (acc(x.f) && x.f > 0) : (acc(x.f) && x.f < 0)
+
+predicate B(x: Ref, c: Bool) { c ==> acc(x.f) && x.f > 0 }
+
+method called(x: Ref, c: Bool)
+  requires acc(x.f, c ? none : write)
+{
+  branch(x, c)
+  assert c ==> x.f > 0
+}
+
+method unfolded(x: Ref, c: Bool)
+  requires acc(x.f, c ? none : write) && B(x, c)
+{
+  unfold B(x, c)
+  assert c ==> x.f > 0
+}
+
+method inhaled(x: Ref, c: Bool)
+  requires acc(x.f, c ? none : write)
+{
+  inhale c ==> acc(x.f) && x.f > 0
+  assert c ==> x.f > 0
+}
+
+method called_with_two_arms(x: Ref, c: Bool)
+{
+  arms(x, c)
+  assert c == (x.f > 0)
+}
+
+method inhaled_with_two_arms(x: Ref, c: Bool)
+{
+  inhale c ? (acc(x.f) && x.f > 0) : (acc(x.f) && x.f < 0)
+  assert c == (x.f > 0)
+}
+
+method between_two_permissions(x: Ref)
+{
+  inhale acc(x.f, 1/2) && perm(x.f) == 1/2 && acc(x.f, 1/2)
+  assert perm(x.f) == write
+}
+
+// What stands behind a condition can rely on it, also before it is assumed.
+method behind_it(x: Ref, p: Perm)
+{
+  inhale p >= none && acc(x.f, p) && acc(x.f, 1/2) && x.f > 0 && positive(x) > 0
+  assert p <= 1/2 && positive(x) > 0
+}

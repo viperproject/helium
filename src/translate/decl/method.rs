@@ -770,11 +770,14 @@ pub(crate) fn lower_method(
         // split (`reach_split`) under that part's pc. `Inst.pc` is a delta over
         // the (elided) ambient cube, so the part's pc is *prepended*: a copy's
         // effective pc is `reach ∧ eᵢ ∧ delta`, which equals `eᵢ ∧ delta`.
-        // Positionally safe: `Assert` produces no temp.
+        // Positionally safe: `Assert` produces no temp. The parts together are the reach, so
+        // behind the copies the block knows `φ` as a whole: that is an `assume`.
         if reach_split[bid].len() > 1 {
             let mut out: Vec<Inst> = Vec::with_capacity(body.len());
             for inst in body {
-                if matches!(inst.kind, vmir::InstKind::Assert(_)) {
+                if let vmir::InstKind::Assert(v) = &inst.kind {
+                    let known = vmir::InstKind::Assume(v.clone());
+                    let known = Inst::new(inst.pc.clone(), known);
                     for epc in &reach_split[bid] {
                         let mut copy = inst.clone();
                         let mut conds = epc.conds.clone();
@@ -782,6 +785,7 @@ pub(crate) fn lower_method(
                         copy.pc.conds = conds;
                         out.push(copy);
                     }
+                    out.push(known);
                 } else {
                     out.push(inst);
                 }
@@ -876,19 +880,15 @@ fn inhale(
     exp: &typed::SpatialMethodExp,
 ) -> Result<HeapVal, TranslationError> {
     let mode = SpatialMode::Inhale;
-    let (h_out, bv) = sink.with_pair_side(PairSide::Inhale, |sink| {
+    sink.with_pair_side(PairSide::Inhale, |sink| {
         spatial::lower_spatial(b, env, sink, heap, mode, old, exp)
-    })?;
-    if let Some(v) = bv {
-        sink.emit_assume(v);
-    }
-    Ok(h_out)
+    })
 }
 
-/// `exhale exp`: take its permissions from `heap`, left to right, so that a
-/// `perm` observes the running reduced heap, and assert the rest. Values are read
-/// from the heap *before* the exhale, whose permissions are still held at that
-/// point, and the assertion is checked there too.
+/// `exhale exp`: take its permissions from `heap` and assert its conditions, left to
+/// right, so that a `perm` observes the running reduced heap. Values are read from the
+/// heap *before* the exhale, whose permissions are still held at that point, and the
+/// conditions are checked there too.
 fn exhale(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
@@ -898,13 +898,9 @@ fn exhale(
     exp: &typed::SpatialMethodExp,
 ) -> Result<HeapVal, TranslationError> {
     let mode = SpatialMode::Exhale { value_heap: heap };
-    let (h_out, bv) = sink.with_pair_side(PairSide::Exhale, |sink| {
+    sink.with_pair_side(PairSide::Exhale, |sink| {
         spatial::lower_spatial(b, env, sink, heap, mode, old, exp)
-    })?;
-    if let Some(v) = bv {
-        sink.with_heap(heap, |sink| sink.emit_assert(v));
-    }
-    Ok(h_out)
+    })
 }
 
 /// Bind each of `vars` in `env` to a fresh value; the values, in order.

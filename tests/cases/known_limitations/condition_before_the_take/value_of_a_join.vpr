@@ -1,0 +1,42 @@
+// suite: no-z3
+// KNOWN LIMITATION (e-graph only): should verify, is rejected without Z3.
+//
+// `e == null ==> r != null` holds on each of the two ways to `done`, but that is not visible
+// for the values that are merged there. An `assert` of it fails as well. Looking for
+// `P(r)` would show that `e == null` rules out the first way, but the condition stands in front
+// of it.
+predicate P(x: Ref)
+predicate Q(x: Ref)
+
+method fails() returns (e: Ref)
+  ensures e != null && acc(Q(e))
+
+method makes() returns (r: Ref)
+  ensures r != null && acc(P(r))
+
+method returns_a_permission(c: Bool) returns (r: Ref, e: Ref)
+  ensures e == null ==> r != null && acc(P(r)) //~ ERROR: assertion failed
+  ensures e != null ==> acc(Q(e))
+{
+  if (c) {
+    e := fails()
+    r := null
+    goto done
+  }
+  r := makes()
+  e := null
+  label done
+}
+
+method only_the_condition(c: Bool) returns (r: Ref, e: Ref)
+  ensures e == null ==> r != null //~ ERROR: assertion failed
+{
+  if (c) {
+    e := fails()
+    r := null
+    goto done
+  }
+  r := makes()
+  e := null
+  label done
+}
