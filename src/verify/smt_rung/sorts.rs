@@ -80,13 +80,16 @@ struct DatatypeShape {
     variants: Vec<(String, Vec<(String, Type)>)>,
 }
 
+/// Helium's own option type: the one name behind `adt@` that is not from the program or its translation.
+const OPTION: &str = "Option";
+
 /// The shape of `ty` if it is a datatype (an ADT, a snapshot, or `Option`);
 /// `None` for every other sort.
 fn datatype_shape(ctxt: &VerifyContext, ty: &Type) -> Option<DatatypeShape> {
     let interner = ctxt.interner;
     let (adt, args): (Cow<vmir::Adt>, &[Type]) = match ty {
         Type::Option(inner) => {
-            let name = format!("adt@{ty}"); // `adt@Option<Int>`
+            let name = format!("adt@{OPTION}<{inner}>");
             return Some(DatatypeShape {
                 variants: vec![
                     (
@@ -111,7 +114,10 @@ fn datatype_shape(ctxt: &VerifyContext, ty: &Type) -> Option<DatatypeShape> {
         },
         _ => return None,
     };
-    let name = format!("adt@{}{}", interner.resolve(&adt.name), type_args(args));
+    let name = interner.resolve(&adt.name);
+    // The program's own `Option` is another type than Helium's. No name in Viper has an `@`.
+    let mark = if name == OPTION { "@" } else { "" };
+    let name = format!("adt@{name}{mark}{}", type_args(args));
     let mut variants = Vec::new();
     for (v, variant) in adt.variants.iter().enumerate() {
         let ctor = match variant.name {
