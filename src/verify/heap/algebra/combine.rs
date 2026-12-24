@@ -8,7 +8,7 @@ use crate::verify::heap::cond::Cube;
 use crate::verify::heap::holder::Debit;
 use crate::verify::heap::interface::Value;
 use crate::verify::heap::quantified_permissions::same_footprint;
-use crate::verify::heap::value::{Map, assert_no_recipe_walk};
+use crate::verify::heap::value::assert_no_recipe_walk;
 use crate::verify::{
     context::{Effort, VerifyContext},
     heap::{Chunk, Heap, LocationKind},
@@ -101,7 +101,6 @@ pub(in crate::verify::heap) fn merge_heaps(
     for kind in kinds {
         let sets = merge_sets(
             ctx,
-            kind,
             cond,
             h_then.qp_chunks_of(kind),
             h_els.qp_chunks_of(kind),
@@ -130,7 +129,6 @@ pub(in crate::verify::heap) fn merge_heaps(
 /// only counts where that arm was taken: its guard gets the arm's literal.
 fn merge_sets(
     ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
     cond: Id,
     then: &[QuantChunk],
     els: &[QuantChunk],
@@ -145,7 +143,7 @@ fn merge_sets(
             })
             .and_then(Option::take);
         out.push(match partner {
-            Some(e) => merge_set(ctx, kind, cond, t, e),
+            Some(e) => merge_set(ctx, cond, t, e),
             None => t.under(ctx, (cond, Polarity::Positive)),
         });
     }
@@ -159,15 +157,8 @@ fn merge_sets(
 /// recorded before the branch, which have equal ids. But one that was given back on some paths
 /// of an arm ([`give_back`]) counts only on the other paths there. So an entry is shared only if
 /// its id and its condition are the same in both, and the rest is kept under its arm's literal.
-/// Differing value maps (a write on an arm) join as `join(cond, t's, e's)`, read through the
-/// read-over-join axiom (`builtin_axioms::value_map`); the joined map has no recipe.
-fn merge_set(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    cond: Id,
-    t: &QuantChunk,
-    e: &QuantChunk,
-) -> QuantChunk {
+/// Differing value maps (a write on an arm) join as `cond ? t's : e's` ([`Value::join`]).
+fn merge_set(ctx: &mut VerifyContext<'_>, cond: Id, t: &QuantChunk, e: &QuantChunk) -> QuantChunk {
     assert!(
         t.presence().same(ctx, e.presence()),
         "two copies of one chunk set reach a join under different guards"
@@ -196,7 +187,7 @@ fn merge_set(
             .chain(els_only)
             .collect()
     };
-    let value_map = Value::join(ctx, &Map(kind), cond, &t.value_map, &e.value_map);
+    let value_map = Value::join(ctx, cond, &t.value_map, &e.value_map);
     let mut out = t.clone();
     out.taken = taken;
     out.value_map = value_map;

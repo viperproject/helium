@@ -34,7 +34,7 @@ use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::heap::algebra::{PermSum, perm_add, prove_perm_positive};
 use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::interface::{HeldRecipe, Value};
-use crate::verify::heap::value::{Scalar, Sum, held_sum};
+use crate::verify::heap::value::{Sum, held_sum};
 use crate::verify::heap::{ChunkPerm, QPTaken, SetId, TakeId, Taken};
 use crate::vmir;
 
@@ -144,12 +144,11 @@ pub(crate) struct Cell {
 }
 
 impl Cell {
-    /// The cell at `addr` at a join on `cond` of an arm holding `a` and one
-    /// holding `b`: the amounts as a `Select` on `cond`, the values joined
-    /// ([`Value::join`]). Method bodies only, so there is no positivity
-    /// recipe.
-    fn join(ctx: &mut VerifyContext<'_>, addr: Id, cond: Id, a: &Cell, b: &Cell) -> Cell {
-        let value = Value::join(ctx, &Scalar { addr }, cond, &a.value, &b.value);
+    /// The cell at a join on `cond` of an arm holding `a` and one holding `b`:
+    /// the amounts as a `Select` on `cond`, the values joined ([`Value::join`]).
+    /// Method bodies only, so there is no positivity recipe.
+    fn join(ctx: &mut VerifyContext<'_>, cond: Id, a: &Cell, b: &Cell) -> Cell {
+        let value = Value::join(ctx, cond, &a.value, &b.value);
         Cell {
             perm: ChunkPerm::select(ctx, cond, a.perm.clone(), b.perm.clone()),
             held: None,
@@ -358,8 +357,7 @@ impl Chunk {
     /// at `a`'s address ([`Cell::join`]). The two are never held at once, so
     /// nothing is said about their values being equal.
     pub(super) fn join(ctx: &mut VerifyContext<'_>, cond: Id, a: &Chunk, b: &Chunk) -> Chunk {
-        let addr = a.body.addr;
-        Chunk::zip(ctx, a, b, |ctx, a, b, _| Cell::join(ctx, addr, cond, a, b))
+        Chunk::zip(ctx, a, b, |ctx, a, b, _| Cell::join(ctx, cond, a, b))
     }
 
     /// The chunk that holds what `a` and `b` hold at once under `pc`, at `a`'s

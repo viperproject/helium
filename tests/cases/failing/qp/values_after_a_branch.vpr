@@ -1,0 +1,25 @@
+// The values after a branch are those of the side that was taken, and not known to be those
+// of one side if either may have been.
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+
+method need(s: Set[Ref], k: Int)
+  requires (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)) && sum(s) == k
+
+method eitherSide(s: Set[Ref], a: Ref, b: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var k: Int := sum(s)
+  if (!b) { a.f := 1 }
+  need(s, k) //~ ERROR: assertion failed
+}
+
+method theWrongSide(s: Set[Ref], a: Ref, b: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var k: Int := sum(s)
+  if (!b) { a.f := 1 }
+  assert !b ==> sum(s) == k //~ ERROR: assertion failed
+}

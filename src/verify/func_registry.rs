@@ -67,8 +67,7 @@ pub struct SkolemSig {
 
 /// The value-map functions of one location kind (see
 /// [`FuncRegistry::value_map`]): `lookup(m, a)` reads the value at address `a`
-/// of map `m`, `store(m, a, v)` is `m` with `a` set to `v`, and
-/// `join(c, m1, m2)` is `m1` where `c` holds and `m2` elsewhere (a branch join).
+/// of map `m`, and `store(m, a, v)` is `m` with `a` set to `v`.
 /// `restrict(m, S)` is `m` on the locations `S` only, `covers(m, S)` says that what has the
 /// map `m` holds all of them, and `within(S, T)` that they are among the locations `T` (see
 /// `heap::restrict`).
@@ -76,7 +75,6 @@ pub struct SkolemSig {
 pub struct ValueFunction {
     pub lookup: FuncId,
     pub store: FuncId,
-    pub join: FuncId,
     pub restrict: FuncId,
     pub covers: FuncId,
     pub within: FuncId,
@@ -605,13 +603,6 @@ impl FuncRegistry {
                 &format!("{name}.store"),
                 SkolemSig {
                     params: vec![map.clone(), addr, kind.value.clone()],
-                    ret: map.clone(),
-                },
-            ),
-            join: self.skolem(
-                &format!("{name}.join"),
-                SkolemSig {
-                    params: vec![Type::Bool, map.clone(), map.clone()],
                     ret: map.clone(),
                 },
             ),
