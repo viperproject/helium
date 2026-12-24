@@ -54,9 +54,9 @@ use crate::verify::error::VerifyError;
 use crate::verify::heap::cond::Lit;
 use crate::verify::heap::holder::Holder;
 use crate::verify::heap::quantified_permissions::{and, qp_perm_at};
-use crate::verify::heap::{Heap, LocationKind, QuantChunk, SetId, TakeId, Taken};
+use crate::verify::heap::{Heap, LocationKind, QuantChunk, TakeId, Taken, holder::SetId};
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
-use crate::verify::quant::{Canonical, QuantRecipe};
+use crate::verify::quant::{Canonical, DEFAULT_SET_LIMIT, QuantRecipe, SetLimit};
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, PreparedTrigger, TermHead};
 use crate::vmir::{self, BinOp, InstKind, PermInst, PermVal, Polarity, Type, Val};
 
@@ -84,11 +84,11 @@ pub(super) enum Term {
 
 pub(super) type E = Rc<Term>;
 
-/// Which version of a set an amount is of: its origin and what was taken from
+/// Which version of a set an amount is of: its id and what was taken from
 /// it, each under the presence it is held under.
 #[derive(PartialEq, Eq, Hash)]
 struct SetKey {
-    origin: SetId,
+    id: SetId,
     presence: Vec<Lit>,
     taken: Vec<(TakeId, Vec<Lit>)>,
 }
@@ -227,7 +227,7 @@ impl Builder {
         set: &QuantChunk,
     ) -> Result<E, VerifyError> {
         let key = SetKey {
-            origin: set.origin,
+            id: set.id(ctx),
             presence: canon(ctx, set.presence()),
             taken: set
                 .taken
@@ -445,8 +445,14 @@ impl Builder {
     /// Assume `fact` (a boolean term) for every location, triggered by
     /// `lookup(m, at)` of the argument maps `triggers` all at once (one
     /// multi-pattern), with the body definitions it applies. The quantifier is
-    /// interned by its steps, so one shape is one recipe.
-    pub(super) fn assume_forall(&self, ctx: &mut VerifyContext<'_>, fact: &E, triggers: &[usize]) {
+    /// interned by its steps, so one shape is one recipe, with `limit` on its instances.
+    pub(super) fn assume_forall(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        fact: &E,
+        triggers: &[usize],
+        limit: SetLimit,
+    ) {
         let (steps, vals) = self.emit(std::slice::from_ref(fact));
         let res = vals[0].clone();
         let key = (steps.insts.clone(), res.clone(), triggers.to_vec());
@@ -459,7 +465,8 @@ impl Builder {
                     .collect();
                 let groups = vec![group];
                 let loc_ty = self.kind.addr_type();
-                let r = push_recipe(ctx, self.args.len(), &loc_ty, groups, steps.insts, res);
+                let (insts, n_caps) = (steps.insts, self.args.len());
+                let r = push_recipe(ctx, n_caps, &loc_ty, groups, insts, res, limit);
                 ctx.alloc.spread_fns.facts.insert(key, r);
                 r
             }
@@ -619,7 +626,15 @@ fn mint_amount(
     }
     let args = (0..n_caps).map(PreparedTerm::Capture);
     let trigger = application(func, args.chain([PreparedTerm::Bound(0)]));
-    let def = push_recipe(ctx, n_caps, &q.loc_ty, vec![vec![trigger]], c.insts, res);
+    let def = push_recipe(
+        ctx,
+        n_caps,
+        &q.loc_ty,
+        vec![vec![trigger]],
+        c.insts,
+        res,
+        DEFAULT_SET_LIMIT,
+    );
     Ok((func, def))
 }
 
@@ -756,7 +771,7 @@ pub(crate) fn assume_definition(ctx: &mut VerifyContext<'_>, def: RecipeId, caps
 }
 
 /// A ground recipe binding one location `at` of `loc_ty` after `n_caps`
-/// captures.
+/// captures, with `limit` on its instances (`RecipeTable::limits`).
 pub(super) fn push_recipe(
     ctx: &mut VerifyContext<'_>,
     n_caps: usize,
@@ -764,24 +779,28 @@ pub(super) fn push_recipe(
     groups: Vec<Vec<PreparedTerm>>,
     insts: Vec<AxiomInst>,
     res: Val,
+    limit: SetLimit,
 ) -> RecipeId {
     ctx.alloc
         .quant_table()
         .write()
         .expect("recipe table lock")
-        .push_fresh(QuantRecipe {
-            n_caps,
-            bound: Box::new([loc_ty.clone()]),
-            n_tys: 0,
-            own_tys: vec![],
-            groups: groups
-                .into_iter()
-                .map(|g| g.into_iter().map(PreparedTrigger::any).collect())
-                .collect(),
-            insts,
-            res,
-            guard: None,
-        })
+        .push(
+            QuantRecipe {
+                n_caps,
+                bound: Box::new([loc_ty.clone()]),
+                n_tys: 0,
+                own_tys: vec![],
+                groups: groups
+                    .into_iter()
+                    .map(|g| g.into_iter().map(PreparedTrigger::any).collect())
+                    .collect(),
+                insts,
+                res,
+                guard: None,
+            },
+            limit,
+        )
 }
 
 /// Recipe steps whose temps count from `first`.
@@ -831,7 +850,7 @@ pub(super) fn types_of(ctx: &VerifyContext<'_>, ids: &[Id]) -> Option<Vec<Type>>
 /// value was ever known, the term is there. Triggered on either map alone, every
 /// read of a map written in a loop (a new `store` each iteration) instantiated
 /// every such fact again (`passing/qp/array_copy_loop.vpr`: 0.4 s to 240 s).
-pub(super) fn assume_sets_agree(
+pub(crate) fn assume_sets_agree(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
     a: &QuantChunk,
@@ -851,55 +870,52 @@ pub(super) fn assume_sets_agree(
     let agree = Builder::bin(BinOp::Eq, va, vb);
     let both = Builder::and(guard, Builder::and(held_a, held_b));
     let fact = Builder::ite(both, agree, Builder::truth());
-    bl.assume_forall(ctx, &fact, &[Builder::index(&ma), Builder::index(&mb)]);
+    bl.assume_forall(
+        ctx,
+        &fact,
+        &[Builder::index(&ma), Builder::index(&mb)],
+        DEFAULT_SET_LIMIT,
+    );
     Ok(())
 }
 
-/// A set given back to the chunk set `kept` it was taken from (a loop exit
-/// hands back what its head took, `algebra::combine`), where the two maps
-/// differ: `kept`'s values become the fresh `map`, which reads the returned
-/// values `new` inside the taken `region` and `kept`'s own `old` elsewhere.
-pub(crate) struct Restored<'a> {
-    pub(crate) map: Id,
-    pub(crate) region: &'a QuantChunk,
-    pub(crate) kept: &'a QuantChunk,
-    pub(crate) new: Id,
-    pub(crate) old: Id,
-}
-
-/// Define a restored map (see [`Restored`]), for every location:
+/// Define `map`, the values of the set `kept` once the set `region` that was taken
+/// from it is back with the map `new` (`algebra::combine`): `new` inside the region and
+/// `kept`'s own map `old` elsewhere. For every location:
 ///
 /// ```text
 /// forall at :: {lookup(map, at)}
-///     lookup(map, at) == (0 < amount(region, at) ? lookup(new, at) : lookup(old, at))
+///     lookup(map, at) == (pc ∧ 0 < amount(region, at) ? lookup(new, at) : lookup(old, at))
 ///   ∧ (pc ∧ 0 < amount(region, at) ∧ 0 < amount(kept, at)  ==>  lookup(new, at) == lookup(old, at))
 /// ```
 ///
-/// The first line defines a fresh map, so it holds on every path. The second
-/// is agreement: where `kept` (as it was before the give-back) held a share
-/// too, the values cannot have changed. It holds under `pc`, the give-back's
-/// path condition: `new` is the map of the heap that reached that loop exit,
-/// unrelated to `old` on any other path.
+/// `map` is fresh. `pc` is the path condition under which the region came back: `new` is
+/// unrelated to `old` on any other path. The second line is agreement: where `kept`
+/// still held a share, the values cannot have changed.
 pub(crate) fn assume_restored(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
-    r: &Restored<'_>,
+    map: Id,
+    kept: &QuantChunk,
+    region: &QuantChunk,
+    new: Id,
     pc: &[Lit],
 ) -> Result<(), VerifyError> {
     let mut bl = Builder::new(kind);
-    let in_region = bl.set_positive(ctx, r.region, pc)?;
-    let in_kept = bl.set_positive(ctx, r.kept, pc)?;
-    let map = bl.arg(ctx, r.map, None);
-    let new = bl.arg(ctx, r.new, None);
-    let old = bl.arg(ctx, r.old, None);
+    let in_region = bl.set_positive(ctx, region, pc)?;
+    let in_kept = bl.set_positive(ctx, kept, pc)?;
+    let map = bl.arg(ctx, map, None);
+    let new = bl.arg(ctx, new, None);
+    let old = bl.arg(ctx, kept.value_map.id, None);
     let read = bl.lookup(ctx, map.clone());
     let (vn, vo) = (bl.lookup(ctx, new), bl.lookup(ctx, old));
-    let chosen = Builder::ite(in_region.clone(), vn.clone(), vo.clone());
+    let back = Builder::and(bl.holds(ctx, pc), in_region);
+    let chosen = Builder::ite(back.clone(), vn.clone(), vo.clone());
     let defined = Builder::bin(BinOp::Eq, read, chosen);
-    let guard = bl.holds(ctx, pc);
-    let both = Builder::and(guard, Builder::and(in_region, in_kept));
-    let unchanged = Builder::ite(both, Builder::bin(BinOp::Eq, vn, vo), Builder::truth());
+    let same = Builder::bin(BinOp::Eq, vn, vo);
+    let unchanged = Builder::ite(Builder::and(back, in_kept), same, Builder::truth());
     let fact = Builder::and(defined, unchanged);
-    bl.assume_forall(ctx, &fact, &[Builder::index(&map)]);
+    // Each give-back reads the map of the one before it, and all have one shape.
+    bl.assume_forall(ctx, &fact, &[Builder::index(&map)], None);
     Ok(())
 }

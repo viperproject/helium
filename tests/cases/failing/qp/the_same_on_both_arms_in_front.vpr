@@ -1,0 +1,103 @@
+// suite: no-z3
+// Two arms inhale the same quantified permission with a condition in front of it. The two
+// become one that is held everywhere, with nothing where `d` is false. What it calls is
+// known to be defined under `d` only.
+field f: Int
+
+domain D {
+  function loc(i: Int): Ref
+}
+
+function at(d: Bool, i: Int): Ref
+  requires d
+  ensures d && result == loc(i)
+
+function half(d: Bool): Perm
+  requires d
+  ensures d && result == 1/2
+
+method inTheLocation(c: Bool, d: Bool)
+  requires forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+{
+  if (c) {
+    inhale d ==> forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(at(d, i).f)
+  } else {
+    inhale d ==> forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(at(d, i).f)
+  }
+  inhale acc(loc(0).f, 1/2)
+  exhale acc(loc(0).f, 1/4)
+  assert d //~ ERROR: assertion failed
+}
+
+method inTheAmount(b: Bool, c: Bool, d: Bool)
+  requires forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+{
+  if (c) {
+    if (b) { inhale d ==> forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, half(d)) }
+  } else {
+    if (b) { inhale d ==> forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, half(d)) }
+  }
+  inhale acc(loc(0).f, 1/2)
+  exhale acc(loc(0).f, 1/4)
+  assert b ==> d //~ ERROR: assertion failed
+}
+
+// Each arm goes on under a condition of its own, and `b && c || !b && e` is no single
+// path that the two could be known for.
+method onTwoPaths(b: Bool, c: Bool, d: Bool, e: Bool)
+  requires forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+{
+  if (b) {
+    if (!c) { goto l }
+    inhale d ==> forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(at(d, i).f)
+  } else {
+    if (!e) { goto l }
+    inhale d ==> forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(at(d, i).f)
+  }
+  inhale acc(loc(0).f, 1/2)
+  exhale acc(loc(0).f, 1/4)
+  assert d //~ ERROR: assertion failed
+  label l
+}
+
+method gives(d: Bool)
+  requires forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+  ensures d ==> forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, half(d))
+
+// The condition is in the contract of the calls that bring it.
+method fromTwoCalls(c: Bool, d: Bool)
+  requires forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+{
+  if (c) { gives(d) } else { gives(d) }
+  inhale acc(loc(0).f, 1/2)
+  exhale acc(loc(0).f, 1/4)
+  assert d //~ ERROR: assertion failed
+}
+
+method fromACallAndAnInhale(c: Bool, d: Bool)
+  requires forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+{
+  if (c) {
+    gives(d)
+  } else {
+    inhale d ==> forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, half(d))
+  }
+  inhale acc(loc(0).f, 1/2)
+  exhale acc(loc(0).f, 1/4)
+  assert d //~ ERROR: assertion failed
+}
+
+// Only one arm knows `d`.
+method knownOnTheOtherArm(c: Bool, d: Bool)
+  requires forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+{
+  if (c) {
+    gives(d)
+  } else {
+    assume d
+    inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, half(d))
+  }
+  inhale acc(loc(0).f, 1/2)
+  exhale acc(loc(0).f, 1/4)
+  assert d //~ ERROR: assertion failed
+}

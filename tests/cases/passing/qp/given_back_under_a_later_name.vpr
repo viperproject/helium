@@ -1,0 +1,20 @@
+// What came back is known to be what was taken only after it is back. The two stay side by
+// side then, and together they are the whole again.
+field f: Int
+
+method all(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+
+method use(x: Ref)
+  requires acc(x.f, 1/8)
+  ensures acc(x.f, 1/8)
+
+// `b` turns out to be `a` after the branch.
+method anotherNameAfterABranch(s: Set[Ref], a: Ref, b: Ref, o: Ref, c: Bool)
+  requires a in s && b in s && o in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  if (c) { exhale acc(a.f) inhale acc(b.f) }
+  assume a == b
+  use(o)
+  all(s)
+}

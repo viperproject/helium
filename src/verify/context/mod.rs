@@ -52,8 +52,8 @@ pub(crate) struct VerifyContext<'a> {
     /// counter means no id is ever reused across them — so folding `Wildcard` into
     /// `Fresh` later needs no id migration.
     fresh_counter: u32,
-    /// Monotonic source of heap identities: the origin of a chunk set and the
-    /// id of each exhale recorded against one (see [`Self::fresh_heap_id`]).
+    /// Monotonic source of the ids of exhales recorded against chunk sets (see
+    /// [`Self::fresh_heap_id`]).
     heap_id_counter: u32,
     /// The snapshots of this unit's heap-dependent calls, for a later call of
     /// the same resource to be related to (`heap::relate_call_snapshot`).
@@ -524,10 +524,9 @@ impl<'a> VerifyContext<'a> {
         self.add(Symbolic::FuncApp(id, type_args, args))
     }
 
-    /// A heap identity never handed out before in this context: the origin of
-    /// a chunk set (`heap::SetId`) or the id of a recorded exhale
-    /// (`heap::TakeId`). Unique per context, so two copies of a heap item
-    /// carry the same id exactly when they descend from one creation.
+    /// The id of a recorded exhale (`heap::TakeId`), never handed out before in
+    /// this context: two records carry the same id exactly when they are copies of
+    /// one.
     pub(crate) fn fresh_heap_id(&mut self) -> u32 {
         let id = self.heap_id_counter;
         self.heap_id_counter += 1;

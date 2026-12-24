@@ -73,6 +73,54 @@ impl Cube {
         entails(ctx, self, other) && entails(ctx, other, self)
     }
 
+    /// `(l, c)` when this cube is `l ∧ c` and `other` is `¬l ∧ c`. As in [`Cube::same`],
+    /// neither the order nor the length of the two counts.
+    pub(crate) fn opposite(&self, ctx: &VerifyContext<'_>, other: &[Lit]) -> Option<(Lit, Cube)> {
+        let split = |a: &[Lit], b: &[Lit]| -> (Vec<Lit>, Vec<Lit>) {
+            a.iter().partition(|&&lit| contains(ctx, b, lit))
+        };
+        let (shared, own) = split(self, other);
+        let (_, others) = split(other, self);
+        let &lit = own.first()?;
+        let negated = (lit.0, (lit.1 == Polarity::Negative).into());
+        let opposite =
+            entails(ctx, &[lit], &own) && !others.is_empty() && entails(ctx, &[negated], &others);
+        opposite.then(|| (lit, Cube::from(shared)))
+    }
+
+    /// `self ∨ other`, if that is a cube: the weaker of the two, or what they share when
+    /// they differ in one condition.
+    pub(crate) fn or(&self, ctx: &VerifyContext<'_>, other: &Cube) -> Option<Cube> {
+        if self.entailed_by(ctx, other) {
+            return Some(self.clone());
+        }
+        if other.entailed_by(ctx, self) {
+            return Some(other.clone());
+        }
+        self.opposite(ctx, other).map(|(_, shared)| shared)
+    }
+
+    /// [`Cube::or`], also where the two differ in literals that are known by now: those
+    /// that hold wherever the ones in front of them do.
+    ///
+    /// What is known is known in the current block, so the block's condition comes first
+    /// in both, and stays.
+    pub(crate) fn or_known(&self, ctx: &mut VerifyContext<'_>, other: &Cube) -> Option<Cube> {
+        self.or(ctx, other).or_else(|| {
+            let block = ctx.current_cube().to_vec();
+            let [this, other] = [self, other].map(|cube| {
+                let mut open = Cube::from(&block[..]);
+                for &lit in cube.iter() {
+                    if !lit_holds_under(ctx, &open, lit, Effort::Probe) {
+                        open = open.with(ctx, lit);
+                    }
+                }
+                open
+            });
+            this.or(ctx, &other)
+        })
+    }
+
     /// Whether `pc` syntactically entails this cube: every literal of it occurs
     /// in `pc` with the same polarity.
     pub(crate) fn entailed_by(&self, ctx: &VerifyContext<'_>, pc: &[Lit]) -> bool {

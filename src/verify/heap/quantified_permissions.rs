@@ -45,14 +45,16 @@ use crate::verify::eval::{
     eval_perm_structural, eval_pure_inst,
 };
 use crate::verify::heap::QpCheck;
-use crate::verify::heap::algebra::{PermSum, WildcardAsks, prove_sufficient_aligned};
+use crate::verify::heap::algebra::{
+    PermSum, WildcardAsks, prove_perm_positive, prove_sufficient_aligned,
+};
 use crate::verify::heap::amount::types_of;
-use crate::verify::heap::cond::Cube;
+use crate::verify::heap::cond::{Cube, meet};
 use crate::verify::heap::interface::{Captures, Value};
 use crate::verify::heap::spread::spread_value;
 use crate::verify::heap::value::Map;
 use crate::verify::heap::view::HolderAt;
-use crate::verify::heap::{Heap, LocationKind, QuantChunk, SetId, Taken, holder::SetBody};
+use crate::verify::heap::{Heap, InhaleId, LocationKind, QuantChunk, Taken, holder::SetBody};
 use crate::vmir;
 
 use crate::verify::context::{Effort, VerifyContext};
@@ -256,12 +258,17 @@ pub(super) fn fresh_binders(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> Vec
 /// The body is canonicalized exactly as a pure `forall`'s ([`Canonical`]) and
 /// the axiom's steps are appended to it. `caps` is [`QuantChunks::free_temps`],
 /// resolved.
-fn mint_and_assume_inverse_axiom(
+pub(super) fn assume_inverses(
     ctx: &mut VerifyContext<'_>,
     q: &QuantChunks,
     caps: &Captures,
     pc: &[(Id, Polarity)],
 ) -> Result<Rc<[FuncId]>, VerifyError> {
+    // The inverses are what tells the sets of two recipes apart ([`SetId`]).
+    assert!(
+        !q.bound.is_empty(),
+        "a quantified permission without a binder reached the heap"
+    );
     let cap_ids = caps.cap_ids();
     let cap_tys =
         types_of(ctx, &cap_ids).expect("the captures of a chunk set have inferable types");
@@ -419,22 +426,24 @@ fn mint_inverses(
 }
 
 /// An inverse axiom with its inverses left out: everything
-/// [`mint_and_assume_inverse_axiom`] canonicalizes before it names them. Two
+/// [`assume_inverses`] canonicalizes before it names them. Two
 /// chunk sets of one shape over the same captures state the same axiom up to
-/// the inverses, so they can share them.
+/// the inverses, so they can share them. They then also hold the same amounts,
+/// which [`super::holder::SetId`] relies on: the shape keeps `0 < p` as a term over `p`.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct InverseShape {
     bound: Box<[vmir::Type]>,
     groups: Vec<Vec<PreparedTrigger>>,
     insts: Vec<crate::verify::rewrite::AxiomInst>,
     calls: Vec<crate::verify::rewrite::Call>,
+    /// `0 < p`, where `p` is the amount ([`positive`]).
     ante: Val,
     loc: Val,
 }
 
 /// The inverse axiom of each [`InverseShape`] over captures of the given
 /// types, with its inverses `inv_j(cs, r)`: shared by every chunk set of that
-/// shape, in every member (see [`mint_and_assume_inverse_axiom`]).
+/// shape, in every member (see [`assume_inverses`]).
 pub(crate) type InverseAxioms =
     crate::dhash::HashMap<(InverseShape, Vec<vmir::Type>), (RecipeId, Box<[FuncId]>)>;
 
@@ -915,10 +924,12 @@ pub(super) fn qp_perm_and_takes_at(
                 }
                 taken
             }
-            // A single location counts only where it is `addr`.
+            // A single location counts only where it is `addr`. The debit's presence is the
+            // outer condition: what the two sides of a branch took is then on two sides
+            // here, too, and not in every combination.
             Taken::Single { addr: at, perm: p } => {
-                let p = debit.gate(ctx, p.clone());
-                gate_at(ctx, p, *at, addr)
+                let p = gate_at(ctx, p.clone(), *at, addr);
+                debit.gate(ctx, p)
             }
             Taken::Share {
                 demand,
@@ -1004,7 +1015,7 @@ fn set_within(
 }
 
 /// [`set_within`] the set `held`.
-fn set_within_set(
+pub(super) fn set_within_set(
     ctx: &mut VerifyContext<'_>,
     sub: &QuantChunk,
     extra_pc: &[(Id, Polarity)],
@@ -1020,6 +1031,36 @@ fn set_within_set(
         wildcard,
         effort,
     )
+}
+
+/// Whether `held` has a share at every location `region` names, under `pc`. Then nobody
+/// could write there, and `held` keeps its map when `region` comes back: a value is
+/// known without a case distinction on whether `region` has the location, or whether it
+/// was taken at all. Asked as an [`Effort::Probe`]: a set that gave a whole part away
+/// has no share there.
+pub(super) fn holds_throughout(
+    ctx: &mut VerifyContext<'_>,
+    held: &QuantChunk,
+    region: &QuantChunk,
+    pc: &[(Id, Polarity)],
+) -> Result<bool, VerifyError> {
+    let pc: Vec<_> = region.eval_pc().into_iter().chain(pc.to_vec()).collect();
+    ctx.with_scratch_graph(|ctx| {
+        let ys = fresh_binders(ctx, &region.q);
+        let at = eval_qp_instance(ctx, &region.caps, &region.q, &ys, &pc)?;
+        let held = PermSum::of(&qp_perm_at(ctx, held, at.addr)?);
+        Ok(at.perm.arms().into_iter().all(|(_, arm)| {
+            meet(ctx, &pc, &arm).is_none_or(|pc| {
+                prove_perm_positive(
+                    ctx,
+                    &held,
+                    &pc,
+                    Effort::Probe,
+                    crate::verify::origin::Obligation::PermPositive,
+                )
+            })
+        }))
+    })
 }
 
 /// Index of the first held set of `kind` that covers `exhaled` by itself.
@@ -1092,23 +1133,6 @@ pub(super) fn lies_within(
             Ok(holds(ctx, &there))
         })
     })
-}
-
-/// Whether `a` and `b` name the same locations with the same amounts, each
-/// within the other. What was taken from either counts, so a set that gave
-/// something away is not the same as its origin.
-pub(super) fn same_footprint(
-    ctx: &mut VerifyContext<'_>,
-    a: &QuantChunk,
-    b: &QuantChunk,
-    effort: Effort,
-) -> bool {
-    let within = |ctx: &mut VerifyContext<'_>, sub, held| {
-        set_within_set(ctx, sub, &[], held, WildcardAsks::ItsAmount, effort)
-            // The bodies evaluated once already, at their inhales.
-            .unwrap_or_else(|e| panic!("chunk set body failed to re-evaluate: {e:?}"))
-    };
-    within(ctx, a, b) && within(ctx, b, a)
 }
 
 /// Whether the exhaled set is covered by everything `heap` holds together: at
@@ -1268,9 +1292,9 @@ pub(super) fn quant_chunk_from_caps(
         _ => format!("well-formedness ({check:?}): proven"),
     });
     // One binding per location: assume the inverse axiom that names it.
-    let inv = mint_and_assume_inverse_axiom(ctx, q, &caps, pc_lits)?;
+    let inv = assume_inverses(ctx, q, &caps, pc_lits)?;
     Ok(QuantChunk::unconditional(SetBody {
-        origin: SetId::fresh(ctx),
+        inhale: InhaleId::fresh(ctx),
         q: q.clone(),
         caps,
         inv,

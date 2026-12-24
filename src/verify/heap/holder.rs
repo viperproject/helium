@@ -35,7 +35,8 @@ use crate::verify::heap::algebra::{PermSum, perm_add, prove_perm_positive};
 use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::interface::{HeldRecipe, Value};
 use crate::verify::heap::value::{Sum, held_sum};
-use crate::verify::heap::{ChunkPerm, QPTaken, SetId, TakeId, Taken};
+use crate::verify::heap::{ChunkPerm, InhaleId, QPTaken, Scale, TakeId, Taken};
+use crate::verify::lang::FuncId;
 use crate::vmir;
 
 /// A body held under a presence cube. Derefs to the body, which never holds an
@@ -66,10 +67,12 @@ impl<F> DerefMut for Holder<F> {
 impl<F: Clone> Holder<F> {
     /// `body`, held wherever its heap is.
     pub(super) fn unconditional(body: F) -> Self {
-        Holder {
-            presence: Cube::empty(),
-            body,
-        }
+        Self::held_under(Cube::empty(), body)
+    }
+
+    /// `body`, held under `presence`.
+    pub(super) fn held_under(presence: Cube, body: F) -> Self {
+        Holder { presence, body }
     }
 
     /// The cube this is held under. Reading it alone is fine; it is the amount
@@ -113,6 +116,22 @@ impl<F: Clone> Holder<F> {
     /// it is actually held.
     pub(super) fn gate(&self, ctx: &VerifyContext<'_>, perm: ChunkPerm) -> ChunkPerm {
         ChunkPerm::gate(ctx, &self.presence, perm)
+    }
+
+    /// [`Holder::gate`] in a state with path condition `pc`: bare when `pc`
+    /// entails the presence (the gate would be a no-op there, and the bare
+    /// amount keeps the term small).
+    pub(super) fn gate_under(
+        &self,
+        ctx: &VerifyContext<'_>,
+        pc: &[Lit],
+        perm: ChunkPerm,
+    ) -> ChunkPerm {
+        if self.present_under(ctx, pc) {
+            perm
+        } else {
+            self.gate(ctx, perm)
+        }
     }
 }
 
@@ -301,15 +320,10 @@ impl Chunk {
         self.gate(ctx, self.body.cell.perm.clone())
     }
 
-    /// The amount as it counts in a state with path condition `pc`: bare when
-    /// `pc` entails the presence (the gate would be a no-op there, and the bare
-    /// amount keeps the term small), gated otherwise.
+    /// The amount as it counts in a state with path condition `pc`
+    /// ([`Holder::gate_under`]).
     pub(super) fn perm_under(&self, ctx: &VerifyContext<'_>, pc: &[Lit]) -> ChunkPerm {
-        if self.present_under(ctx, pc) {
-            self.body.cell.perm.clone()
-        } else {
-            self.gated_perm(ctx)
-        }
+        self.gate_under(ctx, pc, self.body.cell.perm.clone())
     }
 
     /// This chunk in the form a consume under `pc` works on.
@@ -440,16 +454,17 @@ impl Chunk {
 /// (`quantified_permissions::qp_perm_at`) and gated by [`Holder::gate`].
 #[derive(Debug, Clone)]
 pub(crate) struct SetBody {
-    /// Which inhale this set is a version of (see [`SetId`]).
-    pub(super) origin: SetId,
+    /// Tells the two halves of one quantified permission apart, which are the same
+    /// permission ([`QuantChunk::id`]) and may have different values.
+    pub(super) inhale: InhaleId,
     /// The body, still in vmir temp space.
     pub(super) q: Rc<vmir::QuantChunks>,
     /// `free_temps()` resolved at inhale: enclosing temp -> its e-class then.
     pub(super) caps: crate::verify::heap::interface::Captures,
     /// The inverse functions minted at inhale, one per binder, each from the
     /// arguments of the location's address call to that binder (see
-    /// `quantified_permissions::mint_and_assume_inverse_axiom`).
-    pub(super) inv: Rc<[crate::verify::lang::FuncId]>,
+    /// `quantified_permissions::assume_inverses`).
+    pub(super) inv: Rc<[FuncId]>,
     /// The path condition of the inhale. With the presence, what the body is
     /// evaluated and reasoned about under ([`QuantChunk::eval_pc`]); it does
     /// not gate the set's permission. Where a branch in it fails, the body's
@@ -457,10 +472,10 @@ pub(crate) struct SetBody {
     /// in establishes the rest, and a use outside that region is rehomed by
     /// [`crate::verify::heap::Heap::at`], which extends the presence instead.
     pub(super) pc: Cube,
-    /// What was exhaled from this set, each under its own presence guard:
-    /// whole chunk sets and single locations. A lookup subtracts their
-    /// permission at the address from this set's own, so the set's permission
-    /// is never rebuilt.
+    /// What was exhaled from this set and not given back, each under its own
+    /// presence guard: whole chunk sets and single locations. A lookup
+    /// subtracts their permission at the address from this set's own, so the
+    /// set's permission is never rebuilt.
     pub(super) taken: Rc<[Debit]>,
     /// The set's value map, with its recipe (same role as [`Point`]'s): in a
     /// resource body the footprint seed `SlotValue(i)`, so a read through this
@@ -471,7 +486,28 @@ pub(crate) struct SetBody {
 /// A quantified chunk set, held under a presence cube.
 pub(crate) type QuantChunk = Holder<SetBody>;
 
+/// Which quantified permission a chunk set is: its body and its captures. Sets
+/// share their inverses only when locations, condition and amount are the same
+/// (`quantified_permissions::InverseShape`), so equal ids are equal permissions
+/// and nothing has to be proven. What was taken from the set does not count.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct SetId {
+    inv: Rc<[FuncId]>,
+    wildcard: Option<FuncId>,
+    caps: Vec<Id>,
+}
+
 impl QuantChunk {
+    pub(super) fn id(&self, ctx: &VerifyContext<'_>) -> SetId {
+        let scale = self.caps.scale.map(Scale::amount);
+        let caps = self.caps.cap_ids().into_iter().chain(scale);
+        SetId {
+            inv: self.inv.clone(),
+            wildcard: self.caps.wildcard,
+            caps: caps.map(|id| ctx.egraph.find(id)).collect(),
+        }
+    }
+
     /// This set with `what` recorded as taken from it, as a new exhale of an
     /// unconditional demand (a single location).
     pub(super) fn with_taken(&self, ctx: &mut VerifyContext<'_>, what: Taken) -> QuantChunk {
@@ -489,6 +525,15 @@ impl QuantChunk {
     ) -> QuantChunk {
         let id = TakeId::fresh(ctx);
         self.with_debit(by.with_body(QPTaken { id, what }))
+    }
+
+    /// This set without its `k`th recorded take: what was taken is back.
+    pub(super) fn without_taken(&self, k: usize) -> QuantChunk {
+        let mut taken = self.taken.to_vec();
+        taken.remove(k);
+        let mut out = self.clone();
+        out.taken = taken.into();
+        out
     }
 
     fn with_debit(&self, debit: Debit) -> QuantChunk {

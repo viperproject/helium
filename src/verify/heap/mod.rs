@@ -633,20 +633,19 @@ impl LocationKind {
     }
 }
 
-/// The identity of a chunk set: minted where the set is created (its inhale,
-/// or a produced footprint slot) and kept by every later version of it (a
-/// take, a write, a join). Two sets with one origin are copies of one inhale.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct SetId(u32);
-
 /// The identity of one exhale recorded against a chunk set ([`QPTaken`]),
 /// minted when it is recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct TakeId(u32);
 
-impl SetId {
-    pub(crate) fn fresh(ctx: &mut VerifyContext<'_>) -> SetId {
-        SetId(ctx.fresh_heap_id())
+/// The inhale that a chunk set came in with, kept by every later version of it (a take,
+/// a write, a join).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InhaleId(u32);
+
+impl InhaleId {
+    pub(crate) fn fresh(ctx: &mut VerifyContext<'_>) -> InhaleId {
+        InhaleId(ctx.fresh_heap_id())
     }
 }
 

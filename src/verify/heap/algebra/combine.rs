@@ -2,20 +2,25 @@
 
 use super::*;
 use crate::dhash::HashSet;
-use crate::verify::egraph::Id;
+use crate::verify::egraph::{Id, Node};
 use crate::verify::heap::QuantChunk;
-use crate::verify::heap::cond::Cube;
-use crate::verify::heap::holder::Debit;
+use crate::verify::heap::agree::joint_value;
+use crate::verify::heap::amount::{assume_restored, assume_sets_agree};
+use crate::verify::heap::cond::contains;
+use crate::verify::heap::holder::{Debit, Holder, SetBody};
 use crate::verify::heap::interface::Value;
-use crate::verify::heap::quantified_permissions::same_footprint;
-use crate::verify::heap::value::assert_no_recipe_walk;
+use crate::verify::heap::quantified_permissions::{
+    assume_inverses, holds_throughout, qp_perm_at, set_within_set,
+};
+use crate::verify::heap::value::{Map, assert_no_recipe_walk};
+use crate::verify::origin::Obligation;
 use crate::verify::{
     context::{Effort, VerifyContext},
-    heap::{Chunk, Heap, LocationKind},
+    heap::{Chunk, ChunkPerm, Cube, Heap, LocationKind, Taken},
+    lang::Symbolic,
 };
-use crate::vmir::Polarity;
 use crate::vmir::Type;
-use std::rc::Rc;
+use crate::vmir::{BinOp, Literal, Polarity};
 
 /// Structural control-flow merge of two predecessor exit heaps at a binary join
 /// (`HeapInst::Merge`). The reachability edge is carried as a **flat per-chunk
@@ -106,97 +111,117 @@ pub(in crate::verify::heap) fn merge_heaps(
         .fold(Heap::empty_in(region), |h, (kind, chunk)| {
             with_room_for(ctx, &h, kind, chunk)
         });
-    // Chunk sets: one held on both arms is kept once (see `merge_sets`).
+    // Chunk sets: each counts where its arm was taken. One that both arms hold is one
+    // set again.
     let kinds = h_then.kinds().chain(h_els.kinds()).collect::<HashSet<_>>();
     for kind in kinds {
-        let sets = merge_sets(
-            ctx,
-            cond,
-            h_then.qp_chunks_of(kind),
-            h_els.qp_chunks_of(kind),
-        );
-        for (set, both) in sets {
-            if both {
-                held_on_both = with_room_for_set(ctx, &held_on_both, kind, set.clone());
+        for (arm, taken) in [(h_then, Polarity::Positive), (h_els, Polarity::Negative)] {
+            for set in arm.qp_chunks_of(kind) {
+                if set.presence_within(ctx, &[(cond, taken)]).is_some() {
+                    out = out.with_qp_chunk(kind, set.under(ctx, (cond, taken)));
+                }
             }
-            out = out.with_qp_chunk(kind, set);
+        }
+        while let Some((fused, set)) = fuse_sets(ctx, &out, kind) {
+            held_on_both = with_room_for_set(ctx, &held_on_both, kind, set);
+            out = fused;
         }
     }
     ctx.egraph.rebuild();
     out
 }
 
-/// The chunk sets of one kind after a join of `then` and `els` on `cond`.
+/// `heap` with one chunk set for two that are the same quantified permission
+/// ([`QuantChunk::id`]), one held where a condition is true and one where it is
+/// false, and that set. `None` when no two of `kind` are, or none that can be [`fuse`]d.
 ///
-/// A set held on both arms is two copies of one inhale: they share their
-/// `origin`. Such a pair is kept once ([`merge_set`]). A set held on one arm
-/// only counts where that arm was taken: its guard gets the arm's literal. Each comes
-/// with whether both arms hold it.
-fn merge_sets(
+/// Two halves of one quantified permission have equal ids. After a branch each is paired
+/// with itself, and not with the other half. A function that has read one of them on one
+/// side keeps its result then.
+fn fuse_sets(
     ctx: &mut VerifyContext<'_>,
-    cond: Id,
-    then: &[QuantChunk],
-    els: &[QuantChunk],
-) -> Vec<(QuantChunk, bool)> {
-    let mut els_left: Vec<Option<&QuantChunk>> = els.iter().map(Some).collect();
-    let mut out = Vec::new();
-    for t in then {
-        let partner = els_left
-            .iter_mut()
-            .find(|e| {
-                e.is_some_and(|e| e.origin == t.origin && e.presence().same(ctx, t.presence()))
-            })
-            .and_then(Option::take);
-        out.push(match partner {
-            Some(e) => (merge_set(ctx, cond, t, e), true),
-            None => (t.under(ctx, (cond, Polarity::Positive)), false),
-        });
+    heap: &Heap,
+    kind: &LocationKind,
+) -> Option<(Heap, QuantChunk)> {
+    let sets = heap.qp_chunks_of(kind);
+    let ids: Vec<_> = sets.iter().map(|set| set.id(ctx)).collect();
+    let mut pairs: Vec<_> = (0..sets.len())
+        .flat_map(|j| (0..j).map(move |i| (i, j)))
+        .filter(|&(i, j)| ids[i] == ids[j])
+        .collect();
+    pairs.sort_by_key(|&(i, j)| sets[i].inhale != sets[j].inhale);
+    for (i, j) in pairs {
+        let (x, y) = (&sets[i], &sets[j]);
+        let Some(((cond, held), both)) = x.presence().opposite(ctx, y.presence()) else {
+            continue;
+        };
+        let (t, e) = match held {
+            Polarity::Positive => (x, y),
+            Polarity::Negative => (y, x),
+        };
+        let Some(set) = fuse(ctx, cond, t, e, both) else {
+            continue;
+        };
+        let heap = heap.with_qp_chunk_replaced(kind, i, set.clone());
+        return Some((heap.with_qp_chunk_removed(kind, j), set));
     }
-    for e in els_left.into_iter().flatten() {
-        out.push((e.under(ctx, (cond, Polarity::Negative)), false));
-    }
-    out
+    None
 }
 
-/// One set from its copies `t` (then-arm) and `e` (else-arm). The copies share the exhales
-/// recorded before the branch, which have equal ids. But one that was given back on some paths
-/// of an arm ([`give_back`]) counts only on the other paths there. So an entry is shared only if
-/// its id and its condition are the same in both, and the rest is kept under its arm's literal.
-/// Differing value maps (a write on an arm) join as `cond ? t's : e's` ([`Value::join`]).
-fn merge_set(ctx: &mut VerifyContext<'_>, cond: Id, t: &QuantChunk, e: &QuantChunk) -> QuantChunk {
-    assert!(
-        t.presence().same(ctx, e.presence()),
-        "two copies of one chunk set reach a join under different guards"
-    );
-    let shared = t
-        .taken
-        .iter()
-        .zip(e.taken.iter())
-        .take_while(|(a, b)| a.id == b.id && a.presence().same(ctx, b.presence()))
-        .count();
-    let taken: Rc<[Debit]> = if shared == t.taken.len() && shared == e.taken.len() {
-        t.taken.clone()
-    } else {
-        let then_only = t.taken[shared..]
-            .iter()
-            .map(|x| x.under(ctx, (cond, Polarity::Positive)));
-        let then_only: Vec<Debit> = then_only.collect();
-        let els_only: Vec<Debit> = e.taken[shared..]
-            .iter()
-            .map(|x| x.under(ctx, (cond, Polarity::Negative)))
-            .collect();
-        t.taken[..shared]
-            .iter()
-            .cloned()
-            .chain(then_only)
-            .chain(els_only)
-            .collect()
+/// The set that is `t` where `cond` holds and `e` elsewhere, which are the same
+/// quantified permission, and is held under `presence`, as both are. A take that both
+/// record (equal ids) is kept as it is. One that only one records was made there or
+/// given back on the other side, and is kept under the condition of its side. Differing
+/// value maps (a write on one side) join as `cond ? t's : e's` ([`Value::join`]).
+///
+/// `None` when the conditions under which the two were inhaled are together no cube:
+/// their body was evaluated there and nowhere else, and its calls are defined there and
+/// nowhere else ([`Captures::guards`]). That is less than where the set is held: after
+/// `inhale b ==> S` it is held everywhere, with nothing where `b` is false.
+///
+/// [`Captures::guards`]: crate::verify::heap::interface::Captures::guards
+fn fuse(
+    ctx: &mut VerifyContext<'_>,
+    cond: Id,
+    t: &QuantChunk,
+    e: &QuantChunk,
+    presence: Cube,
+) -> Option<QuantChunk> {
+    let calls_under =
+        |ctx: &_, set: &QuantChunk| Some(Cube::from(set.pc.within(ctx, &set.caps.guards)?));
+    let (t_calls, e_calls) = (calls_under(ctx, t)?, calls_under(ctx, e)?);
+    // Only one of the two may have `a in s` in front of it in its contract.
+    let pc = t.pc.or_known(ctx, &e.pc)?;
+    let calls = t_calls.or_known(ctx, &e_calls)?;
+    let mut body = SetBody::clone(t);
+    let beyond = calls.iter().filter(|&&lit| !contains(ctx, &pc, lit));
+    body.caps.guards = beyond.copied().collect();
+    let one_has = |ctx: &_, cube: &Cube, t: &Cube, e: &Cube| cube.same(ctx, t) || cube.same(ctx, e);
+    if !one_has(ctx, &pc, &t.pc, &e.pc) || !one_has(ctx, &calls, &t_calls, &e_calls) {
+        assume_inverses(ctx, &t.q, &body.caps, &pc).expect("the set was evaluated on both sides");
+    }
+    let same = |ctx: &VerifyContext<'_>, x: &Debit, y: &Debit| {
+        x.id == y.id && x.presence().same(ctx, y.presence())
     };
+    let mut taken = Vec::new();
+    for x in t.taken.iter() {
+        let kept = e.taken.iter().any(|y| same(ctx, x, y));
+        taken.push(if kept {
+            x.clone()
+        } else {
+            x.under(ctx, (cond, Polarity::Positive))
+        });
+    }
+    for y in e.taken.iter() {
+        if !t.taken.iter().any(|x| same(ctx, x, y)) {
+            taken.push(y.under(ctx, (cond, Polarity::Negative)));
+        }
+    }
     let value_map = Value::join(ctx, cond, &t.value_map, &e.value_map);
-    let mut out = t.clone();
-    out.taken = taken;
-    out.value_map = value_map;
-    out
+    body.pc = pc;
+    body.taken = taken.into();
+    body.value_map = value_map;
+    Some(Holder::held_under(presence, body))
 }
 
 /// The **sum** of two heaps held simultaneously (`HeapInst::Union`).
@@ -278,98 +303,220 @@ pub(in crate::verify::heap) fn union_heaps(
         out = with_room_for(ctx, &out, kind, merged);
     }
 
-    // Chunk sets (`out` already holds a's). A set given back to the one it
-    // was taken from cancels that take ([`give_back`]): at a loop exit the
-    // frame's set took the invariant's at the head, and the invariant hands it
-    // back. Every other set is kept as is.
     for kind in b.kinds() {
         for set in b.qp_chunks_of(kind) {
-            let mut hit = None;
-            for (j, held) in out.qp_chunks_of(kind).iter().enumerate() {
-                if let Some(c) = give_back(ctx, kind, set, held, pc_lits)
-                    .or_else(|| give_back(ctx, kind, held, set, pc_lits))
-                {
-                    hit = Some((j, c));
-                    break;
-                }
-            }
-            let (beside, set) = match hit {
-                Some((j, c)) => (out.with_qp_chunk_removed(kind, j), c),
-                None => (out, set.clone()),
-            };
-            out = with_room_for_set(ctx, &beside, kind, set);
+            out = with_room_for_set(ctx, &out, kind, set.clone());
         }
     }
+    // At a loop exit the frame gets back what the head took.
+    let out = settle_all(ctx, &out);
     ctx.egraph.rebuild();
     out
 }
 
-/// `x` with `y` given back, or `None` when `y` is not something `x` gave away.
+/// `heap` with what its chunk sets of `kind` gave away, and is held again, back in
+/// them, so the next take finds them as the last one did. Until then it is a holder
+/// beside the set.
 ///
-/// It is when `x` recorded taking a set with `y`'s footprint (same body and
-/// captures) and nothing was taken from `y` since. Then `x` without that take
-/// holds what both held, where all three are there. So `pc` has to entail the presence
-/// of `y` and of the take. That of `x` only has to follow where `y` was inhaled: elsewhere
-/// `y` holds nothing, and nothing is given back. The values of the result are
-/// `y`'s inside the taken region (they may have changed while `x` did not hold
-/// it) and `x`'s elsewhere: `y`'s map when the region is all of `x`, `x`'s when
-/// the two maps are already one, and otherwise a fresh map defined once,
-/// quantified, by [`assume_restored`](crate::verify::heap::amount::assume_restored).
-fn give_back(
+/// What a holder of the same location has is subtracted from what was taken there, or
+/// the other way round if it has more ([`without`]). A whole set has to be the same
+/// quantified permission ([`QuantChunk::id`]). Both have to be there under the same
+/// condition. All of this is compared, not proven.
+pub(in crate::verify::heap) fn settle(
     ctx: &mut VerifyContext<'_>,
+    heap: &Heap,
     kind: &LocationKind,
-    x: &QuantChunk,
-    y: &QuantChunk,
-    pc: &[(Id, Polarity)],
-) -> Option<QuantChunk> {
-    // Probes: asked of every pair of sets in both directions, and a `false`
-    // only keeps `y` beside `x` instead of cancelling the take.
-    let there = |ctx: &mut _, presence: &Cube| presence.holds_under(ctx, pc, Effort::Probe);
-    if x.taken.is_empty() || !y.taken.is_empty() {
-        return None;
+) -> Heap {
+    let sets = heap.qp_chunks_of(kind);
+    let took = sets.iter().any(|set| !set.taken.is_empty());
+    if sets.len() < 2 && !took {
+        return heap.clone();
     }
-    let inhaled = [pc, &y.pc].concat();
-    if !there(ctx, y.presence()) || !x.presence().holds_under(ctx, &inhaled, Effort::Probe) {
-        return None;
+    if took {
+        // What a postcondition says is equal has to be one class to compare as one.
+        ctx.saturate();
     }
-    // The newest: usually the one that a loop took at its head. Then `x` is as it was before
-    // the loop, and a join finds the same exhales in both arms.
-    let k = x.taken.iter().rposition(|t| match t.as_set() {
-        Some(s) => there(ctx, s.presence()) && same_footprint(ctx, &s, y, Effort::Probe),
-        None => false,
-    })?;
-    let region = x.taken[k].as_set().expect("matched a taken set above");
-    let mut taken = x.taken.to_vec();
-    taken.remove(k);
-    let mut own = x.clone();
-    own.taken = Rc::from([]);
-    let value_map = if ctx.egraph.find(x.value_map.id) == ctx.egraph.find(y.value_map.id) {
-        x.value_map.clone()
-    } else if same_footprint(ctx, &own, &region, Effort::Probe) {
-        // `x` gave all it was inhaled with: every value it can name is `y`'s,
-        // and outside its domain its map is never read. No map to define,
-        // which also keeps the map whole where it leaves as a snapshot.
-        y.value_map.clone()
-    } else {
-        let addr = Type::Addr {
-            group: kind.group,
-            value: Box::new(kind.value.clone()),
-            bound: kind.bound.clone(),
-        };
-        let map = ctx.fresh_symbolic_value(Type::ValueMap(Box::new(addr)));
-        let restored = crate::verify::heap::amount::Restored {
-            map,
-            region: &region,
-            kept: x,
-            new: y.value_map.id,
-            old: x.value_map.id,
-        };
-        crate::verify::heap::amount::assume_restored(ctx, kind, &restored, pc)
-            .expect("a given-back set's amounts are built from sets already held");
-        Value::plain(map)
+    let mut out = consolidate_kind(ctx, heap, kind);
+    // A certificate names what its slots hold, one by one.
+    if ctx.recipe.is_none() {
+        while let Some((fused, _)) = fuse_sets(ctx, &out, kind) {
+            out = fused;
+        }
+        let mut restored = false;
+        // The values that meet may be addresses of other holders.
+        while let Some(settled) = give_back(ctx, &out, kind) {
+            out = consolidate_kind(ctx, &settled, kind);
+            restored = true;
+        }
+        if restored {
+            for set in out.qp_chunks_of(kind) {
+                with_room_for_set(ctx, &out, kind, set.clone());
+            }
+        }
+    }
+    out
+}
+
+/// `heap` with one take of a set back in it, if there is one ([`settle`]).
+fn give_back(ctx: &mut VerifyContext<'_>, heap: &Heap, kind: &LocationKind) -> Option<Heap> {
+    let sets = heap.qp_chunks_of(kind).iter().enumerate();
+    let takes = sets.flat_map(|(i, set)| (0..set.taken.len()).map(move |k| (i, k)));
+    for (i, k) in takes {
+        let settled = give_back_location(ctx, heap, kind, i, k)
+            .or_else(|| give_back_set(ctx, heap, kind, i, k));
+        if settled.is_some() {
+            return settled;
+        }
+    }
+    None
+}
+
+/// [`give_back`] of the `k`th take of the `i`th set, if that is a location.
+fn give_back_location(
+    ctx: &mut VerifyContext<'_>,
+    heap: &Heap,
+    kind: &LocationKind,
+    i: usize,
+    k: usize,
+) -> Option<Heap> {
+    // The heap is there only in its region, so what holds there holds of it.
+    let pc = &heap.region[..];
+    let set = &heap.qp_chunks_of(kind)[i];
+    let take = &set.taken[k];
+    let Taken::Single { addr, perm } = &take.what else {
+        return None;
     };
-    let mut out = x.clone();
-    out.taken = taken.into();
-    out.value_map = value_map;
-    Some(out)
+    // One location by a condition of the region is not one class.
+    let mut chunks = heap.chunks_of(kind).iter();
+    let chunk = heap
+        .chunk_canon(ctx, kind, *addr)
+        .or_else(|| chunks.find(|c| same_under(ctx, pc, c.addr, *addr)))?;
+    let took = set.gate_under(ctx, pc, take.gate_under(ctx, pc, perm.clone()));
+    let took = took.to_id(ctx);
+    let given = chunk.perm_under(ctx, pc);
+    let given_held = given.is_held(ctx);
+    let given = given.to_id(ctx);
+    // What came back is subtracted from what was taken. If it is more, that is left with
+    // the holder.
+    let (open, over) = match without(ctx, pc, took, given) {
+        Some(open) => (open, ChunkPerm::Zero),
+        None => (ChunkPerm::Zero, without(ctx, pc, given, took)?),
+    };
+    // The value is that of two holders of one location: the set may have kept a
+    // share, and on some path nothing was taken or came back.
+    let map = Map(kind);
+    let old = map.read_at(ctx, set.value_map.id, chunk.addr);
+    let kept = qp_perm_at(ctx, set, chunk.addr)
+        .expect("the set was evaluated here when it gave the location away");
+    let (sum, asked) = (PermSum::of(&kept), Obligation::PermPositive);
+    let known = prove_perm_positive(ctx, &sum, pc, Effort::Probe, asked);
+    let kept = (kept.is_held(ctx), old);
+    let back = (given_held, chunk.stored_value());
+    let value = joint_value(ctx, kept, back, (known, false), pc);
+    let mut rest = set.without_taken(k);
+    if ctx.egraph.find(value) != ctx.egraph.find(old) {
+        rest.value_map = set.value_map.written(ctx, &map, chunk.addr, value);
+    }
+    if !open.is_zero(ctx) {
+        let what = Taken::Single {
+            addr: *addr,
+            perm: open,
+        };
+        rest = rest.with_taken_by(ctx, take, what);
+    }
+    let heap = if over.is_zero(ctx) {
+        heap.without_chunk(kind, chunk.addr)
+    } else {
+        heap.with_chunk(kind, chunk.map_perm(|_| over))
+    };
+    Some(heap.with_qp_chunk_replaced(kind, i, rest))
+}
+
+/// `amount` without `part`, both under `pc`: nothing if they are equal, the difference of
+/// two numbers, or the other summand if `part` is one of `amount`. `None` unless that is
+/// known not to be negative.
+fn without(
+    ctx: &mut VerifyContext<'_>,
+    pc: &[(Id, Polarity)],
+    amount: Id,
+    part: Id,
+) -> Option<ChunkPerm> {
+    if same_under(ctx, pc, amount, part) {
+        return Some(ChunkPerm::Zero);
+    }
+    let left = if let (Some(amount), Some(part)) = (known_real(ctx, amount), known_real(ctx, part))
+    {
+        ctx.add(Symbolic::Lit(Literal::Real(amount - part)))
+    } else {
+        let is_part = |x| ctx.egraph.find(x) == ctx.egraph.find(part);
+        ctx.egraph.members(amount).find_map(|node| match node {
+            Node::Bin(BinOp::AddR, [x, y]) if is_part(x) => Some(y),
+            Node::Bin(BinOp::AddR, [x, y]) if is_part(y) => Some(x),
+            _ => None,
+        })?
+    };
+    perm_known_positive(ctx, left).then(|| ChunkPerm::leaf(left))
+}
+
+/// Whether `a` and `b` are one class, or `pc` has the condition that they are equal.
+fn same_under(ctx: &VerifyContext<'_>, pc: &[(Id, Polarity)], a: Id, b: Id) -> bool {
+    let find = |x| ctx.egraph.find(x);
+    let same = [find(a), find(b)];
+    let says_so = |node| match node {
+        Node::Bin(BinOp::Eq, [x, y]) => {
+            let sides = [find(x), find(y)];
+            sides == same || sides == [same[1], same[0]]
+        }
+        _ => false,
+    };
+    same[0] == same[1]
+        || pc.iter().any(|&(lit, polarity)| {
+            polarity == Polarity::Positive && ctx.egraph.members(lit).any(says_so)
+        })
+}
+
+/// [`give_back`] of the `k`th take of the `i`th set, if that is a whole set.
+fn give_back_set(
+    ctx: &mut VerifyContext<'_>,
+    heap: &Heap,
+    kind: &LocationKind,
+    i: usize,
+    k: usize,
+) -> Option<Heap> {
+    let pc = &heap.region[..];
+    let sets = heap.qp_chunks_of(kind);
+    let set = &sets[i];
+    let region = set.taken[k].as_set()?;
+    let under = region.presence_within(ctx, pc)?;
+    let j = sets.iter().position(|y| {
+        let y_under = y.presence_within(ctx, pc);
+        y.taken.is_empty()
+            && y.id(ctx) == region.id(ctx)
+            && y_under.is_some_and(|y| Cube::from(y).same(ctx, &under))
+    })?;
+    let new = sets[j].value_map.id;
+    let mut whole = set.without_taken(k);
+    let evaluated = "both sets were evaluated when one was taken from the other";
+    // `exhale b ==> S` is recorded everywhere, and takes nothing where `b` is false. So
+    // the set may be held only under `b`, as long as it has room for all that comes back.
+    // Asked of what came back, wherever that is held: what was taken knows only the path
+    // it was taken on, and the set can be gone on another.
+    let asks = WildcardAsks::ItsAmount;
+    if !set.present_under(ctx, &under)
+        && !set_within_set(ctx, &sets[j], pc, &whole, asks, Effort::Probe).expect(evaluated)
+    {
+        return None;
+    }
+    if ctx.egraph.find(new) != ctx.egraph.find(whole.value_map.id) {
+        if holds_throughout(ctx, set, &region, pc).expect(evaluated) {
+            assume_sets_agree(ctx, kind, set, &sets[j], pc).expect(evaluated);
+        } else {
+            let ty = Type::ValueMap(Box::new(kind.addr_type()));
+            whole.value_map = Value::plain(ctx.fresh_symbolic_value(ty));
+            let map = whole.value_map.id;
+            assume_restored(ctx, kind, map, set, &region, new, pc).expect(evaluated);
+        }
+    }
+    let settled = heap.with_qp_chunk_replaced(kind, i, whole);
+    Some(settled.with_qp_chunk_removed(kind, j))
 }

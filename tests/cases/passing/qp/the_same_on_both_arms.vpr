@@ -1,0 +1,70 @@
+// suite: no-z3
+// Two arms inhale the same quantified permission under one more condition, `d`. Under `d`
+// it is there after the branch, too.
+field f: Int
+
+domain D {
+  function loc(i: Int): Ref
+}
+
+method nested(c: Bool, d: Bool)
+  requires d ==> forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+{
+  if (c) {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f) }
+  } else {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f) }
+  }
+  if (d) { exhale acc(loc(1).f) }
+}
+
+method aShare(c: Bool, d: Bool)
+  requires d ==> forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+{
+  if (c) {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, 1/2) }
+  } else {
+    if (d) { inhale forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f, 1/2) }
+  }
+  if (d) {
+    assert perm(loc(1).f) == 1/2
+    exhale acc(loc(1).f, 1/2)
+  }
+}
+
+method inFrontOfIt(c: Bool, d: Bool)
+  requires d ==> forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j)
+{
+  if (c) {
+    inhale d ==> forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f)
+  } else {
+    inhale d ==> forall i: Int :: { loc(i) } 0 <= i && i < 2 ==> acc(loc(i).f)
+  }
+  if (d) { exhale acc(loc(1).f) }
+}
+
+// `s` is left where `a && c && d && z` and where `!a && c && e && z`, and `c` is `d`.
+method twoConditionsBecameOne(s: Set[Ref], r: Set[Ref], y: Ref, q: Ref, a: Bool, c: Bool, d: Bool, e: Bool, z: Bool)
+  requires y in r && q in s && !(q in r) && q != y
+  requires forall x: Ref :: { x in r } x in r ==> acc(x.f, 1/2)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+{
+  if (a) {
+    if (c) {
+      if (d) {
+        if (z) { } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+      } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+    } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+  } else {
+    if (c) {
+      if (e) {
+        if (z) { } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+      } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+    } else { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) }
+  }
+  assume c == d
+  exhale acc(y.f, 1/4)
+  exhale acc(y.f, 1/8)
+  if (!a && c && e && z) { assert perm(q.f) == 1/2 }
+  if (a && c && z) { assert perm(q.f) == 1/2 }
+}

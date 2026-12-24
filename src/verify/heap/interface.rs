@@ -45,7 +45,8 @@ use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::algebra::{
     Demand, PermSum, find_chunk_consolidated, heap_union, known_positive, merge_heaps, perm_value,
-    prove_perm_positive, prove_perm_write, subtract_location, union_heaps, with_room_for_set,
+    prove_perm_positive, prove_perm_write, settle, subtract_location, union_heaps,
+    with_room_for_set,
 };
 use crate::verify::heap::amount;
 use crate::verify::heap::quantified_permissions::{
@@ -420,6 +421,20 @@ impl Heap {
         }
     }
 
+    /// This heap with what its chunk sets of `kinds` gave away, and is held again, back in
+    /// them (`algebra::combine::settle`). An instruction that brings permission in hands on
+    /// the settled heap. A set that got something back has a new map, so whoever settled a
+    /// heap on its own, a call as well as a read, would see a value of its own.
+    pub(crate) fn settled<'k>(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kinds: impl IntoIterator<Item = &'k LocationKind>,
+    ) -> Heap {
+        kinds
+            .into_iter()
+            .fold(self.clone(), |h, kind| settle(ctx, &h, kind))
+    }
+
     /// Take `access` from this heap under `pc` (or, in [`ConsumeMode::Frame`],
     /// only check that it is held). Returns the heap after and the value that
     /// was held: a location's value, or the covering chunk set's value map. It means
@@ -723,8 +738,8 @@ impl Heap {
 
     /// The sum of two heaps held at once.
     ///
-    /// A chunk set given back to the set it was taken from cancels that take
-    /// (`algebra::combine::give_back`); every other set is kept as it is.
+    /// A location or chunk set given back to the set it was taken from cancels that take
+    /// (`algebra::combine::settle`); everything else is kept as it is.
     pub(crate) fn union(
         &self,
         ctx: &mut VerifyContext<'_>,

@@ -1,0 +1,546 @@
+field f: Int
+
+method set(x: Ref, v: Int)
+  requires acc(x.f)
+  ensures acc(x.f) && x.f == v
+
+// The set gets back what it gave before the next permission is taken out of it.
+method use(x: Ref)
+  requires acc(x.f, 1/8)
+  ensures acc(x.f, 1/8)
+
+method giveLess(x: Ref)
+  requires acc(x.f)
+  ensures acc(x.f, 1/2)
+
+method giveAnother(x: Ref)
+  requires acc(x.f, wildcard)
+  ensures acc(x.f, wildcard)
+
+method setPart(s: Set[Ref], t: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f)
+  ensures forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f)
+
+// The callee may have changed the value.
+method valueForgotten(s: Set[Ref], a: Ref, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  a.f := 1
+  exhale acc(a.f)
+  inhale acc(a.f)
+  use(o)
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+// `a` and `b` may be one location.
+method valueOfAnAlias(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  set(a, 1)
+  set(b, 2)
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+method valuesOfAPart(s: Set[Ref], t: Set[Ref], a: Ref, o: Ref)
+  requires o in s && o != a && a in s && a in t && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  a.f := 1
+  setPart(s, t)
+  use(o)
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+// Less than what was taken does not restore the set.
+method givenLess(s: Set[Ref], a: Ref, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  giveLess(a)
+  use(o)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+method givenAnotherShare(s: Set[Ref], a: Ref, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  giveAnother(a)
+  use(o)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+// The same for a whole set.
+method setGivenLess(s: Set[Ref], a: Ref, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  inhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/4)
+  use(o)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+method setGivenAnotherShare(s: Set[Ref], a: Ref, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  inhale forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+  exhale acc(o.f, wildcard)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+// Taken on both arms, given back on one.
+method givenOnABranch(s: Set[Ref], a: Ref, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale acc(a.f)
+  if (c) { inhale acc(a.f) }
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+// Taken on one arm, given after both: then the set holds it and more.
+method takenOnABranch(s: Set[Ref], a: Ref, c: Bool, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+{
+  if (c) { exhale acc(a.f, 1/2) }
+  inhale acc(a.f, 1/2)
+  use(o)
+  assert perm(a.f) == 1/2 //~ ERROR: assertion failed
+}
+
+method givenUnderAnotherCondition(s: Set[Ref], a: Ref, c: Bool, d: Bool, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale c ==> acc(a.f)
+  inhale d ==> acc(a.f)
+  use(o)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+// Where `c` holds, the value is the one that came back.
+method valueUnderACondition(s: Set[Ref], a: Ref, c: Bool, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && a.f == 1
+{
+  exhale c ==> acc(a.f)
+  inhale c ==> acc(a.f)
+  use(o)
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+// A share comes back while another one is still away.
+method oneOfTwoShares(s: Set[Ref], a: Ref, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale acc(a.f, 1/2)
+  exhale acc(a.f, 1/2)
+  inhale acc(a.f, 1/2)
+  use(o)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+method valueAfterTwoShares(s: Set[Ref], a: Ref, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && a.f == 1
+{
+  exhale acc(a.f, 1/2)
+  exhale acc(a.f, 1/2)
+  inhale acc(a.f, 1/2)
+  use(o)
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+// `b` may be `a`: then nothing was kept.
+method takenThroughAnAlias(s: Set[Ref], a: Ref, b: Ref, o: Ref)
+  requires o in s && o != a && a in s && b in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && a.f == 1
+{
+  exhale acc(a.f, 1/2)
+  exhale acc(b.f, 1/2)
+  inhale acc(a.f, 1/2)
+  use(o)
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+method valueAfterALoop(s: Set[Ref], a: Ref, n: Int)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && a.f == 1
+{
+  var i: Int := 0
+  while (i < n)
+    invariant acc(a.f)
+  { exhale acc(a.f) inhale acc(a.f) i := i + 1 }
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+// Another location comes back than the one that was taken.
+method movedInALoop(s: Set[Ref], a: Ref, b: Ref, n: Int)
+  requires a in s && b in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+{
+  var i: Int := 0
+  var y: Ref := a
+  while (i < n)
+    invariant y in s
+    invariant forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2) //~ ERROR: insufficient permission
+  { exhale acc(y.f, 1/2) y := b inhale acc(y.f, 1/2) i := i + 1 }
+}
+
+// Each branch takes another location, and a join keeps both takes apart.
+method anotherOnEachBranch(s: Set[Ref], a: Ref, b: Ref, c: Bool)
+  requires a in s && b in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  if (c) { exhale acc(a.f) } else { exhale acc(b.f) }
+  assert c && a != b ==> acc(b.f)
+  assert a != b ==> acc(b.f) //~ ERROR: assertion failed
+}
+
+// Giving back does not make the state inconsistent.
+method consistent(s: Set[Ref], a: Ref, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  a.f := 1
+  set(a, 2)
+  use(o)
+  assert false //~ ERROR: assertion failed
+}
+
+// The part may contain `a`, and its values may have changed on the branch.
+method valueOfAPartOnABranch(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  a.f := 1
+  if (c) { setPart(s, t) }
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+function sum(s: Set[Ref]): Int
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+
+method allValuesAfterAPart(s: Set[Ref], t: Set[Ref], o: Ref)
+  requires o in s && !(o in t) && forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var v: Int := sum(s)
+  setPart(s, t)
+  use(o)
+  assert sum(s) == v //~ ERROR: assertion failed
+}
+
+// The set keeps a share in the part, but not of the locations in `u`.
+method shareOfSome(s: Set[Ref], t: Set[Ref], u: Set[Ref], a: Ref)
+  requires a in s && a in t && (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && a.f == 1
+{
+  exhale forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f, x in u ? write : 1/2)
+  inhale forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f, x in u ? write : 1/2)
+  assert !(a in u) ==> a.f == 1
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+method inHalves(x: Ref)
+  requires acc(x.f, 1/2) && acc(x.f, 1/2)
+  ensures acc(x.f)
+
+method valueAfterTwoHalves(s: Set[Ref], a: Ref, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  a.f := 1
+  inHalves(a)
+  use(o)
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+// The set gets back what it gave and no more, and what is over does not get lost.
+method moreThanWasTaken(s: Set[Ref], a: Ref)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+{
+  exhale acc(a.f, 1/4)
+  inhale acc(a.f, 1/2)
+  exhale acc(a.f, 3/4)
+  assert perm(a.f) == none
+  assert false //~ ERROR: assertion failed
+}
+
+method all(s: Set[Ref])
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f)
+
+method valueOfAllOnABranch(s: Set[Ref], a: Ref, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  a.f := 1
+  if (c) { all(s) }
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+// Given away before the branch, and back on one arm only.
+method allOnOneArm(s: Set[Ref], a: Ref, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  if (c) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  assert c ==> acc(a.f)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+// Another set comes back than the one that was given away.
+method anotherSetOnABranch(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  if (c) {
+    exhale forall x: Ref :: { x in s } x in s ==> acc(x.f)
+    inhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  }
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+// The set kept nothing of `a` while both halves were away.
+method twoSharesOfAll(s: Set[Ref], a: Ref, o: Ref)
+  requires o in s && o != a && a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && a.f == 1
+{
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  exhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  inhale forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  use(o)
+  assert a.f == 1 //~ ERROR: assertion failed
+}
+
+// Both arms give all of it away, and one may have changed the values.
+method valueOfAllOnBothBranches(s: Set[Ref], a: Ref, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  a.f := 1
+  if (c) { all(s) } else { all(s) a.f := 1 }
+  all(s)
+  assert false //~ ERROR: assertion failed
+}
+
+// Taken under `c`, given under `d`.
+method allUnderAnotherCondition(s: Set[Ref], a: Ref, c: Bool, d: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  if (c) { exhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  if (d) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  assert c && d ==> acc(a.f)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+method valueOfAllUnderACondition(s: Set[Ref], a: Ref, c: Bool)
+  requires a in s && (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && a.f == 1
+{
+  exhale c ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  assert !c ==> a.f == 1
+  inhale c ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  all(s)
+  inhale a.f == 2
+  assert false //~ ERROR: assertion failed
+}
+
+// `x` and `y` are one location on one branch only.
+method anotherNameOnABranch(s: Set[Ref], x: Ref, y: Ref, o: Ref)
+  requires x in s && y in s && o in s && o != x && o != y
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/2)
+{
+  if (x == y) { use(o) exhale acc(x.f, 1/2) inhale acc(y.f, 1/2) use(o) } else { exhale acc(x.f, 1/2) }
+  use(o)
+  assert x == y ==> acc(x.f, 1/2)
+  exhale acc(x.f, 1/2) //~ ERROR: insufficient permission
+}
+
+// `p` is the number that comes back on one branch only.
+method anotherAmountOnABranch(s: Set[Ref], a: Ref, o: Ref, p: Perm)
+  requires a in s && o in s && o != a && 1/4 <= p && p <= write
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  if (p == 1/4) { exhale acc(a.f, p) inhale acc(a.f, 1/4) } else { exhale acc(a.f, p) inhale acc(a.f, 1/4) }
+  use(o)
+  assert p == 1/4 ==> acc(a.f)
+  exhale acc(a.f) //~ ERROR: insufficient permission
+}
+
+// One of two equal shares comes back.
+method oneOfTwoEqual(s: Set[Ref], a: Ref, o: Ref, p: Perm)
+  requires a in s && o in s && o != a && none < p && p < 1/4
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale acc(a.f, p)
+  exhale acc(a.f, p)
+  inhale acc(a.f, p)
+  use(o)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+// `q` may be negative, and then `p + q` is less than was taken.
+method aPartMayBeNegative(s: Set[Ref], a: Ref, o: Ref, p: Perm, q: Perm)
+  requires a in s && o in s && o != a && none < p && p < write && none <= p + q
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale acc(a.f, p)
+  inhale acc(a.f, p + q)
+  use(o)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+// `a` is not back, so it can be the new location.
+method thenANewLocation(s: Set[Ref], a: Ref, c: Ref)
+  requires a in s && c in s && a != c && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  set(a, 1) set(c, 1)
+  exhale acc(a.f)
+  var b: Ref
+  inhale acc(b.f)
+  assert b != c
+  assert b != a //~ ERROR: assertion failed
+}
+
+method another(x: Ref) returns (y: Ref)
+  requires acc(x.f, 1/2)
+  ensures acc(x.f, 1/4) && acc(y.f, 1/4)
+
+// A quarter of `a` is still away, and it can be what came in.
+method whatCameWithIt(s: Set[Ref], a: Ref, c: Ref)
+  requires a in s && c in s && a != c && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  var b: Ref
+  b := another(a)
+  set(c, 1)
+  assert b != a //~ ERROR: assertion failed
+}
+
+method thenAsMuchAsFits(s: Set[Ref], y: Ref, b: Bool)
+  requires y in s && acc(y.f, 1/4) && (forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2))
+{
+  if (b) { exhale acc(y.f, 3/4) inhale acc(y.f, 1/2) } else { exhale acc(y.f, 1/4) }
+  inhale acc(y.f, 1/2)
+  assert !b //~ ERROR: assertion failed
+}
+
+// What came in on one branch turns out to be what was taken.
+method anotherSetNameOnABranch(s: Set[Ref], t: Set[Ref], u: Set[Ref], a: Ref, o: Ref, c: Bool)
+  requires a in t && t subset s && acc(o.f) && (forall x: Ref :: { x in s } x in s ==> acc(x.f))
+{
+  exhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  if (c) { inhale forall x: Ref :: { x in u } x in u ==> acc(x.f) }
+  assume u == t
+  use(o)
+  assert c ==> acc(a.f)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+// The half of all `t` that is left has given `a` away.
+method anotherHolderWithoutOne(s: Set[Ref], t: Set[Ref], a: Ref, o: Ref)
+  requires t subset s && a in t && o in t && o != a
+  requires forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+{
+  exhale acc(a.f, 1/2)
+  exhale forall x: Ref :: { x in t } x in t ==> acc(x.f, 1/2)
+  use(o)
+  exhale acc(a.f, 1/2) //~ ERROR: insufficient permission
+}
+
+predicate All(s: Set[Ref]) { forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+
+// A half is taken and a quarter comes back.
+method anotherShareOfAPredicate(s: Set[Ref], a: Ref, o: Ref)
+  requires a in s && All(s) && acc(o.f)
+{
+  unfold All(s)
+  fold acc(All(s), 1/2)
+  unfold acc(All(s), 1/4)
+  use(o)
+  assert acc(a.f, 3/4)
+  a.f := 1 //~ ERROR: insufficient permission
+}
+
+method theRestIsGoneOnABranch(s: Set[Ref], t: Set[Ref], b: Ref, d: Bool)
+  requires t subset s && b in s && !(b in t)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  if (d) {
+    exhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  } else {
+    exhale forall x: Ref :: { x in s } x in s ==> acc(x.f)
+  }
+  inhale forall x: Ref :: { x in t } x in t ==> acc(x.f)
+  b.f := 1 //~ ERROR: insufficient permission
+}
+
+// Where `c` is false nothing is taken, nothing comes back, and nothing is held.
+method onlyWhereItIsHeld(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool)
+  requires t subset s && a in t
+{
+  if (c) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  exhale c ==> (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  inhale c ==> (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  if (c) { a.f := 1 }
+  a.f := 2 //~ ERROR: insufficient permission
+}
+
+method onlyWhereItCameBack(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool, d: Bool)
+  requires t subset s && a in t
+{
+  if (c) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  exhale c ==> (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  inhale c && d ==> (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  if (c) { a.f := 1 } //~ ERROR: insufficient permission
+}
+
+method givenBackIsPossible(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool)
+  requires t subset s && a in t
+{
+  if (c) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  exhale c ==> (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  inhale c ==> (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  exhale c ==> (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  inhale c ==> (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  if (c) { a.f := 1 }
+  assert false //~ ERROR: assertion failed
+}
+
+method givenBackIsPossibleWithoutIt(s: Set[Ref], t: Set[Ref], a: Ref, c: Bool)
+  requires t subset s && a in t
+{
+  if (c) { inhale forall x: Ref :: { x in s } x in s ==> acc(x.f) }
+  exhale c ==> (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  inhale c ==> (forall x: Ref :: { x in t } x in t ==> acc(x.f))
+  assert c //~ ERROR: assertion failed
+}
+
+predicate Cell(x: Ref) { acc(x.f) }
+
+predicate Halves(s: Set[Ref]) {
+  forall x: Ref :: { x in s } x in s ==> acc(Cell(x), 1/2)
+}
+
+// `Cell(y)` goes back into the set of `t` with another value each time. The two halves of
+// `Cell` for `s` are folded in between, and `y` is not in `s`: they say nothing about `y`.
+method aPredicateWithAnotherValue(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires (forall x: Ref :: { x in t } x in t ==> Cell(x))
+  requires s subset t && y in t && !(y in s)
+{
+  unfold Cell(y)
+  y.f := 1
+  fold Cell(y)
+  fold Halves(s)
+  unfold Cell(y)
+  y.f := 2
+  fold Cell(y)
+  fold Halves(s)
+  unfold Halves(s)
+  assert false //~ ERROR: assertion failed
+}
+
+// The parts come back with a condition between them, which says nothing about the second.
+method aConditionBetween(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && a != b
+  requires (forall x: Ref :: { x in s } x in s ==> acc(x.f)) && b.f == 7
+{
+  exhale acc(a.f) && acc(b.f)
+  inhale acc(a.f) && a.f == 1 && acc(b.f)
+  assert b.f == 7 //~ ERROR: assertion failed
+}
+
+method aConditionBetweenSets(s: Set[Ref], t: Set[Ref], u: Set[Ref], a: Ref, b: Ref)
+  requires t subset s && u subset s && a in t && b in u && !(a in u)
+  requires forall x: Ref :: { x in u } x in u ==> !(x in t)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  exhale (forall x: Ref :: { x in t } x in t ==> acc(x.f)) &&
+    (forall x: Ref :: { x in u } x in u ==> acc(x.f))
+  inhale (forall x: Ref :: { x in t } x in t ==> acc(x.f)) && a.f == 4 &&
+    (forall x: Ref :: { x in u } x in u ==> acc(x.f) && x.f == 5)
+  assert b.f == 5 && a.f == 4
+  assert false //~ ERROR: assertion failed
+}

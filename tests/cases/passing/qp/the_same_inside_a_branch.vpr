@@ -1,0 +1,27 @@
+// suite: no-z3
+// Two quantified permissions turn out to be the same one inside of a branch on `d`.
+field f: Int
+
+domain D {
+  function loc(i: Int): Ref
+  function trig(s: Set[Int], t: Set[Int]): Bool
+  function same(s: Set[Int], t: Set[Int]): Bool
+  axiom { forall s: Set[Int], t: Set[Int] :: { trig(s, t) } same(s, t) ==> s == t }
+}
+
+define locations(s) (forall i: Int :: { loc(i) } i in s ==> acc(loc(i).f, 1/4))
+define different (forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j))
+
+method insideOfIt(c: Bool, d: Bool, o: Ref, k: Int, r: Set[Int], s: Set[Int], t: Set[Int])
+  requires acc(o.f) && same(s, t) && 0 in s && 1 in s
+  requires (d ==> different) && (!d ==> loc(0) == loc(1))
+{
+  if (d) {
+    if (c) { inhale k in r && locations(s) } else { inhale locations(t) }
+    inhale trig(s, t)
+    assert s == t
+    inhale acc(o.f, 1/8)
+    exhale acc(loc(0).f, 1/4)
+    assert loc(0) != loc(1)
+  }
+}
