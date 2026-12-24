@@ -1,7 +1,4 @@
-// pred_inj_perm_distinct.vpr for an abstract predicate. Its location function
-// is lowered differently from a concrete predicate's: a plain `Function` decl,
-// where a concrete predicate's address function is the `Resource`'s own id.
-// Both lowerings must be injective.
+// pred_inj_perm_distinct.vpr for an abstract predicate.
 //
 // Must VERIFY.
 

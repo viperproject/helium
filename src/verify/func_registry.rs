@@ -230,9 +230,8 @@ impl FuncRegistry {
             .collect();
         for (id, decl) in program.decls.iter_enumerated() {
             // Declaration-backed ids are never minted: `func_id_for_member` reuses
-            // the member index. Every `Function` (plain, domain, contract) and every
-            // `Resource` (its field/predicate location function) can be applied, so
-            // each gets its `Decl` kind here.
+            // the member index. Every `Function` (plain, domain, contract, location) can
+            // be applied, so each gets its `Decl` kind here.
             let func = func_id_for_member(id);
             match decl {
                 Declaration::Function(f) => {
@@ -264,7 +263,6 @@ impl FuncRegistry {
                     }
                 }
                 Declaration::Resource(r) => {
-                    registry.kind.insert(func, FuncKind::Decl(id));
                     if let Some(snapshot) = r.derive_snapshot() {
                         let label = format!("{}@snap", program.name(id));
                         registry.mint_adt(id, &label, &snapshot, program);

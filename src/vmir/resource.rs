@@ -1,18 +1,14 @@
 use crate::vmir::display::VmirDisplay;
-use crate::vmir::{
-    Adt, AdtVariant, Bind, Bound, Function, HeapInst, HeapVal, Inst, InstKind, MemberId, Type, Val,
-};
+use crate::vmir::{Adt, AdtVariant, Bind, HeapInst, HeapVal, Inst, InstKind, MemberId, Type, Val};
 use lasso::Spur;
 use std::fmt::{self, Display, Formatter};
 
 /// A reusable unit of proof.
 ///
 /// A resource computes a heap delta and a boolean condition, and it **always has
-/// a body** — a bodyless Viper predicate is not a resource at all, but the
-/// `function` + `domain` pair it implied (see `translate::decl::predicate`). Its
-/// address function and snapshot type are not stored — they are mechanically
-/// implied by the definition and derived on demand (the `@addr` function via
-/// [`Resource::derive_location`]; the snapshot via [`Resource::derive_snapshot`]).
+/// a body**. It has no location of its own: a function whose result type names its
+/// snapshot type, `&[g] R@snap`, gives one (see `translate::decl::predicate`). The
+/// snapshot type is not stored but derived on demand ([`Resource::derive_snapshot`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Resource {
     pub name: Spur,
@@ -65,25 +61,6 @@ impl Resource {
     /// Only self-framed resources may be snapshotted / folded / unfolded.
     pub fn is_self_framed(&self) -> bool {
         matches!(self.precond, Precond::SelfFramed)
-    }
-
-    /// This resource's `@addr` **function**: `params -> &[group] Snap(id) @ *`.
-    /// The address is a generic-`ADDR` application; all location metadata (group
-    /// tag, snapshot value, unbounded permission) rides in the return type.
-    /// Derived on demand — not emitted as a declaration. `group` is the predicate's
-    /// interned group tag (`Program.groups`).
-    pub fn derive_location(&self, id: MemberId, group: lasso::Spur) -> Function {
-        Function {
-            ty_params: 0.into(),
-            name: self.name,
-            params: self.params.clone().into(),
-            ret: Type::addr(group, Type::Snap(id), Bound::Unbounded),
-            body: None,
-            requires: None,
-            ensures: None,
-            unique: false,
-            opaque: false,
-        }
     }
 
     /// Derive this resource's snapshot type: a single-constructor [`Adt`] over

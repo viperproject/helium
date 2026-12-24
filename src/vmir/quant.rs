@@ -578,8 +578,8 @@ pub enum TrigTerm {
     /// application to fix its types), or the snapshot argument of a
     /// heap-dependent call. Printed `_`.
     Wild,
-    /// The value read from `heap` at the location `loc` (a [`TrigHead::Loc`]
-    /// application): a field read below a trigger's root, `{ f(x.r, i) }`.
+    /// The value read from `heap` at the location `loc` (an application
+    /// of its location function): a field read below a trigger's root, `{ f(x.r, i) }`.
     /// It names the body's own read of that location (a [`HeapRead`] whose
     /// address builds the same term), and matches whatever the verifier
     /// resolved that read to: the read chunk's value, or `lookup(map, loc)`
@@ -600,11 +600,6 @@ pub enum TrigTerm {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TrigHead {
     Func(crate::vmir::MemberId),
-    /// The location term of a field or predicate (the address call
-    /// `f(e)` / `P(args)` every access to it builds). Matched like a `Func` of
-    /// the same member, but no dependency on it (`analyze`): forming an address
-    /// needs no certificate, as for an address-typed `FunctionCall`.
-    Loc(crate::vmir::MemberId),
     AdtCons {
         adt: crate::vmir::MemberId,
         variant: usize,
@@ -658,7 +653,7 @@ impl<'a> Display for VmirDisplay<'a, &'a TrigTerm> {
                 args,
             } => {
                 match head {
-                    TrigHead::Func(id) | TrigHead::Loc(id) => write!(f, "{}", self.member(*id))?,
+                    TrigHead::Func(id) => write!(f, "{}", self.member(*id))?,
                     TrigHead::AdtCons { adt, variant } => {
                         write!(f, "{}", self.adt_variant(*adt, *variant))?
                     }

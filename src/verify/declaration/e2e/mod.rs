@@ -821,7 +821,7 @@ predicate Outer(x: Ref) {
 "#;
     let program = lower(input);
     assert!(
-        verify_named_resource(&program, "Outer").is_ok(),
+        verify_named_resource(&program, "Outer#body").is_ok(),
         "Outer well-formedness should verify via nested unfold"
     );
 }
@@ -837,7 +837,7 @@ predicate Bad(x: Ref) { (unfolding acc(Inner(x), write) in x.f) == 0 }
     let program = lower(input);
     assert!(
         matches!(
-            verify_named_resource(&program, "Bad"),
+            verify_named_resource(&program, "Bad#body"),
             Err(ref e) if matches!(e.root_cause(), VerifyError::InsufficientPermission)
         ),
         "unfolding a predicate that is not held should lack permission"
@@ -861,7 +861,7 @@ predicate Head(this: Ref) {
 "#;
     let program = lower(input);
     assert!(
-        verify_named_resource(&program, "Head").is_ok(),
+        verify_named_resource(&program, "Head#body").is_ok(),
         "Head should verify by inlining List one level (cert-free)"
     );
 }
@@ -1053,7 +1053,7 @@ predicate merge(x: Ref, y: Ref) { acc(x.f) && x == y && y.f == 10 }
 "#;
     let program = lower(input);
     assert!(
-        verify_named_resource(&program, "merge").is_ok(),
+        verify_named_resource(&program, "merge#body").is_ok(),
         "pred_merge.vpr: y.f should frame against acc(x.f) under x == y"
     );
 }
@@ -1377,7 +1377,7 @@ predicate number(this: Ref) {
 "#;
     let program = lower(input);
     assert!(
-        verify_named_resource(&program, "number").is_ok(),
+        verify_named_resource(&program, "number#body").is_ok(),
         "concrete predicate should verify well-formed"
     );
 }
@@ -1836,8 +1836,8 @@ predicate A(x: Ref) { acc(x.f, write) && acc(x.nxt, write) && (x.nxt != null ==>
 predicate B(x: Ref) { acc(x.f, write) && acc(x.nxt, write) && (x.nxt != null ==> A(x.nxt)) }
 "#;
     let program = lower(input);
-    assert!(verify_named_resource(&program, "A").is_ok());
-    assert!(verify_named_resource(&program, "B").is_ok());
+    assert!(verify_named_resource(&program, "A#body").is_ok());
+    assert!(verify_named_resource(&program, "B#body").is_ok());
 }
 
 #[test]

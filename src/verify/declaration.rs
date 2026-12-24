@@ -1829,43 +1829,16 @@ fn decls_qp_kinds(
     out
 }
 
-/// The address functions (field and predicate locations, applied with an
-/// address result type) anywhere in the program: method, resource and function
-/// bodies and the bodies of quantified permissions. Only these are injective;
-/// a resource's member also names its boolean contract function, which is why
-/// the result type decides.
+/// The functions that give a location. Only these are injective.
 fn decls_addr_funcs(
     decls: &typed_index_collections::TiVec<MemberId, vmir::Declaration>,
-) -> crate::dhash::HashSet<crate::verify::lang::FuncId> {
-    fn scan(insts: &[vmir::Inst], out: &mut crate::dhash::HashSet<crate::verify::lang::FuncId>) {
-        for i in insts {
-            match &i.kind {
-                InstKind::Pure(Type::Addr { .. }, PureInst::FunctionCall(fc)) => {
-                    out.insert(crate::verify::func_registry::func_id_for_member(
-                        fc.function,
-                    ));
-                }
-                InstKind::Heap(HeapInst::AddForall { q, .. } | HeapInst::SubForall { q, .. }) => {
-                    scan(&q.body.insts, out)
-                }
-                _ => {}
-            }
+) -> impl Iterator<Item = crate::verify::lang::FuncId> {
+    decls.iter_enumerated().filter_map(|(id, d)| match d {
+        vmir::Declaration::Function(f) if matches!(f.ret, Type::Addr { .. }) => {
+            Some(crate::verify::func_registry::func_id_for_member(id))
         }
-    }
-    let mut out = crate::dhash::HashSet::default();
-    for d in decls.iter() {
-        match d {
-            vmir::Declaration::Method(m) => scan(&m.flatten(), &mut out),
-            vmir::Declaration::Resource(r) => scan(&r.body.insts, &mut out),
-            vmir::Declaration::Function(f) => {
-                if let Some(b) = &f.body {
-                    scan(&b.insts, &mut out)
-                }
-            }
-            _ => {}
-        }
-    }
-    out
+        _ => None,
+    })
 }
 
 fn decls_use_coll(
@@ -2062,7 +2035,7 @@ fn assume_program_axioms(
     if !qp_kinds.is_empty() {
         ctx.egraph.rebuild();
     }
-    // Field and predicate addresses are injective
+    // Location functions are injective
     // (`address-injectivity`): `a != b` decides `f(a) != f(b)`,
     // which value maps (a read after a write), single takes from a chunk set
     // and the aliasing gates of single chunks compare.
@@ -2235,9 +2208,7 @@ pub(crate) fn trig_head(
         type_args: type_args.iter().cloned().collect(),
     };
     match head {
-        vmir::TrigHead::Func(id) | vmir::TrigHead::Loc(id) => {
-            func(crate::verify::func_registry::func_id_for_member(*id))
-        }
+        vmir::TrigHead::Func(id) => func(crate::verify::func_registry::func_id_for_member(*id)),
         vmir::TrigHead::AdtCons { adt, variant } => func(alloc.cons(*adt, *variant)),
         vmir::TrigHead::AdtProj {
             adt,
