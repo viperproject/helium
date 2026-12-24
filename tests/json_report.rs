@@ -68,6 +68,36 @@ fn schema_4_keeps_its_keys() {
     assert!(!rules.is_empty() && rules.values().all(Value::is_f64));
 }
 
+/// A warning is in both reports and leaves the verdicts and the exit code alone.
+#[test]
+fn warnings_are_reported_once_per_file() {
+    let run = |case: &str, flags: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_verify"))
+            .env_clear()
+            .args(["--suite", case])
+            .args(flags)
+            .output()
+            .expect("verify runs");
+        assert!(out.status.success(), "{case}");
+        out
+    };
+    let case = "tests/cases/passing/functions/bare_decreases.vpr";
+    let message = "`decreases` is ignored, termination is not checked";
+    assert_eq!(
+        report(&run(case, &["--json"]))["warnings"],
+        serde_json::json!([{ "message": message, "members": ["zero", "one"] }])
+    );
+    let text = String::from_utf8(run(case, &[]).stdout).unwrap();
+    let warnings: Vec<_> = text.lines().filter(|l| !l.starts_with("  [OK] ")).collect();
+    let warning = format!("[WARNING] {message} (members: 2, `--json` names them)");
+    assert_eq!(warnings, [warning]);
+
+    let case = "tests/cases/passing/recursion.vpr";
+    assert_eq!(report(&run(case, &["--json"])).get("warnings"), None);
+    let text = String::from_utf8(run(case, &[]).stdout).unwrap();
+    assert!(text.lines().all(|l| l.starts_with("  [OK] ")), "{text}");
+}
+
 #[test]
 fn command_line_overrides_environment_then_file() {
     // The case needs Z3. The template enables it, the environment disables it.

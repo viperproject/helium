@@ -34,6 +34,7 @@ Helium was initially developed by Jakub Adam Trzykowski.
     - `verify.rs` – verify a Viper file and print results
 - `tests/cases/` – curated test corpus
     - `passing/` – cases that are expected to verify
+    - `warnings/` – cases that are expected to verify with a warning
     - `failing/` – cases that are expected to be rejected
     - `known_limitations/` – tracked incompletenesses
     - `unsupported/` – unsupported constructs that must be reported cleanly
@@ -94,6 +95,24 @@ For tools, `--json` prints one JSON object instead (statuses, phase timings, per
 ```bash
 cargo run --release --bin verify -- --json tests/cases/passing/field.vpr
 ```
+
+### Termination
+
+Helium proves partial correctness: a postcondition holds *if* the call returns, and code after a loop is correct *if* the loop ends. Nothing shows that they do, so a function that never returns can verify with any postcondition:
+
+```viper
+function f(n: Int): Int
+  ensures false
+{ f(n) }
+```
+
+Silicon and Carbon accept this function too, but they check termination where a `decreases` clause asks for it. Helium does not check it yet: it ignores the clause, so `f` also verifies with `decreases n`. A line below the results says so, with the number of functions and methods that have such a clause, in the contract or at a loop. `--json` names them under `warnings`. Members reported as `UNSUPPORTED` or `ERROR`, and those that depend on them, do not count:
+
+```text
+[WARNING] `decreases` is ignored, termination is not checked (members: 1, `--json` names them)
+```
+
+A warning never changes a result or the exit code.
 
 ## Configuration
 

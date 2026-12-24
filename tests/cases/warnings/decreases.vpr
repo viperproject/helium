@@ -1,0 +1,76 @@
+// A `decreases` clause is ignored: the file verifies as it does without the
+// clauses, and one warning names every function and method that has one, also
+// where a macro brings it in.
+
+function measure(n: Int): Int
+  requires n >= 0
+  decreases n //~ WARN: `decreases` is ignored, termination is not checked: measure, never_ends, tuple, star, guarded, bare, abstract, loop, nested_loop, uses_the_macro
+{ n == 0 ? 0 : measure(n - 1) }
+
+function never_ends(n: Int): Int
+  decreases n
+  ensures false
+{ never_ends(n) }
+
+function no_clause(n: Int): Int
+{ n }
+
+function tuple(n: Int, m: Int): Int
+  decreases n, m
+{ n + m }
+
+function star(): Int
+  decreases *
+{ 1 }
+
+function guarded(n: Int): Int
+  decreases n if n > 0
+  decreases _ if n <= 0
+{ n }
+
+method bare()
+  decreases
+
+method abstract(n: Int)
+  requires n > 0
+  ensures n > 0
+  decreases _
+
+method loop()
+{
+  var i: Int := 3
+  while (i > 0)
+    decreases i
+  { i := i - 1 }
+}
+
+method nested_loop(b: Bool)
+{
+  if (b) {
+    while (b)
+    {
+      while (b)
+        invariant b
+        decreases *
+      { }
+    }
+  }
+}
+
+define Unused(i) {
+  while (i > 0)
+    decreases i
+  { i := i - 1 }
+}
+
+define Loop(i) {
+  while (i > 0)
+    decreases i
+  { i := i - 1 }
+}
+
+method uses_the_macro()
+{
+  var i: Int := 3
+  Loop(i)
+}

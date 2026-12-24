@@ -102,19 +102,18 @@ fn verification_cost_matches_baseline() {
     let mut failures = Vec::new();
     for bench in benches {
         let name = bench.file_stem().unwrap().to_str().unwrap().to_string();
-        let (results, _timings, _member_times, stats) =
-            pipeline::run_file_timed(&bench, &Config::default())
-                .unwrap_or_else(|e| panic!("{name}: pipeline {e}"));
+        let outcome = pipeline::run_file(&bench, &Config::default())
+            .unwrap_or_else(|e| panic!("{name}: pipeline {e}"));
         // A benchmark must verify clean — a failing program has no stable cost.
-        for (unit, outcome) in &results {
+        for (unit, status) in &outcome.results {
             assert!(
-                outcome.is_ok(),
-                "{name}: unit `{unit}` failed to verify: {outcome:?} \
+                status.is_ok(),
+                "{name}: unit `{unit}` failed to verify: {status:?} \
                  (benchmarks must verify OK)"
             );
         }
 
-        let current = stats.snapshot_string();
+        let current = outcome.stats.snapshot_string();
         let baseline_path = baseline_dir.join(format!("{name}.txt"));
 
         if update {

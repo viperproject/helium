@@ -9,7 +9,7 @@
 // Reduced from `VeC/vercors/publications/RedBlack/Util.java`
 // (`method_Util_isPrefix`, for `Node` and for `Integer`).
 function f(n: Int): Bool
-  decreases _
+  decreases _ //~ WARN: termination is not checked: f
   ensures result && 0 < n ==> f(n - 1) //~ ERROR: assertion failed
 {
   n <= 0 ? true : f(n - 1)

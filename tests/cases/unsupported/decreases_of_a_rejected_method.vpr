@@ -1,0 +1,23 @@
+// The warning leaves out what is rejected and what depends on it: that never
+// reaches the verifier.
+
+method calls_rejected() //~ NOTE: depends on `rejected`, which was not verified
+  decreases
+{ rejected() }
+
+method rejected() //~ ERROR: unsupported construct: local define
+  decreases
+{
+  define L(i) { while (i > 0) decreases i { i := i - 1 } }
+}
+
+method fails()
+  decreases //~ WARN: `decreases` is ignored, termination is not checked: fails, verified
+{ assert false } //~ ERROR: assertion failed
+
+method no_clause()
+{ }
+
+method verified()
+  decreases
+{ }

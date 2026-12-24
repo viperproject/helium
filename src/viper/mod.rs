@@ -6,6 +6,7 @@ pub mod typed;
 pub mod units;
 pub mod unsupported;
 pub mod walk;
+pub mod warnings;
 
 mod globals;
 mod interner;
