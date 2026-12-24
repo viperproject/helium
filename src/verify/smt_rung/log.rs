@@ -416,6 +416,8 @@ impl Renderer<'_, '_> {
             Type::Snap(_) => "Snap".to_string(),
             Type::Addr { .. } => "Addr".to_string(),
             Type::ValueMap(_) => "ValueMap".to_string(),
+            Type::Locations(_) => "Locations".to_string(),
+            Type::Reads => "Reads".to_string(),
             Type::Option(t) => format!("Option<{}>", self.ty(t)),
             Type::Coll(kind, tys) => format!("{}{}", kind.name(), self.type_args(tys)),
         }

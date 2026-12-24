@@ -1,0 +1,132 @@
+// What a function says of locations changes with them, also if they are a part of
+// what is folded or if the predicate describes them in another way.
+
+field f: Int
+field g: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+predicate Cells(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function part(s: Set[Ref], t: Set[Ref]): Int
+  requires acc(Cells(s), wildcard) && t subset s
+{ unfolding acc(Cells(s), wildcard) in sum(t) }
+
+method written_in_the_part(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires t subset s && y in t && Cells(s)
+{
+  var x: Int := part(s, t)
+  unfold Cells(s)
+  y.f := 5
+  fold Cells(s)
+  assert part(s, t) == x //~ ERROR: assertion failed
+}
+
+method another_part(s: Set[Ref], t: Set[Ref], u: Set[Ref])
+  requires t subset s && u subset s && Cells(s)
+{ assert part(s, t) == part(s, u) } //~ ERROR: assertion failed
+
+// Two sets in which the same is written, but not the rest.
+method two_folds_agree_on_the_part_only(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires t subset s && y in s && !(y in t) && Cells(s)
+{
+  unfold Cells(s)
+  y.f := 1
+  fold Cells(s)
+  var x: Int := part(s, s)
+  var z: Int := part(s, t)
+  unfold Cells(s)
+  y.f := 2
+  fold Cells(s)
+  assert part(s, t) == z
+  assert part(s, s) == x //~ ERROR: assertion failed
+}
+
+// The predicates below hold nothing at `y.f`, which is written between two folds. If their
+// values had it, it would be 1 and 2 at once.
+function positive(x: Ref): Bool requires acc(x.g, wildcard) { x.g > 0 }
+
+predicate IfPositive(s: Set[Ref]) {
+  (forall r: Ref :: { r in s } r in s ==> acc(r.g, 1/2)) &&
+  (forall r: Ref :: { r in s } r in s && positive(r) ==> acc(r.f, 1/2))
+}
+
+method set_from_a_call(s: Set[Ref], y: Ref)
+  requires (forall r: Ref :: { r in s } r in s ==> acc(r.f) && acc(r.g)) && y in s && y.g <= 0
+{
+  y.f := 1
+  fold IfPositive(s)
+  y.f := 2
+  fold IfPositive(s)
+  unfold IfPositive(s)
+  assert false //~ ERROR: assertion failed
+}
+
+predicate Half(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/2) }
+
+predicate Nested(s: Set[Ref]) { acc(Half(s), 1/2) }
+
+method in_a_predicate_of_it(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires (forall r: Ref :: { r in t } r in t ==> acc(r.f)) && s subset t && y in t && !(y in s)
+{
+  y.f := 1
+  fold acc(Half(s), 1/2)
+  fold Nested(s)
+  y.f := 2
+  fold acc(Half(s), 1/2)
+  fold Nested(s)
+  unfold Nested(s)
+  assert false //~ ERROR: assertion failed
+}
+
+method joined_after_a_branch(s: Set[Ref], t: Set[Ref], y: Ref, b: Bool)
+  requires (forall r: Ref :: { r in t } r in t ==> acc(r.f)) && y in t && s subset t && !(y in s)
+{
+  y.f := 1
+  if (b) {
+    fold Half(s)
+    y.f := 3
+  } else {
+    y.f := 2
+    fold Half(s)
+  }
+  y.f := 4
+  fold Half(s)
+  unfold Half(s)
+  assert false //~ ERROR: assertion failed
+}
+
+function count(s: Set[Ref]): Int requires Half(s)
+
+method shares_of_one_that_was_given(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires Half(s) && (forall r: Ref :: { r in t } r in t ==> acc(r.f)) && y in t && !(y in s)
+{
+  var c: Int := count(s)
+  y.f := 1
+  unfold acc(Half(s), 1/2)
+  y.f := 2
+  fold acc(Half(s), 1/2)
+  unfold acc(Half(s), 1/4)
+  y.f := 3
+  fold acc(Half(s), 1/4)
+  assert count(s) == c
+  assert false //~ ERROR: assertion failed
+}
+
+predicate Cell(x: Ref) { acc(x.f) }
+
+function cell(x: Ref): Int
+  requires acc(Cell(x), wildcard)
+{
+  unfolding acc(Cell(x), wildcard) in sum(Set(x))
+}
+
+method written_before_the_fold(x: Ref)
+  requires acc(x.f)
+{
+  var v: Int := sum(Set(x))
+  x.f := x.f + 1
+  fold Cell(x)
+  assert cell(x) == v //~ ERROR: assertion failed
+}

@@ -6,22 +6,31 @@
 //!     lookup(store(m, a, v), r) == (r == a ? v : lookup(m, r))
 //! forall c, m1, m2, r :: {lookup(join(c, m1, m2), r)}
 //!     lookup(join(c, m1, m2), r) == (c ? lookup(m1, r) : lookup(m2, r))
+//! forall m, T, S :: {covers(restrict(m, T), S) is true}
+//!     covers(restrict(m, T), S) ==> within(S, T)
+//! forall m, T, S :: {restrict(restrict(m, T), S), within(S, T) is true}
+//!     within(S, T) ==> restrict(restrict(m, T), S) == restrict(m, S)
 //! ```
 //!
-//! Read-over-write and read-over-join. Each is one unconditional equation: the
+//! Read-over-write and read-over-join are each one unconditional equation: the
 //! e-graph's `ite` rule picks the branch once its condition is decided either
-//! way. Ground per location kind (the map, address and value types are fixed
-//! by it), so the recipes have no type parameters.
+//! way. For the last two, see `heap::restrict`; what `lookup` gives of a restricted
+//! map is said where its locations are defined. Ground per location kind (the map,
+//! address and value types are fixed by it), so the recipes have no type parameters.
+//!
+//! Each axiom comes with the outermost function that no other axiom is about (`store`,
+//! `join`, `covers`, `within`): it is stated where that function occurs, and nowhere else.
 
-use super::{STerm, Skolems, Steps, eq, ite, trigger, v};
+use super::{STerm, Skolems, Steps, eq, implies, ite, trigger, v};
 use crate::verify::func_registry::ValueFunction;
 use crate::verify::heap::LocationKind;
+use crate::verify::lang::FuncId;
 use crate::verify::quant::QuantRecipe;
 use crate::verify::rewrite::PreparedTrigger;
 use crate::vmir::{CollKind, Type};
 
-/// The axioms of `kind`'s value map, its functions `f`.
-pub(crate) fn recipes(kind: &LocationKind, f: ValueFunction) -> Vec<QuantRecipe> {
+/// The axioms of `kind`'s value map, its functions `f`, each with the function where it is stated.
+pub(crate) fn recipes(kind: &LocationKind, f: ValueFunction) -> Vec<(FuncId, QuantRecipe)> {
     let addr = Type::Addr {
         group: kind.group,
         value: Box::new(kind.value.clone()),
@@ -38,7 +47,7 @@ pub(crate) fn recipes(kind: &LocationKind, f: ValueFunction) -> Vec<QuantRecipe>
     let over_write = axiom(
         kind,
         Box::new([map.clone(), addr.clone(), kind.value.clone(), addr.clone()]),
-        &read,
+        &[(&read, None)],
         &body,
     );
 
@@ -49,16 +58,48 @@ pub(crate) fn recipes(kind: &LocationKind, f: ValueFunction) -> Vec<QuantRecipe>
     let body = eq(read.clone(), ite(c, lookup(m1, r.clone()), lookup(m2, r)));
     let over_join = axiom(
         kind,
-        Box::new([Type::Bool, map.clone(), map, addr]),
-        &read,
+        Box::new([Type::Bool, map.clone(), map.clone(), addr.clone()]),
+        &[(&read, None)],
         &body,
     );
 
-    vec![over_write, over_join]
+    // The parts of a restricted map. Binders: m, T, S.
+    let (m, all, part) = (v(0), v(1), v(2));
+    let locs = Type::Locations(Box::new(addr));
+    let bound: Box<[Type]> = Box::new([map, locs.clone(), locs]);
+    let restrict = |m, s| STerm::App(f.restrict, vec![m, s]);
+    let restricted = restrict(m.clone(), all.clone());
+    let within = STerm::App(f.within, vec![part.clone(), all]);
+    let covers = STerm::App(f.covers, vec![restricted.clone(), part.clone()]);
+    let covered = axiom(
+        kind,
+        bound.clone(),
+        &[(&covers, Some(true))],
+        &implies(covers.clone(), within.clone()),
+    );
+    let twice = restrict(restricted, part.clone());
+    let of_part = axiom(
+        kind,
+        bound,
+        &[(&twice, None), (&within, Some(true))],
+        &implies(within.clone(), eq(twice.clone(), restrict(m, part))),
+    );
+
+    vec![
+        (f.store, over_write),
+        (f.join, over_join),
+        (f.covers, covered),
+        (f.within, of_part),
+    ]
 }
 
-/// The recipe of `forall bound :: {read} body`.
-fn axiom(kind: &LocationKind, bound: Box<[Type]>, read: &STerm, body: &STerm) -> QuantRecipe {
+/// The recipe of `forall bound :: {triggers} body`, each trigger with the value it must have.
+fn axiom(
+    kind: &LocationKind,
+    bound: Box<[Type]>,
+    triggers: &[(&STerm, Option<bool>)],
+    body: &STerm,
+) -> QuantRecipe {
     // The terms are all `App`s, `Bin`s and `Ite`s, so the collection kind,
     // element type and witnesses the builder carries are never consulted.
     let unused = CollKind::Seq;
@@ -76,11 +117,15 @@ fn axiom(kind: &LocationKind, bound: Box<[Type]>, read: &STerm, body: &STerm) ->
         bound,
         n_tys: 0,
         own_tys: vec![],
-        groups: vec![vec![PreparedTrigger::any(trigger(
-            read,
-            unused,
-            std::slice::from_ref(&kind.value),
-        ))]],
+        groups: vec![
+            triggers
+                .iter()
+                .map(|&(term, must_be)| PreparedTrigger {
+                    term: trigger(term, unused, std::slice::from_ref(&kind.value)),
+                    must_be,
+                })
+                .collect(),
+        ],
         insts: steps.insts,
         res,
         guard: None,

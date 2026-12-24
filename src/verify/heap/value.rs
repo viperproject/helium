@@ -220,7 +220,7 @@ pub(super) fn held_sum(
 }
 
 /// Emit `p` into the certificate under construction.
-fn emit(ctx: &mut VerifyContext<'_>, p: AxiomPure) -> Val {
+pub(super) fn emit(ctx: &mut VerifyContext<'_>, p: AxiomPure) -> Val {
     ctx.recipe
         .as_mut()
         .expect("a recipe step is emitted only in a certificate walk")

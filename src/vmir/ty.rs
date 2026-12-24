@@ -49,6 +49,15 @@ pub enum Type {
 
     /// The value map for values of QPs. The contained type is the address type.
     ValueMap(Box<Type>),
+
+    /// The locations of a quantified permission. The contained type is the address type.
+    /// No `Set`: nothing is said of its elements, and each set type costs Z3 a copy of
+    /// all set axioms.
+    Locations(Box<Type>),
+
+    /// What a quantifier has read of the heap so far, in the name that a certificate gives its
+    /// value.
+    Reads,
 }
 
 /// Permission bound of a heap location (cap on total permission per cell).
@@ -138,13 +147,13 @@ impl Type {
             }
             Type::Option(t) => t.collect_generics(out),
             Type::Addr { value, .. } => value.collect_generics(out),
-            Type::Int | Type::Bool | Type::Real | Type::Ref | Type::Snap(_) => {}
+            Type::Int | Type::Bool | Type::Real | Type::Ref | Type::Snap(_) | Type::Reads => {}
             Type::Coll(_, tys) => {
                 for t in tys {
                     t.collect_generics(out);
                 }
             }
-            Type::ValueMap(t) => t.collect_generics(out),
+            Type::ValueMap(t) | Type::Locations(t) => t.collect_generics(out),
         }
     }
 
@@ -165,11 +174,14 @@ impl Type {
                 value: Box::new(value.subst_generics(args)),
                 bound: bound.clone(),
             },
-            Type::Int | Type::Bool | Type::Real | Type::Ref | Type::Snap(_) => self.clone(),
+            Type::Int | Type::Bool | Type::Real | Type::Ref | Type::Snap(_) | Type::Reads => {
+                self.clone()
+            }
             Type::Coll(kind, tys) => {
                 Type::Coll(*kind, tys.iter().map(|t| t.subst_generics(args)).collect())
             }
             Type::ValueMap(t) => Type::ValueMap(Box::new(t.subst_generics(args))),
+            Type::Locations(t) => Type::Locations(Box::new(t.subst_generics(args))),
         }
     }
 
@@ -243,6 +255,8 @@ impl Display for Type {
                 fmt_args(f, tys, |a, f| write!(f, "{a}"))
             }
             Type::ValueMap(t) => write!(f, "Vmap<{t}>"),
+            Type::Locations(t) => write!(f, "Locs<{t}>"),
+            Type::Reads => write!(f, "Reads"),
         }
     }
 }

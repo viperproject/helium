@@ -24,7 +24,7 @@ use crate::verify::egraph::{
 use crate::vmir::BinOp;
 
 /// Every rule `rewrite.drop_rules` can name.
-const RULES: [&str; 19] = [
+const RULES: [&str; 21] = [
     "is",
     "variant-narrow-true",
     "variant-narrow-false",
@@ -41,6 +41,8 @@ const RULES: [&str; 19] = [
     "lt-asymmetry",
     "eq-false-then",
     "eq-false-else",
+    "eq-false-same-condition",
+    "read-ite",
     "contra-congruence",
     "distinguishing-observation",
     "address-injectivity",
@@ -64,6 +66,8 @@ pub(crate) struct Prims {
     is_projection: ExternalFunctionId,
     is_func: ExternalFunctionId,
     is_lt: ExternalFunctionId,
+    /// Whether a class is neither `true` nor `false`.
+    undecided: ExternalFunctionId,
     /// Whether two operators are the `+` and the `-` of one sort.
     add_sub: ExternalFunctionId,
     sub_add: ExternalFunctionId,
@@ -76,8 +80,13 @@ pub(crate) struct Prims {
     field_of_ite: ExternalFunctionId,
     /// `(projection, types, x, 0)`: ask for the field of `x`, unless it is known.
     demand: ExternalFunctionId,
+    /// `(read, types, generation, x, c, m1, m2, at)`: the read `x` at `at` of the map
+    /// `c ? m1 : m2` is `c ? read(m1, at) : read(m2, at)`.
+    read_of_ite: ExternalFunctionId,
     /// `(a, b)`: they differ.
     disequal: ExternalFunctionId,
+    /// `(c, a1, b1, a2, b2)`: `c ? a1 : b1` and `c ? a2 : b2` differ.
+    arms_differ: ExternalFunctionId,
     /// `(a.., b..)`: some `f(a..)` and `f(b..)` differ.
     args_differ: ExternalFunctionId,
     /// `(head, l, r, x, a.., b..)`: `x`, which is `l == r`, is also `a == b`.
@@ -116,6 +125,7 @@ impl Prims {
             is_projection: prim!(|s, [head]| holds(s.is_projection(HeadId(head)))),
             is_func: prim!(|s, [head]| holds(s.is_func(HeadId(head)))),
             is_lt: prim!(|_s, [op]| holds(matches!(op_of(op), BinOp::LtI | BinOp::LtR))),
+            undecided: prim!(|_s, [x]| holds(![TRUE, FALSE].contains(&Id(x)))),
             add_sub: prim!(|_s, [outer, inner]| holds(matches!(
                 (op_of(outer), op_of(inner)),
                 (BinOp::AddI, BinOp::SubI) | (BinOp::AddR, BinOp::SubR)
@@ -173,6 +183,28 @@ impl Prims {
                 if act.builder().rows.get(Table::Field, field).is_none() {
                     act.insert(Table::Wanted, args);
                 }
+            }),
+            read_of_ite: action(db, |act, args| {
+                let &[read, tys, generation, x, c, m1, m2, at] = args else {
+                    unreachable!()
+                };
+                let mut b = act.builder();
+                as_deep_as(&mut b, GenerationId(generation.0), |b| {
+                    let [then, els] = [m1, m2]
+                        .map(|m| b.host.app(&b.rows, HeadId(read.0), TysId(tys.0), &[m, at]));
+                    let value = b.host.ite(&b.rows, c, then, els);
+                    b.host.union(x, value);
+                });
+            }),
+            arms_differ: action(db, |act, args| {
+                let &[c, a1, b1, a2, b2] = args else {
+                    unreachable!()
+                };
+                let b = act.builder();
+                let [then, els] =
+                    [(a1, a2), (b1, b2)].map(|(l, r)| b.host.bin(&b.rows, BinOp::Eq, l, r));
+                let same = b.host.ite(&b.rows, c, then, els);
+                b.host.union(same, FALSE);
             }),
             disequal: action(db, |act, args| {
                 let &[l, r] = args else { unreachable!() };
@@ -347,6 +379,26 @@ pub(crate) fn install_structural(g: &mut EGraph) {
             });
         }
     }
+    // Two `ite`s on one condition differ if they do in the arm that is taken. So if they
+    // agree in one arm, the other one is taken. The pairs are those of the two towers level
+    // by level, and only below an equality that is refuted.
+    //
+    // Nothing follows from `true == false`: that conditions with these values differ is
+    // known. And the rule would never end, since what it states is itself an `ite` that is
+    // `false`. All others that it reads are over arms that were there before.
+    g.rule(Phase::Simplify, "eq-false-same-condition", |r| {
+        let [c, a1, b1, a2, b2, l, rhs] = r.classes();
+        let f = r.the(FALSE);
+        eq_row(r, false, &l, &rhs, &f);
+        r.row(Table::Ite, &[c.clone(), a1.clone(), b1.clone(), l.clone()]);
+        r.row(
+            Table::Ite,
+            &[c.clone(), a2.clone(), b2.clone(), rhs.clone()],
+        );
+        r.check(p.undecided, &[l]);
+        r.check(p.undecided, &[rhs]);
+        r.run(p.arms_differ, &[c, a1, b1, a2, b2]);
+    });
 }
 
 /// The rules over applications to `n` arguments.
@@ -426,6 +478,22 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
             r.check(p.differ, &[va, vb]);
             let f = r.the(FALSE);
             r.union(&x, &f);
+        });
+    }
+
+    if n == 2 {
+        // A read of a map that is `c ? m1 : m2`, as the snapshot after a branch gives it, is
+        // the reads of the two. One read per address and map, however they are nested. For
+        // the join of two maps an axiom says the same (`builtin_axioms::value_map`).
+        g.rule(Phase::Instantiate, "read-ite", |r| {
+            let [m, at, x, c, m1, m2] = r.classes();
+            let [read, tys] = r.symbols();
+            let no = r.sym(0);
+            r.row(Table::MapRead, &[read.clone(), no]);
+            r.row(Table::Ite, &[c.clone(), m1.clone(), m2.clone(), m.clone()]);
+            let key = vec![read.clone(), tys.clone(), m, at.clone()];
+            let generation = applied(r, key, Some(&x));
+            r.run(p.read_of_ite, &[read, tys, generation, x, c, m1, m2, at]);
         });
     }
 

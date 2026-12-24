@@ -12,7 +12,7 @@ use crate::verify::lang::RecipeId;
 use crate::verify::quant::RecipeTable;
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
 use crate::verify::smt::{Binder, Quantifier, Sort, Symbol, Term};
-use crate::vmir::{BinOp, Type, Val};
+use crate::vmir::{BinOp, Polarity, Type, Val};
 
 /// The weight of a collection axiom's Z3 quantifier: an instance costs this
 /// much more than its generation, so Z3 stops instantiating sooner along a
@@ -35,6 +35,7 @@ pub(super) fn forall_to_smt(
     rid: RecipeId,
     tys: &[Type],
     caps: &[Id],
+    says: Says,
 ) -> Option<Term> {
     // Lock a clone of the `Arc`, so the guard borrows this local and `ctxt` stays
     // free for `&mut`. Nothing in the SMT rung interns, so no writer can wait on it.
@@ -44,7 +45,18 @@ pub(super) fn forall_to_smt(
         .iter()
         .map(|c| class_const(ctxt, *c))
         .collect::<Option<_>>()?;
-    translate_for_all(ctxt, &table, rid, tys, &caps)
+    translate_for_all(ctxt, &table, rid, tys, &caps, says)
+}
+
+/// What a quantified term says at each binding.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Says {
+    /// What the quantifier says.
+    Body,
+    /// What the check of its body has shown about the calls in it, besides their
+    /// preconditions: that the locations they read are held
+    /// ([`Calls::shown`](crate::verify::rewrite::Calls::shown)).
+    Shown,
 }
 
 /// Recipe `rid` at type arguments `tys` (ground) with its captures bound to
@@ -72,6 +84,7 @@ fn translate_for_all(
     rid: RecipeId,
     tys: &[Type],
     caps: &[Expr],
+    says: Says,
 ) -> Option<Term> {
     let recipe = table.get(rid);
     debug_assert_eq!(
@@ -115,12 +128,40 @@ fn translate_for_all(
                     .iter()
                     .map(|v| translate_val(ctxt, &lookup, v))
                     .collect();
-                let inner = translate_for_all(ctxt, table, *recipe, &inner_tys, &inner_caps)?;
+                let inner =
+                    translate_for_all(ctxt, table, *recipe, &inner_tys, &inner_caps, Says::Body)?;
                 lookup.push(step(Expr::bool(inner)));
             }
         }
     }
-    let body = translate_val(ctxt, &lookup, &recipe.res).of_sort(&Sort::Bool)?;
+    let body = match says {
+        Says::Body => translate_val(ctxt, &lookup, &recipe.res).of_sort(&Sort::Bool)?,
+        Says::Shown => {
+            let shown = table.calls(rid).into_iter().flat_map(|c| c.shown());
+            let shown = shown.cloned().collect::<Vec<_>>();
+            let facts = shown.iter().map(|call| {
+                let types: Vec<Type> = call
+                    .type_args
+                    .iter()
+                    .map(|t| t.subst_generics(tys))
+                    .collect();
+                let args: Vec<Expr> = (call.args.iter())
+                    .map(|v| translate_val(ctxt, &lookup, v))
+                    .collect();
+                let mut fact = apply_function_checked(ctxt, &call.token, &types, &args)?;
+                for (guard, polarity) in call.guards.iter().rev() {
+                    let guard = translate_val(ctxt, &lookup, guard);
+                    let otherwise = Expr::bool(Term::bool(true));
+                    fact = match polarity {
+                        Polarity::Positive => ite(guard, fact, otherwise)?,
+                        Polarity::Negative => ite(guard, otherwise, fact)?,
+                    };
+                }
+                fact.of_sort(&Sort::Bool)
+            });
+            Term::and(facts.collect::<Option<Vec<Term>>>()?)
+        }
+    };
     let body = steps
         .into_iter()
         .rev()
@@ -258,20 +299,20 @@ fn trigger_to_smt(
         }
         PreparedTerm::App { head, args } => {
             // The parameter types, for a `Wild` argument's variable.
+            let ground =
+                |ts: &[Type]| -> Vec<Type> { ts.iter().map(|t| t.subst_generics(tys)).collect() };
             let params = match head {
-                TermHead::Func { func, type_args } if args.contains(&PreparedTerm::Wild) => {
-                    let type_args: Vec<Type> =
-                        type_args.iter().map(|t| t.subst_generics(tys)).collect();
-                    param_types(ctxt, func, &type_args)
-                }
-                _ => Vec::new(),
+                _ if !args.contains(&PreparedTerm::Wild) => Vec::new(),
+                TermHead::Func { func, type_args } => param_types(ctxt, func, &ground(type_args)),
+                TermHead::Coll(coll_tys, op) => op.operand_types(&ground(coll_tys)),
+                TermHead::CollLit(_, elem_ty) => ground(std::slice::from_ref(elem_ty)),
             };
             let args: Vec<Expr> = args
                 .iter()
                 .enumerate()
                 .map(|(i, a)| match a {
                     PreparedTerm::Wild => {
-                        let s = sort(ctxt, params.get(i)?);
+                        let s = sort(ctxt, &params[i]);
                         let name = Symbol::from(format!("{prefix}@w{}", wilds.len()));
                         wilds.push((name.clone(), s.clone()));
                         Some(app(&name, &[], &s))

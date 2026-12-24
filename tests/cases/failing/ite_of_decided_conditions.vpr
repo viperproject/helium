@@ -1,0 +1,22 @@
+// suite: no-z3
+// Every comparison here is decided below the branches. What follows from two conditions that
+// differ must not be a condition from which the same follows again.
+
+method decided(e: Bool, m: Int, n: Int, k: Int, c: Bool, d: Bool)
+{
+  assume e ==> m == n
+  if (d) {
+    if (!c) {
+      if (!(e && n == k)) {
+        assert (c == d) || e //~ ERROR: assertion failed
+      }
+    }
+  }
+}
+
+method one_side_is_known(d: Bool, e: Bool, g: Bool)
+{
+  if (g ==> d) {
+    assert (g ==> d) == (g ? e : d) //~ ERROR: assertion failed
+  }
+}

@@ -1,0 +1,28 @@
+// suite: no-z3
+// A function that only calls another one has the other one's value: the inner call gets what the
+// outer one was given, on all of its locations or on a part of them.
+
+field f: Int
+
+function g(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+
+function on_all(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{ g(s) }
+
+function on_a_part(s: Set[Ref], t: Set[Ref]): Int
+  requires t subset s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{ g(t) }
+
+method the_same_set(s: Set[Ref])
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  assert on_all(s) == g(s)
+}
+
+method a_part(s: Set[Ref], t: Set[Ref])
+  requires t subset s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  assert on_a_part(s, t) == g(t)
+}

@@ -47,6 +47,8 @@ pub(super) fn sort(ctxt: &mut VerifyContext, ty: &Type) -> Sort {
         // Uninterpreted, as are its operations (see `coll_apply`).
         Type::Coll(..) => ctxt.smt.uninterpreted_sort(ty.to_string()),
         Type::ValueMap(t) => ctxt.smt.uninterpreted_sort(format!("vmap@[{t}]")),
+        Type::Locations(t) => ctxt.smt.uninterpreted_sort(format!("locs@[{t}]")),
+        Type::Reads => ctxt.smt.uninterpreted_sort("reads@".to_string()),
     };
     ctxt.smt.sorts.insert(ty.clone(), sort.clone());
     sort

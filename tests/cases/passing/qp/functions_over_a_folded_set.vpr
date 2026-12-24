@@ -1,0 +1,218 @@
+// suite: no-z3
+// What a function says of the locations of a set does not depend on whether
+// they are folded, how the set is written, or how often it was folded.
+
+field f: Int
+field len: Int
+field arr: Ref
+field next: Ref
+
+domain Array {
+  function at(a: Ref, i: Int): Ref
+  function array(r: Ref): Ref
+  function index(r: Ref): Int
+  axiom { forall a: Ref, i: Int :: { at(a, i) } array(at(a, i)) == a && index(at(a, i)) == i }
+}
+
+predicate Cells(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+function cells(s: Set[Ref]): Int
+  requires acc(Cells(s), wildcard)
+{ unfolding acc(Cells(s), wildcard) in sum(s) }
+
+function nth(s: Set[Ref], k: Int): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+method fold_it(s: Set[Ref])
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  ensures Cells(s) && cells(s) == old(sum(s))
+{ fold Cells(s) }
+
+method unfold_it(s: Set[Ref])
+  requires Cells(s)
+  ensures forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  ensures sum(s) == old(cells(s))
+{ unfold Cells(s) }
+
+// Nothing says what this value was made of.
+method again(s: Set[Ref])
+  requires Cells(s)
+  ensures Cells(s) && cells(s) == old(cells(s))
+{
+  unfold Cells(s)
+  fold Cells(s)
+}
+
+method in_a_loop(s: Set[Ref], n: Int)
+  requires Cells(s)
+{
+  var x: Int := cells(s)
+  var i: Int := 0
+  while (i < n)
+    invariant Cells(s) && cells(s) == x
+  {
+    unfold Cells(s)
+    fold Cells(s)
+    i := i + 1
+  }
+}
+
+method for_every_argument(s: Set[Ref])
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  requires forall k: Int :: { nth(s, k) } nth(s, k) >= k
+{
+  fold Cells(s)
+  unfold Cells(s)
+  assert nth(s, 3) >= 3
+}
+
+// Folding a part of the set changes nothing about the whole.
+method a_part(s: Set[Ref], t: Set[Ref])
+  requires s subset t
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.f)
+{
+  var x: Int := sum(t)
+  fold Cells(s)
+  unfold Cells(s)
+  assert sum(t) == x
+}
+
+method a_part_and_then_the_whole(s: Set[Ref], t: Set[Ref])
+  requires s subset t
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.f)
+{
+  var x: Int := sum(s)
+  fold Cells(s)
+  assert cells(s) == x
+  unfold Cells(s)
+  fold Cells(t)
+  unfold Cells(t)
+  assert sum(s) == x
+}
+
+// A contract without any predicate.
+method increase(s: Set[Ref], t: Set[Ref])
+  requires t subset s
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  ensures forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  ensures sum(s) == old(sum(s)) + 1
+  ensures sum(t) == old(sum(t))
+
+method caller(s: Set[Ref], t: Set[Ref])
+  requires t subset s
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var x: Int := sum(s)
+  var y: Int := sum(t)
+  increase(s, t)
+  assert sum(s) == x + 1
+}
+
+// The range of `Buffer` starts at a literal, that of `total` at a parameter.
+predicate Buffer(a: Ref) {
+  acc(a.len) &&
+  forall i: Int :: { at(a, i) } 0 <= i && i < a.len ==> acc(at(a, i).f)
+}
+
+function total(hi: Int, lo: Int, a: Ref): Int
+  requires forall i: Int :: { at(a, i) } lo <= i && i < hi ==> acc(at(a, i).f, wildcard)
+
+function buffer(a: Ref): Int
+  requires acc(Buffer(a), wildcard)
+{ unfolding acc(Buffer(a), wildcard) in total(a.len, 0, a) }
+
+method another_way_to_write_it(a: Ref)
+  requires acc(a.len)
+  requires forall i: Int :: { at(a, i) } 0 <= i && i < a.len ==> acc(at(a, i).f)
+{
+  var x: Int := total(a.len, 0, a)
+  fold Buffer(a)
+  assert buffer(a) == x
+}
+
+// Which locations the set has is read from the slots before it.
+predicate Slice(v: Ref) {
+  acc(v.arr) && acc(v.len) &&
+  forall i: Int :: { at(v.arr, i) } 0 <= i && i < v.len ==> acc(at(v.arr, i).f)
+}
+
+function elements(v: Ref): Int
+  requires acc(v.arr, wildcard) && acc(v.len, wildcard)
+  requires forall i: Int :: { at(v.arr, i) } 0 <= i && i < v.len ==> acc(at(v.arr, i).f, wildcard)
+
+function slice(v: Ref): Int
+  requires acc(Slice(v), wildcard)
+{ unfolding acc(Slice(v), wildcard) in elements(v) }
+
+method set_from_the_heap(v: Ref)
+  requires acc(v.arr) && acc(v.len)
+  requires forall i: Int :: { at(v.arr, i) } 0 <= i && i < v.len ==> acc(at(v.arr, i).f)
+{
+  var x: Int := elements(v)
+  fold Slice(v)
+  assert slice(v) == x
+  unfold Slice(v)
+  assert elements(v) == x
+}
+
+// The fields of `v` are in a set of permissions at the first `fold`, and have
+// their own at the second.
+method set_from_a_set(v: Ref, vs: Set[Ref])
+  requires v in vs
+  requires forall r: Ref :: { r in vs } r in vs ==> acc(r.arr)
+  requires forall r: Ref :: { r in vs } r in vs ==> acc(r.len)
+  requires forall i: Int :: { at(v.arr, i) } 0 <= i && i < v.len ==> acc(at(v.arr, i).f)
+{
+  fold Slice(v)
+  var x: Int := slice(v)
+  unfold Slice(v)
+  fold Slice(v)
+  assert slice(v) == x
+}
+
+predicate Successors(s: Set[Ref]) {
+  (forall r: Ref :: { r in s } r in s ==> acc(r.next, 1/2)) &&
+  (forall a: Ref, b: Ref :: { a in s, b in s } a in s && b in s && a != b ==> a.next != b.next) &&
+  (forall r: Ref :: { r in s } r in s ==> acc(r.next.f, 1/2))
+}
+
+function successors(s: Set[Ref]): Int
+  requires acc(Successors(s), wildcard)
+
+method set_over_a_set(s: Set[Ref])
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.next, 1/2)
+  requires forall a: Ref, b: Ref :: { a in s, b in s } a in s && b in s && a != b ==> a.next != b.next
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.next.f, 1/2)
+{
+  fold Successors(s)
+  var x: Int := successors(s)
+  unfold Successors(s)
+  fold Successors(s)
+  assert successors(s) == x
+}
+
+// The set of a function is one location, which the predicate holds by itself.
+predicate Cell(x: Ref) { acc(x.f) }
+
+function cell(x: Ref): Int
+  requires acc(Cell(x), wildcard)
+{
+  unfolding acc(Cell(x), wildcard) in sum(Set(x))
+}
+
+method one_location(x: Ref)
+  requires acc(x.f)
+{
+  var v: Int := sum(Set(x))
+  fold Cell(x)
+  assert cell(x) == v
+}
+
+method one_location_that_was_given(x: Ref)
+  requires Cell(x)
+{
+  assert cell(x) == unfolding Cell(x) in sum(Set(x))
+}

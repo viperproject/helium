@@ -27,9 +27,9 @@ use super::recipe::{Body, Guards, Operand, guards, operand};
 use super::{applied, as_deep_as};
 use crate::verify::cert::FunctionDefinition;
 use crate::verify::egraph::generation::GenerationId;
-use crate::verify::egraph::symbols::{HeadId, Symbols, TysId};
+use crate::verify::egraph::symbols::{Head, HeadId, Symbols, TysId};
 use crate::verify::egraph::{Builder, EGraph, Id, Phase, Rows, Rule, Table, Term, action};
-use crate::verify::lang::FuncId;
+use crate::verify::lang::{FuncId, RecipeId};
 use crate::vmir::{BinOp, Val};
 
 /// A [`FunctionDefinition`] with its symbols interned.
@@ -143,8 +143,8 @@ pub(crate) struct Actions {
     /// `generation` is the call's own (its `Table::Depth` row).
     unfold: ExternalFunctionId,
     post: ExternalFunctionId,
-    /// `(twin, types, call, generation, args..)`.
-    twin: ExternalFunctionId,
+    /// `(twin or quantifier, types, call, generation, args..)`.
+    everywhere: ExternalFunctionId,
 }
 
 /// Keys of one-time actions start with a tag no interned head has.
@@ -208,14 +208,21 @@ impl Actions {
                     });
                 }
             }),
-            twin: action(db, |act, args| {
-                let [twin, tys, call, generation, args @ ..] = args else {
+            everywhere: action(db, |act, args| {
+                let [head, tys, call, generation, args @ ..] = args else {
                     unreachable!()
                 };
                 let generation = GenerationId(generation.0);
                 let mut b = act.builder();
+                let head = HeadId(head.0);
+                if let Head::Forall(_) = b.host.symbols().head_of(head) {
+                    // Of no generation: it is as true as an axiom, however deep the term is.
+                    let quantifier = b.host.app(&b.rows, head, TysId::NONE, &[]);
+                    b.assume(quantifier);
+                    return;
+                }
                 as_deep_as(&mut b, generation, |b| {
-                    let twin = b.host.app(&b.rows, HeadId(twin.0), TysId(tys.0), args);
+                    let twin = b.host.app(&b.rows, head, TysId(tys.0), args);
                     b.host.union(*call, twin);
                 });
             }),
@@ -262,15 +269,17 @@ pub(super) fn install_arity(g: &mut EGraph, n: usize) {
     // == f'(args)` holds at every occurrence (Silicon's `limitedAxiom`), token
     // or not: a fact stated about `f'` must reach an `f` that arrived through a
     // callee's postcondition. It only ever makes an `f'` from an `f`.
-    g.rule(Phase::Instantiate, "function-twin", |r| {
-        let [f, twin, tys] = r.symbols();
+    //
+    // The same rule states the quantifier that defines a function ([`install_definition`]).
+    g.rule(Phase::Instantiate, "function-everywhere", |r| {
+        let [f, head, tys] = r.symbols();
         let x = r.class();
         let args: Vec<Term> = (0..n).map(|_| r.class()).collect();
-        r.row(Table::Twin, &[f.clone(), twin.clone()]);
+        r.row(Table::Everywhere, &[f.clone(), head.clone()]);
         let generation = call(r, &f, &tys, &args, &x);
-        let mut row = vec![twin, tys, x, generation];
+        let mut row = vec![head, tys, x, generation];
         row.extend(args);
-        r.run(p.twin, &row);
+        r.run(p.everywhere, &row);
     });
 }
 
@@ -287,11 +296,20 @@ pub(crate) fn install_unfold(g: &mut EGraph, f: FuncId, pre: FuncId, def: Publis
     define(g, Table::Unfold, f, pre, def);
     if let Some(twin) = def.limited {
         let row = [f, twin].map(|f| Id(g.symbols().func(f).0));
-        g.insert(Table::Twin, &row);
+        g.insert(Table::Everywhere, &row);
         if def.has_post {
             install_post(g, twin, pre, def);
         }
     }
+}
+
+/// Let `quantifier`, which has no captures and holds on every path, define `f` or say what
+/// is known of it: it is stated in every graph that has an application of `f`, whatever built
+/// that term, and in no other.
+pub(crate) fn install_definition(g: &mut EGraph, f: FuncId, quantifier: RecipeId) {
+    let symbols = g.symbols();
+    let row = [Head::Func(f), Head::Forall(quantifier)].map(|h| Id(symbols.head(h).0));
+    g.insert(Table::Everywhere, &row);
 }
 
 /// State the postcondition of `def` at calls of `f`, behind `token(args)`, and unfold

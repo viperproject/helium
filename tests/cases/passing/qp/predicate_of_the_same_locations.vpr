@@ -1,0 +1,160 @@
+// suite: no-z3
+// A function says the same of some locations once they are folded, also if the
+// predicate describes them in another way than the function, or holds more of them.
+
+field f: Int
+field elems: Set[Ref]
+
+domain Array {
+  function at(a: Ref, i: Int): Ref
+  function array(r: Ref): Ref
+  function index(r: Ref): Int
+  axiom { forall a: Ref, i: Int :: { at(a, i) } array(at(a, i)) == a && index(at(a, i)) == i }
+}
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+function total(a: Ref, n: Int): Int
+  requires forall i: Int :: { at(a, i) } 0 <= i && i < n ==> acc(at(a, i).f, wildcard)
+
+predicate Share(s: Set[Ref], p: Perm) {
+  p >= none && forall r: Ref :: { r in s } r in s ==> acc(r.f, p)
+}
+
+function of_share(s: Set[Ref], p: Perm): Int
+  requires p > none && acc(Share(s, p), wildcard)
+{ unfolding acc(Share(s, p), wildcard) in sum(s) }
+
+method another_amount(s: Set[Ref], p: Perm)
+  requires p > none && forall r: Ref :: { r in s } r in s ==> acc(r.f, p)
+{
+  var x: Int := sum(s)
+  fold Share(s, p)
+  assert of_share(s, p) == x
+}
+
+predicate If(s: Set[Ref], b: Bool) {
+  b ==> forall r: Ref :: { r in s } r in s ==> acc(r.f)
+}
+
+function of_if(s: Set[Ref], b: Bool): Int
+  requires acc(If(s, b), wildcard) && b
+{ unfolding acc(If(s, b), wildcard) in sum(s) }
+
+method under_a_condition(s: Set[Ref])
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var x: Int := sum(s)
+  fold If(s, true)
+  assert of_if(s, true) == x
+}
+
+predicate Reversed(a: Ref, b: Ref, n: Int) {
+  forall i: Int :: { at(a, i) } { at(b, i) } i < n && 0 <= i ==> acc(at(a, i).f)
+}
+
+function of_reversed(a: Ref, b: Ref, n: Int): Int
+  requires acc(Reversed(a, b, n), wildcard)
+{ unfolding acc(Reversed(a, b, n), wildcard) in total(a, n) }
+
+method another_order_and_trigger(a: Ref, b: Ref, n: Int)
+  requires forall i: Int :: { at(a, i) } 0 <= i && i < n ==> acc(at(a, i).f)
+{
+  var x: Int := total(a, n)
+  fold Reversed(a, b, n)
+  assert of_reversed(a, b, n) == x
+}
+
+predicate NotNull(s: Set[Ref]) {
+  forall r: Ref :: { r in s } r in s && r != null ==> acc(r.f)
+}
+
+function of_not_null(s: Set[Ref]): Int
+  requires acc(NotNull(s), wildcard) && !(null in s)
+{ unfolding acc(NotNull(s), wildcard) in sum(s) }
+
+method one_more_condition(s: Set[Ref])
+  requires !(null in s) && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var x: Int := sum(s)
+  fold NotNull(s)
+  assert of_not_null(s) == x
+}
+
+// The set is a call.
+function same(s: Set[Ref]): Set[Ref] { s }
+
+predicate OfCall(s: Set[Ref]) {
+  forall r: Ref :: { r in same(s) } r in same(s) ==> acc(r.f)
+}
+
+function of_call(s: Set[Ref]): Int
+  requires acc(OfCall(s), wildcard)
+{ unfolding acc(OfCall(s), wildcard) in sum(s) }
+
+method set_from_a_call(s: Set[Ref])
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var x: Int := sum(s)
+  fold OfCall(s)
+  assert of_call(s) == x
+}
+
+// The set is a call that reads what the predicate holds.
+function elements(x: Ref): Set[Ref]
+  requires acc(x.elems, wildcard)
+{ x.elems }
+
+predicate Own(x: Ref) {
+  acc(x.elems) && forall r: Ref :: { r in elements(x) } r in elements(x) ==> acc(r.f)
+}
+
+function own(x: Ref): Int
+  requires acc(Own(x), wildcard)
+{ unfolding acc(Own(x), wildcard) in sum(x.elems) }
+
+method set_from_a_call_that_reads(x: Ref)
+  requires acc(x.elems) && forall r: Ref :: { r in x.elems } r in x.elems ==> acc(r.f)
+{
+  var v: Int := sum(x.elems)
+  fold Own(x)
+  assert own(x) == v
+}
+
+// A function of a part of what is folded.
+predicate Cells(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function part(s: Set[Ref], t: Set[Ref]): Int
+  requires acc(Cells(s), wildcard) && t subset s
+{ unfolding acc(Cells(s), wildcard) in sum(t) }
+
+method folded_with_more(s: Set[Ref], t: Set[Ref])
+  requires t subset s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  ensures Cells(s) && part(s, t) == old(sum(t))
+{ fold Cells(s) }
+
+// The two calls of `sum` are needed: the second one shows that the write was beside `t`.
+method written_beside_the_part(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires t subset s && y in s && !(y in t) && Cells(s)
+{
+  var x: Int := part(s, t)
+  unfold Cells(s)
+  assert sum(t) == x
+  y.f := 5
+  assert sum(t) == x
+  fold Cells(s)
+  assert part(s, t) == x
+}
+
+// In a quantifier.
+function nth(s: Set[Ref], k: Int): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+method for_every_argument(s: Set[Ref], p: Perm)
+  requires p > none && forall r: Ref :: { r in s } r in s ==> acc(r.f, p)
+  requires forall k: Int :: { nth(s, k) } nth(s, k) > k
+{
+  fold Share(s, p)
+  assert unfolding Share(s, p) in nth(s, 3) > 3
+}

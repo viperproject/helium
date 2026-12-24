@@ -1,0 +1,46 @@
+// suite: no-z3
+// What is known of a set's locations is stated where something names them: inside a branch, or
+// by an instance of a quantifier.
+
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+predicate Cells(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function cells(s: Set[Ref]): Int
+  requires acc(Cells(s), wildcard)
+{ unfolding acc(Cells(s), wildcard) in sum(s) }
+
+method in_one_branch(s: Set[Ref], b: Bool)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var x: Int
+  if (b) {
+    x := sum(s)
+  }
+  fold Cells(s)
+  assert b ==> cells(s) == x
+}
+
+method after_a_branch(s: Set[Ref], b: Bool)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  if (b) {
+    fold Cells(s)
+    unfold Cells(s)
+  }
+  var x: Int := sum(s)
+  fold Cells(s)
+  assert cells(s) == x
+}
+
+method by_a_quantifier(s: Set[Ref], h: Seq[Int])
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  requires forall i: Int :: { h[i] } 0 <= i && i < |h| ==> h[i] == sum(s) + i
+  requires |h| == 3
+{
+  fold Cells(s)
+  assert h[1] == cells(s) + 1
+}

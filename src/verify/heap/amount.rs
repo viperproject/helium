@@ -450,7 +450,7 @@ impl Builder {
         let (steps, vals) = self.emit(std::slice::from_ref(fact));
         let res = vals[0].clone();
         let key = (steps.insts.clone(), res.clone(), triggers.to_vec());
-        let recipe = match ctx.spread_fns.facts.get(&key) {
+        let recipe = match ctx.alloc.spread_fns.facts.get(&key) {
             Some(&r) => r,
             None => {
                 let group = triggers
@@ -460,7 +460,7 @@ impl Builder {
                 let groups = vec![group];
                 let loc_ty = self.kind.addr_type();
                 let r = push_recipe(ctx, self.args.len(), &loc_ty, groups, steps.insts, res);
-                ctx.spread_fns.facts.insert(key, r);
+                ctx.alloc.spread_fns.facts.insert(key, r);
                 r
             }
         };
@@ -537,11 +537,11 @@ pub(super) fn amount_fn(
     set: &QuantChunk,
 ) -> Result<(FuncId, RecipeId), VerifyError> {
     let key = (set.inv.clone(), set.caps.wildcard);
-    if let Some(&found) = ctx.spread_fns.amounts.get(&key) {
+    if let Some(&found) = ctx.alloc.spread_fns.amounts.get(&key) {
         return Ok(found);
     }
     let found = mint_amount(ctx, set)?;
-    ctx.spread_fns.amounts.insert(key, found);
+    ctx.alloc.spread_fns.amounts.insert(key, found);
     Ok(found)
 }
 
@@ -750,7 +750,7 @@ pub(super) fn lookup_trigger(
 /// Assume the definition `def` over `caps`, unguarded: it holds for any
 /// arguments.
 pub(crate) fn assume_definition(ctx: &mut VerifyContext<'_>, def: RecipeId, caps: &[Id]) {
-    crate::verify::qp_trace::recipe(ctx, "amount definition", def, caps);
+    crate::verify::qp_trace::recipe(ctx, "definition", def, caps);
     let node = ctx.add(Symbolic::Forall(def, Box::new([]), caps.into()));
     ctx.assume_guarded(node, std::iter::empty());
 }

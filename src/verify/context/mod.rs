@@ -55,8 +55,6 @@ pub(crate) struct VerifyContext<'a> {
     /// Monotonic source of heap identities: the origin of a chunk set and the
     /// id of each exhale recorded against one (see [`Self::fresh_heap_id`]).
     heap_id_counter: u32,
-    /// The functions of spread value maps (`heap::spread`), with their definitions.
-    pub(crate) spread_fns: crate::verify::heap::SpreadFns,
     /// The snapshots of this unit's heap-dependent calls, for a later call of
     /// the same resource to be related to (`heap::relate_call_snapshot`).
     pub(crate) call_snaps: Vec<crate::verify::heap::CallSnap>,
@@ -136,8 +134,8 @@ pub(crate) struct ProgramBase {
     pub(crate) axioms: AxiomBase,
     /// The functions it lets unfold.
     pub(crate) functions: crate::dhash::HashSet<MemberId>,
-    /// The definitions of restriction functions it states (`heap::restrict`).
-    pub(crate) restrictions: crate::dhash::HashSet<crate::verify::lang::RecipeId>,
+    /// The resources of which it defines the slots' locations (`heap::restrict`).
+    pub(crate) resources: crate::dhash::HashSet<MemberId>,
 }
 
 impl ProgramBase {
@@ -146,7 +144,7 @@ impl ProgramBase {
         Self {
             axioms,
             functions: Default::default(),
-            restrictions: Default::default(),
+            resources: Default::default(),
         }
     }
 }
@@ -195,7 +193,6 @@ impl<'a> VerifyContext<'a> {
             egraph: base.egraph,
             fresh_counter: base.fresh_counter,
             heap_id_counter: 0,
-            spread_fns: Default::default(),
             call_snaps: Vec::new(),
             interner,
             decls,
@@ -435,6 +432,8 @@ impl<'a> VerifyContext<'a> {
                 format!("{}<{}>", kind.name(), tys.join(", "))
             }
             Type::ValueMap(ty) => format!("Vmap<{}>", self.type_name(ty)),
+            Type::Locations(ty) => format!("Locs<{}>", self.type_name(ty)),
+            Type::Reads => "Reads".to_string(),
         }
     }
 

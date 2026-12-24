@@ -29,7 +29,7 @@ use crate::verify::declaration::{prepare_body, prepare_trig_term};
 use crate::verify::error::VerifyError;
 use crate::verify::func_registry::FuncRegistry;
 use crate::verify::heap::Value;
-use crate::verify::lang::RecipeId;
+use crate::verify::lang::{FuncId, RecipeId};
 use crate::verify::rewrite::{
     AxiomInst, AxiomPure, Call, Calls, Gate, PreparedTerm, PreparedTrigger,
 };
@@ -162,7 +162,7 @@ pub(crate) struct RecipeTable {
     coll_axioms: [Option<Vec<RecipeId>>; 4],
     /// The axioms of each location kind's value map
     /// (`verify::builtin_axioms::value_map`), compiled on first use.
-    value_map_axioms: HashMap<crate::verify::heap::LocationKind, Vec<RecipeId>>,
+    value_map_axioms: HashMap<crate::verify::heap::LocationKind, Vec<(FuncId, RecipeId)>>,
     /// The inverse axioms of chunk sets, by shape and capture types.
     pub(crate) inverse_axioms: crate::verify::heap::InverseAxioms,
 }
@@ -221,7 +221,8 @@ impl RecipeTable {
         let id = self.quantifier(id);
         if !calls.is_empty() && !self.calls.contains_key(&id) {
             let checked = alloc.forall_token("forall%checked");
-            let made = calls.iter().any(|call| call.gate != Gate::Checked);
+            let made = |call: &Call| matches!(call.gate, Gate::Made | Gate::MadeAndTrue);
+            let made = calls.iter().any(made);
             let made = made.then(|| alloc.forall_token("forall%made"));
             let calls = Calls {
                 checked,
@@ -278,19 +279,19 @@ impl RecipeTable {
             .expect("just compiled")
     }
 
-    /// The axioms of `kind`'s value map, its functions `f`, compiled into the
-    /// table on the first call.
+    /// The axioms of `kind`'s value map, its functions `f`, each with the function where it is
+    /// stated, compiled into the table on the first call.
     pub(crate) fn value_map_axioms(
         &mut self,
         kind: &crate::verify::heap::LocationKind,
         f: crate::verify::func_registry::ValueFunction,
-    ) -> Vec<RecipeId> {
+    ) -> Vec<(FuncId, RecipeId)> {
         if let Some(ids) = self.value_map_axioms.get(kind) {
             return ids.clone();
         }
-        let ids: Vec<RecipeId> = crate::verify::builtin_axioms::value_map::recipes(kind, f)
+        let ids: Vec<_> = crate::verify::builtin_axioms::value_map::recipes(kind, f)
             .into_iter()
-            .map(|r| self.push(r, None))
+            .map(|(func, r)| (func, self.push(r, None)))
             .collect();
         self.value_map_axioms.insert(kind.clone(), ids.clone());
         ids
@@ -368,6 +369,17 @@ pub(crate) fn intern_forall(
     let table = Arc::clone(alloc.quant_table());
     let mut table = table.write().expect("recipe table lock");
     intern(alloc, &mut table, names, q, shape, certs)
+}
+
+/// Compile the quantifiers in the body `insts`, which [`Canonical::new`] looks up.
+pub(crate) fn intern_nested(
+    alloc: &mut FuncRegistry,
+    names: &dyn Fn(vmir::MemberId) -> String,
+    insts: &[vmir::Inst],
+) -> Result<(), VerifyError> {
+    let table = Arc::clone(alloc.quant_table());
+    let mut table = table.write().expect("recipe table lock");
+    intern_insts(alloc, &mut table, names, insts)
 }
 
 /// The resource certificates a call's snapshot is rebuilt from
@@ -519,6 +531,8 @@ fn intern(
 /// ([`Canonical`], after the captured temps) alike.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedRead {
+    /// The body temp of the read's value.
+    pub(crate) temp: usize,
     /// The `Deref`'s heap and address operand: which read this resolves.
     pub(crate) heap: vmir::HeapVal,
     pub(crate) addr: Val,
@@ -926,10 +940,10 @@ impl Canonical {
                     let Val::Temp(first) = c.rename(&Val::Temp(t)) else {
                         unreachable!("a step renames to a temp")
                     };
-                    let steps =
+                    let snapshot =
                         snapshot_steps(alloc, def, call.resource, &args, slots, &caps, first)?;
-                    c.extra.push((t, steps.len() - 1));
-                    spliced.push(steps);
+                    c.extra.push((t, snapshot.steps.len() - 1));
+                    spliced.push(snapshot);
                 }
                 _ => {}
             }
@@ -957,16 +971,9 @@ impl Canonical {
         // A trigger's field read names the body's read of the same heap and
         // location, and matches what that read compiled to: its captured
         // value, or `lookup(map, loc)` of its captured map. Every read's
-        // address as a pattern (`None` if it is no pattern), and the `lookup`
-        // of the map it reads (`None` for a read captured by value).
-        let addrs: Vec<Option<PreparedTerm>> = if triggers.is_empty() {
-            Vec::new()
-        } else {
-            reads
-                .iter()
-                .map(|r| c.term_of(&c.rename(&r.addr), n_bound, &mut vec![false; n_bound]))
-                .collect()
-        };
+        // address, and the `lookup` of the map it reads (`None` for a read
+        // captured by value).
+        let addrs: Vec<Val> = reads.iter().map(|r| c.rename(&r.addr)).collect();
         let lookups: Vec<Option<crate::verify::lang::FuncId>> = reads
             .iter()
             .zip(by_value)
@@ -982,7 +989,7 @@ impl Canonical {
             let j = reads
                 .iter()
                 .zip(&addrs)
-                .position(|(r, addr)| r.heap == *heap && addr.as_ref() == Some(&loc))
+                .position(|(r, addr)| r.heap == *heap && c.is_built_as(addr, &loc, n_bound))
                 .ok_or(VerifyError::Unimplemented(
                     "a trigger reads a location its quantifier's body does not read",
                 ))?;
@@ -1062,25 +1069,21 @@ impl Canonical {
     /// every one of the `n_bound` binders: captures and binders become
     /// variables, a function application step an application. `None` if some
     /// part is not matchable (an interpreted operation) or a binder is missing.
+    /// A step that is used twice is written out once and is anything the second time:
+    /// the steps share their parts, and written out they can be exponentially large.
     ///
     /// What a quantified permission's location `f(e(xs))` triggers on when the
     /// receiver reads the heap: the read is a `lookup` of a captured map here,
     /// which a VMIR trigger cannot name.
     pub(crate) fn pattern_of(&self, v: &Val, n_bound: usize) -> Option<PreparedTerm> {
-        let mut seen = vec![false; n_bound];
-        let pattern = self.term_of(v, n_bound, &mut seen)?;
-        seen.iter().all(|&b| b).then_some(pattern)
-    }
-
-    /// The pattern the canonical value `v` is built as (see
-    /// [`Self::pattern_of`]), recording in `seen` the binders it mentions.
-    fn term_of(&self, v: &Val, n_bound: usize, seen: &mut [bool]) -> Option<PreparedTerm> {
         debug_assert_eq!(self.lead, 0, "a body at a computed binding binds no binder");
+        /// `seen`: the binders the pattern has. `built`: the steps that are written out.
         fn build(
             c: &Canonical,
             v: &Val,
             n_bound: usize,
             seen: &mut [bool],
+            built: &mut [bool],
         ) -> Option<PreparedTerm> {
             let n_caps = c.n_caps();
             Some(match v {
@@ -1091,15 +1094,19 @@ impl Canonical {
                     PreparedTerm::Bound(k - n_caps)
                 }
                 Val::Temp(k) => {
+                    let step = k - n_caps - n_bound;
+                    if std::mem::replace(&mut built[step], true) {
+                        return Some(PreparedTerm::Wild);
+                    }
                     let AxiomInst::Val(AxiomPure::App {
                         func,
                         type_args,
                         args,
-                    }) = c.insts.get(k - n_caps - n_bound)?
+                    }) = c.insts.get(step)?
                     else {
                         return None;
                     };
-                    let args = args.iter().map(|a| build(c, a, n_bound, seen));
+                    let args = args.iter().map(|a| build(c, a, n_bound, seen, built));
                     PreparedTerm::App {
                         head: crate::verify::rewrite::TermHead::Func {
                             func: *func,
@@ -1110,7 +1117,41 @@ impl Canonical {
                 }
             })
         }
-        build(self, v, n_bound, seen)
+        let mut seen = vec![false; n_bound];
+        let mut built = vec![false; self.insts.len()];
+        let pattern = build(self, v, n_bound, &mut seen, &mut built)?;
+        seen.iter().all(|&b| b).then_some(pattern)
+    }
+
+    /// Whether the canonical value `v` is the term `written`. It takes as many steps as
+    /// `written` has terms, however often `v` uses one of its steps.
+    fn is_built_as(&self, v: &Val, written: &PreparedTerm, n_bound: usize) -> bool {
+        let n_caps = self.n_caps();
+        match (written, v) {
+            (PreparedTerm::Lit(a), Val::Literal(b)) => a == b,
+            (PreparedTerm::Capture(i), Val::Temp(k)) => *k < n_caps && i == k,
+            (PreparedTerm::Bound(j), Val::Temp(k)) => *j < n_bound && *k == n_caps + j,
+            (PreparedTerm::App { head, args }, Val::Temp(k)) => {
+                let step = k.checked_sub(n_caps + n_bound).map(|k| &self.insts[k]);
+                let Some(AxiomInst::Val(AxiomPure::App {
+                    func,
+                    type_args,
+                    args: of,
+                })) = step
+                else {
+                    return false;
+                };
+                let same_head = matches!(head, crate::verify::rewrite::TermHead::Func { func: f, type_args: tys }
+                    if f == func && tys[..] == type_args[..]);
+                same_head
+                    && args.len() == of.len()
+                    && args
+                        .iter()
+                        .zip(of)
+                        .all(|(a, v)| self.is_built_as(v, a, n_bound))
+            }
+            _ => false,
+        }
     }
 
     /// Append a step (operands already canonical) and return its temp.
@@ -1126,9 +1167,8 @@ impl Canonical {
 /// stand for its footprint slots (`slots`, see [`CallShape`]). Per
 /// slot: its address (the slot's recipe over the arguments and earlier slot
 /// values), its value (`lookup` of the captured map, or the captured value),
-/// its presence (the permission, `wildcard` read as present), and its member
-/// (for a quantified slot, the captured map restricted to its footprint,
-/// `heap::restrict`); then the `cons`. Mirrors `declaration::frame_snapshot` over stand-ins. The
+/// its presence (the permission, `wildcard` read as present), and its member;
+/// then the `cons`. Mirrors `declaration::frame_snapshot` over stand-ins. The
 /// steps' temps count from `first`; the last is the snapshot.
 fn snapshot_steps(
     alloc: &mut FuncRegistry,
@@ -1138,57 +1178,56 @@ fn snapshot_steps(
     slots: &[Option<crate::verify::heap::LocationKind>],
     caps: &[Val],
     first: usize,
-) -> Result<Vec<AxiomInst>, VerifyError> {
+) -> Result<SnapshotSteps, VerifyError> {
     let mut out = Vec::new();
+    let mut covers = Vec::new();
     let mut values: Vec<Val> = Vec::new();
+    // What the locations of later slots name (`declaration::snapshot_value`).
+    let mut named: Vec<Val> = Vec::new();
     let mut members = Vec::new();
     for (i, slot) in def.footprint.iter().enumerate() {
         let SlotShape::Single { addr, .. } = &slot.shape else {
-            // A quantified slot: its value is the captured map itself, and its
-            // member that map's restriction to the slot's footprint
-            // (`declaration::walk_qp_slot`, `heap::restrict`).
-            let SlotShape::Quant { caps: caps_r, .. } = &slot.shape else {
+            // A quantified slot: its value is the captured map, and the snapshot has it
+            // on the slot's locations (`declaration::walk_qp_slot`, `heap::restrict`).
+            let SlotShape::Quant { locs, .. } = &slot.shape else {
                 unreachable!("a footprint slot is single or quantified")
             };
-            let map = caps[i].clone();
-            let member_map = match alloc.restriction(resource, i) {
-                None => panic!(
-                    "a call in a quantifier body is checked at a binding, which decides its slots' restrictions, before its snapshot is rebuilt"
-                ),
-                Some(crate::verify::func_registry::Restriction::Bare) => map.clone(),
-                Some(crate::verify::func_registry::Restriction::Map { func, .. }) => {
-                    let mut r_args = caps_r
-                        .iter()
-                        .map(|(_, r)| splice(&mut out, first, r, args, &values))
-                        .collect::<Result<Vec<Val>, VerifyError>>()?;
-                    r_args.push(map.clone());
-                    push(
-                        &mut out,
-                        first,
-                        AxiomPure::App {
-                            func,
-                            type_args: vec![],
-                            args: r_args,
-                        },
-                    )
-                }
+            let app = |func, args| AxiomPure::App {
+                func,
+                type_args: vec![],
+                args,
             };
+            let maps = alloc.value_map(&slot.kind);
+            let locs = locs
+                .as_ref()
+                .expect("a function's precondition names its locations");
+            let (func, seeds) = locs.at(args, &named);
+            let locs = push(&mut out, first, app(func, seeds));
+            let of = vec![caps[i].clone(), locs];
+            covers.push((maps.covers, of.clone()));
+            let restricted = push(&mut out, first, app(maps.restrict, of));
             let some = push(
                 &mut out,
                 first,
                 AxiomPure::App {
                     func: alloc.option_some(),
                     type_args: vec![slot.elem.clone()],
-                    args: vec![member_map],
+                    args: vec![restricted.clone()],
                 },
             );
             let present = slot_presence(&mut out, first, &slot.shape, args, &values)?;
-            let member = optional(alloc, &mut out, first, &slot.elem, some, present);
-            values.push(map);
+            let member = optional(alloc, &mut out, first, &slot.elem, some, present.clone());
+            values.push(caps[i].clone());
+            named.push(match present {
+                Some(_) if def.is_named_later(i) => {
+                    unwrapped(alloc, &mut out, first, &slot.elem, member.clone())
+                }
+                _ => restricted,
+            });
             members.push(member);
             continue;
         };
-        let addr = splice(&mut out, first, addr, args, &values)?;
+        let addr = splice(&mut out, first, addr, |s| s.resolve(args, &values, &[]))?;
         let value = match &slots[i] {
             Some(kind) => push(
                 &mut out,
@@ -1212,7 +1251,13 @@ fn snapshot_steps(
             },
         );
         let present = slot_presence(&mut out, first, &slot.shape, args, &values)?;
-        let member = optional(alloc, &mut out, first, &slot.elem, some, present);
+        let member = optional(alloc, &mut out, first, &slot.elem, some, present.clone());
+        named.push(match present {
+            Some(_) if def.is_named_later(i) => {
+                unwrapped(alloc, &mut out, first, &slot.elem, member.clone())
+            }
+            _ => value.clone(),
+        });
         values.push(value);
         members.push(member);
     }
@@ -1225,7 +1270,55 @@ fn snapshot_steps(
             args: members,
         },
     );
-    Ok(out)
+    Ok(SnapshotSteps { steps: out, covers })
+}
+
+/// What a call's snapshot is rebuilt by at one binding ([`snapshot_steps`]).
+pub(crate) struct SnapshotSteps {
+    pub(crate) steps: Vec<AxiomInst>,
+    /// What the check of the call showed of each quantified slot, a function and its
+    /// arguments: that the slot's locations are held (`heap::restrict`).
+    pub(crate) covers: Vec<(crate::verify::lang::FuncId, Vec<Val>)>,
+}
+
+/// The value of a snapshot member of type `elem`: unspecified if it is `None`.
+fn unwrapped(
+    alloc: &FuncRegistry,
+    out: &mut Vec<AxiomInst>,
+    first: usize,
+    elem: &Type,
+    member: Val,
+) -> Val {
+    let value = AxiomPure::App {
+        func: alloc.option_value(),
+        type_args: vec![elem.clone()],
+        args: vec![member],
+    };
+    push(out, first, value)
+}
+
+/// `value`, which the member of `slot` has where the slot is present, as the locations of later
+/// slots name it (`declaration::snapshot_value`).
+pub(crate) fn snapshot_value(
+    alloc: &mut FuncRegistry,
+    out: &mut Vec<AxiomInst>,
+    first: usize,
+    slot: &crate::verify::cert::SlotRecipe,
+    args: &[Val],
+    values: &[Val],
+    value: Val,
+) -> Result<Val, VerifyError> {
+    let Some(present) = slot_presence(out, first, &slot.shape, args, values)? else {
+        return Ok(value);
+    };
+    let some = AxiomPure::App {
+        func: alloc.option_some(),
+        type_args: vec![slot.elem.clone()],
+        args: vec![value],
+    };
+    let some = push(out, first, some);
+    let member = optional(alloc, out, first, &slot.elem, some, Some(present));
+    Ok(unwrapped(alloc, out, first, &slot.elem, member))
 }
 
 /// `some` where `present`, `None` elsewhere: a snapshot member of type `elem`.
@@ -1256,27 +1349,18 @@ fn push(out: &mut Vec<AxiomInst>, first: usize, p: AxiomPure) -> Val {
 }
 
 /// Append a certificate recipe's steps to `out` (temps from `first`), its
-/// parameters read as `args` and its slot values as `values`; its result.
+/// parameters and slot values read as `seed` says; its result.
 pub(crate) fn splice(
     out: &mut Vec<AxiomInst>,
     first: usize,
     r: &BodyRecipe,
-    args: &[Val],
-    values: &[Val],
+    seed: impl Fn(&SeedRef) -> Val,
 ) -> Result<Val, VerifyError> {
     assert!(
         r.token_steps.is_empty(),
         "nothing here would state the tokens of the spliced recipe"
     );
-    let mut map: Vec<Val> = r
-        .seed_refs
-        .iter()
-        .map(|s| match s {
-            SeedRef::Param(k) => args[*k].clone(),
-            SeedRef::SlotValue(j) => values[*j].clone(),
-            SeedRef::Built(_) => unreachable!("a slot's recipes stand alone"),
-        })
-        .collect();
+    let mut map: Vec<Val> = r.seed_refs.iter().map(seed).collect();
     let rename = |map: &[Val], v: &Val| match v {
         Val::Temp(k) => map[*k].clone(),
         lit => lit.clone(),
@@ -1307,7 +1391,7 @@ pub(crate) fn slot_presence(
     };
     let mut present = None;
     for (guard, p) in guards.iter().rev() {
-        let guard = splice(out, first, guard, args, values)?;
+        let guard = splice(out, first, guard, |s| s.resolve(args, values, &[]))?;
         let rest = present.unwrap_or(vmir::TRUE);
         let step = match p {
             Polarity::Positive => AxiomPure::Ternary(guard, rest, vmir::FALSE),
@@ -1332,7 +1416,7 @@ pub(crate) fn presence(
     Ok(match v {
         vmir::PermVal::Wildcard => None,
         vmir::PermVal::Amount(r) => {
-            let amount = splice(out, first, r, args, values)?;
+            let amount = splice(out, first, r, |s| s.resolve(args, values, &[]))?;
             let zero = Val::Literal(vmir::Literal::Real(num::BigInt::from(0).into()));
             Some(push(
                 out,
@@ -1342,7 +1426,7 @@ pub(crate) fn presence(
         }
         vmir::PermVal::Temp(i) => {
             let vmir::PermInst::Ite(cond, then, els) = &perm.steps[*i];
-            let cond = splice(out, first, cond, args, values)?;
+            let cond = splice(out, first, cond, |s| s.resolve(args, values, &[]))?;
             let then = presence(out, first, perm, then, args, values)?;
             let els = presence(out, first, perm, els, args, values)?;
             match (then, els) {

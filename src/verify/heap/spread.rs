@@ -144,7 +144,7 @@ fn map_function(
         chosen.clone(),
         params.clone(),
     );
-    if let Some(&found) = ctx.spread_fns.maps.get(&key) {
+    if let Some(&found) = ctx.alloc.spread_fns.maps.get(&key) {
         return found;
     }
     let n_caps = params.len();
@@ -177,6 +177,6 @@ fn map_function(
     let mut definitions = b.defs().to_vec();
     definitions.push((def, (0..n_caps).collect()));
     ctx.alloc.define_spread_map(map_fn, definitions);
-    ctx.spread_fns.maps.insert(key, map_fn);
+    ctx.alloc.spread_fns.maps.insert(key, map_fn);
     map_fn
 }

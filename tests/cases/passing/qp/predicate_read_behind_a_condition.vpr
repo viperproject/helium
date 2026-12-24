@@ -1,0 +1,85 @@
+// suite: no-z3
+// A function that reads a part of a predicate behind a condition gives the same as the caller's
+// own read behind that condition, from before the fold.
+
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+predicate Cells(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function if_asked(s: Set[Ref], c: Bool): Int
+  requires acc(Cells(s), wildcard)
+{ unfolding acc(Cells(s), wildcard) in (c ? sum(s) : 0) }
+
+function all_or_part(s: Set[Ref], t: Set[Ref], c: Bool): Int
+  requires acc(Cells(s), wildcard) && t subset s
+{ unfolding acc(Cells(s), wildcard) in (c ? sum(s) : sum(t)) }
+
+method read_behind_the_condition(s: Set[Ref], c: Bool)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := c ? sum(s) : 0
+  fold Cells(s)
+  assert if_asked(s, c) == v
+}
+
+method read_always(s: Set[Ref], c: Bool)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := sum(s)
+  fold Cells(s)
+  assert if_asked(s, c) == (c ? v : 0)
+}
+
+method all_or_a_part(s: Set[Ref], t: Set[Ref], c: Bool)
+  requires t subset s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := c ? sum(s) : sum(t)
+  fold Cells(s)
+  assert all_or_part(s, t, c) == v
+}
+
+method written_back_in_one_branch(s: Set[Ref], b: Bool, y: Ref)
+  requires y in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var x: Int := y.f
+  if (b) {
+    fold Cells(s)
+  } else {
+    y.f := x
+    fold Cells(s)
+  }
+  assert (unfolding Cells(s) in y.f) == x
+}
+
+method another_value_in_one_branch(s: Set[Ref], b: Bool, y: Ref)
+  requires y in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var x: Int := y.f
+  if (b) {
+    fold Cells(s)
+  } else {
+    y.f := x + 1
+    fold Cells(s)
+  }
+  assert (unfolding Cells(s) in y.f) == (b ? x : x + 1)
+}
+
+// All of `s` is there only where the condition holds.
+predicate More(s: Set[Ref], t: Set[Ref], n: Int) {
+  forall r: Ref :: { r in s } r in s && (n > 0 || r in t) ==> acc(r.f)
+}
+
+function all_if_there(s: Set[Ref], t: Set[Ref], n: Int): Int
+  requires acc(More(s, t, n), wildcard) && t subset s
+{ unfolding acc(More(s, t, n), wildcard) in (n > 0 ? sum(s) : sum(t)) }
+
+method held_behind_the_condition(s: Set[Ref], t: Set[Ref], n: Int)
+  requires t subset s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := n > 0 ? sum(s) : sum(t)
+  fold More(s, t, n)
+  assert all_if_there(s, t, n) == v
+}
