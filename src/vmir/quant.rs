@@ -277,6 +277,10 @@ pub struct QuantChunks {
     /// cannot serve as one either (e.g. a constant receiver).
     pub triggers: Box<[QuantTrigger]>,
     pub loc_ty: Type,
+    /// Whether every amount is multiplied by a `wildcard`: one unknown amount above
+    /// zero for the whole set, picked anew each time the hosting instruction is
+    /// reached. `acc(e, wildcard)` has the amount `1/1` in the body.
+    pub wildcard: bool,
     pub body: QuantBody,
 }
 
@@ -290,6 +294,7 @@ pub struct QuantBody {
     pub loc: Val,
     /// The amount, `0` where the binding contributes no chunk; a `Temp` names a
     /// `Perm` instruction of *this body* (body permission temps count from 0).
+    /// Never a `wildcard`: that is [`QuantChunks::wildcard`].
     pub perm: PermVal,
 }
 
@@ -753,10 +758,14 @@ impl<'a> Display for VmirDisplay<'a, &'a Forall> {
 /// }
 /// ```
 ///
-/// Triggers are printed only when present (` :: {f(e2)}`).
+/// Triggers are printed only when present (` :: {f(e2)}`), and a set at a `wildcard`
+/// begins with `wildcard * forall`.
 impl<'a> Display for VmirDisplay<'a, &'a QuantChunks> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let q = self.item;
+        if q.wildcard {
+            write!(f, "wildcard * ")?;
+        }
         write!(f, "forall ")?;
         for (k, ty) in q.bound.iter().enumerate() {
             if k > 0 {

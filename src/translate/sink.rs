@@ -318,9 +318,11 @@ impl Sink {
 
     /// Map a lowered permission *value* to a [`PermVal`], applying the read-only
     /// (function) policy when [`Sink::read_only`] is set: an amount `p` becomes
-    /// `p > 0 ? wildcard : 0`, decided here if `p` is a literal. Outside
-    /// read-only context the amount is kept exactly ([`PermVal::Amount`]).
-    pub(crate) fn perm_amount(&mut self, p: Val) -> PermVal {
+    /// `p > 0 ? share : 0`, decided here if `p` is a literal. `share` is a
+    /// `wildcard`, or `write` in a quantified permission, which has its `wildcard`
+    /// in front ([`QuantChunks::wildcard`](crate::vmir::QuantChunks::wildcard)).
+    /// Outside read-only context the amount is kept exactly ([`PermVal::Amount`]).
+    pub(crate) fn perm_amount(&mut self, p: Val, share: PermVal) -> PermVal {
         if !self.read_only {
             return PermVal::Amount(p);
         }
@@ -329,13 +331,13 @@ impl Sink {
                 if *r <= num::BigRational::from(num::BigInt::from(0)) {
                     PermVal::none()
                 } else {
-                    PermVal::Wildcard
+                    share
                 }
             }
             _ => {
                 // p > 0  ==  0 < p
                 let gt = self.emit_pure(Type::Bool, PureInst::Binary(BinOp::LtR, none(), p));
-                self.emit_perm(PermInst::Ite(gt, PermVal::Wildcard, PermVal::none()))
+                self.emit_perm(PermInst::Ite(gt, share, PermVal::none()))
             }
         }
     }

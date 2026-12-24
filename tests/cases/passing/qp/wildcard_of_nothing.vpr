@@ -1,0 +1,20 @@
+// A set whose condition is known to be false asks for nothing, also in a `fold` at
+// `wildcard`: nothing has to be held.
+//
+// Should VERIFY.
+field f: Int
+
+predicate Behind(s: Set[Ref], b: Bool) {
+  b ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+}
+
+method condition_is_false(s: Set[Ref])
+{
+  fold acc(Behind(s, false), wildcard)
+}
+
+method condition_is_known_false(s: Set[Ref], b: Bool)
+  requires !b
+{
+  fold acc(Behind(s, b), wildcard)
+}

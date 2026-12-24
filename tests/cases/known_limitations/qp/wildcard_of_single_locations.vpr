@@ -1,0 +1,15 @@
+// KNOWN LIMITATION: in front of a predicate, a `wildcard` is the same factor of everything in
+// the body. Helium knows this afterwards for quantified permissions only. Silicon verifies
+// this method, Carbon does not.
+field f: Int
+
+predicate Two(x: Ref, y: Ref) {
+  acc(x.f) && acc(y.f)
+}
+
+method folded(x: Ref, y: Ref)
+  requires acc(x.f) && acc(y.f)
+{
+  fold acc(Two(x, y), wildcard)
+  assert perm(x.f) == perm(y.f) //~ ERROR: assertion failed
+}

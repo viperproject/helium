@@ -17,7 +17,7 @@
 //! ```
 //!
 //! where `f(e(seeds, xs))` is the slot's location at the binding `xs` and `p` its
-//! amount with a `wildcard` read as positive.
+//! amount in the body, without a `wildcard` in front.
 //!
 //! With the bare map in a snapshot, two snapshots would be equal only where their
 //! maps are equal everywhere. That is wrong in both directions: two shares of a

@@ -557,6 +557,9 @@ pub(in crate::verify::heap) fn prove_sufficient_aligned(
     match needed.shape() {
         // Nothing demanded on this arm: every held amount is ≥ 0.
         Shape::Zero => true,
+        // Also at a `wildcard`: a set `b ==> forall ..` in the precondition of a function
+        // asks for `w * (b ? 1/1 : 0)`, and where `b` is false nothing has to be held.
+        Shape::Leaf { id, .. } if known_real(ctx, id).is_some_and(|n| !n.is_positive()) => true,
         Shape::Leaf { wild: true, .. } if wildcard == WildcardAsks::AnyShare => {
             prove_perm_positive(
                 ctx,
@@ -566,11 +569,7 @@ pub(in crate::verify::heap) fn prove_sufficient_aligned(
                 crate::verify::origin::Obligation::PermPositive,
             )
         }
-        Shape::Leaf { id, .. } => {
-            let zero = num::BigRational::from(num::BigInt::from(0));
-            known_real(ctx, id).is_some_and(|n| n <= zero)
-                || prove_sufficient(ctx, held, id, pc_lits, effort)
-        }
+        Shape::Leaf { id, .. } => prove_sufficient(ctx, held, id, pc_lits, effort),
         // The demand's own branch, taken both ways: `held ≥ needed` follows by case
         // analysis. The literal in the pc decides the held branches on the same
         // condition class ([`prove_perm_leaves`]).

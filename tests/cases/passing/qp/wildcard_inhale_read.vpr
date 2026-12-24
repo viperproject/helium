@@ -1,5 +1,5 @@
 // An inhaled wildcard quantified permission frames reads of its members, and
-// each member's amount stays the same across reads (`heap::Captures::wildcard`).
+// its amount stays the same across reads.
 // A contract that holds one verifies its body.
 //
 // Must VERIFY.

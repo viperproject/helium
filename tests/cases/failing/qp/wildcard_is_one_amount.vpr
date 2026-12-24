@@ -1,0 +1,64 @@
+// One `wildcard` is one amount for all locations, but an unknown one. It takes something
+// everywhere, leaves something everywhere, and a second `wildcard` is a second amount.
+field f: Int
+
+predicate Cells(s: Set[Ref]) {
+  forall x: Ref :: { x in s } x in s ==> acc(x.f)
+}
+
+define all(s, p) forall x: Ref :: { x in s } x in s ==> acc(x.f, p)
+
+function part(x: Ref): Perm
+  ensures none < result && result < write
+
+method something_is_left(s: Set[Ref], a: Ref)
+  requires a in s && all(s, part(x))
+{
+  exhale all(s, wildcard)
+  assert perm(a.f) == none //~ ERROR: assertion failed
+}
+
+// `a in t` is there to name `a` as a member of the set that is held.
+method something_is_taken(s: Set[Ref], t: Set[Ref], a: Ref)
+  requires a in s && s subset t && all(t, write)
+{
+  exhale all(s, wildcard)
+  assert !(a in t) || perm(a.f) == write //~ ERROR: assertion failed
+}
+
+method two_are_written(s: Set[Ref], t: Set[Ref], a: Ref, b: Ref)
+  requires a in s && !(a in t) && b in t && !(b in s)
+{
+  inhale all(s, wildcard) && all(t, wildcard)
+  assert perm(a.f) == perm(b.f) //~ ERROR: assertion failed
+}
+
+// One that is reached twice is picked twice.
+method reads(s: Set[Ref])
+  requires all(s, wildcard)
+
+method two_calls(s: Set[Ref], a: Ref)
+  requires a in s && all(s, write)
+{
+  reads(s)
+  var once: Perm := write - perm(a.f)
+  reads(s)
+  assert perm(a.f) == write - once - once //~ ERROR: assertion failed
+}
+
+method two_folds(s: Set[Ref], a: Ref)
+  requires a in s && all(s, write)
+{
+  fold acc(Cells(s), wildcard)
+  var once: Perm := write - perm(a.f)
+  fold acc(Cells(s), wildcard)
+  assert perm(a.f) == write - once - once //~ ERROR: assertion failed
+}
+
+// What one location holds says nothing about the others.
+method held_apart(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && all(s, part(x))
+{
+  exhale all(s, wildcard)
+  assert perm(a.f) == perm(b.f) //~ ERROR: assertion failed
+}

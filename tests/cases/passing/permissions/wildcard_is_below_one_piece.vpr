@@ -1,0 +1,12 @@
+// A `wildcard` is below what one piece of the permission has, so the other half is still whole
+// afterwards, also if `x == y`. Silicon verifies this, Carbon does not: there a `wildcard` is
+// only below all that is held at the location.
+//
+// Should VERIFY.
+field f: Int
+
+method half_is_left(x: Ref, y: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  exhale acc(x.f, wildcard) && acc(y.f, 1/2)
+}

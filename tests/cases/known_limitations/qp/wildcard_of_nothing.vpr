@@ -1,0 +1,31 @@
+// KNOWN LIMITATION: a `fold` at `wildcard` of a set wants a share of every location, also
+// where the body asks for `none`, unless that amount is known to be the number zero. A
+// `wildcard` of nothing is nothing, so all of these are true, and Silicon verifies them.
+field f: Int
+
+predicate Amount(s: Set[Ref], p: Perm) {
+  none <= p && forall x: Ref :: { x in s } x in s ==> acc(x.f, p)
+}
+
+predicate Within(s: Set[Ref], t: Set[Ref]) {
+  forall x: Ref :: { x in s } x in s ==> acc(x.f, x in t ? write : none)
+}
+
+method nothing_is_asked_for(s: Set[Ref], p: Perm)
+  requires none <= p && p <= none
+{
+  fold acc(Amount(s, p), wildcard) //~ ERROR: insufficient permission
+}
+
+method only_one_is_asked_for(s: Set[Ref], x: Ref)
+  requires acc(x.f)
+{
+  fold acc(Within(s, Set(x)), wildcard) //~ ERROR: insufficient permission
+}
+
+// Nothing is held exactly where nothing is asked for.
+method as_much_is_held(s: Set[Ref], p: Perm)
+  requires none <= p && forall x: Ref :: { x in s } x in s ==> acc(x.f, p)
+{
+  fold acc(Amount(s, p), wildcard) //~ ERROR: insufficient permission
+}

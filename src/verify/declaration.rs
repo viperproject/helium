@@ -717,10 +717,8 @@ fn walk_footprint(
                 // The amount the set holds (produce: `unfold acc(P(..), s)`,
                 // an `unfolding` at `wildcard`) or demands (consume:
                 // `fold acc(P(..), s)`) per binding is scaled by `qp_scale`:
-                // `None` where the walk's scale is provably `1`. A wildcard
-                // body's `W(l)` is scaled like a fixed amount: `s · W(l)` is
-                // again an unknown positive amount. A consume at a `wildcard`
-                // scale demands a positive share (`Heap::consume`).
+                // `None` where the walk's scale is provably `1`. A consume at a
+                // `wildcard` scale demands a positive share (`Heap::consume`).
                 let qp_scale = walk.scale.filter(|s| {
                     if s.is_wildcard() {
                         return true;
@@ -1119,7 +1117,6 @@ fn walk_qp_slot(
         temp_recipes: cap_recipes,
         reads: reads.0.with_stands(stands),
         guards: guards.into(),
-        wildcard: None,
         scale,
         locs: None,
     };
