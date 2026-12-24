@@ -120,7 +120,12 @@ impl EvalState {
 
     pub(crate) fn get_val(&self, ctx: &mut VerifyContext<'_>, val: &Val) -> Id {
         match val {
-            Val::Temp(n) => self.vals[*n],
+            Val::Temp(n) => *self.vals.get(*n).unwrap_or_else(|| {
+                panic!(
+                    "e{n} is needed before it is evaluated: a `wildcard` needs its location, \
+                     and the heaps of a block need the conditions of the block"
+                )
+            }),
             Val::Literal(lit) => ctx.add(Symbolic::Lit(lit.clone())),
         }
     }

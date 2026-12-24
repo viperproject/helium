@@ -249,7 +249,7 @@ impl FuncRegistry {
                         registry.unique_fns.insert(func);
                         registry.roles.insert(func, Role::Unique);
                     }
-                    registry.mark_injective(func, f, program.name(id));
+                    registry.mark_injective(func, f);
                     // The uninterpreted functions are recorded explicitly now; every other
                     // function's `f%pre` is minted lazily by `fn_pre_token`, so the ids
                     // of the tokens actually used keep their first-use order.
@@ -280,15 +280,11 @@ impl FuncRegistry {
     }
 
     /// Record the injective parameters of `f`, if it has any.
-    fn mark_injective(&mut self, func: FuncId, f: &Function, name: &str) {
+    fn mark_injective(&mut self, func: FuncId, f: &Function) {
         let positions: Box<[usize]> = f.params.injective_positions().collect();
         if positions.is_empty() {
             return;
         }
-        assert!(
-            f.body.is_none() && f.requires.is_none() && f.ensures.is_none(),
-            "function `{name}` has injective parameters, so it must not have a body or a contract"
-        );
         let all = positions.len() == f.params.len();
         let role = Role::Injective { positions, all };
         self.roles.insert(func, role);

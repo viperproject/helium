@@ -188,8 +188,7 @@ pub enum HeapInst {
     ///
     /// The inhale does not assume the Boolean: `assume e` has to follow it directly, under
     /// the same path condition. The inhale relies on it, because `R` was shown to have no
-    /// negative amount, and no location twice in a set, only where its Boolean holds. Nothing
-    /// checks that the `assume` is there.
+    /// negative amount, and no location twice in a set, only where its Boolean holds.
     Inhale {
         base: HeapVal,
         /// Where the produced footprint's values come from. `Fresh` havocs each
@@ -274,6 +273,16 @@ impl HeapInst {
 
     pub fn produces_heap(&self) -> bool {
         self.frame_exhale().is_none()
+    }
+
+    /// Where the values come from that this instruction adds, if it adds some.
+    pub fn bind(&self) -> Option<&Bind> {
+        match self {
+            HeapInst::Add { bind, .. }
+            | HeapInst::AddForall { bind, .. }
+            | HeapInst::Inhale { bind, .. } => Some(bind),
+            _ => None,
+        }
     }
 
     pub fn snap_yield(&self) -> Option<MemberId> {

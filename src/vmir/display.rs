@@ -9,6 +9,21 @@ use lasso::{Rodeo, Spur};
 use std::fmt::{self, Display, Formatter};
 use typed_index_collections::TiVec;
 
+/// The text of a name; `?` if there is none, so that the error about a program that is
+/// not well-formed can print it.
+pub(super) fn text<'a>(names: &'a Rodeo, name: &Spur) -> &'a str {
+    names.try_resolve(name).unwrap_or("?")
+}
+
+/// The name of a member; `?` if there is none (see [`text`]).
+pub(super) fn member_name<'a>(
+    decls: &TiVec<MemberId, Declaration>,
+    names: &'a Rodeo,
+    id: MemberId,
+) -> &'a str {
+    decls.get(id).map_or("?", |d| text(names, &d.name()))
+}
+
 /// Helper wrapper for interner-aware VMIR formatting. Fields are
 /// `pub(super)` so sibling modules can implement `Display` impls on
 /// `VmirDisplay<&MyType>`.
@@ -72,7 +87,7 @@ impl<'a, T> VmirDisplay<'a, T> {
 
     /// The display name of a member id.
     pub(super) fn member(&self, id: MemberId) -> &'a str {
-        self.interner.resolve(&self.decls[id].name())
+        member_name(self.decls, self.interner, id)
     }
 
     /// The qualified constructor label of variant `variant` of ADT `adt`, e.g.
@@ -81,12 +96,13 @@ impl<'a, T> VmirDisplay<'a, T> {
     /// naming (`func_registry`).
     pub(super) fn adt_variant(&self, adt: MemberId, variant: usize) -> String {
         let base = self.member(adt);
-        match &self.decls[adt] {
-            Declaration::Adt(a) => match a.variants.get(variant).and_then(|v| v.name) {
-                Some(name) => format!("{base}::{}", self.interner.resolve(&name)),
-                None => format!("{base}::#{variant}"),
-            },
-            _ => format!("{base}::#{variant}"),
+        let name = match self.decls.get(adt) {
+            Some(Declaration::Adt(a)) => a.variants.get(variant).and_then(|v| v.name),
+            _ => None,
+        };
+        match name {
+            Some(name) => format!("{base}::{}", text(self.interner, &name)),
+            None => format!("{base}::#{variant}"),
         }
     }
 }

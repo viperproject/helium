@@ -111,7 +111,7 @@
 //! other conditions of the body, and for a postcondition also the precondition, before
 //! it. An `exhale` asserts these conditions right after it has taken the permissions
 //! (`declaration::walk_footprint`). An `inhale` only names them, as one Boolean, and
-//! translation writes an `assume` of it right behind.
+//! `vmir::check` rejects one without an `assume` of it right behind.
 //!
 //! **The solver does not double-check the e-graph.** It gets the terms of the unit's
 //! e-graph and which of them are equal as facts, so a wrong rule or union is wrong in

@@ -211,4 +211,4 @@ pub fn translate(
 pub(crate) use types::lower_type;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

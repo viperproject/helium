@@ -22,13 +22,13 @@ pub struct Resource {
 /// exhales the resource.
 ///
 /// Both sides are held to it: the body's check concludes nothing from an amount that
-/// is not the real one, and [`analyze`](crate::vmir::analyze) rejects a program that
-/// uses an `Exact` resource at any other amount.
+/// is not the real one, and whoever uses an `Exact` resource proves that it does so at
+/// `write`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Amounts {
     /// The stated amounts are held. The resource is inhaled and exhaled only as a
-    /// whole (at `write`, or not at all where a branch is not taken), and not in a body
-    /// that is `PerShare` itself, where `write` is a whole of an unknown share
+    /// whole (at `write`), and not in a body that is `PerShare` itself, where `write` is
+    /// a whole of an unknown share
     /// ([`Program::amounts`](crate::vmir::Program::amounts)). It is no precondition of
     /// a function: a call does not take it, but only asks for each permission.
     Exact,

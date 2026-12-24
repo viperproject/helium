@@ -11,9 +11,10 @@
 use petgraph::algo::tarjan_scc;
 use petgraph::prelude::DiGraphMap;
 
+use crate::vmir::check::{IllFormed, check};
 use crate::vmir::{
-    Amounts, Declaration, HeapInst, Inst, InstKind, MemberId, Method, Opening, Precond, Program,
-    PureInst, ResourceBody, Type,
+    Declaration, HeapInst, Inst, InstKind, MemberId, Method, Precond, Program, PureInst,
+    ResourceBody, Type,
 };
 
 /// Dependency graph: node = schedulable `MemberId`, edge dependency ->
@@ -93,54 +94,18 @@ pub enum AnalysisError {
     /// limited-function encoding handles them.) Carries every such cycle in the
     /// program, so that a caller can drop them all at once.
     CircularDependencies(Vec<Cycle>),
-    /// A permission temp read outside the block that defines it. Permissions are
-    /// **block-local** by construction: a permission has no join (heaps own
-    /// those), so nothing may carry one across a block boundary. Carries the
-    /// member name and the offending `p` index.
-    PermTempEscapesBlock(String, usize),
-    /// A snapshot is available exactly when the exhaled resource is self-framed.
-    InvalidExhaleOutputs(MemberId, crate::vmir::ExhaleOutputs),
-    /// `member` uses `resource`, whose amounts are [`Amounts::Exact`], at a share of
-    /// it. Carries both names.
-    ShareOfExactResource { member: String, resource: String },
-    /// `member` leaves a call of `callee` closed ([`Opening::Closed`]), which has a body and
-    /// is not [`opaque`](crate::vmir::Function::opaque). Carries both names.
-    ClosedCall { member: String, callee: String },
-    /// An amount in the body of a chunk set is a `wildcard`. It stands in front of the
-    /// set ([`QuantChunks::wildcard`](crate::vmir::QuantChunks::wildcard)), since it is
-    /// one amount for all locations. Carries the member name.
-    WildcardInSet(String),
+    /// A member breaks a rule of VMIR.
+    IllFormed(IllFormed),
 }
 
 impl std::fmt::Display for AnalysisError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidExhaleOutputs(target, outputs) => {
-                write!(
-                    f,
-                    "invalid exhale outputs {outputs:?} for member {}",
-                    target.0
-                )
-            }
             Self::CircularDependencies(cycles) => {
                 let cycles: Vec<String> = cycles.iter().map(Cycle::to_string).collect();
                 write!(f, "{}", cycles.join("; "))
             }
-            Self::ShareOfExactResource { member, resource } => write!(
-                f,
-                "{member}: uses a share of `{resource}`, whose amounts are exact"
-            ),
-            Self::ClosedCall { member, callee } => write!(
-                f,
-                "{member}: closed call of `{callee}`, which has a body and is not opaque"
-            ),
-            Self::WildcardInSet(member) => write!(
-                f,
-                "{member}: a `wildcard` in the body of a chunk set, not in front of it"
-            ),
-            Self::PermTempEscapesBlock(name, i) => {
-                write!(f, "{name}: permission temp p{i} read outside its block")
-            }
+            Self::IllFormed(e) => write!(f, "{e}"),
         }
     }
 }
@@ -170,136 +135,13 @@ pub fn analyze(program: Program) -> Result<AnalyzedProgram, AnalysisError> {
     if !cycles.is_empty() {
         return Err(AnalysisError::CircularDependencies(cycles));
     }
-    for id in program.decls.keys() {
-        check_instructions(&program, id)?;
-    }
+    check(&program).map_err(AnalysisError::IllFormed)?;
     dump_callgraph(&dep_graph, &program);
     Ok(AnalyzedProgram {
         program,
         dep_graph,
         scc_order,
     })
-}
-
-/// Check that exhale binders agree with their resource, that each permission temporary
-/// is defined earlier in its own block, that only a resource whose amounts are per
-/// share is inhaled or exhaled at a share ([`Amounts`]), and that only a call of an opaque
-/// function hides a body ([`Opening::Closed`]).
-fn check_instructions(program: &Program, member: MemberId) -> Result<(), AnalysisError> {
-    use crate::vmir::{HeapInst, PermInst, PermVal};
-
-    // The first p index of this block, and for each p temp so far whether it is a
-    // whole or nothing. Threaded across phases and blocks in stored order — the same
-    // numbering the display walker and the verifier's eval state use.
-    fn phase(
-        insts: &[Inst],
-        block_base: usize,
-        wholes: &mut Vec<bool>,
-        program: &Program,
-        member: MemberId,
-    ) -> Result<(), AnalysisError> {
-        // In a body whose amounts are per share, even `write` is only a share.
-        let exact = program.amounts(member) == Amounts::Exact;
-        for inst in insts {
-            let check = |pv: &PermVal| match pv {
-                PermVal::Temp(i) if *i < block_base || *i >= wholes.len() => Err(
-                    AnalysisError::PermTempEscapesBlock(program.name(member).to_string(), *i),
-                ),
-                _ => Ok(()),
-            };
-            let whole = |wholes: &[bool], pv: &PermVal| match pv {
-                PermVal::Temp(i) => wholes[*i],
-                pv => *pv == PermVal::write() || *pv == PermVal::none(),
-            };
-            match &inst.kind {
-                InstKind::Perm(PermInst::Ite(_, t, e)) => {
-                    check(t)?;
-                    check(e)?;
-                    wholes.push(whole(wholes, t) && whole(wholes, e));
-                }
-                InstKind::Heap(
-                    HeapInst::Add { perm, .. }
-                    | HeapInst::Sub { perm, .. }
-                    | HeapInst::Inhale { perm, .. },
-                ) => check(perm)?,
-                InstKind::Heap(
-                    hi @ HeapInst::Exhale {
-                        call,
-                        outputs,
-                        perm,
-                        ..
-                    },
-                ) => {
-                    check(perm)?;
-                    if !matches!(program.decls.get(call.resource),
-                        Some(Declaration::Resource(r)) if r.is_self_framed() == hi.yields_val())
-                    {
-                        return Err(AnalysisError::InvalidExhaleOutputs(call.resource, *outputs));
-                    }
-                }
-                InstKind::Pure(_, PureInst::FunctionCall(call))
-                    if call.opening == Opening::Closed
-                        && matches!(program.decls.get(call.function),
-                            Some(Declaration::Function(f)) if f.body.is_some() && !f.opaque) =>
-                {
-                    return Err(AnalysisError::ClosedCall {
-                        member: program.name(member).to_string(),
-                        callee: program.name(call.function).to_string(),
-                    });
-                }
-                // Each quantifier has its own instruction stream and temporary numbering.
-                InstKind::Pure(_, PureInst::Forall(q)) => {
-                    phase(&q.body.insts, 0, &mut vec![], program, member)?
-                }
-                InstKind::Heap(HeapInst::AddForall { q, .. } | HeapInst::SubForall { q, .. }) => {
-                    phase(&q.body.insts, 0, &mut vec![], program, member)?;
-                    if q.body.contains_wc_permission() {
-                        let member = program.name(member).to_string();
-                        return Err(AnalysisError::WildcardInSet(member));
-                    }
-                }
-                _ => {}
-            }
-            if let InstKind::Heap(
-                hi @ (HeapInst::Inhale { call, perm, .. } | HeapInst::Exhale { call, perm, .. }),
-            ) = &inst.kind
-                && let Some(Declaration::Resource(r)) = program.decls.get(call.resource)
-                && r.amounts == Amounts::Exact
-            {
-                // A frame-only exhale takes nothing: it asks for each permission alone,
-                // and not whether they are held together.
-                let taken = hi.frame_exhale().is_none();
-                if !(exact && taken && whole(wholes, perm)) {
-                    return Err(AnalysisError::ShareOfExactResource {
-                        member: program.name(member).to_string(),
-                        resource: program.name(call.resource).to_string(),
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-
-    match &program.decls[member] {
-        Declaration::Method(m) => {
-            let mut wholes = vec![];
-            for blk in &m.blocks {
-                let base = wholes.len();
-                phase(&blk.join, base, &mut wholes, program, member)?;
-                phase(&blk.body, base, &mut wholes, program, member)?;
-            }
-        }
-        // Every other body is a single straight-line stream — one block.
-        Declaration::Function(f) => {
-            if let Some(b) = &f.body {
-                phase(&b.insts, 0, &mut vec![], program, member)?;
-            }
-        }
-        Declaration::Resource(r) => phase(&r.body.insts, 0, &mut vec![], program, member)?,
-        Declaration::Axiom(a) => phase(&a.body.insts, 0, &mut vec![], program, member)?,
-        _ => {}
-    }
-    Ok(())
 }
 
 /// Build the dependency graph over `program`'s schedulable members
@@ -481,8 +323,8 @@ mod tests {
     use super::*;
     use crate::dhash::HashSet;
     use crate::vmir::{
-        Block, BlockId, Function, FunctionBody, FunctionCall, HeapInst, HeapVal, Inst, InstKind,
-        PathConds, PermVal, Precond, Preds, Resource, ResourceCall, Val,
+        Amounts, Block, BlockId, Function, FunctionBody, FunctionCall, HeapInst, HeapVal, Inst,
+        InstKind, Opening, PathConds, PermVal, Precond, Preds, Resource, ResourceCall, Val,
     };
     use lasso::{Key, Rodeo};
     use typed_index_collections::TiVec;
@@ -593,104 +435,58 @@ mod tests {
                 perm: crate::vmir::PermVal::write(),
                 outputs,
             });
-            let p = program(
-                &["requires", "ensures", "caller"],
-                vec![
-                    resource_requiring(None),
-                    resource_requiring(Some(req)),
-                    caller,
-                ],
-            );
-            assert!(matches!(analyze(p),
-                Err(AnalysisError::InvalidExhaleOutputs(id, found)) if (id, found) == (resource, outputs)));
+            let mut decls = vec![
+                resource_requiring(None),
+                resource_requiring(Some(req)),
+                caller,
+            ];
+            // With exact amounts, the frame-only exhale would break another rule.
+            for d in &mut decls {
+                if let Declaration::Resource(r) = d {
+                    r.amounts = Amounts::PerShare;
+                }
+            }
+            let p = program(&["requires", "ensures", "caller"], decls);
+            let Err(AnalysisError::IllFormed(e)) = analyze(p) else {
+                panic!("{resource:?} is exhaled into {outputs:?}");
+            };
+            assert_eq!(e.member, "caller");
+            assert!(e.rule.contains("gives a snapshot"), "{e}");
         }
     }
 
-    /// A resource with exact amounts is used as a whole, and not from a body whose own
-    /// amounts are per share, where a whole is a share.
+    /// A resource with exact amounts is not used from a body whose own amounts are per
+    /// share, where a whole is a share.
     #[test]
-    fn exact_resource_is_not_scaled() {
-        let half = num::BigRational::new(1.into(), 2.into());
-        let half = PermVal::Amount(Val::Literal(crate::vmir::Literal::Real(half)));
-        for (used, user, perm, accepted) in [
-            (Amounts::Exact, Amounts::Exact, PermVal::write(), true),
-            (Amounts::Exact, Amounts::Exact, half.clone(), false),
-            (Amounts::Exact, Amounts::Exact, PermVal::Wildcard, false),
-            (Amounts::Exact, Amounts::PerShare, PermVal::write(), false),
-            (Amounts::PerShare, Amounts::Exact, half.clone(), true),
-            (
-                Amounts::PerShare,
-                Amounts::PerShare,
-                PermVal::Wildcard,
-                true,
-            ),
+    fn exact_resource_is_not_used_per_share() {
+        for (used, user, accepted) in [
+            (Amounts::Exact, Amounts::Exact, true),
+            (Amounts::Exact, Amounts::PerShare, false),
+            (Amounts::PerShare, Amounts::Exact, true),
+            (Amounts::PerShare, Amounts::PerShare, true),
         ] {
             let mut decls = vec![resource_requiring(None), resource_requiring(None)];
-            let inhale = HeapInst::Inhale {
-                bind: crate::vmir::Bind::Fresh,
+            let exhale = HeapInst::Exhale {
+                outputs: crate::vmir::ExhaleOutputs::HeapAndSnapshot,
                 base: HeapVal::Empty,
                 call: ResourceCall {
                     resource: MemberId(0),
                     args: vec![],
                 },
-                perm: perm.clone(),
+                perm: PermVal::write(),
             };
             let [Declaration::Resource(a), Declaration::Resource(b)] = &mut decls[..] else {
                 unreachable!()
             };
             (a.amounts, b.amounts) = (used, user);
-            b.body.insts = vec![Inst::new(PathConds::default(), InstKind::Heap(inhale))];
+            b.body.insts = vec![Inst::new(PathConds::default(), InstKind::Heap(exhale))];
             let result = analyze(program(&["used", "user"], decls));
             match result {
-                Ok(_) => assert!(accepted, "{used:?} from {user:?} at {perm:?}"),
-                Err(AnalysisError::ShareOfExactResource { member, resource }) => {
-                    assert!(!accepted, "{used:?} from {user:?} at {perm:?}");
-                    assert_eq!((&*member, &*resource), ("user", "used"));
-                }
-                Err(e) => panic!("{e}"),
-            }
-        }
-    }
-
-    /// The `wildcard` of a chunk set stands in front of it, not in its body, and not in a
-    /// permission temp of its body.
-    #[test]
-    fn wildcard_in_a_set_is_rejected() {
-        use crate::vmir::{Bind, PermInst, PermVal, QuantBody, QuantChunks};
-
-        let arm = PermInst::Ite(
-            Val::Literal(crate::vmir::Literal::Bool(true)),
-            PermVal::Wildcard,
-            PermVal::none(),
-        );
-        let arm = Inst::new(PathConds::default(), InstKind::Perm(arm));
-        for (insts, perm, accepted) in [
-            (vec![], PermVal::write(), true),
-            (vec![], PermVal::Wildcard, false),
-            (vec![arm], PermVal::Temp(0), false),
-        ] {
-            let q = QuantChunks {
-                binder_base: 0,
-                bound: Box::new([Type::Ref]),
-                triggers: Box::new([]),
-                loc_ty: Type::Int,
-                wildcard: true,
-                body: QuantBody {
-                    insts,
-                    loc: Val::Temp(0),
-                    perm,
-                },
-            };
-            let inhale = method_with(HeapInst::AddForall {
-                base: HeapVal::Empty,
-                q: Box::new(q),
-                bind: Bind::Fresh,
-            });
-            match analyze(program(&["m"], vec![inhale])) {
-                Ok(_) => assert!(accepted),
-                Err(AnalysisError::WildcardInSet(member)) => {
-                    assert!(!accepted);
-                    assert_eq!(member, "m");
+                Ok(_) => assert!(accepted, "{used:?} from {user:?}"),
+                Err(AnalysisError::IllFormed(e)) => {
+                    assert!(!accepted, "{used:?} from {user:?}");
+                    assert_eq!(e.member, "user");
+                    assert!(e.rule.contains("whose amounts are exact"), "{e}");
                 }
                 Err(e) => panic!("{e}"),
             }
@@ -740,18 +536,16 @@ mod tests {
 
     #[test]
     fn chain_then_method_last() {
-        // A requires B, B requires C; method M calls A.
+        // A requires B; method M calls A.
         let a = MemberId(0);
         let b = MemberId(1);
-        let c = MemberId(2);
         let prog = program(
-            &["A", "B", "C", "M"],
+            &["A", "B", "M"],
             vec![
                 resource_requiring(Some(b)),
-                resource_requiring(Some(c)),
                 resource_requiring(None),
-                method_with(HeapInst::Inhale {
-                    bind: crate::vmir::Bind::Fresh,
+                method_with(HeapInst::Exhale {
+                    outputs: crate::vmir::ExhaleOutputs::Heap,
                     base: HeapVal::Empty,
                     call: ResourceCall {
                         resource: a,
@@ -762,47 +556,15 @@ mod tests {
             ],
         );
         let analyzed = analyze(prog).expect("acyclic");
-        let m = MemberId(3);
+        let m = MemberId(2);
         // Linear chain → unique dependency-first SCC order (all singletons).
         let order: Vec<MemberId> = analyzed.scc_order.iter().map(|scc| scc[0]).collect();
-        assert_eq!(order, vec![c, b, a, m]);
+        assert_eq!(order, vec![b, a, m]);
         // Stored graph carries the dependency edges.
-        assert!(analyzed.dep_graph.contains_edge(c, b));
         assert!(analyzed.dep_graph.contains_edge(b, a));
         assert!(analyzed.dep_graph.contains_edge(a, m));
         // None of these are recursive.
         assert!(analyzed.recursive_scc(a).is_none());
-    }
-
-    /// A call may hide the body of an opaque function only.
-    #[test]
-    fn closed_call_needs_an_opaque_callee() {
-        for (opaque, opening, accepted) in [
-            (false, Opening::Open, true),
-            (false, Opening::Closed, false),
-            (true, Opening::Open, true),
-            (true, Opening::Closed, true),
-        ] {
-            let mut decls = vec![function_calling(MemberId(0)), function_calling(MemberId(0))];
-            let [Declaration::Function(callee), Declaration::Function(caller)] = &mut decls[..]
-            else {
-                unreachable!()
-            };
-            callee.opaque = opaque;
-            let body = caller.body.as_mut().unwrap();
-            let InstKind::Pure(_, PureInst::FunctionCall(call)) = &mut body.insts[0].kind else {
-                unreachable!()
-            };
-            call.opening = opening;
-            match analyze(program(&["callee", "caller"], decls)) {
-                Ok(_) => assert!(accepted, "{opening:?} call, opaque: {opaque}"),
-                Err(AnalysisError::ClosedCall { member, callee }) => {
-                    assert!(!accepted, "{opening:?} call, opaque: {opaque}");
-                    assert_eq!((&*member, &*callee), ("caller", "callee"));
-                }
-                Err(e) => panic!("{e}"),
-            }
-        }
     }
 
     #[test]

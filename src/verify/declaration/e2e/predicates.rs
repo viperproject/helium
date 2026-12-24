@@ -139,7 +139,8 @@ predicate enumeration(x: Ref) {{ acc(x.f) && 0 <= x.f && ({}) && {} }}
 }
 
 /// An inhale only names the Boolean of its resource: without the `assume` behind it, the
-/// permissions are there and nothing else.
+/// permissions are there and nothing else. Such a program is not well-formed, so it goes to
+/// the verifier directly, past `vmir::analyze`.
 #[test]
 fn an_inhale_does_not_assume_its_boolean() {
     let source = r#"
@@ -175,7 +176,6 @@ method writes(x: Ref)
                 .retain(|inst| !matches!(inst.kind, InstKind::Assume { .. }));
         }
     }
-    let without_assumes = vmir::analyze(without_assumes).expect("no cycle").program;
     verify_named_method(&without_assumes, "writes").unwrap();
     assert!(matches!(
         verify_named_method(&without_assumes, "opens"),
