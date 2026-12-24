@@ -38,7 +38,6 @@
 
 use crate::verify::egraph::Id;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::verify::eval::{
     BodyReads, EvalState, InstPc, body_call_snapshot, eval_body_checked, eval_perm_inst,
@@ -271,10 +270,8 @@ fn mint_and_assume_inverse_axiom(
     let shape = caps.reads.shape();
     let (interner, decls) = (ctx.interner, ctx.decls);
     let names = move |m| crate::verify::context::member_name_in(interner, decls, m);
-    let table = Arc::clone(ctx.alloc.quant_table());
     let mut c = Canonical::new(
         ctx.alloc,
-        &table.read().expect("recipe table lock"),
         &names,
         ctx.certs,
         q.binder_base,
@@ -323,12 +320,7 @@ fn mint_and_assume_inverse_axiom(
         loc: loc.clone(),
     };
     let key = (shape, cap_tys);
-    let found = table
-        .read()
-        .expect("recipe table lock")
-        .inverse_axioms
-        .get(&key)
-        .cloned();
+    let found = ctx.alloc.recipes.inverse_axioms.get(&key).cloned();
     let (rid, inv) = match found {
         Some((rid, inv)) => {
             crate::verify::qp_trace::note(|| "inverse axiom: reused".to_string());
@@ -353,8 +345,7 @@ fn mint_and_assume_inverse_axiom(
             }
             let res = c.push(AxiomPure::Ternary(ante, concl, crate::vmir::TRUE));
             // Ground (a QP cannot be generic) and fresh, so pushed without dedup.
-            let mut table = table.write().expect("recipe table lock");
-            let rid = table.push_fresh(QuantRecipe {
+            let recipe = QuantRecipe {
                 n_caps: c.n_caps(),
                 bound: q.bound.clone(),
                 n_tys: 0,
@@ -363,11 +354,9 @@ fn mint_and_assume_inverse_axiom(
                 insts: c.insts,
                 res,
                 guard: None,
-            });
-            table.set_calls(ctx.alloc, rid, c.calls);
-            table
-                .inverse_axioms
-                .insert(key, (rid, inv.iter().copied().collect()));
+            };
+            let rid = ctx.alloc.add_fresh_recipe(recipe, c.calls);
+            (ctx.alloc.recipes.inverse_axioms).insert(key, (rid, inv.iter().copied().collect()));
             (rid, inv)
         }
     };

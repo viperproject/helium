@@ -655,8 +655,7 @@ impl<'a> VerifyContext<'a> {
         caps: &[Id],
         pc: &[(Id, Polarity)],
     ) -> Option<FuncId> {
-        let table = self.alloc.quant_table().read();
-        let checked = table.expect("recipe table lock").calls(rid)?.checked;
+        let checked = self.alloc.recipes.calls(rid)?.checked;
         let token = self.add(Symbolic::FuncApp(checked, type_args.into(), caps.into()));
         self.assume_token_guarded(token, pc.iter().rev().copied());
         Some(checked)

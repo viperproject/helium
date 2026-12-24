@@ -60,8 +60,7 @@ fn shown_fact(ctxt: &mut VerifyContext, i: usize, tys: &[Type]) -> Option<Term> 
         panic!("node {i} is listed as a quantifier but is not one");
     };
     let checked = {
-        let table = ctxt.alloc.quant_table().read().expect("recipe table lock");
-        let calls = table.calls(rid)?;
+        let calls = ctxt.alloc.recipes.calls(rid)?;
         calls.shown().next()?;
         calls.checked
     };
@@ -105,8 +104,7 @@ fn forall_type_args(ctxt: &VerifyContext, i: usize) -> Vec<Box<[Type]>> {
     if !payload.iter().any(open) {
         return vec![payload.clone()];
     }
-    let table = ctxt.alloc.quant_table().read().expect("recipe table lock");
-    let recipe = table.get(*rid);
+    let recipe = ctxt.alloc.recipes.get(*rid);
     // What a match must agree with: the entries an enclosing instance fixed.
     let fixed: Vec<Option<Type>> = payload
         .iter()
