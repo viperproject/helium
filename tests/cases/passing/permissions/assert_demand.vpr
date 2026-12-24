@@ -1,0 +1,43 @@
+// suite: no-z3
+field f: Int
+
+method fractions(x: Ref)
+  requires acc(x.f) && x.f == 42
+{
+  assert acc(x.f, 1/2) && perm(x.f) == 1/2 && acc(x.f, 1/2) && x.f == 42
+  assert perm(x.f) == write
+  x.f := 0
+}
+
+method quantified(s: Set[Ref])
+  requires forall x: Ref :: x in s ==> acc(x.f)
+{
+  assert forall x: Ref :: x in s ==> acc(x.f)
+  exhale forall x: Ref :: x in s ==> acc(x.f)
+}
+
+method after_guarded_debits(x: Ref, b: Bool, c: Bool, d: Bool)
+  requires acc(x.f)
+{
+  exhale b && c ==> acc(x.f, 1/2)
+  exhale !c ==> acc(x.f, 1/4)
+  assert d ==> acc(x.f, 1/4)
+  exhale d ==> acc(x.f, 1/4)
+  assert acc(x.f, 1/4)
+}
+
+// The set holds enough. What `y` holds can only add to it.
+method set_and_other(xs: Set[Ref], x: Ref, y: Ref)
+  requires x in xs && forall r: Ref :: {r in xs} r in xs ==> acc(r.f)
+  requires acc(y.f, 1/2)
+{
+  assert acc(x.f, 1/4)
+}
+
+// An `assert` gives nothing away.
+method keeps_everything(x: Ref)
+  requires acc(x.f)
+{
+  assert acc(x.f) && perm(x.f) == none
+  assert perm(x.f) == write && x.f == old(x.f)
+}

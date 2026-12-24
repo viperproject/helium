@@ -1,0 +1,7 @@
+field f: Int
+
+method m(x: Ref)
+  requires acc(x.f)
+{
+  assert acc(x.f, wildcard)
+}

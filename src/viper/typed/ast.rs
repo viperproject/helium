@@ -361,7 +361,8 @@ pub struct StmtBlock(pub Vec<Statement>);
 pub enum Statement {
     Assume(SpatialMethodExp),
     Assert(SpatialMethodExp),
-    /// `refute A`: succeeds iff `A` is **not** provable in this state.
+    /// `refute A`: succeeds iff `A` is **not** provable in this state. It
+    /// holds no permission.
     Refute(SpatialMethodExp),
     Inhale(SpatialMethodExp),
     Exhale(SpatialMethodExp),

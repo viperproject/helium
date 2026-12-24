@@ -1238,8 +1238,6 @@ method m(x: Ref)
 
 #[test]
 fn assert_held_permission_ok() {
-    // `assert acc(x.f)` becomes `perm(x.f) >= write`; held in full → ok, and
-    // it is non-destructive, so the permission is still exhalable after.
     let input = r#"
 field f: Int
 
@@ -1259,7 +1257,6 @@ method m(x: Ref)
 
 #[test]
 fn assert_unheld_permission_fails() {
-    // `perm(x.f) = 0 >= write` is false.
     let input = r#"
 field f: Int
 
@@ -1271,8 +1268,8 @@ method m(x: Ref)
     let program = lower(input);
     let result = verify_named_method(&program, "m");
     assert!(
-        matches!(result, Err(ref err) if matches!(err.root_cause(), VerifyError::AssertionFailed)),
-        "expected AssertionFailed, got {result:?}"
+        matches!(result, Err(ref err) if matches!(err.root_cause(), VerifyError::InsufficientPermission)),
+        "expected InsufficientPermission, got {result:?}"
     );
 }
 

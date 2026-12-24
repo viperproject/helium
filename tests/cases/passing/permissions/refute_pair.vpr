@@ -1,0 +1,7 @@
+// suite: no-z3
+// A `refute` is about what an `assert` would check, so of `[A, B]` it takes `B`.
+method exhale_side(b: Bool)
+{
+  refute [true, false]
+  refute b ==> [true, false]
+}

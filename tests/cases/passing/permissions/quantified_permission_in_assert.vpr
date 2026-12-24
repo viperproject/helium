@@ -1,0 +1,7 @@
+field f: Int
+
+method m(s: Set[Ref])
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  assert forall r: Ref :: { r in s } r in s ==> acc(r.f)
+}

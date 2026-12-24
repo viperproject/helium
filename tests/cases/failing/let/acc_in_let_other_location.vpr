@@ -4,5 +4,5 @@
 field f: Int
 method m(x: Ref, z: Ref) {
   inhale acc(x.f)
-  assert let y == (z) in acc(y.f) //~ ERROR: assertion failed
+  assert let y == (z) in acc(y.f) //~ ERROR: insufficient permission
 }
