@@ -28,9 +28,9 @@
   for `0 <= i && i < n`, because it would miss `0 <= i && 2 * i < n`. State the
   fact as a goal and prove it. A syntactic check may save work, but the proof
   it skips must reach the same verdict. To test a rule, rewrite a case in
-  equivalent ways. If the verdict changes, the rule is at fault, unless a
-  quantifier's trigger no longer matches or the fact that the rule needs also
-  fails as a plain `assert`.
+  equivalent ways. The verdict should change only if a quantifier's trigger no
+  longer matches, or if the prover is not able to prove the fact in its new
+  form.
 
 ## Checking verdicts
 
