@@ -1,0 +1,23 @@
+// Helium has an option type of its own, for what a permission gives access to: here, both types for `Int`.
+// (`x == 1 || x == 2` is there so that Helium needs Z3.)
+adt Option[T] { Nothing() Just(value: T) }
+
+field f: Int
+field opt: Option[Int]
+
+predicate cell(r: Ref) { acc(r.f) && acc(r.opt) }
+
+method a_value(r: Ref, o: Option[Int], x: Int)
+  requires acc(r.f)
+  requires x == 1 || x == 2
+{
+  assert x > 0 && (o.isNothing || o.isJust)
+}
+
+method in_a_predicate(r: Ref, x: Int)
+  requires cell(r)
+  requires x == 1 || x == 2
+{
+  assert x > 0
+  assert unfolding cell(r) in x > 0 && (r.opt.isNothing || r.opt.isJust)
+}
