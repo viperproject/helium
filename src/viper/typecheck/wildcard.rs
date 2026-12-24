@@ -22,7 +22,7 @@
 //! (`acc(g(wildcard).f, 1/2)`).
 
 use crate::viper::parsed::ast::*;
-use crate::viper::walk::{AstWalkable, AstWalker};
+use crate::viper::visit::AstVisitor;
 
 use super::TypeError;
 
@@ -34,7 +34,7 @@ pub(super) fn check_wildcard_usage(decl: &Declaration) -> Result<(), TypeError> 
         inside_access: false,
         found: None,
     };
-    decl.walk(&mut checker);
+    checker.visit(decl);
     checker.found.map_or(Ok(()), Err)
 }
 
@@ -61,53 +61,52 @@ impl Checker {
     }
 }
 
-impl<'a> AstWalker<'a> for Checker {
-    fn walk_acc_exp(&mut self, acc: &'a AccExp) {
+impl AstVisitor for Checker {
+    fn visit_acc_exp(&mut self, acc: &AccExp) {
         if !self.in_function
             && !matches!(&*acc.perm.kind, ExpKind::Const(ConstKind::Wildcard))
             && contains_wildcard(&acc.perm)
         {
             self.hit(TypeError::WildcardInCompoundPermission);
         }
-        self.inside(true, |c| acc.walk_children(c));
+        self.inside(true, |c| c.visit_inner(acc));
     }
 
-    fn walk_exp_kind(&mut self, exp: &'a ExpKind) {
+    fn visit_exp_kind(&mut self, exp: &ExpKind) {
         match exp {
             // `P(..)` as an assertion is Silver's `PredicateAccessPredicate`, so
             // its arguments are inside an access predicate.
             ExpKind::Call(call) if matches!(call.kind, Some(ExpCallKind::Predicate)) => {
-                self.inside(true, |c| exp.walk_children(c))
+                self.inside(true, |c| c.visit_inner(exp))
             }
             // `perm(P(..))` names the predicate as a location (`CurrentPerm`),
             // not as an access predicate: its arguments keep the outer status.
             ExpKind::UnOp(UnOp::Perm, inner) => match &*inner.kind {
                 ExpKind::Call(call) if matches!(call.kind, Some(ExpCallKind::Predicate)) => {
-                    call.args.iter().for_each(|a| a.walk(self))
+                    call.args.iter().for_each(|a| self.visit(a))
                 }
-                _ => exp.walk_children(self),
+                _ => self.visit_inner(exp),
             },
-            _ => exp.walk_children(self),
+            _ => self.visit_inner(exp),
         }
     }
 
-    fn walk_const(&mut self, c: &'a ConstKind) {
+    fn enter_const_kind(&mut self, c: &ConstKind) {
         if matches!(c, ConstKind::Wildcard) && !self.inside_access {
             self.hit(TypeError::WildcardOutsideAccessPredicate);
         }
-        c.walk_children(self);
     }
 }
 
 /// Whether `exp` mentions `wildcard` anywhere.
 fn contains_wildcard(exp: &Exp) -> bool {
     struct Find(bool);
-    impl<'a> AstWalker<'a> for Find {
-        fn walk_const(&mut self, c: &'a ConstKind) {
+    impl AstVisitor for Find {
+        fn enter_const_kind(&mut self, c: &ConstKind) {
             self.0 |= matches!(c, ConstKind::Wildcard);
         }
     }
     let mut find = Find(false);
-    exp.walk(&mut find);
+    find.visit(exp);
     find.0
 }

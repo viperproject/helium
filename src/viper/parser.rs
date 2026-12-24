@@ -476,7 +476,7 @@ peg::parser! {
 
         // The annotations before a `field` list are on each of its fields.
         rule field() -> Vec<Declaration> = annotations:annotations() kw(<"field">) _ fields:(formal_arg() ++ comma())
-            { fields.into_iter().map(|f| Declaration::Field(Field(f, annotations.clone()))).collect() }
+            { fields.into_iter().map(|f| Declaration::Field(Field { annotations: annotations.clone(), decl: f })).collect() }
 
         rule function() -> Function = annotations:annotations() sig:function_signature() _ cont:contract()  _ body:block_exp()?
             { Function { signature: sig, contract: cont, body, annotations } }
@@ -1269,7 +1269,7 @@ fn annotations_are_kept_on_members_and_statements() {
         .map(|decl| match decl {
             Declaration::Import(i) => values(&i.annotations),
             Declaration::Define(d) => values(&d.annotations),
-            Declaration::Field(f) => values(&f.1),
+            Declaration::Field(f) => values(&f.annotations),
             Declaration::Domain(d) => values(&d.annotations),
             Declaration::DomainElement(e) => match &e.kind {
                 DomainElementKind::Function(f) => values(&f.annotations),

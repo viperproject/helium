@@ -16,7 +16,7 @@ use clap::Parser;
 use helium::translate;
 use helium::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
-    walk::AstWalkable,
+    visit::{AstVisitor, AstVisitorMut},
 };
 use std::{error::Error, fs, path::PathBuf};
 
@@ -38,11 +38,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut program = viper_parser::vpr_program(&input)?;
 
     let mut ident_collector = IdentCollector::default();
-    program.walk_mut(&mut ident_collector);
+    ident_collector.visit(&mut program);
     let interner = ident_collector.finalize();
 
     let mut globals_collector = GlobalsCollector::new(&interner);
-    program.walk(&mut globals_collector);
+    globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
 
     inline_macros(&mut program, &interner).expect("macro inlining failed");

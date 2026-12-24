@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use lasso::Spur;
 use rustc_hash::FxBuildHasher;
 
-use crate::viper::{IdnDecl, interner::Interner, typed::Type, walk::AstWalker};
+use crate::viper::{IdnDecl, interner::Interner, typed::Type, visit::AstVisitor};
 
 #[derive(Debug, Clone)]
 pub struct FunctionSig {
@@ -278,15 +278,15 @@ impl<'i> GlobalsCollector<'i> {
     }
 }
 
-impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
-    fn walk_field(&mut self, field: &'ast super::Field) {
+impl AstVisitor for GlobalsCollector<'_> {
+    fn visit_field(&mut self, field: &super::Field) {
         self.register(
-            &field.0.idn,
-            GlobalSignature::Field(Type::lower(&field.0.ty, &[])),
+            &field.decl.idn,
+            GlobalSignature::Field(Type::lower(&field.decl.ty, &[])),
         );
     }
 
-    fn walk_predicate(&mut self, pred: &'ast super::Predicate) {
+    fn visit_predicate(&mut self, pred: &super::Predicate) {
         let sig = PredicateSig {
             params: pred
                 .signature
@@ -299,7 +299,7 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
         self.register(&pred.signature.name, GlobalSignature::Predicate(sig));
     }
 
-    fn walk_function(&mut self, func: &'ast super::Function) {
+    fn visit_function(&mut self, func: &super::Function) {
         let sig = FunctionSig {
             params: func
                 .signature
@@ -312,7 +312,7 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
         self.register(&func.signature.name, GlobalSignature::Function(sig));
     }
 
-    fn walk_method(&mut self, method: &'ast super::Method) {
+    fn visit_method(&mut self, method: &super::Method) {
         let sig = MethodSig {
             params: method
                 .signature
@@ -330,12 +330,12 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
         self.register(&method.signature.name, GlobalSignature::Method(sig));
     }
 
-    fn walk_domain(&mut self, domain: &'ast super::Domain) {
+    fn visit_domain(&mut self, domain: &super::Domain) {
         let params = domain.params.iter().map(|p| p.0.id()).collect();
         self.register(&domain.name, GlobalSignature::Domain(params));
     }
 
-    fn walk_adt(&mut self, adt: &'ast super::Adt) {
+    fn visit_adt(&mut self, adt: &super::Adt) {
         let mut seen = HashSet::default();
         for p in &adt.params {
             let id = p.0.id();
@@ -348,7 +348,7 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
         self.register(&adt.name, GlobalSignature::Adt(params));
     }
 
-    fn walk_adt_constructor(&mut self, adt_cons: &'ast super::AdtConstructor) {
+    fn visit_adt_constructor(&mut self, adt_cons: &super::AdtConstructor) {
         let adt = adt_cons.adt().id();
         // The ADT (registered before its constructors) supplies the set of bound
         // type parameters, so generic field/return types lower to `Generic`.
@@ -383,7 +383,7 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
         );
     }
 
-    fn walk_domain_element(&mut self, elem: &'ast super::DomainElement) {
+    fn visit_domain_element(&mut self, elem: &super::DomainElement) {
         let func = match &elem.kind {
             super::DomainElementKind::Function(func) => func,
             // An axiom is not a callable global, but its name is an identifier.
@@ -412,7 +412,7 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
         self.register(&func.signature.name, GlobalSignature::DomainFunction(sig));
     }
 
-    fn walk_define(&mut self, define: &'ast super::Define) {
+    fn visit_define(&mut self, define: &super::Define) {
         self.register(&define.name, GlobalSignature::Macro);
     }
 }
@@ -420,15 +420,18 @@ impl<'ast, 'i> AstWalker<'ast> for GlobalsCollector<'i> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::viper::{IdentCollector, viper_parser, walk::AstWalkable};
+    use crate::viper::{
+        IdentCollector, viper_parser,
+        visit::{AstVisitor, AstVisitorMut},
+    };
 
     fn collect(input: &str) -> Result<Globals, Vec<DuplicateGlobalError>> {
         let mut program = viper_parser::vpr_program(input).expect("parse failed");
         let mut ident_collector = IdentCollector::default();
-        program.walk_mut(&mut ident_collector);
+        ident_collector.visit(&mut program);
         let interner = ident_collector.finalize();
         let mut collector = GlobalsCollector::new(&interner);
-        program.walk(&mut collector);
+        collector.visit(&program);
         collector.finalize()
     }
 

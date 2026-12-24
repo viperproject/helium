@@ -1,13 +1,13 @@
 use super::*;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Statement {
-    pub kind: StatementKind,
     /// The annotations written before it (`@key("value") s`).
     pub annotations: Annotations,
+    pub kind: StatementKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum StatementKind {
     Assume(Exp),
     Assert(Exp),
@@ -29,13 +29,13 @@ pub enum StatementKind {
     Unsupported(&'static str),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum AssignLhs {
     Ident(Ident),
     Field(Exp, Ident),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum AssignRhs {
     Exp(Exp),
     /// The call of a method. The parser cannot tell it from an expression, so it
@@ -43,5 +43,5 @@ pub enum AssignRhs {
     Call(Ident, Vec<Exp>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Invariant(pub Exp);

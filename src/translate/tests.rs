@@ -3,16 +3,16 @@
 use super::*;
 use crate::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
-    walk::AstWalkable,
+    visit::{AstVisitor, AstVisitorMut},
 };
 
 fn run(input: &str) -> vmir::Program {
     let mut program = viper_parser::vpr_program(input).expect("parse failed");
     let mut ident_collector = IdentCollector::default();
-    program.walk_mut(&mut ident_collector);
+    ident_collector.visit(&mut program);
     let interner = ident_collector.finalize();
     let mut globals_collector = GlobalsCollector::new(&interner);
-    program.walk(&mut globals_collector);
+    globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
@@ -25,10 +25,10 @@ fn run(input: &str) -> vmir::Program {
 fn run_err(input: &str) -> TranslationError {
     let mut program = viper_parser::vpr_program(input).expect("parse failed");
     let mut ident_collector = IdentCollector::default();
-    program.walk_mut(&mut ident_collector);
+    ident_collector.visit(&mut program);
     let interner = ident_collector.finalize();
     let mut globals_collector = GlobalsCollector::new(&interner);
-    program.walk(&mut globals_collector);
+    globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
@@ -290,10 +290,10 @@ method m(x: Perm, y: Perm)
 "#;
     let mut program = viper_parser::vpr_program(input).expect("parse failed");
     let mut ident_collector = IdentCollector::default();
-    program.walk_mut(&mut ident_collector);
+    ident_collector.visit(&mut program);
     let interner = ident_collector.finalize();
     let mut globals_collector = GlobalsCollector::new(&interner);
-    program.walk(&mut globals_collector);
+    globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
@@ -1137,10 +1137,10 @@ predicate broken(this: Ref) {
 "#;
     let mut program = viper_parser::vpr_program(input).expect("parse failed");
     let mut ident_collector = IdentCollector::default();
-    program.walk_mut(&mut ident_collector);
+    ident_collector.visit(&mut program);
     let interner = ident_collector.finalize();
     let mut globals_collector = GlobalsCollector::new(&interner);
-    program.walk(&mut globals_collector);
+    globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");

@@ -20,7 +20,7 @@ use nonmax::NonMaxU32;
 
 use crate::viper::parsed::ast::*;
 use crate::viper::unsupported::mentions_acc;
-use crate::viper::walk::{AstWalkable, AstWalker};
+use crate::viper::visit::AstVisitor;
 
 /// The prefix of the keys that are Helium's own.
 pub const NAMESPACE: &str = "helium.";
@@ -138,7 +138,7 @@ pub fn inst_depths(
 /// known later ([`check_depths`]).
 pub fn check_declaration(decl: &Declaration) -> Result<(), AnnotationError> {
     let mut check = Written(Ok(()));
-    decl.walk(&mut check);
+    check.visit(decl);
     check.0
 }
 
@@ -148,11 +148,11 @@ pub fn check_declaration(decl: &Declaration) -> Result<(), AnnotationError> {
 /// predicate is a quantified permission.
 pub fn check_depths(decl: &Declaration) -> Result<(), AnnotationError> {
     let mut check = Expanded(Ok(()));
-    decl.walk(&mut check);
+    check.visit(decl);
     check.0
 }
 
-/// [`check_declaration`]. First error wins: the walker has no early exit.
+/// [`check_declaration`]. First error wins: a visitor has no early exit.
 struct Written(Result<(), AnnotationError>);
 
 impl Written {
@@ -172,23 +172,23 @@ impl Written {
     }
 }
 
-impl<'a> AstWalker<'a> for Written {
-    fn walk_exp(&mut self, exp: &'a Exp) {
+impl AstVisitor for Written {
+    fn visit_exp(&mut self, exp: &Exp) {
         self.node(&exp.annotations, true);
-        exp.kind.walk(self);
+        self.visit(&exp.kind);
     }
 
     /// Those of everything that is not an expression.
-    fn walk_annotations(&mut self, annotations: &'a Annotations) {
+    fn visit_annotations(&mut self, annotations: &Annotations) {
         self.node(annotations, false);
     }
 }
 
-/// [`check_depths`]. First error wins: the walker has no early exit.
+/// [`check_depths`]. First error wins: a visitor has no early exit.
 struct Expanded(Result<(), AnnotationError>);
 
-impl<'a> AstWalker<'a> for Expanded {
-    fn walk_exp(&mut self, exp: &'a Exp) {
+impl AstVisitor for Expanded {
+    fn visit_exp(&mut self, exp: &Exp) {
         if self.0.is_ok() && exp.annotations.has(DEPTH) {
             self.0 = match &*exp.kind {
                 // Unsupported on a quantified permission: lowering reports
@@ -202,11 +202,11 @@ impl<'a> AstWalker<'a> for Expanded {
                 _ => Err(AnnotationError::Misused(DEPTH, "is for a quantifier")),
             };
         }
-        exp.kind.walk(self);
+        self.visit(&exp.kind);
     }
 
     /// Those of everything that is not an expression.
-    fn walk_annotations(&mut self, annotations: &'a Annotations) {
+    fn visit_annotations(&mut self, annotations: &Annotations) {
         if self.0.is_ok() && annotations.has(DEPTH) {
             self.0 = Err(AnnotationError::Misused(DEPTH, "is for a quantifier"));
         }

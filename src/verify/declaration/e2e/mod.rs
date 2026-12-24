@@ -22,16 +22,16 @@ use super::*;
 use crate::translate;
 use crate::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
-    walk::AstWalkable,
+    visit::{AstVisitor, AstVisitorMut},
 };
 
 fn lower(input: &str) -> vmir::Program {
     let mut program = viper_parser::vpr_program(input).expect("parse");
     let mut ic = IdentCollector::default();
-    program.walk_mut(&mut ic);
+    ic.visit(&mut program);
     let interner = ic.finalize();
     let mut gc = GlobalsCollector::new(&interner);
-    program.walk(&mut gc);
+    gc.visit(&program);
     let globals = gc.finalize().expect("globals");
     inline_macros(&mut program, &interner).expect("macros");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation");
@@ -1515,10 +1515,10 @@ method m(x: Ref)
 "#;
     let mut program = viper_parser::vpr_program(input).expect("parse");
     let mut ic = IdentCollector::default();
-    program.walk_mut(&mut ic);
+    ic.visit(&mut program);
     let interner = ic.finalize();
     let mut gc = GlobalsCollector::new(&interner);
-    program.walk(&mut gc);
+    gc.visit(&program);
     let globals = gc.finalize().expect("globals");
     inline_macros(&mut program, &interner).expect("macros");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation");

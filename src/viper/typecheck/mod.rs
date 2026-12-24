@@ -2484,8 +2484,8 @@ fn typecheck_field(
     interner: &Interner,
 ) -> Result<typed::Declaration, TypeError> {
     Ok(typed::Declaration::Field(typed::Field(TypedIdent {
-        name: Ident(field.0.idn.0.id()),
-        ty: lower_type(&field.0.ty, globals, interner, &[])?,
+        name: Ident(field.decl.idn.0.id()),
+        ty: lower_type(&field.decl.ty, globals, interner, &[])?,
     })))
 }
 
@@ -3141,16 +3141,16 @@ mod tests {
     use super::*;
     use crate::viper::{
         GlobalsCollector, IdentCollector, disambiguate, inline_macros, viper_parser,
-        walk::AstWalkable,
+        visit::{AstVisitor, AstVisitorMut},
     };
 
     fn run_pipeline(input: &str) -> Result<typed::Program, Vec<TypeError>> {
         let mut program = viper_parser::vpr_program(input).expect("parse failed");
         let mut ident_collector = IdentCollector::default();
-        program.walk_mut(&mut ident_collector);
+        ident_collector.visit(&mut program);
         let interner = ident_collector.finalize();
         let mut globals_collector = GlobalsCollector::new(&interner);
-        program.walk(&mut globals_collector);
+        globals_collector.visit(&program);
         let globals = globals_collector.finalize().expect("globals error");
         inline_macros(&mut program, &interner).expect("macro inline failed");
         disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");

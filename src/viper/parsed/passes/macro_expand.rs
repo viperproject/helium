@@ -5,10 +5,8 @@ use lasso::Spur;
 
 use crate::viper::{
     Annotations, AssignLhs, AssignRhs, Block, Declaration, Define, Exp, ExpKind, ExpOrBlock, Ident,
-    IdnDecl, Program, Statement, StatementKind, StmtBlock,
-    interner::Interner,
-    units::unit_name_interned,
-    walk::{AstWalkable, AstWalkerMut},
+    IdnDecl, Program, Statement, StatementKind, StmtBlock, interner::Interner,
+    units::unit_name_interned, visit::AstVisitorMut,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +83,7 @@ pub fn inline_macros(
     };
     let mut errors = Vec::new();
     for decl in &mut program.0 {
-        decl.walk_mut(&mut expander);
+        expander.visit(decl);
         if let Some(error) = expander.error.take() {
             errors.push((unit_name_interned(decl, interner), error));
         }
@@ -171,7 +169,7 @@ impl MacroExpander<'_> {
                 (name, None)
             }
             ExpKind::Call(call) => {
-                call.name.walk_mut(self);
+                self.visit(&mut call.name);
                 (call.name.id(), Some(&mut call.args))
             }
             kind => {
@@ -185,7 +183,7 @@ impl MacroExpander<'_> {
                     let names = variables.iter().map(|v| v.idn.0.id());
                     hidden.extend(names.filter_map(|name| used.arguments.remove_entry(&name)));
                 }
-                kind.walk_mut_children(self);
+                self.visit_inner(kind);
                 if let Some(used) = self.stack.last_mut() {
                     used.arguments.extend(hidden);
                 }
@@ -194,7 +192,7 @@ impl MacroExpander<'_> {
         };
         let Some(define) = self.macros.get(&name) else {
             for arg in args.into_iter().flatten() {
-                arg.walk_mut(self);
+                self.visit(arg);
             }
             return None;
         };
@@ -268,7 +266,7 @@ impl MacroExpander<'_> {
                 self.check_use(exp);
                 stmt.annotations = std::mem::take(&mut exp.annotations);
             } else {
-                stmt.walk_mut(self);
+                self.visit(&mut stmt);
             }
             block.0.push(stmt);
         }
@@ -319,12 +317,12 @@ fn named(exp: &Exp) -> Option<Spur> {
     }
 }
 
-impl AstWalkerMut<'_> for MacroExpander<'_> {
-    fn walk_mut_block(&mut self, block: &mut StmtBlock) {
+impl AstVisitorMut for MacroExpander<'_> {
+    fn visit_stmt_block(&mut self, block: &mut StmtBlock) {
         self.statements(block);
     }
 
-    fn walk_mut_exp(&mut self, exp: &mut Exp) {
+    fn visit_exp(&mut self, exp: &mut Exp) {
         let name = match &*exp.kind {
             ExpKind::Call(call) => Some(call.name.id()),
             _ => named(exp),
@@ -338,9 +336,9 @@ impl AstWalkerMut<'_> for MacroExpander<'_> {
         self.check_use(exp);
     }
 
-    fn walk_mut_assign_lhs(&mut self, lhs: &mut AssignLhs) {
+    fn visit_assign_lhs(&mut self, lhs: &mut AssignLhs) {
         let AssignLhs::Ident(name) = lhs else {
-            return lhs.walk_mut_children(self);
+            return self.visit_inner(lhs);
         };
         if let Some(ExpOrBlock::Exp(argument)) = self.argument(name.id())
             && let ExpKind::Field(receiver, field) = *argument.kind
@@ -352,26 +350,26 @@ impl AstWalkerMut<'_> for MacroExpander<'_> {
         }
     }
 
-    fn walk_mut_ident(&mut self, name: &mut Ident) {
+    fn visit_ident(&mut self, name: &mut Ident) {
         self.put_name(name);
     }
 
     /// The name of a parameter is no parameter in a declaration.
-    fn walk_mut_idn_decl(&mut self, _: &mut IdnDecl) {}
+    fn visit_idn_decl(&mut self, _: &mut IdnDecl) {}
 
     /// The name of a label is the exception: a parameter can give it. Both are
     /// Viper's rules.
-    fn walk_mut_statement_kind(&mut self, stmt: &mut StatementKind) {
+    fn enter_statement_kind(&mut self, stmt: &mut StatementKind) {
         if let StatementKind::Label(name, _) = stmt {
             self.put_name(&mut name.0);
         }
-        stmt.walk_mut_children(self);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::viper::visit::AstVisitor;
     use crate::viper::{Declaration, GlobalsCollector, IdentCollector, disambiguate, viper_parser};
 
     /// An annotation before a macro's parameter, or before a use of the macro,
@@ -386,10 +384,10 @@ method m(y: Int) { assert @outer("o") positive(@arg("x") y) }
         )
         .unwrap();
         let mut idents = IdentCollector::default();
-        program.walk_mut(&mut idents);
+        idents.visit(&mut program);
         let interner = idents.finalize();
         let mut globals = GlobalsCollector::new(&interner);
-        program.walk(&mut globals);
+        globals.visit(&program);
         let globals = globals.finalize().unwrap();
         inline_macros(&mut program, &interner).unwrap();
         disambiguate(&mut program, &interner, &globals).unwrap();
