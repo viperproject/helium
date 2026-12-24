@@ -543,6 +543,242 @@ fn random_numbers() -> impl FnMut(usize) -> usize {
     }
 }
 
+/// The same over the other tables, for rules of every phase, and in a graph and a copy that
+/// go separate ways. Every match is there when it is acted on, and none is found twice.
+#[test]
+fn every_table_phase_and_copy_finds_its_matches() {
+    const TABLES: [Table; 6] = [
+        Table::App(1),
+        Table::App(2),
+        Table::Bin,
+        Table::Ite,
+        Table::Value,
+        Table::Cast,
+    ];
+    const CLASSES: usize = 4;
+    const VARS: usize = CLASSES + 3;
+    /// Whether each column is a class, without the generation.
+    fn columns(table: Table) -> Vec<bool> {
+        match table {
+            Table::App(n) => [vec![false; 2], vec![true; n + 1]].concat(),
+            Table::Bin => vec![false, true, true, true],
+            Table::Ite => vec![true; 4],
+            Table::Value => vec![true, false],
+            Table::Cast => vec![true; 2],
+            _ => unreachable!(),
+        }
+    }
+    #[derive(Clone, Copy, Debug)]
+    enum Pat {
+        Var(usize),
+        Word(u32),
+    }
+    /// Per match whether it was found in the copy, and its words.
+    type Found = Arc<Mutex<Vec<(bool, Vec<Id>)>>>;
+    #[derive(Clone)]
+    struct Pattern {
+        atoms: Vec<(Table, Vec<Pat>)>,
+        /// The variables that the rule's effect uses.
+        shown: Vec<bool>,
+        found: Found,
+        /// In the copy, how many matches there were when it was made.
+        before: usize,
+        phase: Phase,
+    }
+
+    let mut pick = random_numbers();
+    let mut compared = 0;
+    for seed in 0..600 {
+        let mut g = graph();
+        let mut terms = fresh::<5>(&mut g).to_vec();
+        for f in 0..2 {
+            terms.push(g.add(app(f, &[terms[f]])));
+            terms.push(g.add(app(f, &[terms[f], terms[f + 1]])));
+        }
+        let same = g.add(bin(BinOp::Eq, terms[0], terms[1]));
+        let either = g.add(Symbolic::Ite([same, terms[2], terms[3]]));
+        // Integers, all of them.
+        terms.push(either);
+        g.rebuild();
+        let mut graphs: Vec<(EGraph, Vec<Id>, Vec<Pattern>)> = vec![(g, terms, Vec::new())];
+        'steps: for step in 0..22 {
+            if step == 8 + seed % 6 {
+                let (g, terms, patterns) = &graphs[0];
+                let mut patterns = patterns.clone();
+                for pattern in &mut patterns {
+                    pattern.before = pattern.found.lock().unwrap().len();
+                }
+                let copy = (g.scratch_clone(), terms.clone(), patterns);
+                graphs.push(copy);
+            }
+            for (g, terms, patterns) in &mut graphs {
+                if pick(4) == 0 {
+                    let atoms = (0..1 + pick(3)).map(|_| {
+                        let table = TABLES[pick(TABLES.len())];
+                        let rows = g.rows.rows_of(table);
+                        let mut pat = |(at, class): (usize, bool)| match class {
+                            true if pick(12) == 0 => Pat::Word(pick(2) as u32),
+                            true => Pat::Var(pick(CLASSES)),
+                            false if !rows.is_empty() && pick(3) == 0 => {
+                                Pat::Word(rows[pick(rows.len())][at])
+                            }
+                            false => Pat::Var(CLASSES + pick(VARS - CLASSES)),
+                        };
+                        let row = columns(table).into_iter().enumerate().map(&mut pat);
+                        (table, row.collect())
+                    });
+                    let atoms: Vec<(Table, Vec<Pat>)> = atoms.collect();
+                    let all = pick(2) == 0;
+                    let shown: Vec<bool> = (0..VARS)
+                        .map(|v| {
+                            let is_v = |pat: &Pat| matches!(pat, Pat::Var(x) if *x == v);
+                            let used = atoms.iter().any(|(_, row)| row.iter().any(is_v));
+                            used && (all || pick(3) > 0)
+                        })
+                        .collect();
+                    let found = Found::default();
+                    let (record, rows) = (Arc::clone(&found), atoms.clone());
+                    let action = g.rows.to_mut().add_action(move |act, words| {
+                        let entry = (act.host.scratch, words.to_vec());
+                        record.lock().unwrap().push(entry);
+                        for (table, row) in rows.iter().filter(|_| all) {
+                            let word = |pat: &Pat| match *pat {
+                                Pat::Var(v) => words[v],
+                                Pat::Word(w) => Id(w),
+                            };
+                            let row: Vec<Id> = row.iter().map(word).collect();
+                            let (out, key) = row.split_last().unwrap();
+                            assert_eq!((&act.rows).get(*table, key), Some(*out), "{rows:?}");
+                        }
+                    });
+                    let phase = [Phase::Reduce, Phase::Simplify, Phase::Instantiate][pick(3)];
+                    g.rule(phase, "recorded", |r| {
+                        let vars: [Term; VARS] = r.classes();
+                        for (table, row) in &atoms {
+                            let term = |pat: &Pat| match *pat {
+                                Pat::Var(v) => vars[v],
+                                Pat::Word(w) => r.sym(w),
+                            };
+                            let row: Vec<Term> = row.iter().map(term).collect();
+                            r.row(*table, &row);
+                        }
+                        let arg = |v: usize| if shown[v] { vars[v] } else { r.sym(0) };
+                        let args: Vec<Term> = (0..VARS).map(arg).collect();
+                        r.run(action, &args);
+                    });
+                    patterns.push(Pattern {
+                        atoms,
+                        shown,
+                        found,
+                        before: 0,
+                        phase,
+                    });
+                }
+                for _ in 0..1 + pick(3) {
+                    let [a, b, c] = [0; 3].map(|_| terms[pick(terms.len())]);
+                    let f = pick(2);
+                    let new = match pick(9) {
+                        0 | 1 => {
+                            g.union(a, b);
+                            continue;
+                        }
+                        2 => {
+                            let number = g.add(int(pick(3) as i64));
+                            g.union(a, number);
+                            continue;
+                        }
+                        3 => g.add(app(f, &[a])),
+                        4 | 5 => add_at(g, pick(3) as u32, app(f, &[a, b])),
+                        6 => {
+                            let same = g.add(bin(BinOp::Eq, a, b));
+                            g.add(Symbolic::Ite([same, b, c]))
+                        }
+                        7 => g.add(bin(BinOp::AddI, a, b)),
+                        _ => {
+                            g.add(Symbolic::RealCast(a));
+                            continue;
+                        }
+                    };
+                    terms.push(new);
+                }
+                let level = [Level::Reduced, Level::Full][pick(4).min(1)];
+                g.saturate(level);
+                if g.is_inconsistent() {
+                    break 'steps;
+                }
+                g.rows.check(&g.host);
+                let scratch = g.is_scratch();
+                let ran = |p: &&Pattern| level == Level::Full || p.phase == Phase::Reduce;
+                for pattern in patterns.iter().filter(ran) {
+                    let mut all: Vec<[Option<u32>; VARS]> = vec![[None; VARS]];
+                    for (table, pats) in &pattern.atoms {
+                        let rows = g.rows.rows_of(*table);
+                        let fit = |(mut bound, row): ([Option<u32>; VARS], &Vec<u32>)| {
+                            let fits = pats.iter().zip(row).all(|(pat, &w)| match *pat {
+                                Pat::Word(word) => word == w,
+                                Pat::Var(v) => *bound[v].get_or_insert(w) == w,
+                            });
+                            fits.then_some(bound)
+                        };
+                        all = (all.iter())
+                            .flat_map(|bound| rows.iter().map(|row| (*bound, row)))
+                            .filter_map(fit)
+                            .collect();
+                    }
+                    // A copy does not find again what was found before it was made.
+                    let found: HashSet<Vec<u32>> = (pattern.found.lock().unwrap().iter())
+                        .enumerate()
+                        .filter(|(at, (by_copy, _))| *by_copy == scratch || *at < pattern.before)
+                        .map(|(_, (_, words))| {
+                            let now = |(v, &w): (usize, &Id)| match v < CLASSES {
+                                true => g.find(w).0,
+                                false => w.0,
+                            };
+                            words.iter().enumerate().map(now).collect()
+                        })
+                        .collect();
+                    for words in all {
+                        let shown = |(w, &shown): (Option<u32>, &bool)| match shown {
+                            true => w.unwrap(),
+                            false => 0,
+                        };
+                        let words: Vec<u32> =
+                            words.into_iter().zip(&pattern.shown).map(shown).collect();
+                        let at = || format!("graph {seed}, step {step}, {:?}", pattern.atoms);
+                        assert!(found.contains(&words), "missed {words:?}: {}", at());
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        for pattern in &graphs[0].2 {
+            let used = |v| {
+                (pattern.atoms.iter().flat_map(|(_, row)| row))
+                    .any(|pat| matches!(pat, Pat::Var(x) if *x == v))
+            };
+            // Matches that differ only in what is not shown look the same.
+            if (0..VARS).all(|v| pattern.shown[v] || !used(v)) {
+                let found = pattern.found.lock().unwrap();
+                let different: HashSet<_> = found.iter().collect();
+                assert_eq!(found.len(), different.len(), "twice: {:?}", pattern.atoms);
+            }
+        }
+    }
+    assert!(compared > 20_000, "hardly a match in {compared}");
+}
+
+/// A variable that nothing binds would be read as the class of `true`.
+#[test]
+#[should_panic(expected = "which nothing binds")]
+fn a_rule_reads_only_what_it_binds() {
+    graph().rule(Phase::Simplify, "forgot an atom", |r| {
+        let [x, y, z] = r.classes();
+        let [head, types] = r.symbols();
+        r.row(Table::App(1), &[head, types, x, y]);
+        r.union(&y, &z);
+    });
+}
+
 /// A merge queues only the terms that can fold differently after it. Whatever is
 /// merged, folding all terms once more says nothing new: random terms over numbers,
 /// conditions and options, with random unions between them.

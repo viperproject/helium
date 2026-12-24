@@ -650,7 +650,8 @@ impl<'b> EGraph<'b> {
             took += retry.elapsed();
             self.rebuild();
         }
-        if runs {
+        let changed = before != (self.rows.now(), self.host.absorbed().len());
+        if runs || changed {
             log.iterations.push(Iteration {
                 search_and_apply: took,
                 rebuild: start.elapsed().saturating_sub(took),
@@ -658,6 +659,6 @@ impl<'b> EGraph<'b> {
                 classes: self.number_of_classes(),
             });
         }
-        before != (self.rows.now(), self.host.absorbed().len())
+        changed
     }
 }

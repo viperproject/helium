@@ -30,6 +30,7 @@ use smallvec::SmallVec;
 
 use super::generation::GenerationId;
 use super::host::{Host, Rows};
+use super::symbols::builtin_literals;
 use super::{Action, Id, Phase};
 use crate::dhash::HashMap;
 use crate::verify::stats;
@@ -768,8 +769,9 @@ impl Relations {
     /// Install a rule. It first runs over all rows there are.
     pub(super) fn add_rule(&mut self, phase: Phase, name: &str, rule: Rule) {
         let tables = &self.tables;
-        let rule = rule.compile(name, |slot| {
-            tables[slot].as_ref().expect("a table that exists")
+        let rule = rule.compile(name, |slot| match tables.get(slot) {
+            Some(Some(schema)) => schema,
+            _ => panic!("rule {name} reads table {slot}, which was not created"),
         });
         let phase = phase as usize;
         let rules = Arc::make_mut(&mut self.rules);
@@ -1174,6 +1176,10 @@ impl Rule {
     /// The class `id`, which must be one of the builtin literals': no other id
     /// is sure to stay the root of its class.
     pub(crate) fn the(&self, id: Id) -> Term {
+        assert!(
+            (id.0 as usize) < builtin_literals().len(),
+            "{id:?} is not a builtin literal"
+        );
         Term::Const(id.0)
     }
 
@@ -1232,8 +1238,37 @@ impl Rule {
         self.effects.push(Effect::Run(action, args.into()));
     }
 
+    /// Every variable that is read gets a word from an atom or a call. One that does not
+    /// would be read as 0, which is the class of `true`.
+    fn assert_bound(&self, name: &str) {
+        let mut bound = vec![false; self.vars as usize];
+        let mut bind = |term: &Term| {
+            if let Term::Var(v) = term {
+                bound[*v as usize] = true;
+            }
+        };
+        self.atoms.iter().flat_map(|(_, t)| t).for_each(&mut bind);
+        self.calls.iter().for_each(|(_, _, result)| bind(result));
+        let is_bound = |term: &Term| match term {
+            Term::Const(_) => true,
+            Term::Var(v) => bound[*v as usize],
+        };
+        let calls = self.calls.iter().flat_map(|(_, args, _)| args);
+        let effects = self.effects.iter().flat_map(|effect| match effect {
+            Effect::Union(a, b) => vec![a, b],
+            Effect::Insert(_, terms) | Effect::Run(_, terms) => terms.iter().collect(),
+        });
+        for term in calls.chain(effects) {
+            assert!(
+                is_bound(term),
+                "rule {name} reads {term:?}, which nothing binds"
+            );
+        }
+    }
+
     fn compile<'s>(self, name: &str, schema: impl Fn(usize) -> &'s Schema) -> CompiledRule {
         assert!(!self.atoms.is_empty(), "rule {name} matches nothing");
+        self.assert_bound(name);
         let mut uses = vec![0usize; self.vars as usize];
         {
             let mut used = |term: &Term| {

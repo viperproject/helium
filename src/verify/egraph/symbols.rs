@@ -358,8 +358,8 @@ impl Symbols {
         value != ValueId::UNKNOWN && self.read().values[value.0 as usize].known().is_some()
     }
 
-    /// What is known about a class both `a` and `b` describe: the merge function
-    /// of the value table.
+    /// What is known about a class both `a` and `b` describe: the meet of
+    /// the two values.
     pub(crate) fn merge(&self, a: ValueId, b: ValueId) -> ValueId {
         if a == b || b == ValueId::UNKNOWN {
             return a;

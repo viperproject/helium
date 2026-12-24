@@ -360,7 +360,7 @@ impl Host {
         host
     }
 
-    /// A stand-in left behind while the real host is lent to a run.
+    /// A host without any term, not even the literals.
     pub(super) fn vacant(symbols: Arc<Symbols>) -> Self {
         Self {
             symbols,

@@ -28,7 +28,7 @@
 //!   `Host::built_again`). Building again is what every instance does, and
 //!   under the least of each both trigger sets would match again each time.
 //!
-//! Generations are interned: the database and the host keep the
+//! Generations are interned: the rows and the host keep the
 //! [`GenerationId`].
 
 use crate::dhash::HashMap;
