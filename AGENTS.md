@@ -92,11 +92,9 @@ the pass part of a review round. It has two steps:
    longer works. Whatever they get wrong, have to guess or have to piece
    together is a finding. If they cannot answer after one reading, rewrite the
    description and give it to a new reader.
-2. Then give them the final refs. They go over the diff and flag unclear
-   comments or docs, code that is hard to follow, unexplained churn, needless
-   complexity and discrepancies between the diff and the description. For
-   changed output, check that the description includes a minimal input and
-   relevant before-and-after excerpts.
+2. Then give them the final refs. They read the diff as a human reviewer
+   would, not for bugs. For changed output, check that the description includes
+   a minimal input and relevant before-and-after excerpts.
 
 Verify and address the feedback. Resume the review loop only if a fix changes
 behaviour. If a rebase or conflict resolution changes the diff, have a fresh
