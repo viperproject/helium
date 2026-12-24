@@ -20,21 +20,21 @@ predicate Call(x: Ref, y: Ref) {
 }
 
 // If the definition above were accepted, each of these would prove `false`.
-method fold_half(x: Ref) //~ NOTE: depends on `Call`, which was not verified
+method fold_half(x: Ref) //~ NOTE: depends on `Call#body`, which was not verified
   requires acc(x.f)
 {
   fold acc(Call(x, x), 1/2)
   assert false
 }
 
-method unfold_half(x: Ref) //~ NOTE: depends on `Call`, which was not verified
+method unfold_half(x: Ref) //~ NOTE: depends on `Call#body`, which was not verified
   requires acc(Call(x, x), 1/2)
 {
   unfold acc(Call(x, x), 1/2)
   assert false
 }
 
-method unfolding_half(x: Ref) //~ NOTE: depends on `Call`, which was not verified
+method unfolding_half(x: Ref) //~ NOTE: depends on `Call#body`, which was not verified
   requires acc(Call(x, x), 1/2)
 {
   var i: Int := unfolding acc(Call(x, x), 1/2) in x.f
@@ -83,7 +83,7 @@ predicate BesideTheUnfolding(x: Ref, y: Ref) {
   acc(x.f) && Field(y) && (unfolding Field(y) in body(x != y)) //~ ERROR: assertion failed
 }
 
-method fold_half_beside(x: Ref) //~ NOTE: depends on `BesideTheUnfolding`, which was not verified
+method fold_half_beside(x: Ref) //~ NOTE: depends on `BesideTheUnfolding#body`, which was not verified
   requires acc(x.f, 1/2) && acc(Field(x), 1/2)
 {
   fold acc(BesideTheUnfolding(x, x), 1/2)

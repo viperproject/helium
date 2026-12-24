@@ -982,7 +982,7 @@ pub(crate) fn eval_pure_inst(
                 // Which calls those are is the **translator's** call, carried on the
                 // inst as `FunctionCall::export`: a value-position use of a Viper
                 // function exports, an obligation call / a call inside a contract
-                // definition / an `@addr` or domain application does not.
+                // definition / an application of a location or domain function does not.
                 //
                 // A recursive call propagates too, although it targets the limited
                 // twin `f'`, which has no unfold rule for the token to trigger: the

@@ -134,7 +134,7 @@ pub struct FunctionCall {
     /// - an **obligation** call — `g#requires(gargs)` before a call, the entry
     ///   `assume f#requires(..)`, the exit `assert f#ensures(..)` — which feeds no
     ///   result, so no enclosing body has to re-mint it when replayed;
-    /// - a field or predicate `@addr` application and a domain function, which are
+    /// - an application of a location function or a domain function, which are
     ///   not Viper `function`s at all: no body recipe, no unfold rule, nothing a
     ///   token could activate;
     /// - every call in a **method body**, which nothing ever replays — there is no

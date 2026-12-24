@@ -5,6 +5,7 @@ use crate::viper::annotations::InstDepth;
 
 use lasso::Spur;
 
+use crate::translate::resource::addr_call;
 use crate::translate::sink::{PcKind, Sink};
 use crate::translate::{TranslationContext, TranslationError};
 use crate::viper::typed::{self, TrigNode};
@@ -61,8 +62,8 @@ impl<'a> HeapCtx<'a> {
 /// back the predicate's snapshot, then the resource-level produce bound to it.
 ///
 /// ```text
-/// h1, e1 : Option<Snap(P)> := h0 - acc(P@loc(args), pe)
-/// h2, e2                   := h1 inhale P(args) pe with e1
+/// h1, e1 : Option<P#body@snap> := h0 - acc(P(args), pe)
+/// h2, e2                       := h1 inhale P#body(args) pe with e1
 /// assume e2
 /// ```
 ///
@@ -80,32 +81,14 @@ pub(crate) fn emit_unfold_pair(
     name: Spur,
     call: ResourceCall,
     perm: vmir::PermVal,
-) -> HeapVal {
-    // The predicate's address: an ordinary application of its own id, typed
-    // `&[group] Snap(P) @ unbounded` (see `resource::lower_resource_addr`).
-    let group = b.group_tag(name);
-    let addr_ty = vmir::Type::addr(
-        group,
-        vmir::Type::Snap(call.resource),
-        vmir::Bound::Unbounded,
-    );
-    let addr = sink.emit_pure(
-        addr_ty,
-        PureInst::FunctionCall(vmir::FunctionCall {
-            function: call.resource,
-            type_args: Vec::new(),
-            args: call.args.clone().into(),
-            // A predicate `@addr`, not a Viper `function`: nothing to unfold.
-            export: false,
-            opening: Opening::Closed,
-        }),
-    );
+) -> Result<HeapVal, TranslationError> {
+    let addr = addr_call(b, sink, name, call.args.clone())?;
     let (h_sub, opt) = sink.emit_sub_yielding(base, addr, perm.clone());
-    // The seam, named rather than implicit: `Sub` yields `Option<Snap(P)>`
+    // The seam, named rather than implicit: `Sub` yields `Option<P#body@snap>`
     // because it discovers whether anything was there; the resource produce needs
-    // a plain `Snap(P)`.
+    // a plain `P#body@snap`.
     let snap = sink.emit_pure(vmir::Type::Snap(call.resource), PureInst::OptionUnwrap(opt));
-    sink.emit_resource_inhale(h_sub, call, perm, vmir::Bind::Bound(snap))
+    Ok(sink.emit_resource_inhale(h_sub, call, perm, vmir::Bind::Bound(snap)))
 }
 
 /// Emit a desugared `fold acc(P(args), pe)`: the resource-level consume that
@@ -113,8 +96,8 @@ pub(crate) fn emit_unfold_pair(
 /// bound to it.
 ///
 /// ```text
-/// h1, e1 : Snap(P) := h0 exhale P(args) pe
-/// h2               := h1 + acc(P@loc(args), pe) with e1
+/// h1, e1 : P#body@snap := h0 exhale P#body(args) pe
+/// h2                   := h1 + acc(P(args), pe) with e1
 /// ```
 ///
 /// The mirror of [`emit_unfold_pair`], and the ordering is forced the same way:
@@ -129,31 +112,15 @@ pub(crate) fn emit_fold_pair(
     name: Spur,
     call: ResourceCall,
     perm: vmir::PermVal,
-) -> HeapVal {
-    let group = b.group_tag(name);
-    let addr_ty = vmir::Type::addr(
-        group,
-        vmir::Type::Snap(call.resource),
-        vmir::Bound::Unbounded,
-    );
-    let addr = sink.emit_pure(
-        addr_ty,
-        PureInst::FunctionCall(vmir::FunctionCall {
-            function: call.resource,
-            type_args: Vec::new(),
-            args: call.args.clone().into(),
-            // A predicate `@addr`, not a Viper `function`: nothing to unfold.
-            export: false,
-            opening: Opening::Closed,
-        }),
-    );
+) -> Result<HeapVal, TranslationError> {
+    let addr = addr_call(b, sink, name, call.args.clone())?;
     let (h_ex, snap) = sink.emit_resource_exhale(base, call, perm.clone());
-    sink.emit_heap_guarded(vmir::HeapInst::Add {
+    Ok(sink.emit_heap_guarded(vmir::HeapInst::Add {
         base: h_ex,
         loc: addr,
         perm,
         bind: vmir::Bind::Bound(snap),
-    })
+    }))
 }
 
 /// Lower a predicate-with-perm (`P(args)` + permission) into a self-framed
@@ -175,9 +142,8 @@ pub(crate) fn lower_pred_call<Ext: PureExt>(
             b.interner.resolve(&name).to_string(),
         ));
     }
-    // Only a *concrete* predicate has a `Resource` id. An abstract one is a
-    // `Function` + `Domain` pair, so the miss here is the whole abstractness
-    // test — there is no `ResourceCall` to build.
+    // Only a predicate with a body has a `Resource`, so the miss here is the whole
+    // abstractness test — there is no `ResourceCall` to build.
     let pred_id = *b.pred_resources.get(&name).ok_or_else(|| {
         TranslationError::AbstractPredicateNotFoldable(b.interner.resolve(&name).to_string())
     })?;
@@ -913,7 +879,7 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
             // `Unfold`, evaluate `body` against the unfolded heap, then discard it
             // (the surrounding expression keeps reading the original `hctx`).
             let (call, perm) = lower_pred_call(b, env, sink, hctx, pwp)?;
-            let h = emit_unfold_pair(b, sink, hctx.value, pwp.pred_call.name.0, call, perm);
+            let h = emit_unfold_pair(b, sink, hctx.value, pwp.pred_call.name.0, call, perm)?;
             // Opened for value reads only: "what is left, with the predicate opened" would mean
             // nothing once an `exhale` has given the predicate itself away.
             let inner = HeapCtx { value: h, ..hctx };
@@ -1189,7 +1155,7 @@ fn loc_trig_term<Ext: PureExt>(
         .map(|a| lower_trig_term(b, a, env, heap))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(vmir::TrigTerm::App {
-        head: vmir::TrigHead::Loc(function),
+        head: vmir::TrigHead::Func(function),
         type_args: Vec::new(),
         args: args.into(),
     })

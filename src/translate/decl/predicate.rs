@@ -1,23 +1,25 @@
-//! Lower a Viper `predicate` to its VMIR declaration(s).
+//! Lower a Viper `predicate` to its two VMIR declarations.
 //!
-//! A **concrete** predicate (one with a body) is a `vmir::Resource`, always
-//! self-framed: its id serves as snapshot head, address `LocId`, and footprint
-//! reference.
-//!
-//! An **abstract** (bodyless) predicate has no footprint to name, so it is not a
-//! resource at all — it is exactly the two declarations a bodyless resource
-//! used to construct on demand:
+//! The first is a function from the arguments to the **location**, the same shape a field
+//! lowers to. It knows nothing of what is in the predicate. The second depends on whether
+//! the predicate has a body:
 //!
 //! ```text
+//! function P(e0: Ref, e1: Int) -> &[P] P#body@snap @ *
+//! resource P#body(e0: Ref, e1: Int) { .. }
+//!
 //! function opaque(e0: Ref, e1: Int) -> &[opaque] opaque#snap @ *
 //! domain opaque#snap
 //! ```
 //!
-//! the location function (an ordinary `vmir::Function`, the same shape a field
-//! lowers to) and the opaque `Domain` that is its value sort. `#snap` is a plain
-//! interned name, following the `f#requires` / `f#ensures` convention. Because
-//! the abstract case mints no `Resource`, a `fold`/`unfold`/`unfolding` on it is
-//! not merely rejected but unrepresentable — see `pure_exp::lower_pred_call`.
+//! With a body, that is a [`vmir::Resource`], always self-framed. Only an instruction that
+//! names it knows what it holds, and it heads the type of its snapshot, the value of the
+//! location. Without a body there is nothing to hold, and the value has an opaque sort. So
+//! a `fold`, `unfold` or `unfolding` of it is not merely rejected but unrepresentable, see
+//! `pure_exp::lower_pred_call`.
+//!
+//! `#body` and `#snap` are plain interned names, following the `f#requires` / `f#ensures`
+//! convention.
 
 use crate::dhash::HashMap;
 use std::marker::PhantomData;
@@ -29,18 +31,19 @@ use crate::translate::{Declared, Metaed, TranslationContext, TranslationError, s
 use crate::viper::typed;
 use crate::vmir;
 
-/// The slots a predicate reserves, one shape per body-presence case. Which arm
-/// is taken is fixed in `declare`, because `alloc_slot` ordering fixes
+/// The slots a predicate reserves, both in `declare`, because `alloc_slot` ordering fixes
 /// `MemberId` order and hence dump order.
-enum PredSlots {
-    /// A concrete predicate: one resource under the bare name.
-    Concrete(DeclSlot<vmir::Resource>),
-    /// An abstract predicate: the location function under the bare name, then
-    /// the opaque snapshot domain under `{name}#snap`.
-    Abstract {
-        loc: DeclSlot<vmir::Function>,
-        snap: DeclSlot<vmir::Domain>,
-    },
+struct PredSlots {
+    /// The location function, under the bare name.
+    loc: DeclSlot<vmir::Function>,
+    contents: Contents,
+}
+
+enum Contents {
+    /// `{name}#body`
+    Body(DeclSlot<vmir::Resource>),
+    /// `{name}#snap`
+    Opaque(DeclSlot<vmir::Domain>),
 }
 
 pub(crate) struct PredicateTranslator<'a, P = Declared> {
@@ -51,11 +54,10 @@ pub(crate) struct PredicateTranslator<'a, P = Declared> {
 }
 
 impl<'a> PredicateTranslator<'a, Declared> {
-    /// Reserve the predicate's slot(s) (filled by `define`) and publish its
-    /// address type. Its address is grouped by the predicate name, not by the
-    /// reserved id, and its permission cap is unbounded either way — that
-    /// `Bound::Unbounded` is the only thing distinguishing a predicate location
-    /// from a field's `1/1` downstream.
+    /// Reserve the predicate's slots (filled by `define`) and publish its address type. The
+    /// address is grouped by the predicate name, and its permission cap is unbounded: that
+    /// `Bound::Unbounded` is the only thing distinguishing it from a field's `1/1`
+    /// downstream.
     pub(crate) fn declare(
         p: &'a typed::Predicate,
         ctx: &mut TranslationContext<'_>,
@@ -63,22 +65,17 @@ impl<'a> PredicateTranslator<'a, Declared> {
     ) -> Self {
         let name_str = ctx.interner.resolve(&p.name.0).to_owned();
         let group = d.intern_group(&name_str);
-        let (slots, value) = if p.body.is_some() {
-            let (id, slot) = d.alloc_slot::<vmir::Resource>(&name_str);
-            ctx.name_map.insert(p.name.0, id);
-            // Only a concrete predicate is foldable; the missing entry for an
-            // abstract one is what `lower_pred_call` rejects on.
+        let (loc_id, loc) = d.alloc_slot::<vmir::Function>(&name_str);
+        ctx.name_map.insert(p.name.0, loc_id);
+        let (contents, value) = if p.body.is_some() {
+            let (id, slot) = d.alloc_slot::<vmir::Resource>(&format!("{name_str}#body"));
+            // Only this one is foldable; the missing entry for one without a body is what
+            // `lower_pred_call` rejects on.
             ctx.pred_resources.insert(p.name.0, id);
-            (PredSlots::Concrete(slot), vmir::Type::Snap(id))
+            (Contents::Body(slot), vmir::Type::Snap(id))
         } else {
-            // Function first, then domain — this fixes the dump order.
-            let (loc_id, loc) = d.alloc_slot::<vmir::Function>(&name_str);
-            ctx.name_map.insert(p.name.0, loc_id);
-            let (snap_id, snap) = d.alloc_slot::<vmir::Domain>(&format!("{name_str}#snap"));
-            (
-                PredSlots::Abstract { loc, snap },
-                vmir::Type::domain(snap_id),
-            )
+            let (id, slot) = d.alloc_slot::<vmir::Domain>(&format!("{name_str}#snap"));
+            (Contents::Opaque(slot), vmir::Type::domain(id))
         };
         ctx.addr_types.insert(
             p.name.0,
@@ -87,7 +84,7 @@ impl<'a> PredicateTranslator<'a, Declared> {
         PredicateTranslator {
             src: p,
             silver_name: p.name.0,
-            slots,
+            slots: PredSlots { loc, contents },
             _p: PhantomData,
         }
     }
@@ -113,12 +110,32 @@ impl PredicateTranslator<'_, Metaed> {
         let params: Vec<vmir::Type> = p.params.iter().map(|pp| ctx.lower_type(&pp.ty)).collect();
         let name_str = ctx.interner.resolve(&self.silver_name).to_owned();
         let name = definer.intern_name(&name_str);
-        match self.slots {
-            PredSlots::Concrete(slot) => {
+        // The predicate's arguments in, its (unbounded) address out.
+        let ret = ctx
+            .addr_types
+            .get(&self.silver_name)
+            .expect("declare publishes every predicate's address type")
+            .clone();
+        definer.define_function(
+            self.slots.loc,
+            vmir::Function {
+                ty_params: 0.into(),
+                name,
+                params: params.clone().into(),
+                ret,
+                body: None,
+                requires: None,
+                ensures: None,
+                unique: false,
+                opaque: false,
+            },
+        );
+        match self.slots.contents {
+            Contents::Body(slot) => {
                 let body_exp = p
                     .body
                     .as_ref()
-                    .expect("declare took the concrete arm only for a predicate with a body");
+                    .expect("declare took this arm only for a predicate with a body");
                 // Self-framed: params occupy `Val::Temp(0..n)`, heaps accumulate
                 // from `Empty` starting at `HeapVal::Temp(0)`.
                 let mut env: HashMap<Spur, vmir::Val> = HashMap::default();
@@ -138,6 +155,7 @@ impl PredicateTranslator<'_, Metaed> {
                     false,
                     None,
                 )?;
+                let name = definer.intern_name(&format!("{name_str}#body"));
                 definer.define_resource(
                     slot,
                     vmir::Resource {
@@ -149,28 +167,7 @@ impl PredicateTranslator<'_, Metaed> {
                     },
                 );
             }
-            PredSlots::Abstract { loc, snap } => {
-                // The location function: the predicate's arguments in, its
-                // (unbounded) address out. The same shape a field's lowers to.
-                let ret = ctx
-                    .addr_types
-                    .get(&self.silver_name)
-                    .expect("declare publishes every predicate's address type")
-                    .clone();
-                definer.define_function(
-                    loc,
-                    vmir::Function {
-                        ty_params: 0.into(),
-                        name,
-                        params: params.into(),
-                        ret,
-                        body: None,
-                        requires: None,
-                        ensures: None,
-                        unique: false,
-                        opaque: false,
-                    },
-                );
+            Contents::Opaque(snap) => {
                 let snap_name = definer.intern_name(&format!("{name_str}#snap"));
                 definer.define_domain(
                     snap,

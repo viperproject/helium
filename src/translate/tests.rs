@@ -52,8 +52,7 @@ method m(x: Ref) requires acc(x.f) ensures acc(x.f)
 
     assert_eq!(
         dump,
-        "function P@addr(e0: Ref) -> &[P] P@snap @ *\n\
-         adt P@snap { #0(Option<Int>) }\n\
+        "adt P#body@snap { #0(Option<Int>) }\n\
          adt g#requires@snap { #0(Option<Int>) }\n\
          adt m#requires@snap { #0(Option<Int>) }\n"
     );
@@ -83,18 +82,13 @@ method add(this: Ref, other: Ref) returns (res: Ref)
 "#;
     let p = run(input);
 
-    // No `@snap`/`@addr` decls are emitted; the snapshot type and address
-    // location are derived from the predicate's own id.
-    assert!(p.id("number@snap").is_none());
-    assert!(p.id("number@addr").is_none());
-
     let pred_id = p.id("number").expect("missing number");
     let snap_id = p.id("number#snap").expect("missing number#snap");
     let group = p.groups.get("number").expect("predicate group tag");
 
-    // An abstract predicate is *not* a resource: it is its location `Function`
+    // A predicate without a body has no resource: it is its location `Function`
     // (under the bare name) plus the opaque `Domain` that is its value sort
-    // (under `{name}#snap`). Nothing about it is derived on demand.
+    // (under `{name}#snap`).
     let vmir::Declaration::Function(loc) = &p.decls[pred_id] else {
         panic!("an abstract predicate's location must be a Function");
     };
@@ -132,7 +126,7 @@ method add(this: Ref, other: Ref) returns (res: Ref)
     );
 
     // The read#requires body must reference the predicate's address
-    // location (`Location(number_id, ..)` — the predicate's own id) and an
+    // location (a call of its location function) and an
     // Acc on its result, NOT a ResourceCall on number.
     let read_req_id = p.id("read#requires").unwrap();
     let vmir::Declaration::Resource(read_req) = &p.decls[read_req_id] else {
@@ -1428,11 +1422,11 @@ method m(s: Set[Ref]) {
     let binder = [vmir::TrigTerm::Var(q.binder_base)];
     assert_eq!(
         only_app(field),
-        (&vmir::TrigHead::Loc(p.id("f").unwrap()), &binder[..])
+        (&vmir::TrigHead::Func(p.id("f").unwrap()), &binder[..])
     );
     assert_eq!(
         only_app(pred),
-        (&vmir::TrigHead::Loc(p.id("P").unwrap()), &binder[..])
+        (&vmir::TrigHead::Func(p.id("P").unwrap()), &binder[..])
     );
 }
 
@@ -1471,7 +1465,7 @@ fn explicit_predicate_trigger_of_qp_is_its_location_trigger() {
     let [group] = &explicit[..] else {
         panic!("expected one trigger group");
     };
-    assert_eq!(only_app(group).0, &vmir::TrigHead::Loc(p_id));
+    assert_eq!(only_app(group).0, &vmir::TrigHead::Func(p_id));
 }
 
 #[test]

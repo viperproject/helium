@@ -14,9 +14,9 @@ pub enum Type {
     /// type arguments. VMIR keeps types parametric (un-monomorphized); the
     /// verifier mints distinct monomorphic member ids per `(id, args)` instance.
     Domain(MemberId, Box<[Type]>),
-    /// The snapshot type of a predicate, identified by the predicate's own
-    /// Resource id (the snapshot ADT head). A single-variant ADT whose fields are
-    /// the predicate's footprint slot types (`Resource.snapshot.field_types`);
+    /// The snapshot type of a resource, identified by its id (the snapshot ADT head). A
+    /// single-variant ADT whose fields are the resource's footprint slot types
+    /// (`Resource::derive_snapshot`);
     /// the verifier mints its constructor/projection ids (see
     /// `verify::func_registry`). No `@snap` declaration is emitted — this is derived.
     Snap(MemberId),

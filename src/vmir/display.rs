@@ -92,9 +92,8 @@ impl<'a, T> VmirDisplay<'a, T> {
 }
 
 impl Program {
-    /// Render the resources' *derived* members — the address location and
-    /// snapshot that plain VMIR does not store (`Resource::derive_location` /
-    /// `derive_snapshot`). For `--derived` debug dumps.
+    /// Render the snapshot types of the resources, which plain VMIR does not store
+    /// (`Resource::derive_snapshot`). For `--derived` debug dumps.
     pub fn derived_dump(&self) -> String {
         let mut out = String::new();
         let display = VmirDisplay::new((), &self.decls, &self.interner, &self.groups);
@@ -102,21 +101,10 @@ impl Program {
             let Declaration::Resource(r) = decl else {
                 continue;
             };
-            let name = self.name(id);
-            // Only predicates have address groups. A contract can still
-            // have a snapshot even though it has no address.
-            if let Some(group) = self.groups.get(name) {
-                let loc = r.derive_location(id, group);
-                display
-                    .with(&loc)
-                    .write_named(&mut out, format_args!("{name}@addr"))
-                    .unwrap();
-                out.push('\n');
-            }
             if let Some(adt) = r.derive_snapshot() {
                 display
                     .with(&adt)
-                    .write_named(&mut out, format_args!("{name}@snap"))
+                    .write_named(&mut out, format_args!("{}@snap", self.name(id)))
                     .unwrap();
                 out.push('\n');
             }
@@ -129,12 +117,8 @@ impl Display for Program {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let mut first = true;
         for item in self.decls.iter_enumerated() {
-            // Every location's address function is already an ordinary
-            // declaration: a field's and an abstract predicate's are
-            // `Declaration::Function` (printed like any function), a concrete
-            // predicate's is its own `Resource`, whose snapshot is derived
-            // (`Resource::derive_snapshot`). No `@addr`/`@snap` member decls —
-            // nothing to hide here.
+            // The snapshot types are not among these: they are derived
+            // (`Program::derived_dump`).
             if !first {
                 writeln!(f)?;
             }

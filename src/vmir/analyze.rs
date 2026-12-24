@@ -304,7 +304,9 @@ fn build_dep_graph(program: &Program) -> DepGraph {
     }
 
     // Edges: dependency -> dependent. Skip references to non-schedulable
-    // declarations (which are not nodes).
+    // declarations (which are not nodes), and to functions that give a location:
+    // these are only declared, so nothing of them has to be verified first.
+    let location = |id| matches!(&program.decls[id], Declaration::Function(f) if matches!(f.ret, Type::Addr { .. }));
     let mut deps = Vec::new();
     for (id, decl) in program.decls.iter_enumerated() {
         if !graph.contains_node(id) {
@@ -313,7 +315,7 @@ fn build_dep_graph(program: &Program) -> DepGraph {
         deps.clear();
         decl_deps(decl, &mut deps);
         for &dep in &deps {
-            if graph.contains_node(dep) {
+            if graph.contains_node(dep) && !location(dep) {
                 graph.add_edge(dep, id, ());
             }
         }
@@ -392,9 +394,7 @@ fn decl_deps(decl: &Declaration, out: &mut Vec<MemberId>) {
 
 /// The members a trigger pattern mentions: the function at each application head
 /// it matches on (an ADT head is not a declaration the verifier schedules — its
-/// ids are minted by the verifier). A location head (`TrigHead::Loc`) is not one,
-/// for the reason an address-typed call is not (see [`inst_deps`]): a predicate
-/// quantifying over its own instances, triggered on them, would be a self-cycle.
+/// ids are minted by the verifier).
 fn trig_term_deps(term: &crate::vmir::TrigTerm, out: &mut Vec<MemberId>) {
     match term {
         crate::vmir::TrigTerm::App { head, args, .. } => {
@@ -413,24 +413,16 @@ fn trig_term_deps(term: &crate::vmir::TrigTerm, out: &mut Vec<MemberId>) {
 }
 
 /// Collect the schedulable members referenced by an instruction stream: the
-/// callee of each non-address `FunctionCall`, and the resource of each
+/// callee of each `FunctionCall`, and the resource of each
 /// inhale/exhale. Shared by resource, method, and function bodies.
 ///
-/// An **address-typed** `FunctionCall` (result `Type::Addr`) is NOT a dependency:
-/// forming an address needs no certificate, and a predicate's address function is
-/// the predicate's own id, so treating it as a dependency would make a recursive
-/// predicate (`acc(P(this.next))` in `P`'s body) a self-cycle.
-///
-/// This is what keeps a desugared `fold`/`unfold` scheduled correctly now that
-/// neither is a variant: the pair's resource half is an inhale/exhale naming the
-/// predicate, so the dependency is recorded there, while its `P@addr(args)` half
-/// is address-typed and skipped by the rule above.
+/// A resource that holds locations whose value is its own snapshot (`acc(P(this.next))` in
+/// the body of a Viper predicate `P`) does not depend on itself: it calls the location
+/// function, and names itself only in a type.
 fn inst_deps(insts: &[Inst], out: &mut Vec<MemberId>) {
     for inst in insts {
         match &inst.kind {
-            InstKind::Pure(ty, PureInst::FunctionCall(fc)) if !matches!(ty, Type::Addr { .. }) => {
-                out.push(fc.function)
-            }
+            InstKind::Pure(_, PureInst::FunctionCall(fc)) => out.push(fc.function),
             InstKind::Heap(HeapInst::Inhale { call, .. } | HeapInst::Exhale { call, .. }) => {
                 out.push(call.resource)
             }
