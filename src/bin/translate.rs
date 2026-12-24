@@ -43,10 +43,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let mut globals_collector = GlobalsCollector::new(&interner);
     globals_collector.visit(&program);
-    let globals = globals_collector.finalize().expect("globals error");
+    let globals = globals_collector
+        .finalize()
+        .map_err(|e| format!("globals error: {e:?}"))?;
 
-    inline_macros(&mut program, &interner).expect("macro inlining failed");
-    disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
+    inline_macros(&mut program, &interner).map_err(|e| format!("macro inlining failed: {e:?}"))?;
+    disambiguate(&mut program, &interner, &globals)
+        .map_err(|e| format!("disambiguation failed: {e:?}"))?;
 
     let typed = typecheck_program(&mut program, interner, &globals)
         .map_err(|e| format!("typecheck failed: {e:?}"))?;
