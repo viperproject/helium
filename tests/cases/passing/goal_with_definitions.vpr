@@ -1,0 +1,67 @@
+// A goal is taken apart as it is written. What a function, an axiom or an assumption says of a
+// term in it is not: there can be `2^n` such definitions below a goal. So these need the
+// solver, and `goal_in_parts.vpr` does not.
+function r(h: Int): Int { h == 0 ? 0 : h == 1 ? 4 : 2 }
+
+function valid(h: Int, x: Int): Bool {
+  (h == 0 ==> x == 0) && (h == 1 ==> x == 4)
+}
+
+function by_postcondition(h: Int, x: Int): Bool
+  ensures result == ((h == 0 ==> x == 0) && (h == 1 ==> x == 4))
+
+method defined_by_a_postcondition(c: Bool, h: Int, x: Int)
+  requires c ==> x == r(h)
+{
+  assert c ==> by_postcondition(h, x)
+}
+
+// `valid(h, x)` is one place, although its body is a conjunction.
+method called_under_a_condition(a: Bool, b: Bool, h: Int, x: Int)
+  requires x == r(h)
+{
+  assert a ==> valid(h, x)
+  assert (a ==> valid(h, x)) && (b ==> valid(h, x + 0) && valid(h, r(h)))
+}
+
+method check(h: Int, x: Int, k: Int, y: Int) returns (b: Bool)
+  ensures b == (valid(h, x) && valid(k, y))
+
+// `b` is one place, whatever the postcondition of `check` says of it.
+method called_in_a_goal_with_a_name(c: Bool, h: Int, x: Int, k: Int, y: Int)
+  requires x == r(h) && y == r(k)
+{
+  var b: Bool
+  b := check(h, x, k, y)
+  assert c ==> valid(h, x) && valid(k, y)
+}
+
+domain Defined {
+  function by_axiom(h: Int, x: Int): Bool
+  axiom {
+    forall h: Int, x: Int :: { by_axiom(h, x) }
+      by_axiom(h, x) == ((h == 0 ==> x == 0) && (h == 1 ==> x == 4))
+  }
+}
+
+method defined_by_an_axiom(c: Bool, h: Int, x: Int)
+  requires c ==> x == r(h)
+{
+  assert c ==> by_axiom(h, x)
+}
+
+function sized(c: Bool, h: Int, x: Int): Int
+  requires c ? (h == 0 ==> x == 0) && (h == 1 ==> x == 4) : x == 7
+{
+  x
+}
+
+// The goal is `c ==> P`, where `P` is the precondition. With `if (c)` it is `P` itself.
+function choice_on_the_path(c: Bool, h: Int): Int {
+  c ? sized(c, h, r(h)) : 7
+}
+
+method choice_on_the_path_of_an_expression(c: Bool, h: Int) {
+  var y: Int
+  y := c ? sized(c, h, r(h)) : 7
+}

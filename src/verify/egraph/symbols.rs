@@ -108,6 +108,8 @@ pub(crate) enum Role {
     Projection,
     /// A `unique` domain constant.
     Unique,
+    /// The precondition or the postcondition of another function.
+    Contract,
 }
 
 #[derive(Default)]
@@ -235,6 +237,10 @@ impl Symbols {
     /// quantifier).
     pub(crate) fn is_func(&self, head: HeadId) -> bool {
         matches!(self.head_of(head), Head::Func(_))
+    }
+
+    pub(crate) fn is_contract(&self, head: HeadId) -> bool {
+        matches!(self.read().heads[head.0 as usize], Some(Role::Contract))
     }
 
     pub(crate) fn is_projection(&self, head: HeadId) -> bool {
@@ -432,7 +438,7 @@ impl Symbols {
                     tys: self.types(tys),
                 }),
             }),
-            Role::Tester { .. } | Role::Projection => ValueId::UNKNOWN,
+            Role::Tester { .. } | Role::Projection | Role::Contract => ValueId::UNKNOWN,
         }
     }
 

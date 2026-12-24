@@ -210,6 +210,16 @@ impl FuncRegistry {
             next: program.decls.len(),
             ..Self::empty()
         };
+        let contracts: HashSet<MemberId> = (program.decls.iter())
+            .filter_map(|decl| match decl {
+                Declaration::Function(f) => Some(f),
+                _ => None,
+            })
+            .flat_map(|f| {
+                let ensures = f.ensures.iter().map(|ensures| ensures.member);
+                f.requires.into_iter().chain(ensures)
+            })
+            .collect();
         for (id, decl) in program.decls.iter_enumerated() {
             // Declaration-backed ids are never minted: `func_id_for_member` reuses
             // the member index. Every `Function` (plain, domain, contract) and every
@@ -227,6 +237,9 @@ impl FuncRegistry {
                         );
                         registry.unique_fns.insert(func);
                         registry.roles.insert(func, Role::Unique);
+                    }
+                    if contracts.contains(&id) {
+                        registry.roles.insert(func, Role::Contract);
                     }
                     // The opaque functions are recorded explicitly now; every other
                     // function's `f%pre` is minted lazily by `fn_pre_token`, so the ids

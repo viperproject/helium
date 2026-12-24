@@ -436,16 +436,34 @@ impl EGraph {
         self.host.members(id).count()
     }
 
-    /// The distinct `ite`s of `id`'s class, children canonical.
+    /// The distinct `ite`s that say something about `id`'s class, children canonical. Those
+    /// that fold to it do not, as `c ? x : y` in the class of `x` once `c` is known.
     pub(crate) fn ites(&self, id: Id) -> Vec<[Id; 3]> {
+        let id = self.find(id);
         let mut seen = crate::dhash::HashSet::default();
         self.members(id)
             .filter_map(|node| match node {
                 Node::Ite(parts) => Some(parts.map(|c| self.find(c))),
                 _ => None,
             })
+            .filter(|&[c, t, e]| self.host.fold_ite(c, t, e) != Ok(id))
             .filter(|&parts| seen.insert(parts))
             .collect()
+    }
+
+    /// Whether nothing is known to equal `id` but `ite`s: no call, comparison or variable.
+    pub(crate) fn is_connective(&self, id: Id) -> bool {
+        self.members(id).all(|node| matches!(node, Node::Ite(_)))
+    }
+
+    /// Whether nothing is known to equal `id` but contracts of functions and `ite`s.
+    pub(crate) fn is_contract(&self, id: Id) -> bool {
+        let symbols = self.symbols();
+        self.members(id).all(|node| match node {
+            Node::Ite(_) => true,
+            Node::App(head, ..) => symbols.is_contract(head),
+            _ => false,
+        })
     }
 
     /// Whether a quantifier may still decide `id`'s value: one occurs among the

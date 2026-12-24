@@ -1,0 +1,65 @@
+// The graph knows several terms that these goals, or parts of them, equal. There can be `2^n`
+// of them, so such a term is not taken apart. The solver proves these.
+function r(h: Int): Int { h == 0 ? 0 : h == 1 ? 4 : 2 }
+
+// `p && q` is the same as the goal, and nothing is known of `p` or `q`.
+method equal_conjunctions(a: Bool, p: Bool, q: Bool, x: Int)
+  requires a ==> x == 1
+  requires (p && q) == ((a ==> x + 1 == 2) && (a ==> x + 2 == 3))
+{
+  assert (a ==> x + 1 == 2) && (a ==> x + 2 == 3)
+}
+
+// `p` and `q` are parts of each other.
+method parts_of_each_other(a: Bool, b: Bool, c: Bool, d: Bool, p: Bool, q: Bool, x: Int)
+  requires a ==> x == 1
+  requires p == (q && b) && q == (p && c)
+  requires (q && d) == ((a ==> x + 1 == 2) && (a ==> x + 2 == 3))
+{
+  assert (a ==> x + 1 == 2) && (a ==> x + 2 == 3)
+}
+
+// `p && q` has parts, too, but nothing is known of them.
+method shared_with_an_equal(v: Int, p: Bool, q: Bool, h: Int, x: Int)
+  requires v == 4 ==> x == r(h)
+  requires v == 6 ==> x == r(h)
+  requires (p && q) == ((h == 0 ==> x == 0) && (h == 1 ==> x == 4))
+  ensures v == 4 ==> (h == 0 ==> x == 0) && (h == 1 ==> x == 4)
+  ensures v == 6 ==> (h == 0 ==> x == 0) && (h == 1 ==> x == 4)
+{
+}
+
+method defined_twice(i: Int, c: Bool, d: Bool, p: Bool, q: Bool, h: Int, k: Int)
+  requires p == (d ? q : p)
+  requires p == (c ? p : (k == 0 ==> r(k) == 0) && (k == 1 ==> r(k) == 4))
+  requires i == 2 ==> !c
+{
+  assert (i == 2 ==> p) && (h == 0 ==> r(h) == 0) && (h == 1 ==> r(h) == 4)
+}
+
+// `X` is a choice between `p` and `q`, of which nothing is known, and also a conjunction.
+method choice_that_is_a_conjunction(a: Bool, b: Bool, c: Bool, d: Bool, e: Bool, p: Bool, q: Bool, h: Int, x: Int)
+  requires a ==> x == r(h)
+  requires b ==> x == r(h)
+{
+  var X: Bool
+  if (c) { X := p } else { X := q }
+  assume X == ((h == 0 ==> x == 0) && (h == 1 ==> x == 4))
+  assert (a ==> (d ==> X) && (e ==> X)) && (b ==> (d ==> X) && (e ==> X))
+}
+
+function chosen(c: Bool, p: Bool, q: Bool, h: Int, x: Int): Bool
+  requires (c ? p : q) == ((h == 0 ==> x == 0) && (h == 1 ==> x == 4))
+  ensures result == ((h == 0 ==> x == 0) && (h == 1 ==> x == 4))
+{
+  c ? p : q
+}
+
+method choice_in_a_function_that_is_a_conjunction(a: Bool, b: Bool, c: Bool, d: Bool, e: Bool, p: Bool, q: Bool, h: Int, x: Int)
+  requires (c ? p : q) == ((h == 0 ==> x == 0) && (h == 1 ==> x == 4))
+  requires a ==> x == r(h)
+  requires b ==> x == r(h)
+{
+  var X: Bool := chosen(c, p, q, h, x)
+  assert (a ==> (d ==> X) && (e ==> X)) && (b ==> (d ==> X) && (e ==> X))
+}

@@ -1,4 +1,5 @@
 mod graph_utils;
+mod parts;
 pub(crate) mod prove;
 pub(crate) use prove::Effort;
 mod scratch;
