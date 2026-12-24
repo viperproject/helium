@@ -1,0 +1,13 @@
+// suite: no-z3
+// `z <= y <= v <= z` with `z == 2 * w` only makes the three equal.
+domain D {
+  function twice(a: Int, b: Int): Bool
+  axiom { forall a: Int, b: Int :: { twice(a, b) } twice(a, b) ==> b == 2 * a }
+}
+
+method circle(w: Int, z: Int, y: Int, v: Int)
+  requires twice(w, z)
+  requires z <= y && y <= v && v <= z
+{
+  assert false //~ ERROR: assertion failed
+}

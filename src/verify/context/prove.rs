@@ -74,14 +74,16 @@ impl<'a> VerifyContext<'a> {
     ///    after the rules have run on it.
     /// 4. `memo`: the live graph knows, before that run, that the path condition
     ///    implies the goal: it was proven before, or is trivial.
-    /// 5. `linear`: a comparison, an equality or a conjunction of them follows by
-    ///    chaining the comparisons the live graph has decided and those of the path
-    ///    condition ([`crate::verify::linear`]). Only reads the graph, so before the
-    ///    rules run.
-    /// 6. `folding`: the path condition and the goal being false contradict each
+    /// 5. `folding`: the path condition and the goal being false contradict each
     ///    other by folding alone ([`EGraph::decide`]). In a block this is asked of the
     ///    block's copy. If there is none yet, or the rules have not run on it since it
-    ///    changed, the live graph is asked too, and only then do they run on the copy.
+    ///    changed, the live graph is asked too, and, after `linear`, they run on the copy
+    ///    and it is asked again.
+    /// 6. `linear`: a comparison, an equality or a conjunction of them follows by
+    ///    chaining the comparisons the live graph has decided and those of the path
+    ///    condition, or from a contradiction between them ([`crate::verify::linear`]). It reads
+    ///    all of them for each goal, so it comes after what looks only at the goal and
+    ///    its path.
     /// 7. `probe`: they contradict each other after the rules have run on a copy made
     ///    for this goal, in which both are assumed, or do so at each place where the
     ///    goal can fail ([`prove_by_refutation`]).
@@ -121,17 +123,6 @@ impl<'a> VerifyContext<'a> {
         if self.implied(goal, pc_lits) {
             stats::bump(|s| s.prove_memo += 1);
             return true;
-        }
-        match self.prove_linear(goal, pc_lits) {
-            Some(Proof::Always) => {
-                self.record_proven(goal, Vec::new());
-                return true;
-            }
-            Some(Proof::UnderPc) => {
-                self.record_proven(goal, self.path(pc_lits));
-                return true;
-            }
-            None => {}
         }
         self.saturate();
         if self.is_inconsistent() || self.egraph.find(goal) == TRUE {
@@ -203,7 +194,7 @@ impl<'a> VerifyContext<'a> {
         implication == Some(TRUE)
     }
 
-    /// The steps `folding` and `probe` of [`Self::prove_under_pc`]. `Some(true)`: the
+    /// The steps `folding` to `probe` of [`Self::prove_under_pc`]. `Some(true)`: the
     /// goal is proven. `Some(false)`: it is false, and the graph knows the path already,
     /// so a copy cannot help. `None`: it is open.
     fn prove_in_graph(
@@ -213,12 +204,23 @@ impl<'a> VerifyContext<'a> {
         effort: Effort,
     ) -> Option<bool> {
         let mut answer = self.decide_in_copy(goal, pc_lits);
-        if !self.copy_is_settled() {
-            if answer.is_none() {
-                // The rules have run on the live graph, and not yet on the copy.
-                let path = self.path(pc_lits);
-                answer = self.egraph.decide(&path, goal);
+        let settled = self.copy_is_settled();
+        if !settled && answer.is_none() {
+            // The rules have run on the live graph, and not yet on the copy.
+            let path = self.path(pc_lits);
+            answer = self.egraph.decide(&path, goal);
+        }
+        // Before the rules run on the copy: that costs more.
+        let folds = matches!(answer, Some(Answer::Unreachable | Answer::Holds));
+        if !folds && let Some(proof) = self.prove_linear(goal, pc_lits) {
+            if proof == Proof::Always {
+                // Without the path, so that it holds everywhere. What the caller records
+                // then adds nothing.
+                self.record_proven(goal, Vec::new());
             }
+            return Some(true);
+        }
+        if !settled {
             // A goal that is false on its path holds only if the path cannot be taken,
             // and the rules may still find that out. Only an obligation needs to know:
             // other callers have a fallback, and if the path cannot be taken, the

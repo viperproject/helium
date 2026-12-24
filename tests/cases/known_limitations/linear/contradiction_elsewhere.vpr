@@ -8,3 +8,16 @@ method unrelated_goal(x: Int, y: Int, z: Int, a: Int, b: Int) {
     assert a <= b //~ ERROR: assertion failed
   }
 }
+
+// The same for a goal that cannot hold. The rules find out that `w` is `z + 1`, so the goal is
+// `1 <= 0`. The search for it starts at zero, and no known comparison leads from there to `z`
+// or `y`, which contradict each other.
+domain D {
+  function next(a: Int, b: Int): Bool
+  axiom { forall a: Int, b: Int :: { next(a, b) } next(a, b) ==> b == a + 1 }
+}
+method goal_that_cannot_hold(w: Int, z: Int, y: Int) {
+  inhale next(z, w)
+  inhale w <= y && y <= z
+  assert w <= z //~ ERROR: assertion failed
+}

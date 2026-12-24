@@ -1,0 +1,36 @@
+// suite: no-z3
+// Comparisons of two numbers with different factors.
+
+method above_a_chain(x: Int, y: Int, z: Int) {
+  inhale x < y && y <= 2 * z
+  assert x < 2 * z
+  assert x + 1 <= 2 * z
+  assert x != 2 * z
+}
+
+method below_a_chain(x: Int, y: Int, z: Int) {
+  inhale 3 * x + 1 <= y && y < 2 * z
+  assert 3 * x + 2 <= 2 * z
+}
+
+method equal(x: Int, y: Int, z: Int) {
+  inhale x <= 2 * y && 2 * y <= z && z <= x
+  assert x == 2 * y
+}
+
+method unequal(x: Int, y: Int) {
+  inhale x <= 2 * y && x != 2 * y
+  assert x + 1 <= 2 * y
+}
+
+method shares(p: Perm, q: Perm, r: Perm) {
+  inhale p < q && q <= r / 2
+  assert p < r / 2
+}
+
+// Shares that are whole numbers. `z` is `2 * w`.
+method whole_shares(w: Int, z: Int, v: Int) {
+  inhale z == 2 * w
+  inhale z / 1 + 1/2 < v / 1
+  assert z + 1 <= v
+}
