@@ -82,6 +82,7 @@ impl Resource {
             requires: None,
             ensures: None,
             unique: false,
+            opaque: false,
         }
     }
 

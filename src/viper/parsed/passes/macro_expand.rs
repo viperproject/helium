@@ -290,7 +290,8 @@ fn replace(exp: &mut Exp, by: ExpOrBlock) -> Option<StmtBlock> {
     match by {
         ExpOrBlock::Exp(by) => {
             exp.kind = by.kind;
-            exp.annotations.0.extend(by.annotations.0);
+            let annotations = std::mem::replace(&mut exp.annotations, by.annotations);
+            exp.annotate(annotations);
             None
         }
         ExpOrBlock::Block(mut block) => {

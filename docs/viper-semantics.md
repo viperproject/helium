@@ -44,3 +44,26 @@ method body_or_rest(x: Ref)
 An `if` that decides whether to leave or to repeat a loop is treated alike: a `perm` in it counts what the loop holds at that `if`. Silicon, and in some programs Carbon, uses one amount for the body and another for the code after the loop. Both accept this program, since for them neither assertion is reached.
 
 Tests: `loops/perm_in_condition.vpr` in `tests/cases/passing/` and `tests/cases/failing/`.
+
+## `@opaque()` functions in axioms
+
+A call of an `@opaque()` function shows the body only if it is written with `@reveal()`, also in an axiom:
+
+```viper
+@opaque()
+function step(x: Int): Int { x + 1 }
+
+domain D {
+  function d(): Int
+  axiom { d() == step(3) }
+}
+
+method m()
+{
+  assert d() == 4   // fails: nothing says what `step(3)` is
+}
+```
+
+Silicon accepts this: it shows the body at every call in an axiom. Carbon rejects it.
+
+Tests: `functions/opaque_in_an_axiom.vpr` in `tests/cases/passing/` and `tests/cases/failing/`.

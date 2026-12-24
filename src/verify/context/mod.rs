@@ -329,6 +329,7 @@ impl<'a> VerifyContext<'a> {
             FuncKind::Decl(m) | FuncKind::Limited(m) => self.function_signature(m, tys).1,
             FuncKind::PreToken(_)
             | FuncKind::MadeToken(_)
+            | FuncKind::OpenToken(_)
             | FuncKind::ForallToken
             | FuncKind::IsVariant { .. } => Type::Bool,
             FuncKind::Cons { head, .. } => self.adt_type(head, tys),

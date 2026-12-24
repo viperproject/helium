@@ -1,0 +1,23 @@
+// The twins of the passing case of this name, without `@reveal()`, and with one that is in front
+// of a sum and not of the call.
+
+@opaque()
+function step(x: Int): Int
+{ x + 1 }
+
+define ascribed(x) (step(x): Int)
+
+method an_ascription(x: Int)
+{
+  assert (step(x): Int) == x + 1 //~ ERROR: assertion failed
+}
+
+method a_macro(x: Int)
+{
+  assert ascribed(x) == x + 1 //~ ERROR: assertion failed
+}
+
+method before_a_sum(x: Int)
+{
+  assert @reveal() (step(x) + 0) == x + 1 //~ ERROR: assertion failed
+}

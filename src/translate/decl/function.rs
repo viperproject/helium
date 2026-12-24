@@ -86,6 +86,7 @@ impl<'a> FunctionTranslator<'a, Declared> {
                 requires,
                 ensures,
                 heap_dep,
+                opaque: f.opaque,
                 has_pair,
                 ..MethodContracts::default()
             },
@@ -242,6 +243,7 @@ impl FunctionTranslator<'_, Metaed> {
                             requires: None,
                             ensures: None,
                             unique: false,
+                            opaque: false,
                         },
                     );
                 }
@@ -326,6 +328,7 @@ impl FunctionTranslator<'_, Metaed> {
                     requires: meta_requires,
                     ensures: None,
                     unique: false,
+                    opaque: false,
                 },
             );
         }
@@ -407,6 +410,7 @@ impl FunctionTranslator<'_, Metaed> {
                 requires: meta_requires,
                 ensures: ensures_link,
                 unique: false,
+                opaque: f.opaque,
             },
         );
         Ok(())

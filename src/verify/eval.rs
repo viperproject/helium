@@ -10,18 +10,17 @@ use crate::verify::heap::Loc;
 use crate::verify::cert::PermRecipe;
 use crate::verify::quant::{Resolved, ResolvedRead, Stand};
 
-use crate::verify::func_registry::FuncPreToken;
 use crate::vmir::display::VmirDisplay;
 use crate::{
     verify::{
         context::{Effort, VerifyContext},
         error::VerifyError,
         heap::{ChunkPerm, Heap, LocationKind},
-        lang::Symbolic,
+        lang::{FuncId, Symbolic},
     },
     vmir::{
         self, BinOp, CollOp, Declaration, HeapInst, HeapVal, Inst, InstKind, Literal, MapOp,
-        MemberId, PathConds, Polarity, PureInst, SeqOp, Type, Val,
+        MemberId, Opening, PathConds, Polarity, PureInst, SeqOp, Type, Val,
     },
 };
 
@@ -911,7 +910,9 @@ pub(crate) fn eval_pure_inst(
             // value-position call mints the callee's `f%pre(args)` token node,
             // whose *presence* lets `rewrite::function` materialize the
             // callee's body here, and whose *truth* is what releases the resulting
-            // axioms (`tok ==> f == body`, `tok ==> each exported fact`). The one
+            // axioms (`tok ==> f == body`, `tok ==> each exported fact`). For an
+            // opaque callee the body needs `f%open` as well, which an open call
+            // mints beside it. The one
             // non-value position is a **contract-function body** (a lowered
             // pre/post), handled below.
             //
@@ -940,17 +941,17 @@ pub(crate) fn eval_pure_inst(
                     .is_none_or(|certs| certs.contains_key(&fc.function))
             {
                 let name = ctx.member_name(fc.function);
-                let token = if in_scc {
-                    ctx.alloc.made_token(fc.function)
+                let tokens: Vec<FuncId> = if in_scc {
+                    ctx.alloc.made_token(fc.function).into_iter().collect()
                 } else {
-                    match ctx.alloc.fn_pre_token(fc.function, &name) {
-                        FuncPreToken::PreToken(token) => Some(token),
-                        FuncPreToken::Opaque => None,
-                    }
+                    ctx.alloc
+                        .call_tokens(fc.function, &name, fc.opening)
+                        .collect()
                 };
-                if let Some(tok) = token {
-                    let tok_id = ctx.add_func_app_id(tok, fc.type_args.clone().into(), args.into());
-                    ctx.assume_token_guarded(tok_id, pc_lits.iter().rev().copied());
+                for token in tokens {
+                    let (types, args) = (fc.type_args.clone().into(), args.clone().into());
+                    let token = ctx.add_func_app_id(token, types, args);
+                    ctx.assume_token_guarded(token, pc_lits.iter().rev().copied());
                 }
             }
             let recipe = if ctx.recipe.is_some() {
@@ -989,11 +990,17 @@ pub(crate) fn eval_pure_inst(
                 // (`rewrite::function`), and nothing else may. Except in a
                 // postcondition, which is a verifier fact (SCC membership) rather
                 // than the translator's: see
-                // `RecipeBuilder::propagates_recursive_token`.
+                // `RecipeBuilder::propagates_recursive_token`. The twin has no
+                // definition, so the call is closed whatever it says: an `f%open` would
+                // open a call of `f` with the same arguments that is made elsewhere.
                 let propagate = fc.export && (!recursive || propagates_recursive);
-                let g_pre = propagate.then(|| {
+                let tokens = propagate.then(|| {
                     let name = ctx.member_name(fc.function);
-                    ctx.alloc.fn_pre_token(fc.function, &name)
+                    let opening = match recursive {
+                        true => Opening::Closed,
+                        false => fc.opening,
+                    };
+                    ctx.alloc.call_tokens(fc.function, &name, opening)
                 });
                 let rb = ctx.recipe.as_mut().unwrap();
                 let call = rb.emit(AxiomPure::App {
@@ -1001,13 +1008,13 @@ pub(crate) fn eval_pure_inst(
                     type_args: fc.type_args.clone(),
                     args: args.clone(),
                 });
-                if let Some(FuncPreToken::PreToken(g_pre)) = g_pre {
+                for token in tokens.into_iter().flatten() {
                     // The callee-internal pc of *this* call, in recipe space: the
                     // release becomes `f%pre(a) ==> (pc[x:=a] ==> g%pre(gargs))`, so
                     // a conditionally-called callee's axioms do not fire at args the
                     // body never calls it at.
                     let guards = state.recipe_pc(pc_lits.own)?;
-                    rb.emit_token(g_pre, fc.type_args.clone(), args, guards);
+                    rb.emit_token(token, fc.type_args.clone(), args.clone(), guards);
                 }
                 Some(call)
             } else {

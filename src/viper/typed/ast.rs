@@ -124,6 +124,14 @@ pub struct Call<Ext> {
     pub args: Vec<TypedPureExp<Ext>>,
 }
 
+/// A call of a Viper `function`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionCall<Ext> {
+    pub call: Call<Ext>,
+    /// `@reveal()`: the call sees the body also of an [opaque](Function::opaque) function.
+    pub reveal: bool,
+}
+
 /// The **heap-free** core expression variants — exactly those legal in a domain
 /// axiom. Heap-dependent constructs (`e.f`, `unfolding`, calls to Viper
 /// `function`s, `old`/`perm`/`result`) are supplied per context through `Ext`
@@ -200,7 +208,7 @@ pub enum HeapNode<Ext> {
     /// Heap field access: `e.f` where `f` is a Viper `field` declaration.
     Field(TypedPureExp<Ext>, Ident),
     /// Call to a (heap-dependent) Viper `function`.
-    FunctionCall(Call<Ext>),
+    FunctionCall(FunctionCall<Ext>),
     /// Evaluates the inner expression under a temporary unfolding of the predicate.
     Unfolding(PredicateWithPerm<Ext>, TypedPureExp<Ext>),
 }
@@ -290,7 +298,7 @@ pub enum HeapExt {
 /// reaches it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AxiomExt {
-    FunctionCall(Call<AxiomExt>),
+    FunctionCall(FunctionCall<AxiomExt>),
     Forall(Box<Forall<AxiomExt>>),
 }
 
@@ -481,6 +489,9 @@ pub struct Function {
     /// Holds no `acc`; an assertion only so that it can hold a pair `[A, B]`.
     pub ensures: Option<SpatialExp<FuncEnsuresExt>>,
     pub body: Option<TypedPureExp<HeapExt>>,
+    /// `@opaque()`: only a call that reveals it ([`FunctionCall::reveal`]) sees the body.
+    /// Every call sees the postcondition.
+    pub opaque: bool,
 }
 
 /// An imperative sub-routine that can mutate the heap.

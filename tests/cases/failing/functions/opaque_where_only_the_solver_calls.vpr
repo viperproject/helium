@@ -1,0 +1,29 @@
+// Only the solver finds this instance: it needs `x == k(j)`, which follows from `j * j >= 0`.
+// The call in it is hidden, so the solver must not know the body either.
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+}
+
+@opaque()
+function step(x: Int): Int
+  ensures result > x
+{ x + 1 }
+
+method hidden(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == step(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == j + 1 //~ ERROR: assertion failed
+}
+
+// A revealed call with other arguments does not help.
+method another_is_revealed(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == step(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert @reveal() step(j + 1) == j + 2
+  assert h(x) == j + 1 //~ ERROR: assertion failed
+}

@@ -27,7 +27,7 @@ use crate::{
         viz::Snapshotter,
     },
     vmir::{
-        self, Assign, Bind, Function, HeapInst, Inst, InstKind, Literal, MemberId, Method,
+        self, Assign, Bind, Function, HeapInst, Inst, InstKind, Literal, MemberId, Method, Opening,
         PathConds, Polarity, PureInst, Resource, Type, Val,
     },
 };
@@ -2181,9 +2181,9 @@ fn grow_base<'a>(
     for (id, def) in new_functions {
         let name = ctx.member_name(id);
         let func = crate::verify::func_registry::func_id_for_member(id);
-        // The uniform `f%pre` presence trigger gates every body-unfold: the
-        // rule fires only where a `FuncApp(f%pre, args)` node was minted (a
-        // value-position call, or a propagation step in an unfolded body).
+        // A body unfolds only where its token was minted (a value-position call,
+        // or a propagation step in an unfolded body): `f%open` for an opaque
+        // function, `f%pre` for any other.
         //
         // A **contract** function (`#requires` / `#ensures`) is no different —
         // what distinguishes it is only *where it occurs*. A `#requires` occurs
@@ -2191,19 +2191,20 @@ fn grow_base<'a>(
         // `FunctionCall` arm mints its token like any other callee's. A
         // `#ensures` occurs only inside a post, which reaches a caller through
         // [`post_fact`] and never through a call — so its token is released by
-        // the export instead ([`PostRecipe::token`]).
+        // the export instead ([`PostRecipe::tokens`]).
         //
         // A cert exists only for a function with a body or a contract
-        // (`verify_function`, `contract_post_definition`), so none is opaque.
+        // (`verify_function`, `contract_post_definition`), so none is uninterpreted.
         let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(id, &name) else {
-            unreachable!("function `{name}` has a cert, so it is not opaque")
+            unreachable!("function `{name}` has a cert, so it is not uninterpreted")
         };
         // A recursive function's post fact also triggers on its limited
         // twin `f'` — that is what delivers the postcondition at a
         // recursive unroll (the twin has no unfold rule by design). Behind
         // the same `f%pre` token, which the unrolled body propagates for its
         // recursive call.
-        crate::verify::rewrite::install_unfold(&mut ctx.egraph, func, pre_token, def);
+        let open_token = ctx.alloc.open_token(id);
+        crate::verify::rewrite::install_unfold(&mut ctx.egraph, func, pre_token, open_token, def);
     }
     ProgramBase {
         axioms: ctx.into_axiom_base(),
@@ -2389,11 +2390,10 @@ pub(crate) fn prepare_body(
             continue;
         }
         // As on the eval walk (`eval_pure_inst`'s `FunctionCall` arm): the
-        // application, and the callee's `f%pre(args)` token that lets
+        // application, the callee's tokens (`call_tokens`), which let
         // `rewrite::function` unfold its body *here*, and for a function of a
-        // recursion cycle its `f%made(args)`. Without the first token an
-        // instance materializes `f(σ)` opaquely and the callee never unfolds
-        // under the quantifier.
+        // recursion cycle its `f%made(args)`. Without the first an instance is
+        // a bare `f(σ)` and the callee never unfolds under the quantifier.
         if let InstKind::Pure(_, PureInst::FunctionCall(fc)) = &inst.kind {
             push(
                 &mut out,
@@ -2403,22 +2403,14 @@ pub(crate) fn prepare_body(
                     args: fc.args.iter().cloned().collect(),
                 }),
             );
-            if let FuncPreToken::PreToken(pre_token) =
-                alloc.fn_pre_token(fc.function, &names(fc.function))
+            let checked = alloc.call_tokens(fc.function, &names(fc.function), fc.opening);
+            let made = alloc.made_token(fc.function);
+            for (gate, token) in checked
+                .map(|token| (Gate::Checked, token))
+                .chain(made.map(|token| (Gate::MadeAndTrue, token)))
             {
-                let types = &fc.type_args;
-                let args: Vec<Val> = fc.args.iter().map(rename).collect();
-                let made = alloc.made_token(fc.function);
-                calls.push(call(
-                    inst,
-                    Gate::Checked,
-                    pre_token,
-                    types.clone(),
-                    args.clone(),
-                ));
-                if let Some(made) = made {
-                    calls.push(call(inst, Gate::MadeAndTrue, made, types.clone(), args));
-                }
+                let args = fc.args.iter().map(rename).collect();
+                calls.push(call(inst, gate, token, fc.type_args.clone(), args));
             }
             continue;
         }
@@ -3116,29 +3108,22 @@ fn post_fact(
     );
     // The `#ensures` member's own presence token. It is an ordinary function, and
     // this is the only position it ever occurs in — no call site mints it — so the
-    // export carries it alongside the truth (`PostRecipe::token`).
-    // The member holds the lowered postcondition as its body, so it is never
-    // opaque.
-    let FuncPreToken::PreToken(pre_token) = alloc.fn_pre_token(en.member, program.name(en.member))
-    else {
-        unreachable!(
-            "`#ensures` member `{}` has a body, so it is not opaque",
-            program.name(en.member)
-        )
-    };
-    let token = emit(
-        &mut steps,
-        AxiomPure::App {
-            func: pre_token,
-            type_args: Vec::new(),
-            args,
-        },
-    );
-    Some(PostRecipe {
-        steps,
-        res,
-        token: Some(token),
-    })
+    // export carries it alongside the truth (`PostRecipe::tokens`). The link opens
+    // the member: its definition is what the postcondition says.
+    let tokens = alloc
+        .call_tokens(en.member, program.name(en.member), Opening::Open)
+        .map(|func| {
+            emit(
+                &mut steps,
+                AxiomPure::App {
+                    func,
+                    type_args: Vec::new(),
+                    args: args.clone(),
+                },
+            )
+        })
+        .collect();
+    Some(PostRecipe { steps, res, tokens })
 }
 
 /// The definition of a function without a verified body (abstract, or its body

@@ -1,0 +1,24 @@
+// suite: no-z3
+// A call in an axiom reveals the body of an `@opaque()` function as any other call does.
+
+@opaque()
+function step(x: Int): Int
+  ensures result > x
+{ x + 1 }
+
+domain D {
+  function d(): Int
+  function e(i: Int): Int
+  axiom { d() == @reveal() step(3) }
+  axiom { forall i: Int :: { e(i) } e(i) == @reveal() step(i) }
+}
+
+method ground()
+{
+  assert d() == 4
+}
+
+method quantified(x: Int)
+{
+  assert e(x) == x + 1
+}

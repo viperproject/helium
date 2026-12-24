@@ -28,6 +28,18 @@ pub struct Exp {
     pub annotations: Annotations,
 }
 
+impl Exp {
+    /// Put `annotations`, written in front of it, on the expression, before its own. An
+    /// ascription `(e: T)` only says what type `e` has, so they are on `e`, as in Viper.
+    pub fn annotate(&mut self, annotations: Annotations) {
+        let mut on = self;
+        while let ExpKind::Ascribe(e, _) = &mut *on.kind {
+            on = e;
+        }
+        on.annotations.0.splice(0..0, annotations.0);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ExpKind {
     Const(ConstKind),

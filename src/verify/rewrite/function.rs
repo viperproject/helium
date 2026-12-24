@@ -4,9 +4,11 @@
 //! A call `f(args)` is made together with its **precondition token**
 //! `f%pre(args)`, assumed under the path condition of the call. The token plays
 //! two roles. Its *presence* asks for the definition: an occurrence no call
-//! produced (a term in a dead branch of another unfolding) has none and stays
-//! opaque. Its *truth* is what the definition is stated under:
-//! `f%pre(args) ==> f(args) == body`.
+//! produced (a term in a dead branch of another unfolding) has none and is not
+//! unfolded. Its *truth* is what the definition is stated under:
+//! `f%pre(args) ==> f(args) == body`. If `f` is
+//! [`opaque`](crate::vmir::Function::opaque), a token of the open calls, `f%open(args)`, takes
+//! both roles for the body, and `f%pre(args)` keeps them for the postcondition.
 //! While a recursion cycle is verified, its calls have the token `f%made` instead, and
 //! only their postconditions are stated.
 //!
@@ -46,8 +48,8 @@ pub(crate) struct CompiledDef {
 
 struct CompiledPost {
     body: Body,
-    /// The facts to state: that the postcondition holds, and its own token,
-    /// which lets it unfold.
+    /// The facts to state: that the postcondition holds, and its own tokens,
+    /// which let it unfold.
     facts: Box<[Operand]>,
 }
 
@@ -65,9 +67,8 @@ impl CompiledDef {
                 .collect(),
             post: def.post.as_ref().map(|post| CompiledPost {
                 body: Body::compile(symbols, &post.steps),
-                facts: [Some(&post.res), post.token.as_ref()]
-                    .into_iter()
-                    .flatten()
+                facts: std::iter::once(&post.res)
+                    .chain(&post.tokens)
                     .map(op)
                     .collect(),
             }),
@@ -289,11 +290,22 @@ fn define(g: &mut EGraph, table: Table, f: FuncId, token: FuncId, def: Published
     g.insert(table, &[f, token, Id(def.compiled)]);
 }
 
-/// Let calls of `f` unfold to `def` behind their token `pre`. For a recursive
+/// Let calls of `f` unfold to `def` behind the token `open` if `f` has one
+/// ([`FuncRegistry::open_token`](crate::verify::func_registry::FuncRegistry::open_token)),
+/// otherwise behind `pre`. The postcondition is behind `pre` in any case. For a recursive
 /// function, also connect `f` with its limited twin, and state the postcondition
 /// at the twin's occurrences, which unfolding a recursive body produces.
-pub(crate) fn install_unfold(g: &mut EGraph, f: FuncId, pre: FuncId, def: PublishedDef) {
-    define(g, Table::Unfold, f, pre, def);
+pub(crate) fn install_unfold(
+    g: &mut EGraph,
+    f: FuncId,
+    pre: FuncId,
+    open: Option<FuncId>,
+    def: PublishedDef,
+) {
+    define(g, Table::Unfold, f, open.unwrap_or(pre), def);
+    if open.is_some() && def.has_post {
+        install_post(g, f, pre, def);
+    }
     if let Some(twin) = def.limited {
         let row = [f, twin].map(|f| Id(g.symbols().func(f).0));
         g.insert(Table::Everywhere, &row);

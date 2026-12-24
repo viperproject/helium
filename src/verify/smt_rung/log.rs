@@ -387,6 +387,7 @@ impl Renderer<'_, '_> {
             FuncKind::Limited(_) => "fn#lim".to_string(),
             FuncKind::PreToken(_) => "fn%pre".to_string(),
             FuncKind::MadeToken(_) => "fn%made".to_string(),
+            FuncKind::OpenToken(_) => "fn%open".to_string(),
             FuncKind::ForallToken => name,
             // A value map's name carries the program's location group
             // (`vmap#g3.lookup`); the other skolems are built-in.
