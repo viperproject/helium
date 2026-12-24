@@ -1,0 +1,5 @@
+// suite: no-z3
+method exhale_side()
+{
+  refute [false, true] //~ ERROR: refuted expression is actually provable
+}

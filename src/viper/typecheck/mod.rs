@@ -2217,6 +2217,8 @@ fn lower_statement(
         S::Unsupported(what) => Err(TypeError::Unsupported(what)),
         S::Assume(e) => Ok(typed::Statement::Assume(ctx.typecheck_spatial(e)?)),
         S::Assert(e) => Ok(typed::Statement::Assert(ctx.typecheck_spatial(e)?)),
+        // Viper allows no permission here. It does allow `[A, B]`.
+        S::Refute(e) if mentions_acc(e) => Err(TypeError::Unsupported("a permission in `refute`")),
         S::Refute(e) => Ok(typed::Statement::Refute(ctx.typecheck_spatial(e)?)),
         S::Inhale(e) => Ok(typed::Statement::Inhale(ctx.typecheck_spatial(e)?)),
         S::Exhale(e) => Ok(typed::Statement::Exhale(ctx.typecheck_spatial(e)?)),

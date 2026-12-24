@@ -1180,34 +1180,15 @@ fn lower_stmt(
         S::Unfold(pwp) => {
             lower_fold_unfold(b, env, sink, current_heap, baseline, labeled, pwp, false)
         }
-        // Source-level assert/assume are non-destructive: the assertion is
-        // reduced to a boolean over the current heap (each `acc(loc, p)` becomes
-        // `perm(loc) >= p`) and asserted/assumed. The heap is unchanged.
-        S::Assert(e) => {
-            let old = pure_exp::OldHeaps {
-                baseline,
-                labeled: &*labeled,
-            };
-            let v = sink.with_pair_side(PairSide::Exhale, |sink| {
-                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)
-            })?;
-            if let Some(v) = v {
-                // The obligation is checked in the current heap.
-                sink.with_heap(current_heap, |sink| sink.emit_assert(v));
-            }
-            Ok(current_heap)
-        }
         S::Refute(e) => {
             let old = pure_exp::OldHeaps {
                 baseline,
                 labeled: &*labeled,
             };
             let v = sink.with_pair_side(PairSide::Exhale, |sink| {
-                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)
+                spatial::lower_assumption(b, env, sink, current_heap, Some(&old), e)
             })?;
-            if let Some(v) = v {
-                sink.with_heap(current_heap, |sink| sink.emit_refute(v));
-            }
+            sink.with_heap(current_heap, |sink| sink.emit_refute(v));
             Ok(current_heap)
         }
         S::Assume(e) => {
@@ -1216,11 +1197,9 @@ fn lower_stmt(
                 labeled: &*labeled,
             };
             let v = sink.with_pair_side(PairSide::Inhale, |sink| {
-                spatial::lower_assertion_bool(b, env, sink, current_heap, Some(&old), e)
+                spatial::lower_assumption(b, env, sink, current_heap, Some(&old), e)
             })?;
-            if let Some(v) = v {
-                sink.emit_assume(v);
-            }
+            sink.emit_assume(v);
             Ok(current_heap)
         }
         S::Inhale(e) => {
@@ -1236,6 +1215,15 @@ fn lower_stmt(
                 labeled: &*labeled,
             };
             exhale(b, env, sink, current_heap, Some(&old), e)
+        }
+        // What an `exhale` checks. The method goes on with the heap it had.
+        S::Assert(e) => {
+            let old = pure_exp::OldHeaps {
+                baseline,
+                labeled: &*labeled,
+            };
+            exhale(b, env, sink, current_heap, Some(&old), e)?;
+            Ok(current_heap)
         }
     }
 }

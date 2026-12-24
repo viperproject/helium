@@ -307,8 +307,7 @@ impl FunctionTranslator<'_, Metaed> {
             let body = pure_exp::lower_function_body(
                 |sink, heap| {
                     sink.pair_side = pair_side;
-                    let v = spatial::lower_assertion_bool(ctx, &env, sink, heap, None, ensures)?;
-                    Ok(v.unwrap_or(vmir::TRUE))
+                    spatial::lower_assumption(ctx, &env, sink, heap, None, ensures)
                 },
                 val_base,
                 vmir::HeapVal::Empty,

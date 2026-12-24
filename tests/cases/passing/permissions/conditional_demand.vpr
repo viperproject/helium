@@ -1,0 +1,56 @@
+field f: Int
+
+method absent(x: Ref, b: Bool, p: Perm)
+  requires !b && p == none
+{
+  assert b ==> acc(x.f)
+  assert acc(x.f, p)
+  exhale b ==> acc(x.f)
+  exhale acc(x.f, p)
+}
+
+method implied(x: Ref, n: Int)
+  requires 0 < n && n < 2
+{
+  assert n != 1 ==> acc(x.f)
+  exhale n != 1 ==> acc(x.f)
+}
+
+method aliases(x: Ref, y: Ref)
+  requires x == y && acc(x.f)
+{
+  assert acc(x.f, 1/2) && perm(y.f) == 1/2 && acc(y.f, 1/2)
+  refute perm(y.f) == none
+  exhale acc(y.f)
+}
+
+// The rest of this file needs Z3. Without Z3 the next three methods are in
+// `known_limitations/heap/assert_needs_z3.vpr`.
+method amounts(x: Ref, y: Ref, u: Ref)
+  requires acc(y.f, 3/4)
+{
+  assert acc(u.f, y == u ? 3/4 : none)
+  assert acc(x.f, perm(x.f))
+  exhale acc(u.f, y == u ? 3/4 : none)
+}
+
+method half_under_a_condition(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  assert (b ==> acc(x.f, 1/2)) && perm(x.f) >= 1/4
+}
+
+method half_at_a_possible_alias(x: Ref, y: Ref)
+  requires acc(x.f)
+{
+  assert (y == x ==> acc(y.f, 1/2)) && acc(x.f, 1/2)
+}
+
+// One half is at `y` and the other at `u` or `v`. See
+// `known_limitations/heap/sum_over_possible_aliases.vpr` for the condition in the `assert`.
+method sum_over_possible_aliases(x: Ref, y: Ref, u: Ref, v: Ref)
+  requires acc(y.f, 1/2) && acc(u.f, 1/2) && acc(v.f, 1/2)
+  requires x == y && (x == u || x == v)
+{
+  assert acc(x.f)
+}

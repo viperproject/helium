@@ -54,9 +54,7 @@ bounds.
 | `perm` inside a quantifier | 14 | 10 | 323 | 2vyper | `../qp/4_perm_in_quantifier.vpr` |
 | Names that clash when a macro is expanded | 11 | 6 | 331 | Flow framework (5), RSL2Viper (3), `Vi/viper/dp` (3) | `macro_bound_variable_clash.vpr` |
 | Circular dependency through a predicate or a precondition | 7 | 4 | 337 | `Vi/viper` | `../../unsupported/circular_dependency/` |
-| Quantified permission in `assert` / `assume` | 4 | 1 | 341 | 2vyper (3), Gobra (1) | `quantified_permission_in_assert.vpr` |
 | `define` inside a method body | 3 | 2 | 344 | `Vi/viper` | `local_define.vpr` |
-| `acc(.., wildcard)` in `assert` | 3 | 2 | 347 | `Vi/viper` (VerCors output) | `wildcard_in_assert.vpr` |
 | Heap read in a nested quantifier | 2 | 0 | 349 | Nagini | `../qp/3_nested_quantifier_heap_read.vpr` |
 | `unfolding` inside a quantifier | 2 | 0 | 349 | Prusti (1), `Vi/viper` (1) | `unfolding_in_quantifier.vpr` |
 
