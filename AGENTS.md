@@ -92,8 +92,10 @@ the pass part of a review round. It has two steps:
    have to piece together is a finding. If they cannot answer after one
    reading, rewrite the description and give it to a new reader.
 2. Then give them the final refs. They read the diff as a human reviewer
-   would. For changed output, check that the description includes a minimal
-   input and relevant before-and-after excerpts.
+   would and flag, for example, unclear comments or docs, unexplained churn,
+   needless complexity and discrepancies between the diff and the description.
+   For changed output, check that the description includes a minimal input and
+   relevant before-and-after excerpts.
 
 Verify and address the feedback. Resume the review loop only if a fix changes
 behaviour. If a rebase or conflict resolution changes the diff, have a fresh
