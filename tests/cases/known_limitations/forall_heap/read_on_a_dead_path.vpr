@@ -1,0 +1,39 @@
+// KNOWN LIMITATION: "assertion failed".
+//
+// The caller knows `z(t.f)`, so it never reaches the `i.f` in `w(i.f)` with `i == t`.
+// On such a path every permission counts as holding the location, and the first one
+// frames the read, `acc(s.f)`. In the precondition of `needs` the path is open, and
+// the permission of `S` frames it. So the two statements are different quantifiers,
+// and no trigger gives the instance that proves one from the other.
+//
+// Should VERIFY, as `open_path` does. (Silicon proves neither.)
+field f: Int
+domain D {
+  function g(x: Ref): Bool
+  function z(x: Int): Bool
+  function w(x: Int): Bool
+}
+
+function needs(s: Ref, t: Ref, S: Set[Ref]): Bool
+  requires (forall j: Ref :: { j in S } j in S ==> acc(j.f)) && acc(s.f)
+  requires t in S && !(s in S)
+  requires forall i: Ref :: { g(i) }
+    (i == t ==> (z(i.f) ? true : w(i.f))) && (i in S ==> w(i.f))
+
+method dead_path(s: Ref, t: Ref, S: Set[Ref])
+  requires (forall j: Ref :: { j in S } j in S ==> acc(j.f)) && acc(s.f)
+  requires t in S && !(s in S) && z(t.f)
+{
+  inhale forall i: Ref :: { g(i) }
+    (i == t ==> (z(i.f) ? true : w(i.f))) && (i in S ==> w(i.f))
+  var b: Bool := needs(s, t, S) //~ ERROR: assertion failed
+}
+
+method open_path(s: Ref, t: Ref, S: Set[Ref])
+  requires (forall j: Ref :: { j in S } j in S ==> acc(j.f)) && acc(s.f)
+  requires t in S && !(s in S)
+{
+  inhale forall i: Ref :: { g(i) }
+    (i == t ==> (z(i.f) ? true : w(i.f))) && (i in S ==> w(i.f))
+  var b: Bool := needs(s, t, S)
+}

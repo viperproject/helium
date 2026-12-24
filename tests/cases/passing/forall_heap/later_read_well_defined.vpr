@@ -1,0 +1,88 @@
+field f: Int
+field next: Ref
+field h: Int
+domain D {
+  function g(x: Ref): Bool
+  function q(x: Ref, y: Int): Bool
+}
+function positive(y: Int): Int requires y > 0
+function value(x: Ref): Int requires acc(x.f, wildcard)
+function link_of(x: Ref): Ref requires acc(x.next, wildcard)
+
+// The set `S` frames both reads of a location. What makes the body well-defined
+// at the second is only known of `c`'s own permission.
+
+method divisor(S: Set[Ref], c: Ref)
+  requires forall j: Ref :: { j in S } j in S ==> acc(j.f, 1/2)
+  requires acc(c.f, 1/2) && c in S && c.f == 5
+{
+  inhale forall i: Ref :: { g(i) } (i in S ==> i.f != 7) && (i == c ==> q(i, 10 / i.f))
+  inhale g(c)
+  assert q(c, 10 / c.f)
+}
+
+method precondition(S: Set[Ref], c: Ref)
+  requires forall j: Ref :: { j in S } j in S ==> acc(j.f, 1/2)
+  requires acc(c.f, 1/2) && c in S && c.f == 5
+{
+  inhale forall i: Ref :: { g(i) } (i in S ==> i.f != 7) && (i == c ==> q(i, positive(i.f)))
+}
+
+method location(S: Set[Ref], c: Ref, d: Ref)
+  requires forall j: Ref :: { j in S } j in S ==> acc(j.next, 1/2)
+  requires acc(c.next, 1/2) && c in S && c.next == d && acc(d.f)
+{
+  inhale forall i: Ref :: { g(i) } (i in S ==> i.next != null) && (i == c ==> q(i, i.next.f))
+  inhale g(c)
+  assert q(c, d.f)
+}
+
+method location_in_quantified_permission(S: Set[Ref], c: Ref, d: Ref)
+  requires forall j: Ref :: { j in S } j in S ==> acc(j.next, 1/2)
+  requires acc(c.next, 1/2) && c in S && c.next == d && acc(d.f) && d.f == 5
+{
+  inhale forall i: Ref :: { g(i) }
+    (i in S ==> i.next != i) && i == c && i.next.f == 5 ==> acc(i.h)
+}
+
+// The same with calls that read the location.
+
+method divisor_of_call(S: Set[Ref], c: Ref)
+  requires forall j: Ref :: { j in S } j in S ==> acc(j.f, 1/2)
+  requires acc(c.f, 1/2) && c in S && value(c) == 5
+{
+  inhale forall i: Ref :: { g(i) }
+    (i in S ==> value(i) != 7) && (i == c ==> q(i, 10 / value(i)))
+  inhale g(c)
+  assert q(c, 10 / value(c))
+}
+
+method location_of_call(S: Set[Ref], c: Ref, d: Ref)
+  requires forall j: Ref :: { j in S } j in S ==> acc(j.next, 1/2)
+  requires acc(c.next, 1/2) && c in S && link_of(c) == d && acc(d.f)
+{
+  inhale forall i: Ref :: { g(i) }
+    (i in S ==> link_of(i) != null) && (i == c ==> q(i, link_of(i).f))
+  inhale g(c)
+  assert q(c, d.f)
+}
+
+method link(x: Ref, y: Ref)
+  requires acc(x.next, 1/2)
+  ensures acc(x.next, 1/2) && x.next == y
+
+method location_after_call(S: Set[Ref], c: Ref, d: Ref)
+  requires forall j: Ref :: { j in S } j in S ==> acc(j.next)
+  requires forall j: Ref :: { j in S } j in S ==> j.next != null
+  requires c in S && acc(d.f) && d.f == 5
+{
+  link(c, d)
+  assert forall i: Ref :: { g(i) } (i in S ==> i.next != null) && (i == c ==> i.next.f == 5)
+}
+
+function in_function(S: Set[Ref], c: Ref): Bool
+  requires forall j: Ref :: { j in S } j in S ==> acc(j.f, 1/2)
+  requires acc(c.f, 1/2) && c in S && c.f != 0
+{
+  forall i: Ref :: { g(i) } (i in S ==> i.f > -1) && (i == c ==> q(i, 10 / i.f))
+}

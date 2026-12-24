@@ -1,0 +1,129 @@
+field f: Int
+field h: Int
+field p: Perm
+field next: Ref
+predicate P(x: Ref, y: Int)
+domain D {
+  function g(x: Ref): Bool
+  function q(x: Ref, y: Int): Bool
+}
+
+// Each read of `i.f` has the value of the permission that covers it under its own guard.
+// In the names, a chunk is a permission `acc(r.f)`, and a set a quantified permission.
+
+method two_chunks(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  assert forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i == s ==> i.f == 2)
+}
+
+method set_and_chunk(S: Set[Ref], s: Ref)
+  requires !(s in S) && (forall j: Ref :: { j in S } j in S ==> acc(j.f)) && acc(s.f)
+  requires (forall j: Ref :: { j in S } j in S ==> j.f == 1) && s.f == 2
+{
+  assert forall i: Ref :: { g(i) } (i in S ==> i.f == 1) && (i == s ==> i.f == 2)
+}
+
+function both(r: Ref, s: Ref): Int
+  requires acc(r.f) && acc(s.f)
+  ensures forall i: Ref :: { g(i) } (i == r ==> i.f == r.f) && (i == s ==> i.f == s.f)
+{ 1 }
+
+method callee(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f)
+  ensures acc(r.f) && acc(s.f)
+  ensures forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i == s ==> i.f == 2)
+
+method caller(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f)
+{
+  callee(r, s)
+  inhale g(r) && g(s)
+  assert r.f == 1 && s.f == 2
+}
+
+method location(r: Ref, s: Ref)
+  requires r != s && acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  inhale forall i: Ref :: { i.f } (i == r || i == s) ==>
+    ((i == r ? i.f : 0) >= 0 ==> P(i, i.f))
+  exhale P(r, 1) && P(s, 2)
+}
+
+// The first read of `i.next` needs both permissions, the second is `s.next` alone.
+// Only that shows that `i.next.f` is `r.f`.
+method location_of_second_read(r: Ref, s: Ref)
+  requires r != s && acc(s.next) && s.next == r
+  requires forall j: Ref :: { j.next } j == r ==> acc(j.next, 1/2)
+  requires acc(r.next, 1/2) && r.next == s
+  requires forall j: Ref :: { j.f } j == r ==> acc(j.f, 1/2)
+  requires acc(r.f, 1/2) && acc(s.f) && r.f == 1
+{
+  inhale forall i: Ref :: { g(i) }
+    ((i == r || i == s) && i.next != null) ==> (i == s ==> q(i, i.next.f))
+  inhale g(s)
+  assert r != null ==> q(s, 1)
+}
+
+method zero(x: Ref)
+  requires acc(x.f)
+  ensures acc(x.f) && x.f == 0
+
+// Both chunks hold 0 at first. That is no reason to treat them as one: the
+// quantifier must stay the same one when `r.f` gets an equal new value.
+method two_chunks_of_one_value(r: Ref, s: Ref, x: Int)
+  requires acc(r.f) && acc(s.f)
+{
+  r.f := 0
+  s.f := 0
+  inhale forall i: Ref :: { g(i) } (i == r ==> i.f > x) && (i == s ==> i.f > x)
+  zero(r)
+  assert forall i: Ref :: { g(i) } (i == r ==> i.f > x) && (i == s ==> i.f > x)
+}
+
+// What a quantified permission holds depends on such reads, too.
+
+method condition(r: Ref, s: Ref)
+  requires r != s && acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  inhale forall i: Ref :: { g(i) }
+    (i == r || i == s) && (i == r ==> i.f == 1) && (i == s ==> i.f == 1) ==> acc(i.h)
+  inhale g(r) && g(s)
+  assert perm(r.h) == write && perm(s.h) == none
+}
+
+method amount(r: Ref, s: Ref)
+  requires r != s && acc(r.p) && acc(s.p) && r.p == 1/2 && s.p == 1/4
+{
+  inhale forall i: Ref :: { g(i) } i == r || i == s ==> acc(i.f, i == r ? i.p : i.p)
+  inhale g(r) && g(s)
+  assert perm(r.f) == 1/2 && perm(s.f) == 1/4
+}
+
+method receiver(r: Ref, s: Ref, a: Ref, b: Ref)
+  requires r != s && acc(r.next) && acc(s.next) && r.next == a && s.next == b && a != b
+{
+  assume forall i: Ref, j: Ref :: { g(i), g(j) }
+    (i == r || i == s) && (j == r || j == s) && i != j ==> (i == r ? a : b) != (j == r ? a : b)
+  inhale g(r) && g(s)
+  inhale forall i: Ref :: { g(i) } i == r || i == s ==> acc((i == r ? i.next : i.next).f, 1/2)
+  assert perm(a.f) == 1/2 && perm(b.f) == 1/2
+}
+
+// A call reads the heap as the reads beside it do.
+
+function val(x: Ref): Int
+  requires acc(x.f, wildcard)
+
+function two(x: Ref, y: Ref): Int
+  requires acc(x.f, wildcard) && acc(y.next, wildcard)
+
+method calls_and_reads(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f) && acc(r.next) && acc(s.next) && r.f == 1 && s.f == 2
+{
+  inhale forall i: Ref :: { g(i) }
+    (i == r ==> val(i) == i.f && two(i, s) == i.f) &&
+    (i == s ==> two(i, r) == i.f && val(i) == 7) && (i == r ==> i.f == 1)
+  inhale g(r) && g(s)
+  assert val(s) == 7 && two(r, s) == 1 && two(s, r) == 2
+}

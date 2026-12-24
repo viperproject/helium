@@ -1,0 +1,37 @@
+field f: Int
+domain D {
+  function s(u: Int, v: Int, w: Int, x: Int, y: Int, z: Int): Bool
+  function t(x: Ref, y: Ref): Int
+}
+
+// Each variable is in `A` or in `B`, and each has reads from both. An instance
+// needs the reads of one set only, not every mix of the two. Z3 has to find
+// `t(b, a)`: with a pattern for every mix it runs out of its limit.
+method two_sets(A: Set[Ref], B: Set[Ref], a: Ref, b: Ref, z: Ref)
+  requires forall j: Ref :: { j in A } j in A ==> acc(j.f)
+  requires forall j: Ref :: { j in B } j in B ==> acc(j.f)
+  requires a in A && b in A && z in A && z != a && z != b
+{
+  z.f := z.f + 1
+  inhale forall i: Ref, j: Ref, k: Ref, l: Ref, m: Ref, n: Ref ::
+    { s(i.f, j.f, k.f, l.f, m.f, n.f) }
+    (i in A && j in A && k in A && l in A && m in A && n in A ==> s(i.f, j.f, k.f, l.f, m.f, n.f) && t(i, j) >= 0) &&
+    (i in B && j in B && k in B && l in B && m in B && n in B ==> s(i.f, j.f, k.f, l.f, m.f, n.f))
+  assert s(a.f, b.f, a.f, a.f, a.f, a.f)
+  z.f := z.f + 1
+  inhale forall i: Ref, j: Ref, k: Ref, l: Ref, m: Ref, n: Ref ::
+    { s(i.f, j.f, k.f, l.f, m.f, n.f) }
+    (i in A && j in A && k in A && l in A && m in A && n in A ==> s(i.f, j.f, k.f, l.f, m.f, n.f) && t(i, j) >= 1) &&
+    (i in B && j in B && k in B && l in B && m in B && n in B ==> s(i.f, j.f, k.f, l.f, m.f, n.f))
+  assert s(a.f, b.f, a.f, a.f, a.f, a.f)
+  z.f := z.f + 1
+  inhale forall i: Ref, j: Ref, k: Ref, l: Ref, m: Ref, n: Ref ::
+    { s(i.f, j.f, k.f, l.f, m.f, n.f) }
+    (i in A && j in A && k in A && l in A && m in A && n in A ==> s(i.f, j.f, k.f, l.f, m.f, n.f) && t(i, j) >= 2) &&
+    (i in B && j in B && k in B && l in B && m in B && n in B ==> s(i.f, j.f, k.f, l.f, m.f, n.f))
+  assert s(a.f, b.f, a.f, a.f, a.f, a.f)
+  assert forall i: Ref, j: Ref, k: Ref, l: Ref, m: Ref, n: Ref ::
+    { s(i.f, j.f, k.f, l.f, m.f, n.f) }
+    i in A && j in A && k in A && l in A && m in A && n in A ==> s(j.f, i.f, k.f, l.f, m.f, n.f)
+  assert 3 * t(a, b) + 5 * t(b, a) != 7
+}

@@ -531,11 +531,9 @@ fn intern(
 /// ([`Canonical`], after the captured temps) alike.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedRead {
-    /// The body temp of the read's value.
+    /// The body temp the `Deref` yields: which read this resolves. Two reads of one
+    /// heap and address can have different guards, and then different holders.
     pub(crate) temp: usize,
-    /// The `Deref`'s heap and address operand: which read this resolves.
-    pub(crate) heap: vmir::HeapVal,
-    pub(crate) addr: Val,
     pub(crate) kind: crate::verify::heap::LocationKind,
     pub(crate) stand: Stand,
     /// The stand-in's recipe in a certificate walk (a footprint slot's seed),
@@ -733,16 +731,9 @@ pub(crate) enum ReadStep {
 }
 
 impl ResolvedRead {
-    /// The resolved read `Deref(heap, addr)` among `reads`, with its index.
-    pub(crate) fn find<'a>(
-        reads: &'a [ResolvedRead],
-        heap: &vmir::HeapVal,
-        addr: &Val,
-    ) -> Option<(usize, &'a ResolvedRead)> {
-        reads
-            .iter()
-            .enumerate()
-            .find(|(_, r)| r.heap == *heap && r.addr == *addr)
+    /// The resolved read among `reads` that yields body temp `temp`.
+    pub(crate) fn find(reads: &[ResolvedRead], temp: usize) -> Option<&ResolvedRead> {
+        reads.iter().find(|r| r.temp == temp)
     }
 }
 
@@ -882,12 +873,7 @@ impl Canonical {
     ) -> Result<Self, VerifyError> {
         let by_value = &shape.by_value;
         // Read `j`'s stand-in is the capture after the temps': slot `free.len() + j`.
-        let read_of = |heap: &vmir::HeapVal, addr: &Val| {
-            let j = reads
-                .iter()
-                .position(|r| r.heap == *heap && r.addr == *addr)?;
-            Some((j, free.len() + j))
-        };
+        let mut read_temps = Vec::with_capacity(reads.len());
         let mut c = Self {
             binder_base,
             lead,
@@ -919,12 +905,12 @@ impl Canonical {
         for (t, inst) in (binder_base + n_bound..).zip(steps) {
             n_vals += 1;
             match &inst.kind {
-                InstKind::Pure(_, PureInst::Deref(heap, addr))
-                    if let Some((j, slot)) = read_of(heap, addr)
-                        && by_value[j] =>
-                {
-                    c.alias.insert(t, slot);
-                    c.dropped.push(t);
+                InstKind::Pure(_, PureInst::Deref(..)) => {
+                    if by_value[read_temps.len()] {
+                        c.alias.insert(t, free.len() + read_temps.len());
+                        c.dropped.push(t);
+                    }
+                    read_temps.push(t);
                 }
                 InstKind::Heap(hi) => {
                     let (_, call) = hi.frame_exhale().expect("filtered above");
@@ -950,14 +936,13 @@ impl Canonical {
         }
         let extra: usize = c.extra.iter().map(|&(_, n)| n).sum();
         c.next = c.n_caps() + lead + n_bound + n_vals - c.dropped.len() + extra;
-        let read = |heap: &vmir::HeapVal, addr: &Val| {
-            let (j, slot) = read_of(heap, addr)?;
-            if by_value[j] {
+        let read = |j: usize| {
+            if *by_value.get(j)? {
                 return Some(ReadStep::Captured);
             }
             let kind = crate::verify::heap::LocationKind::from_addr_type(&reads[j].addr_ty)
                 .expect("a heap read's address is an address");
-            Some(ReadStep::Lookup(Box::new(kind), Val::Temp(slot)))
+            Some(ReadStep::Lookup(Box::new(kind), Val::Temp(free.len() + j)))
         };
         (c.insts, c.calls) = prepare_body(
             alloc,
@@ -970,39 +955,28 @@ impl Canonical {
         )?;
         // A trigger's field read names the body's read of the same heap and
         // location, and matches what that read compiled to: its captured
-        // value, or `lookup(map, loc)` of its captured map. Every read's
-        // address, and the `lookup` of the map it reads (`None` for a read
-        // captured by value).
-        let addrs: Vec<Val> = reads.iter().map(|r| c.rename(&r.addr)).collect();
-        let lookups: Vec<Option<crate::verify::lang::FuncId>> = reads
-            .iter()
-            .zip(by_value)
-            .map(|(r, &by_value)| {
-                (!by_value).then(|| {
-                    let kind = crate::verify::heap::LocationKind::from_addr_type(&r.addr_ty)
-                        .expect("a heap read's address is an address");
-                    alloc.value_map(&kind).lookup
-                })
-            })
-            .collect();
-        let read_trig = |heap: &vmir::HeapVal, loc: PreparedTerm| {
+        // value, or `lookup(map, loc)` of its captured map. If different
+        // holders frame two reads that are written alike, it names the first,
+        // also below another location.
+        let values = read_temps.iter().map(|&t| c.rename(&Val::Temp(t)));
+        let reads: Vec<_> = reads.iter().zip(values).collect();
+        let read_trig = |term: &vmir::TrigTerm, loc| {
             let j = reads
                 .iter()
-                .zip(&addrs)
-                .position(|(r, addr)| r.heap == *heap && c.is_built_as(addr, &loc, n_bound))
-                .ok_or(VerifyError::Unimplemented(
-                    "a trigger reads a location its quantifier's body does not read",
-                ))?;
+                .position(|(_, v)| c.is_written_as(alloc, &reads, v, term));
+            let j = j.ok_or(VerifyError::Unimplemented(
+                "a trigger reads a location its quantifier's body does not read",
+            ))?;
             let stand = PreparedTerm::Capture(free.len() + j);
-            Ok(match lookups[j] {
-                None => stand,
-                Some(lookup) => PreparedTerm::App {
+            Ok(match c.app(&reads[j].1) {
+                Some((func, type_args, _)) => PreparedTerm::App {
                     head: crate::verify::rewrite::TermHead::Func {
-                        func: lookup,
-                        type_args: Box::new([]),
+                        func,
+                        type_args: type_args.iter().cloned().collect(),
                     },
                     args: vec![stand, loc],
                 },
+                None => stand,
             })
         };
         let mut groups = Vec::with_capacity(triggers.len());
@@ -1065,6 +1039,54 @@ impl Canonical {
         }
     }
 
+    /// The application that the canonical value `v` is a step of.
+    fn app(&self, v: &Val) -> Option<(crate::verify::lang::FuncId, &[Type], &[Val])> {
+        let Val::Temp(k) = v else { return None };
+        let first = self.next - self.insts.len();
+        match self.insts.get(k.checked_sub(first)?)? {
+            AxiomInst::Val(AxiomPure::App {
+                func,
+                type_args,
+                args,
+            }) => Some((*func, type_args, args)),
+            _ => None,
+        }
+    }
+
+    /// Whether the canonical value `v` is written like the trigger term `t`, whichever
+    /// holders frame the reads in it. `reads` are the body's, with their values. Each part of
+    /// `t` is compared once, so a value that the body uses many times is not written out.
+    fn is_written_as(
+        &self,
+        alloc: &FuncRegistry,
+        reads: &[(&vmir::HeapRead, Val)],
+        v: &Val,
+        t: &vmir::TrigTerm,
+    ) -> bool {
+        match t {
+            vmir::TrigTerm::Read { heap, loc } => reads
+                .iter()
+                .find(|(_, value)| value == v)
+                .is_some_and(|(read, _)| {
+                    read.heap == *heap
+                        && self.is_written_as(alloc, reads, &self.rename(&read.addr), loc)
+                }),
+            vmir::TrigTerm::App {
+                head,
+                type_args,
+                args,
+            } => self.app(v).is_some_and(|(func, tys, vals)| {
+                let head = crate::verify::declaration::trig_head(alloc, head, type_args);
+                matches!(head, crate::verify::rewrite::TermHead::Func { func: f, type_args } if f == func && *type_args == *tys)
+                    && vals.len() == args.len()
+                    && vals.iter().zip(args).all(|(v, t)| self.is_written_as(alloc, reads, v, t))
+            }),
+            vmir::TrigTerm::Var(k) => self.rename(&Val::Temp(*k)) == *v,
+            vmir::TrigTerm::Lit(lit) => Val::Literal(lit.clone()) == *v,
+            vmir::TrigTerm::Wild => false,
+        }
+    }
+
     /// The trigger pattern the canonical value `v` is built as, if it mentions
     /// every one of the `n_bound` binders: captures and binders become
     /// variables, a function application step an application. `None` if some
@@ -1121,37 +1143,6 @@ impl Canonical {
         let mut built = vec![false; self.insts.len()];
         let pattern = build(self, v, n_bound, &mut seen, &mut built)?;
         seen.iter().all(|&b| b).then_some(pattern)
-    }
-
-    /// Whether the canonical value `v` is the term `written`. It takes as many steps as
-    /// `written` has terms, however often `v` uses one of its steps.
-    fn is_built_as(&self, v: &Val, written: &PreparedTerm, n_bound: usize) -> bool {
-        let n_caps = self.n_caps();
-        match (written, v) {
-            (PreparedTerm::Lit(a), Val::Literal(b)) => a == b,
-            (PreparedTerm::Capture(i), Val::Temp(k)) => *k < n_caps && i == k,
-            (PreparedTerm::Bound(j), Val::Temp(k)) => *j < n_bound && *k == n_caps + j,
-            (PreparedTerm::App { head, args }, Val::Temp(k)) => {
-                let step = k.checked_sub(n_caps + n_bound).map(|k| &self.insts[k]);
-                let Some(AxiomInst::Val(AxiomPure::App {
-                    func,
-                    type_args,
-                    args: of,
-                })) = step
-                else {
-                    return false;
-                };
-                let same_head = matches!(head, crate::verify::rewrite::TermHead::Func { func: f, type_args: tys }
-                    if f == func && tys[..] == type_args[..]);
-                same_head
-                    && args.len() == of.len()
-                    && args
-                        .iter()
-                        .zip(of)
-                        .all(|(a, v)| self.is_built_as(v, a, n_bound))
-            }
-            _ => false,
-        }
     }
 
     /// Append a step (operands already canonical) and return its temp.

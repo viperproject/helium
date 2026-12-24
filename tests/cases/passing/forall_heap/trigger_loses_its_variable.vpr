@@ -1,0 +1,26 @@
+field f: Int
+domain D {
+  function g(x: Ref): Bool
+  function q(x: Ref, y: Int): Bool
+  function t(y: Int): Bool
+}
+
+// Under `i == r`, `i.f` is the value of `r.f`, a constant, so the trigger `t(i.f)` does not
+// name `i` there. If the first read of `i.f` is such a one, the trigger is dropped for the
+// whole quantifier, and Z3 chooses its own.
+// In the names, a chunk is a permission `acc(r.f)`, and a set a quantified permission.
+
+method chunk_then_set(r: Ref, a: Ref, A: Set[Ref])
+  requires acc(r.f) && (forall j: Ref :: { j in A } j in A ==> acc(j.f)) && a in A
+{
+  inhale forall i: Ref :: { t(i.f) }
+    (i == r ==> q(i, i.f)) && (i in A ==> t(i.f)) && g(i)
+  assert q(r, r.f) && t(a.f) && g(a)
+}
+
+method two_chunks(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f)
+{
+  inhale forall i: Ref :: { t(i.f) } (i == r ==> q(i, i.f)) && (i == s ==> q(i, i.f))
+  assert q(r, r.f) && q(s, s.f)
+}

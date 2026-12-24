@@ -1,0 +1,29 @@
+// KNOWN LIMITATION: "assertion failed".
+//
+// A quantifier is stated again after a value that it reads was changed, or after
+// its permissions were split up differently. It reads other values then, so it
+// follows from the first statement only by an instance at its own variable, and no
+// trigger gives one.
+//
+// Should VERIFY (Silicon fails, too).
+field f: Int
+domain D {
+  function g(x: Ref): Bool
+}
+
+method value_changed(r: Ref, S: Set[Ref])
+  requires (forall j: Ref :: { j in S } j in S ==> acc(j.f)) && acc(r.f)
+{
+  inhale forall i: Ref :: { g(i) } (i == r || i in S) ==> (i == r ? i.f : i.f) > 0
+  r.f := 3
+  assert forall i: Ref :: { g(i) } (i == r || i in S) ==> (i == r ? i.f : i.f) > 0 //~ ERROR: assertion failed
+}
+
+method split_differently(S: Set[Ref], r: Ref, x: Int)
+  requires (forall j: Ref :: { j in S } j in S ==> acc(j.f)) && r in S
+{
+  inhale forall i: Ref :: { g(i) } (i in S ==> i.f > x) && (i == r ==> i.f > x)
+  exhale acc(r.f, 1/2)
+  inhale acc(r.f, 1/2)
+  assert forall i: Ref :: { g(i) } (i in S ==> i.f > x) && (i == r ==> i.f > x) //~ ERROR: assertion failed
+}

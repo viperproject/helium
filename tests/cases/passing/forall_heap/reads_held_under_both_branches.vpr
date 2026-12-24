@@ -1,0 +1,18 @@
+// suite: no-z3
+// Each location is held by two permissions, one for each value of `c`.
+field f: Int
+domain D {
+  function g(x: Ref): Bool
+}
+predicate P(r: Ref, s: Ref, c: Bool) {
+  r != s && (!c ==> acc(r.f)) && (c ==> acc(s.f)) && (c ==> acc(r.f)) && (!c ==> acc(s.f)) &&
+  forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i == s ==> i.f == 0)
+}
+
+method both_branches(r: Ref, s: Ref, c: Bool)
+  requires P(r, s, c)
+{
+  unfold P(r, s, c)
+  inhale g(r) && g(s)
+  assert r.f == 1
+}

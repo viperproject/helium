@@ -1,0 +1,27 @@
+// suite: no-z3
+// The quantified permission is stated twice, and another permission holds the later read
+// of its body the second time. `A(c(a))` needs a chain of two instances: the trigger
+// `s(c(a))` comes from the instance at `a`.
+field f: Int
+domain D {
+  function s(x: Ref): Bool
+  function c(x: Ref): Ref
+  function z(b: Bool): Bool
+  axiom { forall b: Bool :: { z(b) } z(b) }
+}
+predicate A(x: Ref)
+
+method later_read(r: Ref, q: Ref, a: Ref, R: Set[Ref], Q: Set[Ref])
+  requires r in R && q in Q
+  requires forall j: Ref :: { j in Q } j in Q ==> acc(j.f, 1/2)
+{
+  inhale forall j: Ref :: { j in R } j in R ==> acc(j.f, 1/2)
+  inhale forall i: Ref :: { s(i) }
+    (i == q ==> i.f == i.f) && (i == r ==> i.f == i.f) && z(s(c(i))) ==> acc(A(i), 1/2)
+  exhale forall j: Ref :: { j in R } j in R ==> acc(j.f, 1/2)
+  inhale acc(r.f, 1/2)
+  inhale forall i: Ref :: { s(i) }
+    (i == q ==> i.f == i.f) && (i == r ==> i.f == i.f) && z(s(c(i))) ==> acc(A(i), 1/2)
+  inhale s(a)
+  exhale acc(A(c(a)), 1/2)
+}

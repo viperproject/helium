@@ -1,0 +1,32 @@
+// KNOWN LIMITATION: "assertion failed".
+//
+// A function is called in a quantifier that is asserted. What its postcondition
+// says of the result is not known at the variable that stands for `i`.
+//
+// The first read of `i.f` in `after_another_read` is of another location. It makes
+// no difference.
+//
+// Should VERIFY (Silicon does).
+field f: Int
+domain D {
+  function g(x: Ref): Bool
+}
+
+function val(x: Ref): Int
+  requires acc(x.f, wildcard)
+  ensures result == x.f
+{
+  x.f
+}
+
+method alone(s: Ref)
+  requires acc(s.f) && s.f == 2
+{
+  assert forall i: Ref :: { g(i) } i == s ==> val(i) == 2 //~ ERROR: assertion failed
+}
+
+method after_another_read(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  assert forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i == s && i.f != 1 ==> val(i) == 2) //~ ERROR: assertion failed
+}

@@ -838,8 +838,8 @@ pub(crate) fn eval_pure_inst(
             (id, recipe)
         }
         // A resolved read of a quantified permission's body: its stand-in.
-        PureInst::Deref(hv, loc)
-            if let Some((_, read)) = ResolvedRead::find(&state.read_maps.reads, hv, loc) =>
+        PureInst::Deref(_, loc)
+            if let Some(read) = ResolvedRead::find(&state.read_maps.reads, state.vals.len()) =>
         {
             let id = match read.stand {
                 Stand::Value(v) => v,

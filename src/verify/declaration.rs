@@ -2225,66 +2225,71 @@ pub(crate) fn prepare_trig_term(
     binder_base: usize,
     slot: &crate::dhash::HashMap<usize, usize>,
     read: &dyn Fn(
-        &vmir::HeapVal,
+        &vmir::TrigTerm,
         crate::verify::rewrite::PreparedTerm,
     ) -> Result<crate::verify::rewrite::PreparedTerm, VerifyError>,
 ) -> Result<crate::verify::rewrite::PreparedTerm, VerifyError> {
-    use crate::verify::rewrite::{PreparedTerm, TermHead};
+    use crate::verify::rewrite::PreparedTerm;
     Ok(match term {
         vmir::TrigTerm::Var(k) if *k >= binder_base => PreparedTerm::Bound(k - binder_base),
         vmir::TrigTerm::Var(k) => PreparedTerm::Capture(slot[k]),
         vmir::TrigTerm::Lit(lit) => PreparedTerm::Lit(lit.clone()),
         vmir::TrigTerm::Wild => PreparedTerm::Wild,
-        vmir::TrigTerm::Read { heap, loc } => read(
-            heap,
+        vmir::TrigTerm::Read { loc, .. } => read(
+            term,
             prepare_trig_term(alloc, loc, binder_base, slot, read)?,
         )?,
         vmir::TrigTerm::App {
             head,
             type_args,
             args,
-        } => {
-            let func = |func| TermHead::Func {
-                func,
-                type_args: type_args.iter().cloned().collect(),
-            };
-            let head = match head {
-                vmir::TrigHead::Func(id) | vmir::TrigHead::Loc(id) => {
-                    func(crate::verify::func_registry::func_id_for_member(*id))
-                }
-                vmir::TrigHead::AdtCons { adt, variant } => func(alloc.cons(*adt, *variant)),
-                vmir::TrigHead::AdtProj {
-                    adt,
-                    variant,
-                    field,
-                } => func(alloc.proj(*adt, *variant, *field)),
-                vmir::TrigHead::AdtIs { adt, variant } => func(alloc.adt_is(*adt, *variant)),
-                vmir::TrigHead::Coll(op) => {
-                    assert_eq!(
-                        type_args.len(),
-                        op.kind().arity(),
-                        "a `{op:?}` trigger names its collection's type arguments: {type_args:?}"
-                    );
-                    TermHead::Coll(type_args.iter().cloned().collect(), *op)
-                }
-                vmir::TrigHead::CollLit(kind) => {
-                    let [elem_ty] = &type_args[..] else {
-                        panic!(
-                            "a `{kind:?}` literal trigger names its element type: {type_args:?}"
-                        );
-                    };
-                    TermHead::CollLit(*kind, elem_ty.clone())
-                }
-            };
-            PreparedTerm::App {
-                head,
-                args: args
-                    .iter()
-                    .map(|a| prepare_trig_term(alloc, a, binder_base, slot, read))
-                    .collect::<Result<_, _>>()?,
-            }
-        }
+        } => PreparedTerm::App {
+            head: trig_head(alloc, head, type_args),
+            args: args
+                .iter()
+                .map(|a| prepare_trig_term(alloc, a, binder_base, slot, read))
+                .collect::<Result<_, _>>()?,
+        },
     })
+}
+
+/// The head of a trigger term as the e-graph speaks of it (see [`prepare_trig_term`]).
+pub(crate) fn trig_head(
+    alloc: &crate::verify::func_registry::FuncRegistry,
+    head: &vmir::TrigHead,
+    type_args: &[Type],
+) -> crate::verify::rewrite::TermHead {
+    use crate::verify::rewrite::TermHead;
+    let func = |func| TermHead::Func {
+        func,
+        type_args: type_args.iter().cloned().collect(),
+    };
+    match head {
+        vmir::TrigHead::Func(id) | vmir::TrigHead::Loc(id) => {
+            func(crate::verify::func_registry::func_id_for_member(*id))
+        }
+        vmir::TrigHead::AdtCons { adt, variant } => func(alloc.cons(*adt, *variant)),
+        vmir::TrigHead::AdtProj {
+            adt,
+            variant,
+            field,
+        } => func(alloc.proj(*adt, *variant, *field)),
+        vmir::TrigHead::AdtIs { adt, variant } => func(alloc.adt_is(*adt, *variant)),
+        vmir::TrigHead::Coll(op) => {
+            assert_eq!(
+                type_args.len(),
+                op.kind().arity(),
+                "a `{op:?}` trigger names its collection's type arguments: {type_args:?}"
+            );
+            TermHead::Coll(type_args.iter().cloned().collect(), *op)
+        }
+        vmir::TrigHead::CollLit(kind) => {
+            let [elem_ty] = type_args else {
+                panic!("a `{kind:?}` literal trigger names its element type: {type_args:?}");
+            };
+            TermHead::CollLit(*kind, elem_ty.clone())
+        }
+    }
 }
 
 /// Lower an axiom/quantifier body's inst stream into registry-resolved pure
@@ -2292,7 +2297,7 @@ pub(crate) fn prepare_trig_term(
 /// which has no registry access at rule-application time. `names` resolves a
 /// member to its source name, needed for the display label of a minted `f%pre`
 /// token (the registry holds no interner). Every operand is passed through
-/// `rename` (into the recipe's temp space). A `Deref` that `read` resolves
+/// `rename` (into the recipe's temp space). The `j`th `Deref`, if `read` resolves it,
 /// compiles as its [`ReadStep`](crate::verify::quant::ReadStep) says; any other
 /// `Deref` is refused.
 ///
@@ -2304,7 +2309,7 @@ pub(crate) fn prepare_body(
     names: &dyn Fn(MemberId) -> String,
     insts: &[vmir::Inst],
     rename: &dyn Fn(&Val) -> Val,
-    read: &dyn Fn(&vmir::HeapVal, &Val) -> Option<crate::verify::quant::ReadStep>,
+    read: &dyn Fn(usize) -> Option<crate::verify::quant::ReadStep>,
     spliced: &[crate::verify::quant::SnapshotSteps],
 ) -> Result<
     (
@@ -2332,10 +2337,12 @@ pub(crate) fn prepare_body(
         out.push(crate::verify::cert::map_operands(&i, rename))
     };
     let mut spliced = spliced.iter();
+    let mut n_reads = 0;
     for inst in insts {
-        if let InstKind::Pure(_, PureInst::Deref(heap, addr)) = &inst.kind
-            && let Some(step) = read(heap, addr)
+        if let InstKind::Pure(_, PureInst::Deref(_, addr)) = &inst.kind
+            && let Some(step) = read(n_reads)
         {
+            n_reads += 1;
             if let crate::verify::quant::ReadStep::Lookup(kind, map) = step {
                 out.push(AxiomInst::Val(AxiomPure::App {
                     func: alloc.value_map(&kind).lookup,
