@@ -586,8 +586,6 @@ where
         };
         self.covers.push(ResolvedRead {
             temp: state.vals.len(),
-            heap: *heap,
-            addr: addr.clone(),
             kind: loc.kind,
             stand,
             recipe,

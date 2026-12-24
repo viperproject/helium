@@ -1,0 +1,89 @@
+// KNOWN LIMITATION: "assertion failed", "insufficient permission".
+//
+// A quantifier reads one location in two places, and the reads are held by two permissions.
+// Each read has the value of its own permission, and nothing says that the two are equal.
+//
+// Should VERIFY (Silicon does).
+field f: Int
+field next: Ref
+domain D {
+  function g(x: Ref): Bool
+  function q(x: Ref, y: Int): Bool
+}
+define HALVES(S) (forall j: Ref :: { j in S } j in S ==> acc(j.f, 1/2))
+define KNOWN(r, S) (forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i in S ==> q(i, i.f)))
+
+method two_single_permissions(r: Ref, s: Ref)
+  requires acc(r.f, 1/2) && acc(s.f, 1/2)
+{
+  inhale forall i: Ref :: { g(i) } (i == r ==> i.f > 0) && (i == s ==> q(i, i.f))
+  if (r == s) {
+    inhale g(r)
+    assert q(r, r.f) && r.f > 0 //~ ERROR: assertion failed
+  }
+}
+
+method single_and_quantified(r: Ref, S: Set[Ref])
+  requires acc(r.f, 1/2) && HALVES(S) && r in S && g(r) && KNOWN(r, S)
+{
+  assert q(r, 1) //~ ERROR: assertion failed
+}
+
+method two_quantified(A: Set[Ref], B: Set[Ref])
+  requires HALVES(A) && HALVES(B)
+{
+  assert forall i: Ref :: { g(i) } i in B ==> (i in A ? i.f : i.f) == i.f //~ ERROR: assertion failed
+}
+
+method peek(x: Ref)
+  requires acc(x.f, 1/2)
+  ensures acc(x.f, 1/2)
+
+// After the call one permission holds half of `x.f`, and the set the other half.
+method half_given_back(S: Set[Ref], x: Ref)
+  requires x in S && (forall j: Ref :: { j in S } j in S ==> acc(j.f))
+  requires forall j: Ref :: { j in S } j in S ==> j.f > 0
+{
+  peek(x)
+  assert forall i: Ref :: { i in S } i in S ==> i.f > 0 && (i == x ==> i.f > 0) //~ ERROR: assertion failed
+}
+
+method condition_of_a_permission(S: Set[Ref], r: Ref)
+  requires acc(r.next, 1/2) && r in S
+  requires forall j: Ref :: { j in S } j in S ==> acc(j.next, 1/2)
+  requires forall j: Ref :: { j in S } j in S ==> j.next != null
+{
+  inhale forall i: Ref :: { i in S }
+    i in S && i.next != null && (i == r ==> i.next != null) ==> acc(i.f)
+  r.f := 1 //~ ERROR: insufficient permission
+}
+
+predicate Both(r: Ref, S: Set[Ref]) { acc(r.f, 1/2) && HALVES(S) }
+
+method in_a_predicate(r: Ref, S: Set[Ref])
+  requires Both(r, S) && r in S && g(r) && unfolding Both(r, S) in KNOWN(r, S)
+{
+  assert q(r, 1) //~ ERROR: assertion failed
+}
+
+function known(r: Ref, S: Set[Ref]): Bool
+  requires acc(r.f, 1/2) && HALVES(S)
+{ KNOWN(r, S) }
+
+method of_a_function(r: Ref, S: Set[Ref])
+  requires acc(r.f, 1/2) && HALVES(S) && r in S && g(r) && known(r, S)
+{
+  assert q(r, 1) //~ ERROR: assertion failed
+}
+
+function val(x: Ref): Int
+  requires acc(x.f, wildcard)
+{ x.f }
+
+// The reads are not even written alike.
+method read_in_a_call(r: Ref, S: Set[Ref])
+  requires acc(r.f, 1/2) && HALVES(S) && r in S && g(r)
+{
+  inhale forall i: Ref :: { g(i) } (i == r ==> val(i) == 1) && (i in S ==> q(i, i.f))
+  assert q(r, 1) //~ ERROR: assertion failed
+}

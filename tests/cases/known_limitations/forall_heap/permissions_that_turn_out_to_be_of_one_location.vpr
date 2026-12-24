@@ -1,0 +1,57 @@
+// KNOWN LIMITATION: "assertion failed".
+//
+// Two permissions of one location have one value, but each keeps its own, and nothing says that
+// they are equal. Here the value is known of one permission, and the other one is read.
+//
+// Should VERIFY (Silicon does).
+field f: Int
+field h: Int
+domain D {
+  function g(x: Ref): Bool
+  function q(x: Ref, y: Int): Bool
+}
+
+method without_a_quantifier(r: Ref, s: Ref)
+  requires acc(r.f, 1/2) && acc(s.f, 1/2)
+{
+  inhale q(s, s.f)
+  if (r == s) {
+    assert q(r, r.f) //~ ERROR: assertion failed
+  }
+}
+
+// Only the second permission is read.
+method read_through_the_second(r: Ref, s: Ref)
+  requires acc(r.f, 1/2) && acc(s.f, 1/2)
+{
+  inhale forall i: Ref :: { g(i) } i == s ==> q(i, i.f)
+  if (r == s) {
+    inhale g(r)
+    assert q(r, r.f) //~ ERROR: assertion failed
+  }
+}
+
+// The value of `b.f` is known of `acc(b.f, 1/2)`, and the quantifier reads it in `S`.
+method known_of_a_single_permission(S: Set[Ref], b: Ref, c: Ref)
+  requires b != c && S == Set(b, c)
+  requires forall j: Ref :: { j in S } j in S ==> acc(j.f, 1/2)
+  requires acc(b.f, 1/2) && acc(c.f, 1/2) && b.f == 0 && c.f == 1
+{
+  assert forall i: Ref :: { g(i) } (i == c ==> i.f != 0) && (i in S ==> i.f != 5) //~ ERROR: assertion failed
+}
+
+// `pass` takes a part of the permission to `S` and gives it back. Its postcondition reads the
+// values in the part that came back, and the last statement in the part that stayed.
+define VALUES(S, p) (forall j: Ref :: { j in S } j in S ==> acc(j.f, p))
+define POSITIVE(r, S) (forall j: Ref :: { j.h } j in S && (j == r ==> j.f != 0) && j.f > 0 ==> acc(j.h))
+
+method pass(r: Ref, S: Set[Ref])
+  requires acc(r.f, 1/2) && VALUES(S, 1/4) && POSITIVE(r, S)
+  ensures acc(r.f, 1/2) && VALUES(S, 1/4) && POSITIVE(r, S)
+
+method given_back(r: Ref, S: Set[Ref])
+  requires acc(r.f, 1/2) && VALUES(S, 1/2) && POSITIVE(r, S)
+{
+  pass(r, S)
+  exhale POSITIVE(r, S) //~ ERROR: insufficient permission
+}

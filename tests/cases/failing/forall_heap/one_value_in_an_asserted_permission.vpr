@@ -1,0 +1,24 @@
+// As `one_value_for_two_reads.vpr`, where the reads stand in an `assert` of a quantified
+// permission, or beside one. Both claims are false.
+field f: Int
+domain D {
+  function g(x: Ref): Bool
+}
+predicate P(x: Ref, v: Int)
+
+method beside_the_permission(r: Ref, s: Ref, S: Set[Ref])
+  requires acc(r.f, 1/2) && (forall j: Ref :: { j in S } j in S ==> acc(j.f, 1/2))
+  requires r in S && s in S && r != s && r.f == 1
+{
+  assert (forall j: Ref :: { j in S } j in S ==> acc(j.f, 1/2)) && acc(r.f, 1/2)
+  assert (forall j: Ref :: { j in S } j in S ==> acc(j.f, 1/2)) && acc(r.f, 1/2) && (forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i in S ==> i.f == 1)) //~ ERROR: assertion failed
+}
+
+method in_the_location(S: Set[Ref], a: Ref, b: Ref)
+  requires (forall j: Ref :: { j in S } j in S ==> acc(j.f)) && acc(a.f)
+  requires !(a in S) && b in S && a.f == 1 && b.f == 2
+  requires forall i: Ref :: { i in S } i in S || i == a ==> acc(P(i, 1))
+{
+  assert forall i: Ref :: { i in S } i in S || i == a ==> acc(P(i, 1))
+  assert forall i: Ref :: { i in S } (i == a ==> i.f >= 0) && (i in S || i == a) ==> acc(P(i, i.f)) //~ ERROR: insufficient permission
+}

@@ -1,0 +1,135 @@
+field f: Int
+field h: Int
+field p: Perm
+predicate P(x: Ref, y: Int)
+predicate Both(r: Ref, s: Ref) {
+  acc(r.f) && acc(s.f) &&
+  forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i == s ==> i.f == 2)
+}
+function both(r: Ref, s: Ref): Bool
+  requires acc(r.f) && acc(s.f)
+{
+  forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i == s ==> i.f == 2)
+}
+domain D {
+  function g(x: Ref): Bool
+  function q(x: Ref, y: Int): Bool
+}
+
+// `i.f` is `r.f` where `i == r` and `s.f` where `i == s`: the value under one
+// guard says nothing about the read under the other.
+
+method inhaled_fact_is_consistent(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  inhale forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i == s ==> i.f == 2)
+  inhale g(s)
+  assert false //~ ERROR: assertion failed
+}
+
+method second_read_wrong(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  assert forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i == s ==> i.f == 1) //~ ERROR: assertion failed
+}
+
+// The locations of `S` are read in the other arm of the inner condition.
+method read_in_the_other_arm(r: Ref, S: Set[Ref])
+  requires (forall j: Ref :: { j in S } j in S ==> acc(j.f)) && acc(r.f)
+{
+  r.f := 3
+  assert forall i: Ref :: { g(i) } (i == r || i in S) ==> (i == r ? i.f : i.f) > 0 //~ ERROR: assertion failed
+}
+
+method callee(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f)
+  ensures acc(r.f) && acc(s.f)
+  ensures forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i == s ==> i.f == 2)
+
+method ensured_fact_is_consistent(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f)
+{
+  callee(r, s)
+  inhale g(r) && g(s)
+  assert false //~ ERROR: assertion failed
+}
+
+method location_of_the_other_read(r: Ref, s: Ref)
+  requires r != s && acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  inhale forall i: Ref :: { i.f } (i == r || i == s) ==>
+    ((i == r ? i.f : 0) >= 0 ==> P(i, i.f))
+  exhale P(s, 1) //~ ERROR: insufficient permission
+}
+
+method exists_with_the_other_value(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  inhale g(r) && g(s)
+  assert exists i: Ref :: { g(i) } (i == r && i.f == 3) || (i == s && i.f == 1) //~ ERROR: assertion failed
+}
+
+// The trigger is a read, too: it matches the value of `r.f` only at `r`.
+method trigger_reads_the_other_location(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  inhale forall i: Ref :: { q(i, i.f) } (i == r ==> q(i, i.f)) && (i == s ==> q(i, i.f))
+  assert q(s, 1) //~ ERROR: assertion failed
+}
+
+method predicate_body_is_consistent(r: Ref, s: Ref)
+  requires Both(r, s)
+{
+  unfold Both(r, s)
+  inhale g(r) && g(s)
+  assert false //~ ERROR: assertion failed
+}
+
+method function_body_is_consistent(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f) && both(r, s)
+{
+  inhale g(r) && g(s)
+  assert false //~ ERROR: assertion failed
+}
+
+method old_reads_are_consistent(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  r.f := 5
+  s.f := 6
+  inhale forall i: Ref :: { g(i) }
+    (i == r ==> old(i.f) == 1 && i.f == 5) && (i == s ==> old(i.f) == 2 && i.f == 6)
+  inhale g(r) && g(s)
+  assert false //~ ERROR: assertion failed
+}
+
+method condition_of_the_other_read(r: Ref, s: Ref)
+  requires r != s && acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  inhale forall i: Ref :: { g(i) }
+    (i == r || i == s) && (i == r ==> i.f == 1) && (i == s ==> i.f == 1) ==> acc(i.h)
+  inhale g(r) && g(s)
+  assert perm(s.h) == write //~ ERROR: assertion failed
+}
+
+method amount_of_the_other_read(r: Ref, s: Ref)
+  requires r != s && acc(r.p) && acc(s.p) && r.p == 1/2 && s.p == 1/4
+{
+  inhale forall i: Ref :: { g(i) } i == r || i == s ==> acc(i.f, i == r ? i.p : i.p)
+  inhale g(r) && g(s)
+  assert perm(s.f) == 1/2 //~ ERROR: assertion failed
+}
+
+predicate Condition(r: Ref, s: Ref) {
+  acc(r.f) && acc(s.f) && forall i: Ref :: { g(i) }
+    (i == r || i == s) && (i == r ==> i.f == 1) && (i == s ==> i.f == 1) ==> acc(i.h)
+}
+
+method condition_in_a_predicate(r: Ref, s: Ref)
+  requires Condition(r, s) && r != s
+{
+  unfold Condition(r, s)
+  inhale g(r) && g(s)
+  assume r.f == 1 && s.f == 2
+  assert perm(s.h) == write //~ ERROR: assertion failed
+}

@@ -1,0 +1,38 @@
+// suite: no-z3
+field f: Int
+field next: Ref
+domain D {
+  function g(x: Ref): Bool
+  function c(x: Ref, y: Ref): Ref
+}
+
+// Written out, the last receiver has 2^20 parts.
+method shared(a: Ref)
+  requires forall j: Ref :: { j.f } acc(j.f)
+  requires forall j: Ref :: { j.next } acc(j.next)
+{
+  inhale forall i: Ref :: { g(i) }
+    (let t0 == (c(i, i).next) in
+    (let t1 == (c(t0, t0).next) in
+    (let t2 == (c(t1, t1).next) in
+    (let t3 == (c(t2, t2).next) in
+    (let t4 == (c(t3, t3).next) in
+    (let t5 == (c(t4, t4).next) in
+    (let t6 == (c(t5, t5).next) in
+    (let t7 == (c(t6, t6).next) in
+    (let t8 == (c(t7, t7).next) in
+    (let t9 == (c(t8, t8).next) in
+    (let t10 == (c(t9, t9).next) in
+    (let t11 == (c(t10, t10).next) in
+    (let t12 == (c(t11, t11).next) in
+    (let t13 == (c(t12, t12).next) in
+    (let t14 == (c(t13, t13).next) in
+    (let t15 == (c(t14, t14).next) in
+    (let t16 == (c(t15, t15).next) in
+    (let t17 == (c(t16, t16).next) in
+    (let t18 == (c(t17, t17).next) in
+    (let t19 == (c(t18, t18).next) in
+    t19.f == 1 && i.f == 2))))))))))))))))))))
+  inhale g(a)
+  assert a.f == 2
+}

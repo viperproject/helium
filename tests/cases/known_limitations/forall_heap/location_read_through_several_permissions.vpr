@@ -1,0 +1,30 @@
+// KNOWN LIMITATION: "insufficient permission".
+//
+// The location of a quantified permission reads the heap at a place that only
+// several permissions together hold for every `i`. The read is then a `lookup` in
+// a map of all of them. The location `P(i, lookup(map, f(i)))` is also the
+// trigger, and the exhaled `P(s, 1)` matches it only if the graph has that lookup
+// at `s` already.
+//
+// The first read of `i.f` in `after_a_guarded_read` is held by one of them alone.
+// It makes no difference.
+//
+// Should VERIFY (Silicon does).
+field f: Int
+predicate P(x: Ref, y: Int)
+
+method alone(R: Set[Ref], s: Ref)
+  requires (forall j: Ref :: { j in R } j in R ==> acc(j.f)) && acc(s.f)
+  requires !(s in R) && s.f == 1
+{
+  inhale forall i: Ref :: i in R || i == s ==> P(i, i.f)
+  exhale P(s, 1) //~ ERROR: insufficient permission
+}
+
+method after_a_guarded_read(R: Set[Ref], s: Ref)
+  requires (forall j: Ref :: { j in R } j in R ==> acc(j.f)) && acc(s.f)
+  requires !(s in R) && s.f == 1
+{
+  inhale forall i: Ref :: (i == s ==> i.f >= 0) && (i in R || i == s) ==> P(i, i.f)
+  exhale P(s, 1) //~ ERROR: insufficient permission
+}

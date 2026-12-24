@@ -185,9 +185,8 @@ fn render_resolved(
     for (j, read) in r.reads.iter().enumerate() {
         let _ = writeln!(
             out,
-            "read {j}: {}[{}] -> {}   ({})",
-            read.heap,
-            read.addr,
+            "read {j}: e{} -> {}   ({})",
+            read.temp,
             stand(ctx, read.stand),
             kind_name(ctx, &read.kind)
         );
