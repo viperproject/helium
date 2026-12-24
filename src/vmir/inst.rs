@@ -134,8 +134,14 @@ pub enum InstKind {
     /// never reach the e-graph as a term. Block-local — a permission has no
     /// join, so nothing carries one across a block boundary.
     Perm(PermInst),
-    /// Assume a boolean fact. Produces no value.
-    Assume(Val),
+    /// Assume the boolean `fact`. Produces no value.
+    ///
+    /// With `export` (rendered `assume export`), whoever uses the body is told `fact` as well,
+    /// under the instruction's path condition: whoever inhales or exhales the resource, once
+    /// the permissions in front of it came in or were taken, and whoever calls the function.
+    /// It is told, not asked for: whoever exhales the resource proves its Boolean only. The
+    /// functions that `fact` calls do not unfold by it.
+    Assume { fact: Val, export: bool },
     /// Assert a boolean obligation. Produces no value.
     Assert(Val),
     /// Refute a boolean: verification succeeds iff it is **not** provable.
@@ -199,7 +205,7 @@ impl Inst {
         }
         match &self.kind {
             InstKind::Pure(_, pi) => pi.for_each_operand(f),
-            InstKind::Assume(v) | InstKind::Assert(v) | InstKind::Refute(v) => f(v),
+            InstKind::Assume { fact: v, .. } | InstKind::Assert(v) | InstKind::Refute(v) => f(v),
             // The condition of a permission `ite` is a *value* operand, and so is
             // an arm's concrete amount: a captured `p` in `c ? p : 0` (a gated
             // quantified permission) must be in the capture list. A `Temp` arm
@@ -290,7 +296,10 @@ impl<'a> Display for VmirDisplay<'a, (usize, usize, usize, &'a [Inst])> {
                     )?;
                     p_idx += 1;
                 }
-                InstKind::Assume(v) => writeln!(f, "{indent}{}assume {v}", PcPrefix(&inst.pc))?,
+                InstKind::Assume { fact, export } => {
+                    let export = if *export { "export " } else { "" };
+                    writeln!(f, "{indent}{}assume {export}{fact}", PcPrefix(&inst.pc))?
+                }
                 InstKind::Assert(v) => {
                     writeln!(f, "{indent}{}assert {v}{heap}", PcPrefix(&inst.pc))?
                 }

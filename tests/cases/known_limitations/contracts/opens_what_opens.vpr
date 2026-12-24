@@ -1,0 +1,21 @@
+// KNOWN LIMITATION: should verify, is rejected. Silicon and Carbon verify it.
+//
+// Whoever uses a contract knows what the predicates say that it opens, but not what the
+// predicates say that are opened in the bodies of those. If a body opens two others, all
+// levels together would be twice as many facts for each level. The repair is to state the
+// facts of the next level only when a proof asks for them.
+predicate Inner(i: Int) { 0 <= i }
+predicate Outer(i: Int) { acc(Inner(i)) && (unfolding acc(Inner(i)) in true) }
+
+method unfolds(i: Int)
+  requires acc(Outer(i))
+{
+  unfold Outer(i)
+  assert 0 <= i
+}
+
+method through_a_contract(i: Int)
+  requires acc(Outer(i)) && (unfolding acc(Outer(i)) in true)
+{
+  assert 0 <= i //~ ERROR: assertion failed
+}

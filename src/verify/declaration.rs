@@ -462,7 +462,7 @@ fn eval_resource_body_inst(
                 return Err(VerifyError::AssertionFailed);
             }
         }
-        InstKind::Assume(val) => eval_assume(ctx, state, inst, val),
+        InstKind::Assume { fact, export } => eval_assume(ctx, state, inst, fact, *export)?,
         InstKind::Refute(_) => {
             return Err(VerifyError::Unimplemented("`refute` in a resource body"));
         }
@@ -470,12 +470,28 @@ fn eval_resource_body_inst(
     Ok(())
 }
 
-/// Take `val` for true, behind the path condition: an `assume` inside a branch holds only on
-/// that branch (reversed to match `implication`'s innermost-first fold).
-fn eval_assume(ctx: &mut VerifyContext<'_>, state: &EvalState, inst: &Inst, val: &Val) {
-    let id = state.get_val(ctx, val);
+/// Take `fact` for true, behind the path condition: an `assume` inside a branch holds only on
+/// that branch (reversed to match `implication`'s innermost-first fold). With `export` the
+/// users of the body are told it.
+fn eval_assume(
+    ctx: &mut VerifyContext<'_>,
+    state: &EvalState,
+    inst: &Inst,
+    fact: &Val,
+    export: bool,
+) -> Result<(), VerifyError> {
+    let id = state.get_val(ctx, fact);
     let pc_lits = collect_pc_lits(ctx, state, inst);
     ctx.assume_guarded(id, pc_lits.iter().rev().copied());
+    if export {
+        let rb = ctx.recipe.as_mut().ok_or(VerifyError::Unimplemented(
+            "`assume export` in a method, whose body nobody uses",
+        ))?;
+        let fact = state.require_recipe(fact, "purify: exported fact without a recipe")?;
+        let guards = state.recipe_pc(&inst.pc)?;
+        rb.record_fact(fact, guards);
+    }
+    Ok(())
 }
 
 fn eval_method_inst(
@@ -507,7 +523,7 @@ fn eval_method_inst(
             let p = eval_perm_inst(ctx, state, pi);
             state.push_perm(p, pi.clone());
         }
-        InstKind::Assume(val) => eval_assume(ctx, state, inst, val),
+        InstKind::Assume { fact, export } => eval_assume(ctx, state, inst, fact, *export)?,
         InstKind::Assert(val) => {
             // TODO(heap-consolidation): `inst.heap` carries the heap this obligation
             // is checked in — once wired, consolidate it (materialise aliasing/
@@ -537,8 +553,8 @@ fn eval_method_inst(
                 }
                 return Err(VerifyError::AssertionFailed);
             }
-            // An assert in a body **publishes nothing**. `ensures` is a
-            // function's single export mechanism (`post_fact`, built from the
+            // An assert in a body **publishes nothing**. What a function tells of
+            // its result is its `ensures` (`post_fact`, built from the
             // declaration link), and this assert — the exit `f#ensures(..)`, or a
             // heap-free callee's `g#requires(gargs)` — is a pure obligation:
             // discharged here and dropped. Silicon likewise hands a caller the
@@ -918,7 +934,7 @@ fn walk_single_slot(
     // location is read through all its holders, as a `Deref` is, and the read
     // names a set's value by the slot address's recipe.
     let read_r = ReadRecipe {
-        addr: slot_term_recipe(ctx, w, addr_r, recipes),
+        addr: resource_term_recipe(ctx, w.call_r, addr_r, recipes),
     };
     let loc = Loc {
         kind: kind.clone(),
@@ -1090,14 +1106,14 @@ fn walk_qp_slot(
     }
     let cap_recipes = caps_r
         .iter()
-        .map(|(_, r)| slot_term_recipe(ctx, w, r, recipes))
+        .map(|(_, r)| resource_term_recipe(ctx, w.call_r, r, recipes))
         .collect::<Option<Rc<[Val]>>>();
     // What stands for the body's heap reads: values of earlier slots, or, for a read in
     // `old(..)`, a value in the snapshot of the heap before, which a postcondition takes
     // as an argument. So each is read in the heap the body names.
     let stands = reads.1.iter().map(|r| Value {
         id: r.build(ctx, resolve, w.pc_lits),
-        recipe: slot_term_recipe(ctx, w, r, recipes),
+        recipe: resource_term_recipe(ctx, w.call_r, r, recipes),
     });
     let stands = stands.collect();
     let mut caps = crate::verify::heap::Captures {
@@ -1320,17 +1336,17 @@ fn slot_held_recipe(
     Some(present.map_or(vmir::TRUE, |present| rb.emit_steps(&steps, &present)))
 }
 
-/// The recipe of a term of a footprint slot (its address, a captured value of
-/// its quantifier body), `term_r` spliced over the call's arguments and the
-/// earlier slots' values (whose recipes are `recipes`). `None` outside a
-/// certificate walk and when an operand has no recipe.
-fn slot_term_recipe(
+/// The recipe of a term of a resource (a slot's address, a captured value of its
+/// quantifier body, the resource's condition), `term_r` spliced over the call's
+/// arguments and the earlier slots' values (whose recipes are `recipes`). `None`
+/// outside a certificate walk and when an operand has no recipe.
+fn resource_term_recipe(
     ctx: &mut VerifyContext<'_>,
-    w: &SlotWalk<'_>,
+    call_r: Option<&CallRecipe>,
     term_r: &BodyRecipe,
     recipes: &[Option<Val>],
 ) -> Option<Val> {
-    let args = &w.call_r?.args;
+    let args = &call_r?.args;
     let values: Vec<Val> = recipes.iter().cloned().collect::<Option<_>>()?;
     let rb = ctx.recipe.as_mut()?;
     let mut steps = Vec::new();
@@ -1538,6 +1554,7 @@ fn eval_resource_op(
     } else {
         (ValueSource::ReadHeap(base_h.clone()), Direction::Consume)
     };
+    let call_r = call_recipe(ctx, state, &call.args, &inst.pc);
     let FootprintResult {
         heap: out,
         bool,
@@ -1551,7 +1568,7 @@ fn eval_resource_op(
         certs,
         call.resource,
         &args,
-        call_recipe(ctx, state, &call.args, &inst.pc).as_ref(),
+        call_r.as_ref(),
         base_h,
         source,
         direction,
@@ -1572,7 +1589,9 @@ fn eval_resource_op(
         state.push_heap(out);
     }
     if is_inhale {
-        state.push_val(bool, Type::Bool, None);
+        let def = certs.get(&call.resource).expect("walked above");
+        let recipe = resource_term_recipe(ctx, call_r.as_ref(), &def.condition, &slot_recipes);
+        state.push_val(bool, Type::Bool, recipe);
     }
     if let Some(res_id) = hi.snap_yield() {
         let s = build_snapshot(ctx, res_id, members.clone());
@@ -2796,8 +2815,9 @@ pub(crate) fn verify_resource(
 /// into an add-only recipe over the params (and the snapshot param, for
 /// heap-dependent functions): every `Deref` becomes the pure term the snapshot
 /// projects to (`unwrap(proj_i(snap))`, possibly nested through `unfolding`), and
-/// the entry `assume f#requires` is **dropped** so that no precondition-derived
-/// merge can ride into a call site (a recipe imports no e-classes).
+/// an `assume` without `export`, like the one of `f#requires` at the entry, is **dropped**
+/// so that no precondition-derived merge can ride into a call site (a recipe imports no
+/// e-classes).
 ///
 /// Callees — including the function's own `f#requires`/`f#ensures` contract
 /// functions — are ordinary `Function` decls verified earlier in dependency
@@ -2900,12 +2920,12 @@ pub(crate) fn verify_function(
 
     // The walk mirrored the body into a pure, add-only recipe (params → args
     // at call sites via `build_instance`); `Deref` values became the pure
-    // terms their chunks carry as provenance (`unwrap(proj_i(snap))`), and the
-    // entry `assume f#requires` was dropped (Finding B — `Assume` emits no
-    // recipe step, so the precondition cannot leak into callers).
+    // terms their chunks carry as provenance (`unwrap(proj_i(snap))`). An
+    // `assume`, like the one of `f#requires` at the entry, tells a caller only
+    // what it exports, so the precondition cannot leak into callers (Finding B).
     let rb = ctx.recipe.take().expect("function walk builds a recipe");
     let (steps, token_steps) = rb.into_function_parts(ctx.alloc)?;
-    // `ensures` is the single export mechanism: the post is built from the
+    // The post, what every caller learns of the result, is built from the
     // declaration link, identically to an abstract function's, and kept as its
     // own recipe over the params. The body's own exit `assert f#ensures(..)`
     // stayed a pure obligation — it proved the link, it does not publish it.
@@ -2972,7 +2992,7 @@ impl RecursiveScc {
     }
 }
 
-/// The **single** fact a function publishes to its callers: `f#ensures(params,
+/// The fact about its result that a function publishes to every caller: `f#ensures(params,
 /// f(params))`, built from the declaration's `ensures` link — never from
 /// anything the body contains. Identical for abstract and bodied functions,
 /// heap-free and heap-dependent ones (a heap-dependent function's snapshot is a
@@ -3101,7 +3121,7 @@ fn side_condition_kind(kind: &InstKind) -> crate::verify::origin::Obligation {
     match kind {
         InstKind::Pure(..) => Obligation::WellDefinedness,
         InstKind::Heap(_) | InstKind::Perm(_) => Obligation::PermAmount,
-        InstKind::Assume(_) | InstKind::Assert(_) | InstKind::Refute(_) => {
+        InstKind::Assume { .. } | InstKind::Assert(_) | InstKind::Refute(_) => {
             unreachable!("inst_obligations returns no goal for {kind:?}")
         }
     }

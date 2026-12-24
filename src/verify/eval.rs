@@ -627,7 +627,7 @@ pub(crate) fn eval_body_checked(
                     return Err(VerifyError::AssertionFailed);
                 }
             }
-            InstKind::Assume(_) | InstKind::Refute(_) | InstKind::Heap(_) => {
+            InstKind::Assume { .. } | InstKind::Refute(_) | InstKind::Heap(_) => {
                 return Err(VerifyError::Unimplemented(
                     "impure inst in a quantifier body",
                 ));

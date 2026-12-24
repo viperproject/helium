@@ -182,7 +182,7 @@ method add(this: Ref, other: Ref) returns (res: Ref)
             vmir::InstKind::Heap(vmir::HeapInst::Inhale { .. }) => {
                 let next = &kinds[i + 1];
                 assert!(
-                    matches!(next, vmir::InstKind::Assume(v) if *v == vmir::Val::Temp(vals)),
+                    matches!(next, vmir::InstKind::Assume { fact, export: false } if *fact == vmir::Val::Temp(vals)),
                     "an inhale must be followed by the assumption of its Boolean, not {next:?}"
                 );
                 assumed += 1;
@@ -726,7 +726,7 @@ method m(x: Ref, y: Int)
                 saw_assert = true;
                 assert!(inst.heap.is_some(), "assert must carry a check-in heap");
             }
-            InstKind::Assume(_) => {
+            InstKind::Assume { .. } => {
                 saw_assume = true;
                 assert!(inst.heap.is_none(), "assume does no verification; no heap");
             }
@@ -792,7 +792,7 @@ function get(x: Int): Int
     };
     assert!(is_call(0, req_id), "entry must call get#requires");
     assert!(
-        matches!(&body.insts[1].kind, vmir::InstKind::Assume(_)),
+        matches!(&body.insts[1].kind, vmir::InstKind::Assume { .. }),
         "entry must assume the precondition"
     );
     // Exit stitching: the body ends with a call to `get#ensures` followed by
@@ -826,7 +826,7 @@ function get(x: Int): Int
     assert!(
         ens.body
             .as_ref()
-            .is_some_and(|b| matches!(b.insts[1].kind, vmir::InstKind::Assume(_))),
+            .is_some_and(|b| matches!(b.insts[1].kind, vmir::InstKind::Assume { .. })),
         "ensures body must open with `assume get#requires(params)` (post WD under pre)"
     );
 }
@@ -864,7 +864,7 @@ function inc(x: Int): Int
         !body
             .insts
             .iter()
-            .any(|i| matches!(i.kind, vmir::InstKind::Assume(_))),
+            .any(|i| matches!(i.kind, vmir::InstKind::Assume { .. })),
         "no requires ⟹ no entry assume"
     );
     assert!(inc.requires.is_none(), "no requires ⟹ no requires link");
@@ -940,11 +940,11 @@ function get(x: Ref): Int
     // The inhale yields the resource bool. It is the only thing that the body assumes,
     // directly behind the inhale.
     let assumed = body.insts.iter().filter_map(|i| match &i.kind {
-        vmir::InstKind::Assume(v) => Some(v),
+        vmir::InstKind::Assume { fact, .. } => Some(fact),
         _ => None,
     });
     assert_eq!(assumed.collect::<Vec<_>>(), [&vmir::Val::Temp(2)]);
-    assert!(matches!(&body.insts[1].kind, vmir::InstKind::Assume(_)));
+    assert!(matches!(&body.insts[1].kind, vmir::InstKind::Assume { .. }));
     // Exit: `assert get#ensures(params, result, s)` — the snapshot rides along,
     // so the postcondition can read the precondition heap.
     let ens_id = p.id("get#ensures").expect("missing get#ensures");
@@ -1108,7 +1108,7 @@ method m() {
     // neither, and postconditions aren't assumed).
     let count = |pred: fn(&vmir::InstKind) -> bool| insts.iter().filter(|i| pred(&i.kind)).count();
     assert_eq!(count(|k| matches!(k, vmir::InstKind::Assert(_))), 1);
-    assert_eq!(count(|k| matches!(k, vmir::InstKind::Assume(_))), 0);
+    assert_eq!(count(|k| matches!(k, vmir::InstKind::Assume { .. })), 0);
 }
 
 #[test]

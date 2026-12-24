@@ -1,0 +1,37 @@
+// KNOWN LIMITATION: should verify, is rejected. Silicon and Carbon verify it.
+//
+// Whoever uses a contract knows the conditions of the predicates that it opens, but the
+// functions that such a condition calls are not opened by it. A function whose body calls two
+// others would open twice as many with each level, although nobody mentions it. The repair
+// belongs to the rule that says when a definition is opened.
+field f: Int
+
+function twice(i: Int): Int
+  requires 0 <= i
+{ i + i }
+
+function some(i: Int): Int
+  requires 0 <= i
+  ensures 0 <= result
+
+predicate Twice(x: Ref, i: Int) { acc(x.f) && 0 <= i && x.f == twice(i) }
+predicate Above(x: Ref, i: Int) { acc(x.f) && 0 <= i && some(i) <= x.f }
+
+method needs_the_definition(x: Ref, i: Int)
+  requires Twice(x, i) && (unfolding Twice(x, i) in x.f == 6)
+{
+  assert i + i == 6 //~ ERROR: assertion failed
+}
+
+method needs_the_postcondition(x: Ref, i: Int)
+  requires Above(x, i) && (unfolding Above(x, i) in true)
+  ensures old(unfolding Above(x, i) in 0 <= x.f) //~ ERROR: assertion failed
+{ }
+
+// It is enough that the program itself calls the function with the same argument.
+method calls_it(x: Ref, i: Int)
+  requires Twice(x, i) && (unfolding Twice(x, i) in x.f == 6)
+{
+  assert twice(i) == 6
+  assert i + i == 6
+}

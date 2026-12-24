@@ -1,0 +1,20 @@
+// KNOWN LIMITATION: should verify, is rejected. Silicon and Carbon verify it.
+//
+// Whoever uses a contract knows what the predicates say that it opens. The postcondition of a
+// function does not tell it, neither to a caller nor to the function's own body, which has to
+// prove it here. If it told every user, a predicate whose body calls two such functions would
+// give twice as many facts for each level. The repair is to tell only the body.
+field f: Int
+
+predicate Cell(x: Ref, i: Int) { acc(x.f) && 0 <= i }
+
+function opens(x: Ref, i: Int): Int //~ ERROR: assertion failed
+  requires Cell(x, i)
+  ensures unfolding Cell(x, i) in 0 <= i
+{ 1 }
+
+// The same of a method verifies.
+method opens_too(x: Ref, i: Int)
+  requires Cell(x, i)
+  ensures Cell(x, i) && (unfolding Cell(x, i) in 0 <= i)
+{ }
