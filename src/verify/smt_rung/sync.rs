@@ -25,7 +25,7 @@ pub(super) fn sync_facts(ctxt: &mut VerifyContext) {
         let id = Id::from(i);
         let node = ctxt.egraph.term(id);
         // A quantifier is asserted per instance, after the ground facts: a
-        // collection axiom for good, a program's only on a retry.
+        // collection axiom once it can match, a program's only on a retry.
         if let Symbolic::Forall(rid, ..) = node {
             let coll_axiom = ctxt
                 .alloc

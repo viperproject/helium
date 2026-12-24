@@ -16,6 +16,7 @@
 //! * [`sorts`], [`functions`], [`collections`], [`quantifiers`]: one kind of
 //!   Helium object each, as SMT-LIB. [`mod@expr`]: the sorted terms they build.
 //! * [`lazy`]: the solver, made for the first query.
+//! * [`waiting`]: the axioms that the solver gets only once they can match.
 //! * [`scratch`]: the solver scope of a throwaway graph.
 //! * [`failed`]: the queries not worth sending again.
 //! * [`log`]: the `HELIUM_Z3_LOG` query log.
@@ -35,6 +36,7 @@ mod scratch;
 mod sorts;
 mod sync;
 mod unique;
+mod waiting;
 
 pub(crate) use query::{Foralls, prove};
 pub(crate) use scratch::{enter_scratch, leave_scratch};
@@ -51,6 +53,7 @@ use expr::{Expr, app};
 use failed::FailedQueries;
 use lazy::LazySolver;
 use unique::UniqueSort;
+use waiting::WaitingAxioms;
 
 /// A declared function and its return sort.
 #[derive(Clone)]
@@ -93,7 +96,7 @@ pub(crate) struct SmtTranslation {
     /// solver scope of its own ([`assert_program_foralls`](instantiate::assert_program_foralls)).
     program_foralls: Vec<usize>,
     /// The built-in collection axioms' `Forall` nodes, by node index, and the
-    /// instances of them asserted so far ([`instantiate_coll_axioms`](instantiate::instantiate_coll_axioms)).
+    /// instances of them made so far, asserted or in `waiting` ([`instantiate_coll_axioms`](instantiate::instantiate_coll_axioms)).
     coll_axiom_nodes: Vec<usize>,
     coll_axiom_instances: crate::dhash::HashSet<(usize, Box<[Type]>)>,
     /// The queries the solver failed on the current facts ([`FailedQueries`]).
@@ -105,6 +108,8 @@ pub(crate) struct SmtTranslation {
     /// [`sync_facts`](sync::sync_facts)).
     consts: Vec<Option<Expr>>,
     solver: LazySolver,
+    /// The collection axioms that the solver has not got yet.
+    waiting: WaitingAxioms,
 }
 
 /// The solver one context keeps for all its queries, as `config` selects it,
@@ -144,6 +149,7 @@ impl SmtTranslation {
             failed: FailedQueries::default(),
             consts: Vec::new(),
             solver: LazySolver::new(),
+            waiting: WaitingAxioms::default(),
         }
     }
 
@@ -192,8 +198,39 @@ impl SmtTranslation {
         app(&decl.name, &[], sort)
     }
 
-    /// Assert `fact`, timed as `z3_timing.assert` and counted as a fact.
+    /// Assert `fact`, and the axioms that waited for a function of it.
     fn assert(&mut self, fact: &Term) {
+        self.send(fact);
+        self.assert_ready_axioms();
+    }
+
+    /// Assert `axiom` once it can match (see [`waiting`]).
+    fn assert_once_it_can_match(&mut self, axiom: Term) {
+        self.waiting.add(axiom);
+        self.assert_ready_axioms();
+    }
+
+    fn assert_ready_axioms(&mut self) {
+        while let Some(axiom) = self.waiting.next_ready() {
+            self.send(&axiom);
+        }
+    }
+
+    /// Open a solver scope. What is asserted from here on goes with it; declarations stay.
+    fn push(&mut self) {
+        self.solver.push();
+        self.waiting.push();
+    }
+
+    /// Close the innermost solver scope.
+    fn pop(&mut self) {
+        self.solver.pop();
+        self.waiting.pop();
+    }
+
+    /// Send `fact` to the solver, timed as `z3_timing.assert` and counted as a fact.
+    fn send(&mut self, fact: &Term) {
+        self.waiting.note(fact);
         let t = std::time::Instant::now();
         self.solver.get().assert(fact);
         stats::bump(|s| {

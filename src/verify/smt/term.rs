@@ -138,6 +138,11 @@ impl Quantifier {
         self
     }
 
+    /// The patterns, each one multi-pattern.
+    pub fn patterns(&self) -> &[Vec<Term>] {
+        &self.patterns
+    }
+
     /// Set the `:qid`, the quantifier's name in a solver's profile.
     pub fn qid(mut self, qid: impl Into<Symbol>) -> Self {
         self.qid = Some(qid.into());
@@ -259,6 +264,48 @@ impl Term {
     ) -> Self {
         let bindings = bindings.into_iter().map(|(x, t)| (x.into(), t)).collect();
         Term::Let(bindings, Rc::new(body))
+    }
+
+    /// Visit the declared function of every application with arguments in the term, also in
+    /// the bodies and patterns of its quantifiers. Operations of the theories and testers are
+    /// not visited.
+    pub fn for_each_applied(&self, visit: &mut impl FnMut(&Symbol)) {
+        match self {
+            Term::Literal(_) => {}
+            Term::App(head, args) => {
+                if let Function::Symbol(f) = head
+                    && !args.is_empty()
+                {
+                    visit(f);
+                }
+                args.iter().for_each(|arg| arg.for_each_applied(visit));
+            }
+            Term::Let(bindings, body) => {
+                bindings.iter().for_each(|(_, t)| t.for_each_applied(visit));
+                body.for_each_applied(visit);
+            }
+            Term::Quantifier(quantifier) => {
+                quantifier.body.for_each_applied(visit);
+                for term in quantifier.patterns.iter().flatten() {
+                    term.for_each_applied(visit);
+                }
+            }
+        }
+    }
+
+    /// Visit every quantifier in the term that is in no other one.
+    pub fn for_each_outer_quantifier(&self, visit: &mut impl FnMut(&Quantifier)) {
+        match self {
+            Term::Literal(_) => {}
+            Term::App(_, args) => args.iter().for_each(|a| a.for_each_outer_quantifier(visit)),
+            Term::Let(bindings, body) => {
+                for (_, term) in bindings.iter() {
+                    term.for_each_outer_quantifier(visit);
+                }
+                body.for_each_outer_quantifier(visit);
+            }
+            Term::Quantifier(quantifier) => visit(quantifier),
+        }
     }
 }
 

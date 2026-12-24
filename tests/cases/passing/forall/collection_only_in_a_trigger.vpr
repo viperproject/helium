@@ -1,0 +1,39 @@
+// Z3 makes a term of a part of a trigger that has no variable, and it simplifies
+// `Mk(t0(), x).val` to `t0()`. So it has the union as a term, although it stands only in a
+// trigger, and it needs the axioms about unions.
+adt Pair { Mk(val: Set[Int], n: Int) }
+domain D {
+  function s0(): Set[Int]
+  function t0(): Set[Int]
+  function f(x: Int): Bool
+  function g(x: Int): Bool
+  function k(i: Int): Int
+  function h(i: Int): Int
+}
+
+method constants()
+  requires forall x: Int :: { f(x), s0() union Mk(t0(), x).val } f(x)
+  requires forall x: Int :: { x in (s0() union t0()) } g(x)
+  requires 3 in s0()
+{
+  assert g(3)
+}
+
+method parameters(b: Bool, s: Set[Int], t: Set[Int])
+  requires forall x: Int :: { f(x), s union Mk(t, x).val } f(x)
+  requires forall x: Int :: { x in (s union t) } g(x)
+  requires b ? 3 in s : 4 in s
+{
+  assert g(b ? 3 : 4)
+}
+
+// Only the quantifier has a union. It is given to Z3 anew for each assertion, and with it the
+// axioms about unions.
+method each_assertion(s: Set[Int], x: Int, y: Int)
+  requires x == k(1) || x == k(2)
+  requires y == k(3) || y == k(4)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == |s union Set(i)| + i
+{
+  assert h(x) > 0
+  assert h(y) > 0
+}
