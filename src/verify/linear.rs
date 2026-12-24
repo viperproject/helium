@@ -10,6 +10,10 @@
 //! climbs at least as far ([`Steps::climb`]): `i < j` and `j < n` give `i < n`, and
 //! `0 <= i` and `i < n` give `0 < n`.
 //!
+//! A multiple of an unknown is also taken as it is ([`Place`]): `x < y` and `y < 2 * z` give
+//! `x < 2 * z`. So a chain through `y` still holds when the rules find out that `y` is
+//! `2 * z`.
+//!
 //! A goal `a && b` holds if both parts do ([`Goal`]). A goal `a == b` is
 //! `a <= b && b <= a`. A known `x == 5` makes `x` a number ([`Lines::new`]), and a known
 //! `x == y` makes the two one unknown ([`Same`]). Any other known equality is two steps.
@@ -20,17 +24,19 @@
 //! hold, and those of the path condition. Nothing is written to the graph, nothing is
 //! assumed and no case is split.
 //!
-//! Incomplete by design. A comparison of three unknowns, or of two different ones with
-//! different factors, is not used. A goal `x < 2 * y` is not tried even if a known equality
-//! says that `y` is a number: goals are filtered before the facts are read ([`prove`]).
-//! A known `x != y` does not prove `x + 1 != y + 1`, as neither side is known to be below.
+//! Incomplete by design. A comparison of three unknowns is not used. A multiple and its
+//! unknown, or two multiples of it, are places that no step connects: `x < y` and
+//! `2 * y < z` do not give `2 * x < z`. Of two equations that say what a number is, only one
+//! may be used ([`Lines::new`]). A known `x != y` does not prove `x + 1 != y + 1`, as
+//! neither side is known to be below.
 //!
 //! Everything starts at the goal, which has two more consequences:
 //!
 //! - Only a goal is ever proved. From `i < j` and `j < n`, nobody learns `i < n` where it
 //!   is the condition of a quantifier, of a quantified permission or of a `? :`.
 //! - Known comparisons that contradict each other prove a goal only if the search from it
-//!   reaches the contradiction, or if the goal is `false`.
+//!   reaches the contradiction, or if the goal is `false`. A known comparison that cannot
+//!   hold on its own, as `x < x`, proves every goal.
 //!
 //! Rules that derive every comparison in the e-graph would find both, but derive all pairs
 //! of a chain, which few goals need.
@@ -64,13 +70,12 @@ pub(crate) fn prove(
     // `false` holds if the known comparisons contradict each other.
     let refute = g.truth(goal) == Some(false);
     let goal = (!refute).then(|| Goal::new(g, goal));
-    if let Some(goal) = &goal {
-        // Reading the facts is the bulk of the work, so only for a goal with a step. This
-        // loses `x < 2 * y` where only a fact says that `y` is a number.
-        let own = Lines::new(g, goal.comparisons(), &[], &[]);
-        if goal.comparisons().all(|c| own.step(c).is_none()) {
-            return None;
-        }
+    // Reading the facts is the bulk of the work, so not for a goal without a comparison.
+    if goal
+        .as_ref()
+        .is_some_and(|goal| goal.comparisons().next().is_none())
+    {
+        return None;
     }
     let mut known = Known {
         g,
@@ -95,8 +100,8 @@ pub(crate) fn prove(
             Some(goal) => goal.holds(
                 |claim| proof == Proof::UnderPc && known.read.contains(&claim),
                 |c| {
-                    let step = lines.step(c);
-                    step.is_some_and(|step| steps.give(&same.step(&step)))
+                    let ways = lines.steps_of(c);
+                    ways.iter().any(|step| steps.give(&same.step(step)))
                 },
             ),
         };
@@ -412,6 +417,10 @@ impl Equation {
 struct Lines<'g> {
     g: &'g EGraph,
     of: HashMap<Id, Line>,
+    /// The classes known to be integers, also those that are no unknowns.
+    int: HashSet<Id>,
+    /// An index for each factor other than 1, as a [`Place`] is copied a lot.
+    factors: HashMap<BigRational, u32>,
     /// The known `a != b` between numbers.
     unequal: Vec<[Id; 2]>,
     /// Whether an integer is said to be a fraction.
@@ -438,6 +447,8 @@ impl<'g> Lines<'g> {
         let mut lines = Lines {
             g,
             of: HashMap::default(),
+            int: HashSet::default(),
+            factors: HashMap::default(),
             unequal: Vec::new(),
             broken: false,
         };
@@ -464,6 +475,10 @@ impl<'g> Lines<'g> {
                     let Some((equation, int)) = lines.equation(x, n) else {
                         continue;
                     };
+                    // A sum, difference or product of integers is one, too. A cast is a share.
+                    if int && !matches!(n, Node::Cast(_)) {
+                        classes.insert(x, true);
+                    }
                     for class in equation.classes() {
                         uses.entry(*class).or_default().push(equations.len());
                         if *class != x {
@@ -526,6 +541,17 @@ impl<'g> Lines<'g> {
             let line = &lines.of[class];
             *int && line.x.is_none() && !line.c.is_integer()
         });
+        for (class, int) in classes {
+            if int {
+                lines.int.insert(class);
+            }
+            if let Some((k, _)) = &lines.of[&class].x
+                && !k.is_one()
+            {
+                let next = lines.factors.len() as u32 + 1;
+                lines.factors.entry(k.clone()).or_insert(next);
+            }
+        }
         lines
     }
 
@@ -602,21 +628,13 @@ impl<'g> Lines<'g> {
                 (Some((k, x)), Some((l, y))) if fact.equal && k == l && a.c == b.c => {
                     same.merge(x.class, y.class);
                 }
-                _ => far.extend(self.step(fact)),
+                _ => far.extend(self.steps_of(fact)),
             }
         }
-        let mut steps = Steps::default();
-        if self.broken {
-            // Zero is above itself.
-            steps.add(Step {
-                low: None,
-                high: None,
-                by: Height {
-                    far: BigRational::one(),
-                    strict: 0,
-                },
-            });
-        }
+        let mut steps = Steps {
+            impossible: self.broken,
+            ..Steps::default()
+        };
         for step in &far {
             steps.add(same.step(step));
         }
@@ -626,9 +644,9 @@ impl<'g> Lines<'g> {
     /// Each known `a != b` as `a <= b` and `a < b`, and the same the other way round.
     fn unequal(&self, same: &Same) -> Vec<[Step; 2]> {
         let both = self.unequal.iter().flat_map(|[a, b]| [(*a, *b), (*b, *a)]);
-        let steps = both.filter_map(|(a, b)| {
-            let step = |strict| {
-                self.step(&Comparison {
+        let steps = both.flat_map(|(a, b)| {
+            let steps = |strict| {
+                self.steps_of(&Comparison {
                     a,
                     b,
                     strict,
@@ -636,12 +654,48 @@ impl<'g> Lines<'g> {
                     equal: false,
                 })
             };
-            Some([same.step(&step(false)?), same.step(&step(true)?)])
+            steps(false).into_iter().zip(steps(true))
         });
-        steps.collect()
+        steps
+            .map(|(weak, strict)| [same.step(&weak), same.step(&strict)])
+            .collect()
     }
 
-    /// `c` as a step. `None` if it relates its unknowns in another way.
+    /// All steps that say what `c` does. There is at least one: where the factors differ, as in
+    /// `2 * w < y`, [`Self::step_as_is`] gives it.
+    fn steps_of(&self, c: &Comparison) -> Vec<Step> {
+        self.step(c).into_iter().chain(self.step_as_is(c)).collect()
+    }
+
+    /// `c` as a step between the places of its two sides, which are the sides without what is
+    /// added to them. `None` if both factors are 1 or both places are the same:
+    /// [`Self::step`] then says all there is.
+    fn step_as_is(&self, c: &Comparison) -> Option<Step> {
+        let (a, b) = (self.line(c.a), self.line(c.b));
+        let place = |line: &Line| {
+            let (k, x) = line.x.as_ref()?;
+            let factor = if k.is_one() { 0 } else { self.factors[k] };
+            Some((x.class, factor))
+        };
+        let (low, high) = (place(a), place(b));
+        if low == high || [low, high].iter().flatten().all(|(_, factor)| *factor == 0) {
+            return None;
+        }
+        let whole = |line: &Line| match &line.x {
+            Some((k, x)) => x.int && k.is_integer(),
+            None => true,
+        };
+        let int = |x: Id| self.int.contains(&self.g.find(x));
+        let mut by = Height::new(&a.c - &b.c, c.strict, whole(a) && whole(b));
+        if by.strict > 0 && int(c.a) && int(c.b) {
+            // The sides are a whole number apart, and so at least one.
+            by = Height::new(by.far + BigRational::one(), false, false);
+        }
+        Some(Step { low, high, by })
+    }
+
+    /// `c` as a step between its unknowns, or between one and zero. `None` if they are two
+    /// with different factors.
     fn step(&self, c: &Comparison) -> Option<Step> {
         let (a, b) = (self.line(c.a), self.line(c.b));
         // `b - a` is `k * (x - y) + rest`, where no unknown stands for zero.
@@ -659,32 +713,17 @@ impl<'g> Lines<'g> {
         } else {
             (k, x)
         };
-        let mut far = -rest / k.abs();
-        let mut strict = c.strict;
-        if [x, y].iter().flatten().all(|x| x.int) {
-            // Integers are a whole number apart.
-            far = if strict {
-                far.floor() + BigRational::one()
-            } else {
-                far.ceil()
-            };
-            strict = false;
-        }
-        let [x, y] = [x, y].map(|x| x.map(|x| x.class));
+        let whole = [x, y].iter().flatten().all(|x| x.int);
+        let by = Height::new(-rest / k.abs(), c.strict, whole);
+        let [x, y] = [x, y].map(|x| x.map(|x| (x.class, 0)));
         let (low, high) = if k.is_positive() { (y, x) } else { (x, y) };
-        Some(Step {
-            low,
-            high,
-            by: Height {
-                far,
-                strict: usize::from(strict),
-            },
-        })
+        Some(Step { low, high, by })
     }
 }
 
-/// An unknown, or zero.
-type Place = Option<Id>;
+/// `Some((x, i))` is the unknown `x` times the factor with index `i` in [`Lines::factors`],
+/// where 0 is the factor 1. `None` is zero.
+type Place = Option<(Id, u32)>;
 
 /// `high >= low + by`.
 #[derive(Clone)]
@@ -704,6 +743,20 @@ struct Height {
 }
 
 impl Height {
+    /// At least `far`, and more if `strict`, between places that are a whole number apart
+    /// if `whole`.
+    fn new(far: BigRational, strict: bool, whole: bool) -> Self {
+        let (far, strict) = match (whole, strict) {
+            (true, true) => (far.floor() + BigRational::one(), false),
+            (true, false) => (far.ceil(), false),
+            (false, _) => (far, strict),
+        };
+        Height {
+            far,
+            strict: usize::from(strict),
+        }
+    }
+
     fn zero() -> Self {
         Height {
             far: BigRational::zero(),
@@ -760,8 +813,8 @@ impl Same {
     /// `step` between those that stand for its two.
     fn step(&self, step: &Step) -> Step {
         Step {
-            low: step.low.map(|x| self.find(x)),
-            high: step.high.map(|x| self.find(x)),
+            low: step.low.map(|(x, factor)| (self.find(x), factor)),
+            high: step.high.map(|(x, factor)| (self.find(x), factor)),
             by: step.by.clone(),
         }
     }
@@ -771,10 +824,13 @@ impl Same {
 #[derive(Default)]
 struct Steps {
     from: BTreeMap<Place, BTreeMap<Place, Height>>,
+    /// Whether one of them puts a place above itself. Then everything follows.
+    impossible: bool,
 }
 
 impl Steps {
     fn add(&mut self, step: Step) {
+        self.impossible |= step.low == step.high && step.by > Height::zero();
         self.from.entry(step.high).or_default();
         let to = self.from.entry(step.low).or_default();
         let by = to.entry(step.high).or_insert_with(|| step.by.clone());
@@ -785,9 +841,10 @@ impl Steps {
 
     /// Whether `goal` follows.
     fn give(&self, goal: &Step) -> bool {
-        self.climb([goal.low], |place, height| {
-            place == goal.high && *height >= goal.by
-        })
+        self.impossible
+            || self.climb([goal.low], |place, height| {
+                place == goal.high && *height >= goal.by
+            })
     }
 
     /// Adds `a < b` for each of the `unequal`, given as `a <= b` and `a < b`, whose
@@ -820,7 +877,7 @@ impl Steps {
 
     /// Whether no numbers satisfy all steps.
     fn contradictory(&self) -> bool {
-        self.climb(self.from.keys().copied(), |_, _| false)
+        self.impossible || self.climb(self.from.keys().copied(), |_, _| false)
     }
 
     /// Climbs from `starts` as high as the steps lead. Whether that reaches a place and
@@ -1245,6 +1302,72 @@ mod tests {
                 assert_eq!(proof, is_int.then_some(Proof::UnderPc));
             }
         }
+    }
+
+    /// `x < y`, `y < z` and `z < v` give `x < v`, no less once `y` and `z` are found to be
+    /// `2 * w` and `3 * u`.
+    #[test]
+    fn found_to_be_a_multiple() {
+        let mut g = graph();
+        let [two, three] = [2, 3].map(|i| g.add(Symbolic::Lit(Literal::Int(i.into()))));
+        let [x, y, z, v, w, u] = fresh(&mut g);
+        for (a, b) in [(x, y), (y, z), (z, v)] {
+            assume_less(&mut g, a, b);
+        }
+        let goals = [(x, v), (x, z), (y, z), (y, v)].map(|(a, b)| bin(&mut g, BinOp::LtI, a, b));
+        let wrong = [(v, x), (x, w), (w, u), (u, v)].map(|(a, b)| bin(&mut g, BinOp::LtI, a, b));
+        for (class, factor, of) in [(y, two, w), (z, three, u)] {
+            g.rebuild();
+            assert!(goals.iter().all(|goal| always(&g, *goal)));
+            let multiple = bin(&mut g, BinOp::MulI, factor, of);
+            g.union(class, multiple);
+        }
+        g.rebuild();
+        assert!(goals.iter().all(|goal| always(&g, *goal)));
+        assert!(!wrong.iter().any(|goal| always(&g, *goal)));
+    }
+
+    /// `z == x + 1`, `x < y` and `y != z` give `z + 1 <= y`, as a sum of integers is one,
+    /// also where nothing but the sum and a `!=` say what `z` is.
+    #[test]
+    fn found_to_be_a_sum() {
+        for older in [false, true] {
+            let mut g = graph();
+            let one = g.add(Symbolic::Lit(Literal::Int(1.into())));
+            let (x, y, z);
+            if older {
+                [z, x, y] = fresh(&mut g);
+            } else {
+                [x, y, z] = fresh(&mut g);
+            }
+            let next = bin(&mut g, BinOp::AddI, x, one);
+            g.union(z, next);
+            assume_less(&mut g, x, y);
+            let same = bin(&mut g, BinOp::Eq, y, z);
+            g.union(same, FALSE);
+            let goals = [(x, y), (z, y)].map(|(a, b)| bin(&mut g, BinOp::LtI, a, b));
+            let after = bin(&mut g, BinOp::AddI, z, one);
+            let wrong = bin(&mut g, BinOp::LtI, after, y);
+            g.rebuild();
+            assert!(goals.iter().all(|goal| always(&g, *goal)));
+            assert!(!always(&g, wrong));
+        }
+    }
+
+    /// `v < w` cannot hold once `v` is found to be `w + 1`. Then every goal does.
+    #[test]
+    fn contradicts_itself() {
+        let mut g = graph();
+        let one = g.add(Symbolic::Lit(Literal::Int(1.into())));
+        let [v, w, x, y] = fresh(&mut g);
+        assume_less(&mut g, v, w);
+        let unrelated = bin(&mut g, BinOp::LtI, x, y);
+        g.rebuild();
+        assert!(!always(&g, unrelated));
+        let next = bin(&mut g, BinOp::AddI, w, one);
+        g.union(v, next);
+        g.rebuild();
+        assert!(always(&g, unrelated));
     }
 
     /// 200 unknowns said to be the same one, and what is known of the ends.

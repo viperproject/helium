@@ -1,0 +1,20 @@
+// suite: no-z3
+// A multiple of an unknown is a place of its own in the `linear` tier, and no step connects
+// two multiples of the same one. The goal goes from `6 * w` to `3 * v`, and the known
+// comparisons from `2 * w` to `v`. Z3 proves these.
+domain D {
+  function twice(a: Int, b: Int): Bool
+  axiom { forall a: Int, b: Int :: { twice(a, b) } twice(a, b) ==> b == 2 * a }
+}
+
+method stated(w: Int, z: Int, y: Int, v: Int) {
+  inhale z == 2 * w
+  inhale z < y && y < v
+  assert 3 * z < 3 * v //~ ERROR: assertion failed
+}
+
+method found_by_the_rules(w: Int, z: Int, y: Int, v: Int) {
+  inhale twice(w, z)
+  inhale z < y && y < v
+  assert 3 * z < 3 * v //~ ERROR: assertion failed
+}

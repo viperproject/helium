@@ -1,0 +1,35 @@
+// suite: no-z3
+// The rules find out that `z` is `2 * w`. The comparisons of `z` must chain after that, too.
+domain D {
+  function twice(a: Int, b: Int): Bool
+  axiom { forall a: Int, b: Int :: { twice(a, b) } twice(a, b) ==> b == 2 * a }
+}
+
+method circle(w: Int, z: Int, y: Int, v: Int)
+  requires twice(w, z)
+  requires z < y && y < v && v < z
+{
+  assert false
+}
+
+// The same in a branch, where the facts are inhaled.
+method circle_in_branch(w: Int, z: Int, y: Int, v: Int, b: Bool) {
+  if (b) {
+    inhale z < y && y < v && v < z
+    inhale twice(w, z)
+    assert false
+  }
+}
+
+// The question whether `4 < i` can hold makes the rules run, so they find out that `z` is
+// `2 * w` before the comparisons are searched.
+field f: Int
+method chain_after_a_dead_path(w: Int, z: Int, y: Int, v: Int, i: Int, r: Ref) {
+  inhale twice(w, z)
+  if (i == 3) {
+    if (4 < i) { r.f := 1 }
+  }
+  inhale z < y && y < v
+  assert z < v
+  assert z + 1 < v
+}

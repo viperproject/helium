@@ -33,6 +33,39 @@ method client(s: Set[Ref], x: Int, y: Int)
     assert!(asked.calls > 0 && asked.init > 0.0, "{asked:?}");
 }
 
+/// Taking permissions one by one asks many times whether a path can be taken (the goal
+/// `false`). Once the rules have run, the graph knows most of the answers, and the known
+/// comparisons are searched for fewer than one goal in five. If that came before the rules,
+/// it would be done for half of them.
+#[test]
+fn comparisons_are_not_searched_for_every_path() {
+    let calls: String = (0..8).map(|i| format!("    part(a, {i})\n")).collect();
+    let input = format!(
+        r#"
+field f: Int
+domain Array {{
+    function loc(a: Array, i: Int): Ref
+    function array(r: Ref): Array
+    function index(r: Ref): Int
+    axiom {{ forall a: Array, i: Int :: {{ loc(a, i) }} array(loc(a, i)) == a && index(loc(a, i)) == i }}
+}}
+method part(a: Array, i: Int)
+    requires acc(loc(a, i).f)
+    ensures acc(loc(a, i).f)
+method client(a: Array, n: Int)
+    requires 8 <= n
+    requires forall i: Int :: {{ loc(a, i) }} 0 <= i && i < n ==> acc(loc(a, i).f)
+{{
+{calls}}}
+"#
+    );
+    let analyzed = crate::vmir::analyze(lower(&input)).expect("acyclic");
+    let (results, _, stats) =
+        crate::verify::verify_with_stats(&analyzed, &crate::Config::default());
+    assert!(results.iter().all(|(_, r)| r.is_ok()), "{results:?}");
+    assert!(stats.linear_tried * 5 < stats.prove_calls, "{stats:?}");
+}
+
 #[test]
 fn branch_selects_predicate_instance_by_argument() {
     // Which predicate instance gets folded depends on the branch; using

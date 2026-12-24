@@ -1,0 +1,39 @@
+// suite: no-z3
+// The false counterparts of `passing/linear/multiple.vpr`.
+
+method above_a_chain(x: Int, y: Int, z: Int) {
+  inhale x < y && y <= 2 * z
+  assert x < z //~ ERROR: assertion failed
+}
+
+method other_factor(x: Int, y: Int, z: Int) {
+  inhale x < y && y <= 2 * z
+  assert x < 3 * z //~ ERROR: assertion failed
+}
+
+method below_a_chain(x: Int, y: Int, z: Int) {
+  inhale 3 * x + 1 <= y && y < 2 * z
+  assert 3 * x + 3 <= 2 * z //~ ERROR: assertion failed
+}
+
+method unequal(x: Int, y: Int) {
+  inhale x <= 2 * y && x != 2 * y
+  assert x + 2 <= 2 * y //~ ERROR: assertion failed
+}
+
+// Shares need not be a whole number apart.
+method shares(p: Perm, q: Perm, r: Perm) {
+  inhale p < q && q <= r / 2
+  assert p + write <= r / 2 //~ ERROR: assertion failed
+}
+
+method not_contradictory(x: Int, y: Int, z: Int) {
+  inhale x <= 2 * y && 2 * y <= z && z <= x
+  assert false //~ ERROR: assertion failed
+}
+
+method whole_shares(w: Int, z: Int, v: Int) {
+  inhale z == 2 * w
+  inhale z / 1 + 1/2 < v / 1
+  assert z + 2 <= v //~ ERROR: assertion failed
+}

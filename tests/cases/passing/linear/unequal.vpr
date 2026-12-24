@@ -50,3 +50,11 @@ method squeezed(x: Perm, y: Perm) {
     assert false
   }
 }
+
+// `z` is a sum of integers, and so an integer, even if nothing else is known of it.
+method next_to_a_sum(w: Int, z: Int, y: Int, v: Int) {
+  inhale z == v + 1
+  inhale w < v && v < y && y != z
+  assert w < y
+  assert z < y
+}

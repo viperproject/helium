@@ -1,0 +1,36 @@
+// suite: no-z3
+// Only the axiom says that `x` and `y` are the same, so the rules have to run before the
+// heap is read. Asking whether a path can be taken makes them run, too.
+field f: Int
+
+domain D {
+  function same(a: Ref, b: Ref): Bool
+  axiom { forall a: Ref, b: Ref :: { same(a, b) } same(a, b) ==> a == b }
+}
+
+method client(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 4
+{
+  inhale same(x, y)
+  if (b) {
+    if (!b) { x.f := 1 }
+    assert y.f == 4
+  }
+}
+
+// The same where the known comparisons are enough to answer the question.
+method comparisons_exclude_the_branch(x: Ref, y: Ref, i: Int, j: Int, k: Int)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 4
+{
+  inhale same(x, y)
+  if (i < j && j < k && k < i) { x.f := 1 }
+  assert y.f == 4
+}
+
+method comparisons_prove_an_assertion(x: Ref, y: Ref, i: Int, j: Int, k: Int)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 4 && i < j && j < k
+{
+  inhale same(x, y)
+  assert i < k
+  assert y.f == 4
+}

@@ -1,0 +1,16 @@
+// Only the axiom says that `x` and `y` are the same. A read of the heap does not make the
+// rules run, and nothing else does between the `inhale` and the read, so `y.f` is not known to
+// be `x.f`, with or without Z3. With `assert x == y` before the last line it verifies.
+field f: Int
+
+domain D {
+  function same(a: Ref, b: Ref): Bool
+  axiom { forall a: Ref, b: Ref :: { same(a, b) } same(a, b) ==> a == b }
+}
+
+method client(x: Ref, y: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 4
+{
+  inhale same(x, y)
+  assert y.f == 4 //~ ERROR: assertion failed
+}
