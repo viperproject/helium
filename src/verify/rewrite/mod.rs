@@ -54,8 +54,9 @@ pub(crate) use structural::{install_arity, install_structural, static_rule_names
 /// what keeps those few; it only ever defers an instance this bound allows.
 pub(crate) const MAX_GENERATION: u32 = 16;
 
-/// The primitives and actions the rules call, registered once per database and
-/// shared by its clones.
+/// The numbers under which egglog knows the primitives and actions that the rules call.
+/// A clone of a database keeps them.
+#[derive(Clone, Copy)]
 pub(crate) struct Prims {
     /// The merge function of the value table.
     pub(crate) merge_values: ExternalFunctionId,

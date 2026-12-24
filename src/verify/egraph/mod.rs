@@ -111,7 +111,7 @@ pub(crate) struct Saturation {
     pub(crate) stopped_early: bool,
 }
 
-/// What a rule's action can reach: the host, lent to the run.
+/// What a rule's action can reach: the host and the handles of the tables, lent to the run.
 ///
 /// egglog calls an action through a shared `Fn`, registered once per database
 /// and shared by its clones, and hands it nothing of ours but a shared reference
@@ -125,12 +125,13 @@ pub(crate) struct Saturation {
 /// unions and values, which the constructors fold by. The tables are the other
 /// way around: an action reads them as the run found them ([`StateRows`]).
 ///
-/// [`EGraph::run_once`] takes the host back when the run is over. Nothing can
-/// still hold it: `Lent` is a local of that call, lent by reference, and an
-/// action's lock ends with the action.
+/// [`EGraph::run_once`] takes both back when the run is over. Nothing can
+/// still hold them: `Lent` is a local of that call, lent by reference, and an
+/// action's lock ends with the action. They are moved here, not borrowed, since
+/// egglog passes a `dyn Any`, which cannot hold a borrow.
 struct Lent {
     host: Mutex<Host>,
-    tables: Arc<Tables>,
+    tables: Tables,
 }
 
 /// A rule's action at one match.
@@ -209,17 +210,17 @@ fn application(node: &Symbolic) -> (Head, &[Type], &[Id]) {
 pub(crate) struct EGraph<'b> {
     db: CowDb<'b>,
     host: Host,
-    tables: Arc<Tables>,
+    tables: Tables,
     /// The installed rules, by [`Phase`].
     rules: [Vec<RuleId>; 3],
-    prims: Arc<rewrite::Prims>,
+    prims: rewrite::Prims,
     /// How much of egglog's union-find log the host has seen.
     unions_seen: usize,
     /// How far the rules have been run on exactly this graph. `None` once
     /// anything was added since.
     settled: Option<Level>,
     /// The structural rules left out (`rewrite.drop_rules`).
-    dropped: Arc<[String]>,
+    dropped: Vec<String>,
 }
 
 /// The arguments of a primitive, as many as it takes.
@@ -269,8 +270,8 @@ impl<'b> EGraph<'b> {
         // One thread: the order of matches, and so every id, is a function of
         // the input.
         let mut db = Db::new(1);
-        let prims = Arc::new(rewrite::Prims::register(&mut db, &symbols));
-        let tables = Arc::new(Tables::new(&mut db, prims.merge_values, prims.min));
+        let prims = rewrite::Prims::register(&mut db, &symbols);
+        let tables = Tables::new(&mut db, prims.merge_values, prims.min);
         let mut graph = Self {
             db: CowDb::new(db),
             host: Host::new(symbols),
@@ -290,8 +291,8 @@ impl<'b> EGraph<'b> {
         self.host.symbols()
     }
 
-    pub(crate) fn prims(&self) -> Arc<rewrite::Prims> {
-        Arc::clone(&self.prims)
+    pub(crate) fn prims(&self) -> rewrite::Prims {
+        self.prims
     }
 
     /// Install a rule, unless it is dropped. `body` states its atoms and actions.
@@ -315,9 +316,8 @@ impl<'b> EGraph<'b> {
     /// the rules that are stated per number of arguments.
     pub(crate) fn ensure_arity(&mut self, n: usize) {
         if !self.tables.has(Table::App(n)) {
-            let tables = Arc::make_mut(&mut self.tables);
-            tables.create(self.db.to_mut(), Table::App(n));
-            tables.create(self.db.to_mut(), Table::Depth(n));
+            self.tables.create(self.db.to_mut(), Table::App(n));
+            self.tables.create(self.db.to_mut(), Table::Depth(n));
             rewrite::install_arity(self, n);
         }
     }
@@ -412,17 +412,18 @@ impl<'b> EGraph<'b> {
     }
 
     /// A graph that holds what this one does. It reads this one's tables and copies them
-    /// only when it changes them; the index of the terms is copied at once.
+    /// only when it changes them; the index of the terms and the handles of the tables are
+    /// copied at once.
     pub(crate) fn lend(&self) -> EGraph<'_> {
         EGraph {
             db: self.db.lend(),
             host: self.host.clone(),
-            tables: Arc::clone(&self.tables),
+            tables: self.tables.clone(),
             rules: self.rules.clone(),
-            prims: Arc::clone(&self.prims),
+            prims: self.prims,
             unions_seen: self.unions_seen,
             settled: self.settled,
-            dropped: Arc::clone(&self.dropped),
+            dropped: self.dropped.clone(),
         }
     }
 
@@ -676,13 +677,14 @@ impl<'b> EGraph<'b> {
         let vacant = Host::vacant(Arc::clone(self.symbols()));
         let lent = Lent {
             host: Mutex::new(std::mem::replace(&mut self.host, vacant)),
-            tables: Arc::clone(&self.tables),
+            tables: self.tables.take(),
         };
         let report = self
             .db
             .to_mut()
             .run_rules_no_rebuild(&self.rules[phase as usize], Some(&lent))
             .unwrap_or_else(|e| panic!("egglog failed to run the {phase:?} rules: {e:?}"));
+        self.tables = lent.tables;
         self.host = lent.host.into_inner().expect("an action panicked");
         stats::bump(|s| s.note_rules(&report));
         let changed = report.changed() || !self.host.pending().is_empty();

@@ -147,16 +147,9 @@ pub struct FuncRegistry {
     fn_value_map: HashMap<LocationKind, ValueFunction>,
     /// Display names for minted ids (which are outside the interner).
     names: HashMap<FuncId, String>,
-    /// What the structural rules know of each function: the constructors, testers
-    /// and projections of every ADT, the unique constants, and the functions with
-    /// injective parameters. Complete once [`FuncRegistry::new`] returns, because the
-    /// interner built from it ([`Self::symbols`]) is shared by every e-graph of the
-    /// program.
-    roles: HashMap<FuncId, Role>,
-    /// The functions that are the precondition or the postcondition of another.
-    contracts: HashSet<FuncId>,
-    /// The program's interner, made on first use.
-    symbols: std::sync::OnceLock<Arc<Symbols>>,
+    /// The program's interner, with what the structural rules know of each function: every
+    /// e-graph of the program shares it.
+    symbols: Arc<Symbols>,
     /// The ids of every `unique` domain function (`vmir::Function::unique`).
     unique_fns: HashSet<FuncId>,
     /// The `forall`s **reached so far** (see [`crate::verify::quant::intern`]), and the
@@ -217,7 +210,7 @@ impl FuncRegistry {
             next: program.decls.len(),
             ..Self::empty()
         };
-        registry.contracts = (program.decls.iter())
+        let contracts = (program.decls.iter())
             .filter_map(|decl| match decl {
                 Declaration::Function(f) => Some(f),
                 _ => None,
@@ -228,6 +221,7 @@ impl FuncRegistry {
             })
             .map(func_id_for_member)
             .collect();
+        let mut roles = option_roles();
         for (id, decl) in program.decls.iter_enumerated() {
             // Declaration-backed ids are never minted: `func_id_for_member` reuses
             // the member index. Every `Function` (plain, domain, contract, location) can
@@ -243,9 +237,11 @@ impl FuncRegistry {
                             program.name(id)
                         );
                         registry.unique_fns.insert(func);
-                        registry.roles.insert(func, Role::Unique);
+                        roles.insert(func, Role::Unique);
                     }
-                    registry.mark_injective(func, f);
+                    if let Some(role) = Self::injective_role(f) {
+                        roles.insert(func, role);
+                    }
                     // The uninterpreted functions are recorded explicitly now; every other
                     // function's `f%pre` is minted lazily by `fn_pre_token`, so the ids
                     // of the tokens actually used keep their first-use order.
@@ -263,27 +259,28 @@ impl FuncRegistry {
                 Declaration::Resource(r) => {
                     if let Some(snapshot) = r.derive_snapshot() {
                         let label = format!("{}@snap", program.name(id));
-                        registry.mint_adt(id, &label, &snapshot, program);
+                        registry.mint_adt(id, &label, &snapshot, program, &mut roles);
                     }
                 }
                 Declaration::Adt(adt) => {
-                    registry.mint_adt(id, program.name(id), adt, program);
+                    registry.mint_adt(id, program.name(id), adt, program, &mut roles);
                 }
                 Declaration::Domain(_) | Declaration::Axiom(_) | Declaration::Method(_) => {}
             }
         }
+        // Only now are the roles complete. The interner that `empty` made knows just `Option`.
+        registry.symbols = Arc::new(Symbols::new(roles, contracts));
         registry
     }
 
-    /// Record the injective parameters of `f`, if it has any.
-    fn mark_injective(&mut self, func: FuncId, f: &Function) {
+    /// The role of `f` if it has injective parameters.
+    fn injective_role(f: &Function) -> Option<Role> {
         let positions: Box<[usize]> = f.params.injective_positions().collect();
         if positions.is_empty() {
-            return;
+            return None;
         }
         let all = positions.len() == f.params.len();
-        let role = Role::Injective { positions, all };
-        self.roles.insert(func, role);
+        Some(Role::Injective { positions, all })
     }
 
     /// An allocator with no ADT heads: only the builtin `Option` ids, names and
@@ -296,15 +293,6 @@ impl FuncRegistry {
         names.insert(BUILTIN_OPTION_VALUE, "Option::Some.0".to_string());
         names.insert(BUILTIN_OPTION_IS_SOME, "Option::Some?".to_string());
         names.insert(BUILTIN_OPTION_IS_NONE, "Option::None?".to_string());
-
-        let mut roles = HashMap::default();
-        add_roles(
-            &mut roles,
-            BUILTIN_OPTION_HEAD,
-            &[BUILTIN_OPTION_SOME, BUILTIN_OPTION_NONE],
-            &[BUILTIN_OPTION_IS_SOME, BUILTIN_OPTION_IS_NONE],
-            &[vec![BUILTIN_OPTION_VALUE], vec![]],
-        );
 
         let kind: HashMap<_, _> = [
             (
@@ -358,9 +346,7 @@ impl FuncRegistry {
             open_token: HashMap::default(),
             fn_value_map: Default::default(),
             names,
-            roles,
-            contracts: HashSet::default(),
-            symbols: Default::default(),
+            symbols: Arc::new(Symbols::new(option_roles(), HashSet::default())),
             unique_fns: HashSet::default(),
             recipes: Default::default(),
             spread_fns: Default::default(),
@@ -712,11 +698,8 @@ impl FuncRegistry {
         BUILTIN_OPTION_VALUE
     }
 
-    /// The program's interner, with the role of every function known to the
-    /// structural rules.
     pub(crate) fn symbols(&self) -> Arc<Symbols> {
-        let make = || Arc::new(Symbols::new(self.roles.clone(), self.contracts.clone()));
-        Arc::clone(self.symbols.get_or_init(make))
+        Arc::clone(&self.symbols)
     }
 
     /// Whether `f` is a `unique` domain function.
@@ -741,7 +724,14 @@ impl FuncRegistry {
     /// constructor, tester and projection of `adt`, with its [`Role`]. One concept
     /// covers every instantiation; the ground type args are carried by the
     /// application.
-    fn mint_adt(&mut self, head: MemberId, label: &str, adt: &crate::vmir::Adt, program: &Program) {
+    fn mint_adt(
+        &mut self,
+        head: MemberId,
+        label: &str,
+        adt: &crate::vmir::Adt,
+        program: &Program,
+        roles: &mut HashMap<FuncId, Role>,
+    ) {
         let (mut ctors, mut testers, mut projections) = (Vec::new(), Vec::new(), Vec::new());
         for (variant, v) in adt.variants.iter().enumerate() {
             // `Adt::Ctor` for a named constructor, `Adt::#i` for an anonymous one
@@ -773,7 +763,7 @@ impl FuncRegistry {
             });
             projections.push(accessors.collect());
         }
-        add_roles(&mut self.roles, head, &ctors, &testers, &projections);
+        add_roles(roles, head, &ctors, &testers, &projections);
     }
 
     fn mint(&mut self, name: String, kind: FuncKind) -> FuncId {
@@ -796,6 +786,19 @@ impl FuncRegistry {
 /// Derives the verifier `FuncId` for a plain, declaration-backed function.
 pub fn func_id_for_member(member: MemberId) -> FuncId {
     FuncId(usize::from(member))
+}
+
+/// The roles of the functions of the builtin `Option`.
+fn option_roles() -> HashMap<FuncId, Role> {
+    let mut roles = HashMap::default();
+    add_roles(
+        &mut roles,
+        BUILTIN_OPTION_HEAD,
+        &[BUILTIN_OPTION_SOME, BUILTIN_OPTION_NONE],
+        &[BUILTIN_OPTION_IS_SOME, BUILTIN_OPTION_IS_NONE],
+        &[vec![BUILTIN_OPTION_VALUE], vec![]],
+    );
+    roles
 }
 
 /// Record the roles of an ADT's functions, indexed by variant.

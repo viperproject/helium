@@ -5,7 +5,7 @@
 
 use crate::dhash::{HashMap, HashSet};
 use crate::verify::egraph::Id;
-use crate::verify::heap::{Loc, comparison};
+use crate::verify::heap::{Framing, Loc, comparison};
 
 use crate::verify::cert::PermRecipe;
 use crate::verify::declaration::RecursiveScc;
@@ -73,12 +73,6 @@ pub(crate) struct EvalState {
     /// evaluated, set by the body walk from its [`check_forall_wd`] right
     /// before it: what the `Forall` step captures besides its temps.
     pub(crate) forall_reads: Resolved,
-    /// The holders the framing obligation of the `Deref` being evaluated
-    /// decided (see `inst_obligations`), keyed by its heap and address
-    /// operands: its read takes the value from them instead of deciding the
-    /// holders' positivity again. Set right before that one instruction's
-    /// evaluation and taken by it; `None` everywhere else.
-    pub(crate) framed_read: std::cell::Cell<Option<(HeapVal, Val, crate::verify::heap::Framing)>>,
 }
 
 impl EvalState {
@@ -95,7 +89,6 @@ impl EvalState {
             join_arms_dead: None,
             read_maps: Resolved::default(),
             forall_reads: Resolved::default(),
-            framed_read: std::cell::Cell::new(None),
         }
     }
 
@@ -115,7 +108,6 @@ impl EvalState {
             join_arms_dead: None,
             read_maps: Resolved::default(),
             forall_reads: Resolved::default(),
-            framed_read: std::cell::Cell::new(None),
         }
     }
 
@@ -202,7 +194,6 @@ impl EvalState {
             join_arms_dead: None,
             read_maps: Resolved::default(),
             forall_reads: Resolved::default(),
-            framed_read: std::cell::Cell::new(None),
         };
         // The step itself is not evaluated yet, so the table ends exactly at its
         // temp; the truncation is a no-op guard, not a cut.
@@ -249,7 +240,6 @@ impl EvalState {
             join_arms_dead: None,
             read_maps: Resolved::default(),
             forall_reads: Resolved::default(),
-            framed_read: std::cell::Cell::new(None),
         }
     }
 
@@ -611,7 +601,7 @@ fn check_body_inst(
                 );
                 check_forall_wd(ctx, inner, state, &pc_lits)?;
             }
-            let (id, _) = eval_pure_inst(ctx, state, ty, pi, &pc_lits)?;
+            let (id, _) = eval_pure_inst(ctx, state, ty, pi, &pc_lits, None)?;
             state.push_val(id, ty.clone(), None);
         }
         InstKind::Perm(pi) => {
@@ -779,12 +769,16 @@ pub(crate) const OPERAND_RECIPE: &str = "purify: operand without a recipe";
 /// A token in a recipe carries the instruction's own guards in recipe space (via
 /// [`EvalState::recipe_pc`]), so it is released only under the body-internal
 /// condition guarding its call.
+///
+/// `framed` are the holders that a `Deref` takes its value from, if its obligation has
+/// decided them (`inst_obligations`). Without them it decides here.
 pub(crate) fn eval_pure_inst(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
     ty: &Type,
     pi: &PureInst,
     pc_lits: &InstPc<'_>,
+    framed: Option<Framing>,
 ) -> Result<(Id, Option<Val>), VerifyError> {
     use crate::verify::rewrite::AxiomPure;
     Ok(match pi {
@@ -855,13 +849,6 @@ pub(crate) fn eval_pure_inst(
                 .then(|| crate::verify::heap::ReadRecipe {
                     addr: state.recipe_of(loc),
                 });
-            // The holders the framing obligation already decided, when this
-            // walk checked one for this very read.
-            let framed = state
-                .framed_read
-                .take()
-                .filter(|(h, l, _)| h == hv && l == loc)
-                .map(|(_, _, f)| f);
             let held = match (framed, state.loc(ctx, loc)) {
                 (Some(f), _) => f.value(ctx, read_recipe.as_ref())?,
                 (None, Some(l)) => heap.read(ctx, &l, pc_lits, read_recipe.as_ref())?,

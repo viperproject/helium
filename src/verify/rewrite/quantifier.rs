@@ -150,6 +150,7 @@ impl CompiledRecipe {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Prims {
     /// `(pattern, types, payload) -> payload`: the type payload of a generic
     /// quantifier after matching the types of one trigger application.

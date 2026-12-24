@@ -55,7 +55,7 @@ pub(crate) struct Reach {
     /// Materialized boolean of each node, shared by every block reaching it.
     vals: HashMap<ReachRef, Val>,
     /// [`Reach::implied`] of each node.
-    implied: HashMap<ReachRef, std::rc::Rc<[(u32, bool)]>>,
+    implied: HashMap<ReachRef, Box<[(u32, bool)]>>,
 }
 
 impl Reach {
@@ -150,12 +150,13 @@ impl Reach {
 
     /// The literals every path to `true` sets the same way: the strongest cube
     /// `f` implies.
-    fn implied(&mut self, f: ReachRef) -> std::rc::Rc<[(u32, bool)]> {
+    fn implied(&mut self, f: ReachRef) -> &[(u32, bool)] {
         if f == BDD_TRUE {
-            return std::rc::Rc::from([]);
+            return &[];
         }
-        if let Some(c) = self.implied.get(&f) {
-            return c.clone();
+        // Two lookups: a `get` whose result is returned borrows `self` for the rest, too.
+        if self.implied.contains_key(&f) {
+            return &self.implied[&f];
         }
         let (v, lo, hi) = self.nodes[f as usize];
         let mut arms = Vec::with_capacity(2);
@@ -166,13 +167,12 @@ impl Reach {
                 arms.push(lits);
             }
         }
-        let out: std::rc::Rc<[(u32, bool)]> = match arms.as_slice() {
+        let out = match arms.as_slice() {
             [only] => only.as_slice().into(),
             [a, b] => a.iter().filter(|l| b.contains(l)).copied().collect(),
             _ => unreachable!("a non-false node reaches true"),
         };
-        self.implied.insert(f, out.clone());
-        out
+        self.implied.entry(f).or_insert(out)
     }
 
     /// `f` with the variables of `cube` fixed to their values.
