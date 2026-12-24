@@ -1,0 +1,15 @@
+// One of the two assertions is reached: the loop does not hold `x.f`, so it is left at once.
+// Silicon and Carbon accept this. They take the value in the loop for the body, and for the rest
+// the value after the loop, where the method holds all of `x.f` again.
+field f: Int
+
+method body_or_rest(x: Ref)
+  requires acc(x.f)
+{
+  while (perm(x.f) == write)
+    invariant true
+  {
+    assert false
+  }
+  assert false //~ ERROR: assertion failed
+}
