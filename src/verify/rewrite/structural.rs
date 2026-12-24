@@ -24,7 +24,7 @@ use crate::verify::egraph::{
 use crate::vmir::BinOp;
 
 /// Every rule `rewrite.drop_rules` can name.
-const RULES: [&str; 21] = [
+const RULES: [&str; 22] = [
     "is",
     "variant-narrow-true",
     "variant-narrow-false",
@@ -45,6 +45,7 @@ const RULES: [&str; 21] = [
     "read-ite",
     "contra-congruence",
     "distinguishing-observation",
+    "distinguishing-membership",
     "address-injectivity",
 ];
 
@@ -465,7 +466,7 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
         // == 1` and `value(cons(4)) == 4`.
         //
         // Unary observations only: further arguments would have to be equal
-        // pairwise, and every observation this exists for is unary.
+        // pairwise. For two arguments there is `distinguishing-membership`.
         g.rule(Phase::Simplify, "distinguishing-observation", |r| {
             let [a, b, x, fa, fb] = r.classes();
             let [head, tys, va, vb] = r.symbols();
@@ -494,6 +495,22 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
             let generation = applied(r, key, Some(&x));
             r.run(p.read_of_ite, &[read, tys, generation, x, c, m1, m2, at]);
         });
+        // `distinguishing-observation` for two arguments, of which the first is equal, and
+        // the values `true` and `false`. It is meant for `a in s` and `!(b in s)`, which
+        // refute `a == b`, and as sound for any other operation. After two writes `x.f` is
+        // `x == b ? v : (x == a ? w : ..)`, and only a refuted condition opens it. For
+        // any values and any number of arguments it cost 3 to 8 % more on the corpora.
+        for flip in [false, true] {
+            g.rule(Phase::Simplify, "distinguishing-membership", |r| {
+                let [a, b, all, x] = r.classes();
+                let [head, tys] = r.symbols();
+                let (yes, no) = (r.the(TRUE), r.the(FALSE));
+                app(r, &head, &tys, &[all.clone(), a.clone()], &yes);
+                app(r, &head, &tys, &[all, b.clone()], &no);
+                eq_row(r, flip, &a, &b, &x);
+                r.union(&x, &no);
+            });
+        }
     }
 
     super::function::install_arity(g, n);

@@ -1,0 +1,31 @@
+// The twins of `passing/qp/two_writes_beside_a_part.vpr`: what was written can be in `u`.
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/16)
+
+method theSecondIsAPart(s: Set[Ref], u: Set[Ref], a: Ref, b: Ref)
+  requires u subset s && a in s && b in s && !(a in u)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var v: Int := sum(u)
+  a.f := 1
+  b.f := 2
+  assert sum(u) == v //~ ERROR: assertion failed
+}
+
+method anotherSet(s: Set[Ref], t: Set[Ref], u: Set[Ref], a: Ref, k: Ref)
+  requires t subset s && u subset s && a in s && !(a in t) && k in u
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+{
+  var v: Int := k.f
+  a.f := v + 1
+  assert k.f == v //~ ERROR: assertion failed
+}
+
+method noHeap(u: Set[Int], q: Seq[Int], a: Int, b: Int, k: Int, v: Int)
+  requires !(a in u) && !(b in u) && k in u
+{
+  assert (k == a ? 1 : (k == b ? 2 : v)) == v
+  assert k in q ==> !(b in q) //~ ERROR: assertion failed
+}
