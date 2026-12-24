@@ -1,0 +1,116 @@
+// The axioms of `Map[K, V]`: Silicon's `dafny_axioms/maps.vpr`. See `mod.rs` for how they are read.
+// What differs is marked with "Helium".
+
+domain $Map[K, V] {
+  function Map_apply(m : $Map[K, V], k : K) : V
+  function Map_card(m : $Map[K, V]) : Int
+  function Map_domain(m : $Map[K, V]) : Set[K]
+  function Map_empty() : $Map[K, V]
+  function Map_equal(m1 : $Map[K, V], m2 : $Map[K, V]) : Bool
+  function Map_update(m : $Map[K, V], k : K, v : V) : $Map[K, V]
+  function Map_values(m : $Map[K, V]) : Set[V]
+
+  function Map_range_domain_skolem(m : $Map[K, V], v : V) : K
+
+  /* ** Cardinality */
+
+  axiom Map_card_nonneg {
+    forall m : $Map[K, V] :: { Map_card(m) } 0 <= Map_card(m)
+  }
+
+  /* added second trigger set */
+  axiom Map_domain_card {
+    forall m : $Map[K, V] :: { |Map_domain(m)| } {Map_card(m)} |Map_domain(m)| == Map_card(m)
+  }
+
+  // Helium: no axioms about `Map_disjoint`, which Viper has no syntax for.
+
+  /* ** Empty */
+  axiom Map_empty_domain {
+    forall k : K :: { k in Map_domain((Map_empty() : $Map[K, V])) }
+      !(k in Map_domain((Map_empty() : $Map[K, V])))
+  }
+
+  // Helium: `Map_card(m) == 0 <==> m == Map_empty()` as this and the first part of the next axiom, so
+  // that it is known also where the program does not write `|m|`.
+  axiom Map_empty_card {
+    Map_card((Map_empty() : $Map[K, V])) == 0
+  }
+  // Helium: a function names the witness of `exists u : K :: u in Map_domain(m)`: the e-graph cannot make up a name.
+  function Map_skolem_member(m : $Map[K, V]) : K
+  /* split last part in both directions */
+  axiom Map_card_zero {
+    forall m : $Map[K, V] :: { Map_card(m) }
+      (Map_card(m) == 0 ==> m == Map_empty()) &&
+      (Map_card(m) != 0 ==> Map_skolem_member(m) in Map_domain(m))
+  }
+  // Helium: the last part of the axiom above. In Silicon it needs `Map_card(m)`, too; without it a
+  // program need not write `|m|`, e.g. for `x != y ==> m[k := x] != m[k := y]`.
+  axiom Map_card_key {
+    forall m : $Map[K, V], u : K :: { u in Map_domain(m) } u in Map_domain(m) ==> Map_card(m) != 0
+  }
+
+  /* Equality */
+  // Helium: two maps with the same keys and the same values are equal, as in Silicon, but written like
+  // `Set_equal_def`: a function names a key where they differ, if there is one: the e-graph cannot make up a name.
+  // `Map_equal(m1, m2)` is `m1 == m2` by construction, so there is no `Map_equal_ext`.
+  function Map_skolem_diff(m1 : $Map[K, V], m2 : $Map[K, V]) : K
+  axiom Map_equal_def {
+    forall m1 : $Map[K, V], m2 : $Map[K, V] :: { Map_equal(m1, m2) }
+      (m1 != m2 ==> Map_skolem_diff(m1, m2) == Map_skolem_diff(m2, m1) &&
+        ((Map_skolem_diff(m1, m2) in Map_domain(m1)) != (Map_skolem_diff(m1, m2) in Map_domain(m2)) ||
+         (Map_skolem_diff(m1, m2) in Map_domain(m1)) && Map_apply(m1, Map_skolem_diff(m1, m2)) != Map_apply(m2, Map_skolem_diff(m1, m2)))) &&
+      (m1 == m2 <==>
+        ((Map_skolem_diff(m1, m2) in Map_domain(m1)) == (Map_skolem_diff(m1, m2) in Map_domain(m2)) &&
+         ((Map_skolem_diff(m1, m2) in Map_domain(m1)) ==> Map_apply(m1, Map_skolem_diff(m1, m2)) == Map_apply(m2, Map_skolem_diff(m1, m2)))))
+  }
+
+  /* ** Update */
+
+/* added second trigger set (cf. example3 test case, test3)
+/* could also add {Map_update(m,k1,v), Map_apply(m,k1)} as another alternative trigger, but seems subsumed given that we need to know k2 is in a domain */
+  axiom Map_update_domain {
+    forall m : $Map[K, V], k1 : K, k2 : K, v : V ::
+      { k2 in Map_domain(Map_update(m, k1, v)) } {k2 in Map_domain(m), Map_update(m, k1, v)} { Map_apply(Map_update(m, k1, v), k2) }
+        (k1 == k2 ==> k2 in Map_domain(Map_update(m, k1, v)) && Map_apply(Map_update(m, k1, v), k2) == v) &&
+        (k1 != k2 ==> (k2 in Map_domain(Map_update(m, k1, v)) <==> k2 in Map_domain(m)) && (k2 in Map_domain(m) ==> Map_apply(Map_update(m, k1, v), k2) == Map_apply(m, k2)))
+  }
+
+/* added second trigger set (not sure of a test case needing it, though) */
+  axiom Map_update_card {
+    forall m : $Map[K, V], k : K, v : V :: { Map_card(Map_update(m, k, v)) } { Map_card(m), Map_update(m, k, v)}
+      (k in Map_domain(m) ==> Map_card(Map_update(m, k, v)) == Map_card(m)) &&
+      (!(k in Map_domain(m)) ==> Map_card(Map_update(m, k, v)) == Map_card(m) + 1)
+  }
+
+  /* ** Values */
+  /* split axiom into each direction */
+//  axiom {
+//    forall m : $Map[K, V], v : V :: { v in Map_values(m) }
+//      v in Map_values(m) ==>
+//        exists k : K :: { k in Map_domain(m) } { Map_apply(m, k) }
+//          k in Map_domain(m) && v == Map_apply(m, k)
+//  }
+  axiom Map_values_contains {
+    forall m : $Map[K, V], v : V :: { v in Map_values(m) }
+      v in Map_values(m) ==>
+          Map_range_domain_skolem(m,v) in Map_domain(m) && v == Map_apply(m, Map_range_domain_skolem(m,v))
+  }
+
+  axiom Map_values_nonempty {
+    forall m : $Map[K, V], k : K :: { Map_apply(m, k) } { k in Map_domain(m) }
+       (k in Map_domain(m)
+          ==> |Map_values(m)| > 0) // weaker than the axiom below, but with weaker triggering
+  }
+
+  /* no need for an "in" term to match this one; cf. example3 test case test5 */
+  // Helium: `Map_values_contains`, too, in Silicon's file.
+  axiom Map_values_apply {
+    forall m : $Map[K, V], k : K :: { Map_apply(m, k) } // { k in Map_domain(m) }  // REMOVED trigger - this can create issues if several maps share the domain
+       (k in Map_domain(m)
+          ==> Map_apply(m, k) in Map_values(m))
+  }
+  // There's a potential for matching loops with the extra trigger if two maps have equal domains:
+  // v in range(m1); some k in dom(m1) = dom(m2) s.t. m1[k] = v; m2[k] in range(m2); some k' in dom(m2) s.t. m2[k'] = m2[k]
+
+}

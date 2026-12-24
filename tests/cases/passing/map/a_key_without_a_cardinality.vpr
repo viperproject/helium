@@ -1,0 +1,11 @@
+// A map with a key is not empty, also in a program that does not write `|m|`.
+
+method writes_differ(m: Map[Int, Int], k: Int, x: Int, y: Int)
+  requires x != y
+  ensures m[k := x] != m[k := y]
+{}
+
+method value_written(m: Map[Int, Int], k: Int, l: Int, v: Int)
+  requires l in m
+  ensures v in range(m[k := v])
+{}

@@ -245,27 +245,22 @@ impl RecipeTable {
         self.push(symbols, recipe, limits, None, None)
     }
 
-    /// The recipes of the built-in axioms of the collection `kind`, compiled
-    /// into the table on the first call, their witnesses applications of
-    /// `skolems`. Each is a closed quantifier (no captures) whose collection
-    /// type arguments are open (`Generic(0)`, and `Generic(1)` for a map's
-    /// value type), or `Int` for an axiom only about ranges.
-    pub(crate) fn coll_axioms(
+    /// The recipes of the built-in axioms of the collection `kind`, if they were added. Each is a
+    /// closed quantifier (no captures) whose collection type arguments are open (`Generic(0)`, and
+    /// `Generic(1)` for a map's value type), or `Int` for an axiom only about ranges.
+    pub(crate) fn coll_axioms(&self, kind: crate::vmir::CollKind) -> Option<&[RecipeId]> {
+        self.coll_axioms[kind as usize].as_deref()
+    }
+
+    pub(crate) fn add_coll_axioms(
         &mut self,
         symbols: &Symbols,
         kind: crate::vmir::CollKind,
-        skolems: &crate::verify::builtin_axioms::Skolems,
-        antecedent_triggers: bool,
-    ) -> Vec<RecipeId> {
-        if self.coll_axioms[kind as usize].is_none() {
-            let recipes =
-                crate::verify::builtin_axioms::recipes(kind, skolems, antecedent_triggers);
-            let ids = recipes.into_iter().map(|r| self.push_axiom(symbols, r));
-            self.coll_axioms[kind as usize] = Some(ids.collect());
-        }
-        self.coll_axioms[kind as usize]
-            .clone()
-            .expect("just compiled")
+        axioms: Vec<QuantRecipe>,
+    ) -> &[RecipeId] {
+        let ids = axioms.into_iter().map(|r| self.push_axiom(symbols, r));
+        let ids = ids.collect();
+        self.coll_axioms[kind as usize].insert(ids)
     }
 
     /// The axioms of `kind`'s value map, its functions `f`, each with the function where it is

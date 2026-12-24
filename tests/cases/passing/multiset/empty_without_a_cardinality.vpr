@@ -1,0 +1,11 @@
+// The empty multiset has no elements, also in a program that does not write `|s|`.
+
+method no_part(a: Multiset[Int], b: Multiset[Int], x: Int)
+  requires a union b == Multiset[Int]()
+  ensures (x in a) == 0
+{}
+
+method member(a: Multiset[Int], b: Multiset[Int], x: Int)
+  requires (x in a) > 0
+  ensures a union b != Multiset[Int]()
+{}
