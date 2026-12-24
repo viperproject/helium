@@ -14,8 +14,8 @@
 //!                   rem_k+1 = rem_k − take_k
 //! ```
 //!
-//! `A` is minted once per set body (its inverses and wildcard function, which
-//! fix the body; [`amount_fn`]) with its definition, a quantifier over its
+//! `A` is minted once per set body (its inverses fix the body;
+//! [`amount_fn`]) with its definition, a quantifier over its
 //! captures `cs`. Every other part is spelled out over ground arguments (the
 //! captures, presence literals, debited addresses and amounts, the single
 //! chunks of a heap a share was split over), collected by a [`Builder`].
@@ -53,7 +53,7 @@ use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::cond::Lit;
 use crate::verify::heap::holder::Holder;
-use crate::verify::heap::quantified_permissions::{and, qp_perm_at};
+use crate::verify::heap::quantified_permissions::qp_perm_at;
 use crate::verify::heap::{Heap, LocationKind, QuantChunk, SetId, TakeId, Taken};
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::quant::{Canonical, QuantRecipe};
@@ -523,25 +523,23 @@ fn emit_term(e: &E, n: usize, steps: &mut Steps, memo: &mut HashMap<*const Term,
 /// The amount function of `set`'s body and its definition,
 ///
 /// ```text
-/// forall at :: {A(cs, at)}  A(cs, at) == ite(e(xs) == at, p(xs), 0) [∧ 0 < W(e(xs))]
+/// forall at :: {A(cs, at)}  A(cs, at) == ite(e(xs) == at, p(xs), 0)
 ///     where xs = inv(cs, at)
 /// ```
 ///
 /// over its captures `cs`: what one binding of the body holds at `at`, the
 /// body as [`qp_perm_at`] evaluates it (the binding's condition is folded into
-/// `p`). A wildcard body's amount is its set's fresh `W(l)`, positive as
-/// wherever the body is evaluated. Minted once per body: its inverses and
-/// wildcard function fix it.
+/// `p`). The set's `wildcard` is a part of its scale and not of the body.
+/// Minted once per body: its inverses fix it.
 pub(super) fn amount_fn(
     ctx: &mut VerifyContext<'_>,
     set: &QuantChunk,
 ) -> Result<(FuncId, RecipeId), VerifyError> {
-    let key = (set.inv.clone(), set.caps.wildcard);
-    if let Some(&found) = ctx.alloc.spread_fns.amounts.get(&key) {
+    if let Some(&found) = ctx.alloc.spread_fns.amounts.get(&set.inv) {
         return Ok(found);
     }
     let found = mint_amount(ctx, set)?;
-    ctx.alloc.spread_fns.amounts.insert(key, found);
+    ctx.alloc.spread_fns.amounts.insert(set.inv.clone(), found);
     Ok(found)
 }
 
@@ -594,8 +592,8 @@ fn mint_amount(
         })
         .collect();
     let loc = c.rename(&q.body.loc);
-    let p = amount_of(&mut c, &q.body.perm, &perms, caps.wildcard, &loc);
-    let is_at = c.push(AxiomPure::Binary(BinOp::Eq, loc.clone(), at.clone()));
+    let p = amount_of(&mut c, &q.body.perm, &perms);
+    let is_at = c.push(AxiomPure::Binary(BinOp::Eq, loc, at.clone()));
     let held = c.push(AxiomPure::Ternary(is_at, p, vmir::none()));
     let mut args: Vec<Val> = (0..n_caps).map(Val::Temp).collect();
     args.push(at);
@@ -604,45 +602,22 @@ fn mint_amount(
         type_args: Vec::new(),
         args,
     });
-    let mut res = c.push(AxiomPure::Binary(BinOp::Eq, app, held));
-    if let Some(w) = caps.wildcard {
-        let wl = c.push(AxiomPure::App {
-            func: w,
-            type_args: Vec::new(),
-            args: vec![loc],
-        });
-        let pos = c.push(AxiomPure::Binary(BinOp::LtR, vmir::none(), wl));
-        res = and(&mut c, res, pos);
-    }
+    let res = c.push(AxiomPure::Binary(BinOp::Eq, app, held));
     let args = (0..n_caps).map(PreparedTerm::Capture);
     let trigger = application(func, args.chain([PreparedTerm::Bound(0)]));
     let def = push_recipe(ctx, n_caps, &q.loc_ty, vec![vec![trigger]], c.insts, res);
     Ok((func, def))
 }
 
-/// The body's amount `p` as a value, through the permission's `ite`s: `W(loc)`
-/// for a `wildcard` of a set that minted `W`.
-fn amount_of(
-    c: &mut Canonical,
-    p: &PermVal,
-    perms: &[&PermInst],
-    wildcard: Option<FuncId>,
-    loc: &Val,
-) -> Val {
+/// The body's amount `p` as a value, through the permission's `ite`s.
+fn amount_of(c: &mut Canonical, p: &PermVal, perms: &[&PermInst]) -> Val {
     match p {
         PermVal::Amount(v) => c.rename(v),
-        PermVal::Wildcard => {
-            let w = wildcard.expect("a held set with a wildcard body has its wildcard function");
-            c.push(AxiomPure::App {
-                func: w,
-                type_args: Vec::new(),
-                args: vec![loc.clone()],
-            })
-        }
+        PermVal::Wildcard => unreachable!("the wildcard of a set stands in front of it"),
         PermVal::Temp(i) => {
             let PermInst::Ite(cond, t, e) = perms[*i];
-            let t = amount_of(c, t, perms, wildcard, loc);
-            let e = amount_of(c, e, perms, wildcard, loc);
+            let t = amount_of(c, t, perms);
+            let e = amount_of(c, e, perms);
             let cond = c.rename(cond);
             c.push(AxiomPure::Ternary(cond, t, e))
         }

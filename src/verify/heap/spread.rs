@@ -46,12 +46,12 @@ use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
 use crate::vmir::{BinOp, Type, Val};
 
 /// The functions and quantifiers minted for amounts and spread maps: one
-/// amount function per set body (keyed by its inverses and wildcard function,
-/// which fix it), one map function per holder layout, one recipe per fact
-/// shape ([`Builder::assume_forall`]).
+/// amount function per set body (keyed by its inverses, which fix it), one map
+/// function per holder layout, one recipe per fact shape
+/// ([`Builder::assume_forall`]).
 #[derive(Default)]
 pub(crate) struct SpreadFns {
-    pub(super) amounts: HashMap<(Rc<[FuncId]>, Option<FuncId>), (FuncId, RecipeId)>,
+    pub(super) amounts: HashMap<Rc<[FuncId]>, (FuncId, RecipeId)>,
     maps: HashMap<(LocationKind, Vec<AxiomInst>, Val, Vec<Type>), FuncId>,
     pub(super) facts: HashMap<(Vec<AxiomInst>, Val, Vec<usize>), RecipeId>,
 }

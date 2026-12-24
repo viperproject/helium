@@ -106,6 +106,10 @@ pub enum AnalysisError {
     /// `member` leaves a call of `callee` closed ([`Opening::Closed`]), which has a body and
     /// is not [`opaque`](crate::vmir::Function::opaque). Carries both names.
     ClosedCall { member: String, callee: String },
+    /// An amount in the body of a chunk set is a `wildcard`. It stands in front of the
+    /// set ([`QuantChunks::wildcard`](crate::vmir::QuantChunks::wildcard)), since it is
+    /// one amount for all locations. Carries the member name.
+    WildcardInSet(String),
 }
 
 impl std::fmt::Display for AnalysisError {
@@ -129,6 +133,10 @@ impl std::fmt::Display for AnalysisError {
             Self::ClosedCall { member, callee } => write!(
                 f,
                 "{member}: closed call of `{callee}`, which has a body and is not opaque"
+            ),
+            Self::WildcardInSet(member) => write!(
+                f,
+                "{member}: a `wildcard` in the body of a chunk set, not in front of it"
             ),
             Self::PermTempEscapesBlock(name, i) => {
                 write!(f, "{name}: permission temp p{i} read outside its block")
@@ -244,7 +252,11 @@ fn check_instructions(program: &Program, member: MemberId) -> Result<(), Analysi
                     phase(&q.body.insts, 0, &mut vec![], program, member)?
                 }
                 InstKind::Heap(HeapInst::AddForall { q, .. } | HeapInst::SubForall { q, .. }) => {
-                    phase(&q.body.insts, 0, &mut vec![], program, member)?
+                    phase(&q.body.insts, 0, &mut vec![], program, member)?;
+                    if q.body.contains_wc_permission() {
+                        let member = program.name(member).to_string();
+                        return Err(AnalysisError::WildcardInSet(member));
+                    }
                 }
                 _ => {}
             }
@@ -642,6 +654,51 @@ mod tests {
                 Err(AnalysisError::ShareOfExactResource { member, resource }) => {
                     assert!(!accepted, "{used:?} from {user:?} at {perm:?}");
                     assert_eq!((&*member, &*resource), ("user", "used"));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    /// The `wildcard` of a chunk set stands in front of it, not in its body, and not in a
+    /// permission temp of its body.
+    #[test]
+    fn wildcard_in_a_set_is_rejected() {
+        use crate::vmir::{Bind, PermInst, PermVal, QuantBody, QuantChunks};
+
+        let arm = PermInst::Ite(
+            Val::Literal(crate::vmir::Literal::Bool(true)),
+            PermVal::Wildcard,
+            PermVal::none(),
+        );
+        let arm = Inst::new(PathConds::default(), InstKind::Perm(arm));
+        for (insts, perm, accepted) in [
+            (vec![], PermVal::write(), true),
+            (vec![], PermVal::Wildcard, false),
+            (vec![arm], PermVal::Temp(0), false),
+        ] {
+            let q = QuantChunks {
+                binder_base: 0,
+                bound: Box::new([Type::Ref]),
+                triggers: Box::new([]),
+                loc_ty: Type::Int,
+                wildcard: true,
+                body: QuantBody {
+                    insts,
+                    loc: Val::Temp(0),
+                    perm,
+                },
+            };
+            let inhale = method_with(HeapInst::AddForall {
+                base: HeapVal::Empty,
+                q: Box::new(q),
+                bind: Bind::Fresh,
+            });
+            match analyze(program(&["m"], vec![inhale])) {
+                Ok(_) => assert!(accepted),
+                Err(AnalysisError::WildcardInSet(member)) => {
+                    assert!(!accepted);
+                    assert_eq!(member, "m");
                 }
                 Err(e) => panic!("{e}"),
             }

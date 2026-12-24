@@ -257,9 +257,6 @@ pub(crate) fn qp_set(
         render_resolved(ctx, &mut res, &q.heap_calls(), &caps.reads);
         indent_into(&mut out, &res);
     }
-    if let Some(w) = caps.wildcard {
-        let _ = writeln!(out, "wildcard: {}", ctx.func_name(w));
-    }
     emit(&out);
 }
 

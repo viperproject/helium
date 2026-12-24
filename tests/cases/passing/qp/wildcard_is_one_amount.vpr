@@ -1,0 +1,120 @@
+// One `wildcard` is one unknown amount for all locations of a quantified permission,
+// whether they are received or given away.
+//
+// Should VERIFY.
+field f: Int
+
+predicate Cells(s: Set[Ref]) {
+  forall x: Ref :: { x in s } x in s ==> acc(x.f)
+}
+
+predicate Shares(s: Set[Ref]) {
+  forall x: Ref :: { x in s } x in s ==> acc(x.f, wildcard)
+}
+
+define all(s, p) forall x: Ref :: { x in s } x in s ==> acc(x.f, p)
+
+method reads(s: Set[Ref])
+  requires all(s, wildcard)
+
+method gives(s: Set[Ref])
+  ensures all(s, wildcard)
+
+method inhaled(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s
+{
+  inhale all(s, wildcard)
+  assert perm(a.f) == perm(b.f)
+}
+
+method required(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && all(s, wildcard)
+{
+  assert perm(a.f) == perm(b.f)
+}
+
+method ensured(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s
+{
+  gives(s)
+  assert perm(a.f) == perm(b.f)
+}
+
+method unfolded(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && acc(Cells(s), wildcard) && acc(Shares(s), 1/2)
+{
+  unfold acc(Cells(s), wildcard)
+  assert perm(a.f) == perm(b.f)
+  unfold acc(Shares(s), 1/2)
+  assert perm(a.f) == perm(b.f)
+}
+
+method exhaled(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && all(s, write)
+{
+  exhale all(s, wildcard)
+  assert perm(a.f) == perm(b.f)
+}
+
+method called(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && all(s, write)
+{
+  reads(s)
+  assert perm(a.f) == perm(b.f)
+}
+
+method folded(s: Set[Ref], a: Ref, b: Ref)
+  requires a in s && b in s && all(s, write)
+{
+  fold acc(Cells(s), wildcard)
+  assert perm(a.f) == perm(b.f)
+  fold Shares(s)
+  assert perm(a.f) == perm(b.f)
+  fold acc(Shares(s), wildcard)
+  assert perm(a.f) == perm(b.f)
+}
+
+method in_an_invariant(s: Set[Ref], a: Ref, b: Ref, n: Int)
+  requires a in s && b in s && all(s, write)
+{
+  var i: Int := 0
+  while (i < n)
+    invariant all(s, wildcard)
+  {
+    assert perm(a.f) == perm(b.f)
+    i := i + 1
+  }
+}
+
+// Finitely many locations always have one amount that is below what each of them has.
+function part(x: Ref): Perm
+  ensures none < result && result < write
+
+method each_its_own(s: Set[Ref])
+  requires all(s, part(x))
+{
+  exhale all(s, wildcard)
+  fold acc(Cells(s), wildcard)
+}
+
+method after_takes(s: Set[Ref], t: Set[Ref], a: Ref)
+  requires a in s && all(s, write)
+{
+  exhale acc(a.f, 1/3)
+  exhale forall x: Ref :: { x in s } x in s && x in t ==> acc(x.f, 1/2)
+  exhale all(s, wildcard)
+  fold acc(Cells(s), wildcard)
+}
+
+// So have infinitely many, if they hold at least some fixed amount.
+predicate R(i: Int)
+
+function own(i: Int): Perm
+  ensures none < result
+
+method all_above(c: Perm)
+  requires none < c
+  requires forall i: Int :: { R(i) } acc(R(i), c + own(i))
+{
+  exhale forall i: Int :: { R(i) } acc(R(i), wildcard)
+}

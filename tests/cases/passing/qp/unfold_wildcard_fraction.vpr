@@ -1,6 +1,6 @@
 // `unfold acc(P(xs), s)` of a predicate whose body is a quantified permission
-// at `wildcard`: the produced set holds `s · W(l)` per element, with `W` the
-// set's wildcard function, again an unknown positive amount. Enough to read,
+// at `wildcard`: the produced set holds `s · w` per element, with one `w` for
+// the whole set, again an unknown positive amount. Enough to read,
 // and to give wildcards away from, also across two unfolded halves.
 //
 // Should VERIFY.

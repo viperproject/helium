@@ -189,7 +189,7 @@ pub(crate) fn lower_pred_call<Ext: PureExt>(
         vmir::PermVal::Wildcard
     } else {
         let perm_val = lower_perm(b, env, sink, hctx, &pwp.perm)?;
-        sink.perm_amount(perm_val)
+        sink.perm_amount(perm_val, vmir::PermVal::Wildcard)
     };
     let call = ResourceCall {
         resource: pred_id,

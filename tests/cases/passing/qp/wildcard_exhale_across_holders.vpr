@@ -1,5 +1,5 @@
 // A wildcard exhale that no single holder covers is taken from all holders
-// together: a fresh positive `D(l)` below what they hold there in total,
+// together: one fresh positive amount, below what they hold there in total,
 // split greedily over them. A share always remains, and values are kept. The
 // same holds for a single wildcard location several holders hold together.
 //

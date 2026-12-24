@@ -474,7 +474,7 @@ pub(crate) type QuantChunk = Holder<SetBody>;
 impl QuantChunk {
     /// The most that the set can hold at one location, if its amount is one of some numbers.
     pub(super) fn at_most(&self, ctx: &VerifyContext<'_>) -> Option<num::BigRational> {
-        if self.caps.wildcard.is_some() || self.caps.scale.is_some() {
+        if self.caps.scale.is_some() {
             return None;
         }
         let number = |val: &vmir::Val| match val {
@@ -492,7 +492,7 @@ impl QuantChunk {
         let mut most: Vec<Option<num::BigRational>> = Vec::new();
         let of = |amount: &vmir::PermVal, most: &[Option<num::BigRational>]| match amount {
             vmir::PermVal::Amount(val) => number(val),
-            vmir::PermVal::Wildcard => None,
+            vmir::PermVal::Wildcard => unreachable!("the wildcard of a set stands in front of it"),
             vmir::PermVal::Temp(i) => most[*i].clone(),
         };
         for inst in &self.q.body.insts {

@@ -1,4 +1,4 @@
-// A predicate body at `wildcard` unfolded at `1/2` holds `1/2 · W(l)`, an
+// A predicate body at `wildcard` unfolded at `1/2` holds `1/2 · w`, an
 // unknown positive amount: not known to be at least `1/2`.
 //
 // Must FAIL (assertion failed).
