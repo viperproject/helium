@@ -210,6 +210,75 @@ fn a_true_equality_merges_its_operands() {
     assert_eq!(g.find(c), g.find(d));
 }
 
+/// A sum or difference that is a number says what an operand is if the other one is a
+/// number, in either order and through sums of sums.
+#[test]
+fn a_known_sum_gives_the_unknown_operand() {
+    let real = |n: i64| Symbolic::Lit(Literal::Real(BigRational::from_integer(n.into())));
+    type Number = fn(i64) -> Symbolic;
+    let kinds: [(BinOp, BinOp, Number); 2] = [
+        (BinOp::AddI, BinOp::SubI, int),
+        (BinOp::AddR, BinOp::SubR, real),
+    ];
+    for (add, sub, number) in kinds {
+        let mut g = graph();
+        let [w, x, y, z] = fresh(&mut g);
+        let [one, two, ten] = [1, 2, 10].map(|n| g.add(number(n)));
+        // `((x + 1) - 2) == 10`, `2 - y == 10` and `1 + z == 10`; of `w + w == 10` neither
+        // operand is known.
+        let inner = g.add(bin(add, x, one));
+        let sums = [(sub, inner, two), (sub, two, y), (add, one, z), (add, w, w)]
+            .map(|(op, l, r)| g.add(bin(op, l, r)));
+        g.rebuild();
+        for sum in sums {
+            g.union(sum, ten);
+        }
+        fold(&mut g);
+        assert!(!g.is_inconsistent());
+        for (operand, n) in [(x, 11), (y, -8), (z, 9)] {
+            let n = g.add(number(n));
+            assert_eq!(g.find(operand), g.find(n));
+        }
+        assert!((0..20).all(|n| {
+            let n = g.add(number(n));
+            g.find(w) != g.find(n)
+        }));
+    }
+}
+
+/// A sum that equals one of its operands makes the other one zero, and a difference that
+/// is zero makes its operands equal.
+#[test]
+fn a_sum_that_is_its_own_operand_gives_the_other_one() {
+    let real = |n: i64| Symbolic::Lit(Literal::Real(BigRational::from_integer(n.into())));
+    let kinds = [
+        (BinOp::AddI, BinOp::SubI, int(0)),
+        (BinOp::AddR, BinOp::SubR, real(0)),
+    ];
+    for (add, sub, zero) in kinds {
+        let mut g = graph();
+        let [a, b, c, d, x, y, z] = fresh(&mut g);
+        let zero = g.add(zero);
+        // `a + b == b`, `c == c + d`, `x - y == 0` and `z - (a + z) == z`, so `a + z` is `0`.
+        let equal = [(add, a, b, b), (add, c, d, c), (sub, x, y, zero)]
+            .map(|(op, l, r, whole)| (g.add(bin(op, l, r)), whole));
+        let inner = g.add(bin(add, a, z));
+        let outer = g.add(bin(sub, z, inner));
+        g.rebuild();
+        for (sum, whole) in equal.into_iter().chain([(outer, z)]) {
+            g.union(sum, whole);
+        }
+        fold(&mut g);
+        assert!(!g.is_inconsistent());
+        for operand in [a, d, z] {
+            assert_eq!(g.find(operand), g.find(zero));
+        }
+        assert_eq!(g.find(x), g.find(y));
+        assert_ne!(g.find(b), g.find(zero));
+        assert_ne!(g.find(x), g.find(zero));
+    }
+}
+
 /// An `ite` is `some(_)` once both arms are, whatever its condition is.
 #[test]
 fn an_ite_learns_the_variants_of_its_arms() {

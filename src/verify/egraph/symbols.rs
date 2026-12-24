@@ -353,6 +353,11 @@ impl Symbols {
         self.read().values[value.0 as usize].known().cloned()
     }
 
+    /// Whether a value folds to a literal.
+    pub(crate) fn is_known(&self, value: ValueId) -> bool {
+        value != ValueId::UNKNOWN && self.read().values[value.0 as usize].known().is_some()
+    }
+
     /// What is known about a class both `a` and `b` describe: the merge function
     /// of the value table.
     pub(crate) fn merge(&self, a: ValueId, b: ValueId) -> ValueId {
