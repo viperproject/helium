@@ -41,6 +41,24 @@ method all_or_a_part(s: Set[Ref], t: Set[Ref], c: Bool)
   assert all_or_part(s, t, c) == v
 }
 
+method each_part_read_always(s: Set[Ref], t: Set[Ref], c: Bool)
+  requires t subset s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := sum(s)
+  var w: Int := sum(t)
+  fold Cells(s)
+  assert all_or_part(s, t, c) == (c ? v : w)
+}
+
+method each_part_read_in_its_branch(s: Set[Ref], t: Set[Ref], c: Bool)
+  requires t subset s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int
+  if (c) { v := sum(s) } else { v := sum(t) }
+  fold Cells(s)
+  assert all_or_part(s, t, c) == v
+}
+
 method written_back_in_one_branch(s: Set[Ref], b: Bool, y: Ref)
   requires y in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
 {

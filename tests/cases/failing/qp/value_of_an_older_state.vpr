@@ -1,0 +1,71 @@
+// As in the passing case of this name, but the write is in the set.
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+predicate P(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function value(s: Set[Ref]): Int
+  requires P(s)
+
+method many_calls_between(s: Set[Ref], t: Set[Ref], y: Ref, z: Ref)
+  requires s subset t && y in s && z in t
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.f)
+{
+  var v: Int := sum(s)
+  z.f := 0
+  label l
+  y.f := 1
+  var v1: Int := sum(s)
+  y.f := 2
+  var v2: Int := sum(s)
+  y.f := 3
+  var v3: Int := sum(s)
+  y.f := 4
+  var v4: Int := sum(s)
+  y.f := 5
+  var v5: Int := sum(s)
+  y.f := 6
+  var v6: Int := sum(s)
+  assert old[l](sum(s)) == v //~ ERROR: assertion failed
+}
+
+method folded_again(s: Set[Ref], t: Set[Ref], z: Ref)
+  requires s subset t && z in t
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.f)
+{
+  fold P(s)
+  var v: Int := value(s)
+  unfold P(s)
+  z.f := 0
+  fold P(s)
+  assert value(s) == v //~ ERROR: assertion failed
+}
+
+method agrees_in_a_branch(s: Set[Ref], t: Set[Ref], z: Ref, b: Bool)
+  requires s subset t && z in t && (b ==> !(z in s))
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.f)
+{
+  var v: Int := sum(s)
+  z.f := 0
+  if (b) {
+    var w: Int := sum(s)
+    assert w == v
+  }
+  var u: Int := sum(s)
+  assert u == v //~ ERROR: assertion failed
+}
+
+// Every call sees another value at `y`.
+method one_value_differs(s: Set[Ref], y: Ref)
+  requires y in s
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  y.f := 1
+  var v1: Int := sum(s)
+  y.f := 2
+  var v2: Int := sum(s)
+  y.f := 3
+  assert sum(s) == v1 || sum(s) == v2 //~ ERROR: assertion failed
+}

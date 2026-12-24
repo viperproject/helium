@@ -55,9 +55,9 @@ pub(crate) struct VerifyContext<'a> {
     /// Monotonic source of heap identities: the origin of a chunk set and the
     /// id of each exhale recorded against one (see [`Self::fresh_heap_id`]).
     heap_id_counter: u32,
-    /// The snapshots of this unit's heap-dependent calls, for a later call of
-    /// the same resource to be related to (`heap::relate_call_snapshot`).
-    pub(crate) call_snaps: Vec<crate::verify::heap::CallSnap>,
+    /// The maps this unit has restricted to the locations of a slot, for a later one on
+    /// the same locations to be related to (`heap::relate`).
+    pub(crate) restricted: Vec<crate::verify::heap::Restricted>,
     /// Cheap string repr for member/constructor names.
     pub(crate) interner: &'a Rodeo,
     /// Member names indexed by `MemberId` (for `member_name`/`func_name`).
@@ -193,7 +193,7 @@ impl<'a> VerifyContext<'a> {
             egraph: base.egraph,
             fresh_counter: base.fresh_counter,
             heap_id_counter: 0,
-            call_snaps: Vec::new(),
+            restricted: Vec::new(),
             interner,
             decls,
             groups,

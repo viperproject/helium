@@ -1,0 +1,26 @@
+// The old value is written back after five other calls. That the set has its old values again
+// needs a distinction between the written location and the others, which is left to the solver.
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+method written_back(s: Set[Ref], y: Ref)
+  requires y in s
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := sum(s)
+  var was: Int := y.f
+  y.f := 1
+  var v1: Int := sum(s)
+  y.f := 2
+  var v2: Int := sum(s)
+  y.f := 3
+  var v3: Int := sum(s)
+  y.f := 4
+  var v4: Int := sum(s)
+  y.f := 5
+  var v5: Int := sum(s)
+  y.f := was
+  assert sum(s) == v
+}

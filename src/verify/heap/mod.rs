@@ -19,8 +19,7 @@ pub(crate) use interface::{
 };
 pub(crate) use quantified_permissions::{InverseAxioms, ReadResolver, resolve_reads};
 pub(crate) use restrict::{
-    CallSnap, Locations, SnapSlot, folded, name_by_reads, relate_call_snapshot, restricted,
-    unfolded, within,
+    Locations, Restricted, folded, name_by_reads, relate, restricted, unfolded, within,
 };
 pub(crate) use spread::SpreadFns;
 
