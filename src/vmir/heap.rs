@@ -211,13 +211,10 @@ pub enum HeapInst {
     /// Assign a value to a heap location in a given heap.
     /// SIDECOND: the location must have at least `write` permission.
     Assign(HeapVal, Assign),
-    /// `h := heap_of R(args), snap` — widen a snapshot value back into a heap:
     /// `h := merge <cond> ? <then_h> : <els_h>` — the block-IR heap join: select
     /// between two predecessor exit heaps under a binary join condition. The
-    /// *structural* per-chunk merge (`design/block-vmir/30`) that collapses the
-    /// exit permission tower lives in its evaluation. **Not emitted yet** — the
-    /// block lowering threads a single linear heap for now; this variant is
-    /// declared so the type is stable ahead of the structural-join stage.
+    /// *structural* per-chunk merge that collapses the exit permission tower
+    /// lives in its evaluation.
     Merge {
         cond: Val,
         then_h: HeapVal,

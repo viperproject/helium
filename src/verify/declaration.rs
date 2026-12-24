@@ -2645,8 +2645,8 @@ pub(crate) fn verify_method(
     // topological *and* the original emission order, so positional `EvalState`
     // temps (`vals[n]` == `Temp(n)`) stay valid — running each block's `join`
     // phase then its `body` phase through the same per-inst engine (`walk_body`)
-    // the flat verifier used. The heap threads linearly via each inst's explicit
-    // `base: HeapVal`; the per-predecessor structural merge is a later stage.
+    // the flat verifier used. Each inst names the heap it starts from (its
+    // `base: HeapVal`), and a `Merge` in the join phase joins those of the predecessors.
     for (bid, block) in method.blocks.iter_enumerated() {
         // Stored order is topological: a block's predecessors have smaller ids.
         // (A future lowering bug that broke this would corrupt positional eval.)
@@ -2658,11 +2658,6 @@ pub(crate) fn verify_method(
             },
             "blocks must be stored in topological order (preds precede)"
         );
-        // ── Stage-4 heap hook ──────────────────────────────────────────────
-        // Stage 4 will derive this block's `h_in` from `block.preds` here (a
-        // `HeapInst::Merge` for a `Join`). Stage 3 threads the heap linearly via
-        // the insts' explicit `base: HeapVal` refs, so there is nothing to do.
-        // ───────────────────────────────────────────────────────────────────
         // No scratch *use* during the join phase: the cube's reach boolean is
         // materialized *by* the join, so it isn't resolvable until join runs.
         // The previous block's scratch is kept (still mirrored, unread) only

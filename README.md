@@ -25,7 +25,7 @@ Helium was initially developed by Jakub Adam Trzykowski.
 - `src/viper/` – parser, AST, typechecker, and Viper-specific logic
 - `src/translate/` – lowering from typed Viper to VMIR
 - `src/vmir/` – intermediate representation used by the verifier
-- `src/verify/` – verification engine
+- `src/verify/` – verification engine (overview in the module docs of `mod.rs`)
     - `egraph/` – the e-graph: egglog's tables and the verifier's own view of their terms and classes
     - `rewrite/` – the rules over it: structural rules, function definitions and quantifiers
 - `src/bin/` – command-line tools:
