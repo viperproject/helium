@@ -330,15 +330,13 @@ impl<'a> VerifyContext<'a> {
         }
     }
 
-    /// The type of e-class `id`, inferred (`types::infer_type`) from this
-    /// context's fresh types and the static function signatures.
-    pub(crate) fn infer_type(&self, id: Id, memo: &mut HashMap<Id, Option<Type>>) -> Option<Type> {
-        crate::verify::types::infer_type(
+    /// The type of e-class `id` (`types::type_of`).
+    pub(crate) fn class_type(&self, id: Id) -> Type {
+        crate::verify::types::type_of(
             &self.egraph,
             &self.fresh_types,
-            &|f, tys| Some(self.func_ret_type(f, tys)),
+            |f, tys| self.func_ret_type(f, tys),
             id,
-            memo,
         )
     }
 

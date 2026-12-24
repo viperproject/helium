@@ -12,7 +12,7 @@
 //! * [`sync`]: assert what the e-graph learned since the last query, using
 //!   [`nodes`] (an e-node as a term), [`unique`] (unique constants differ) and
 //!   [`instantiate`] (which quantifiers, at which types).
-//! * [`classes`]: an e-class's type and constant, and the query over them.
+//! * [`classes`]: an e-class's constant, and the query over them.
 //! * [`sorts`], [`functions`], [`collections`], [`quantifiers`]: one kind of
 //!   Helium object each, as SMT-LIB. [`mod@expr`]: the sorted terms they build.
 //! * [`lazy`]: the solver, made for the first query.
@@ -41,7 +41,6 @@ pub(crate) use scratch::{enter_scratch, leave_scratch};
 
 use crate::HashMap;
 use crate::config::{SmtConfig, SmtSolver};
-use crate::verify::egraph::Id;
 use crate::verify::lang::FuncId;
 use crate::verify::smt::z3::Z3Solver;
 use crate::verify::smt::{DatatypeDec, Declaration, FunctionDec, Solver, Sort, Symbol, Term};
@@ -64,9 +63,11 @@ struct FunDecl {
 /// datatypes are declared once per context. The translation itself is the free
 /// functions of the other files, which reach these through the context.
 pub(crate) struct SmtTranslation {
+    /// The sort of every type that went through [`sort`](sorts::sort); a datatype that is
+    /// only declared as a field of another did not. `instantiate::forall_type_args` reads
+    /// the types: a generic quantifier is asserted at those that match its patterns.
     sorts: HashMap<Type, Sort>,
     adts: HashMap<Type, DatatypeDec>,
-    class_types: HashMap<Id, Type>,
     func_cache: HashMap<FuncId, HashMap<Box<[Type]>, FunDecl>>,
     /// The collection functions declared so far, by element type (see
     /// `coll_apply`).
@@ -97,11 +98,11 @@ pub(crate) struct SmtTranslation {
     coll_axiom_instances: crate::dhash::HashSet<(usize, Box<[Type]>)>,
     /// The queries the solver failed on the current facts ([`FailedQueries`]).
     failed: FailedQueries,
-    /// The constant `c_{id}` at the class's sort of every id that has had
-    /// one, by id index (see [`class_const_given_sort`](classes::class_const_given_sort)): made once per id
-    /// rather than per use. An entry also records that facts may mention the
-    /// id, which decides whether a later merge of it has to reach the solver
-    /// (see [`sync_facts`](sync::sync_facts)).
+    /// The constant `c_{id}` of every id that has had one, by id index (see
+    /// [`class_const`](classes::class_const)): made once per id rather than per use.
+    /// An entry also records that facts may mention the id, which decides whether a
+    /// later merge of it has to reach the solver (see
+    /// [`sync_facts`](sync::sync_facts)).
     consts: Vec<Option<Expr>>,
     solver: LazySolver,
 }
@@ -129,7 +130,6 @@ impl SmtTranslation {
         Self {
             sorts: HashMap::default(),
             adts: HashMap::default(),
-            class_types: HashMap::default(),
             func_cache: HashMap::default(),
             coll_funcs: HashMap::default(),
             declared_sorts: Default::default(),
@@ -160,9 +160,8 @@ impl SmtTranslation {
     ///
     /// A name says which function is meant only together with its signature: a
     /// class id is reused at another sort once a throwaway graph is gone (see
-    /// [`leave_scratch`]), and a class can be read at a sort that is not its
-    /// own (see [`class_const_given_sort`](classes::class_const_given_sort)). Declarations outlive the solver
-    /// scope, so a name taken with another signature gets a `'` appended.
+    /// [`leave_scratch`]). Declarations outlive the solver scope, so a name taken
+    /// with another signature gets a `'` appended.
     fn declare_fun(&mut self, name: String, params: Vec<Sort>, ret: &Sort) -> FunDecl {
         let mut name = Symbol::from(name);
         while let Some((old_params, old_ret)) = self.declared_funs.get(&name) {

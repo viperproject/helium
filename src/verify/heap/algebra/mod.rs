@@ -329,11 +329,10 @@ mod tests {
         let interner = lasso::Rodeo::new();
         let mut ctx = fresh_ctx(&interner);
 
-        let a = ctx.add(Symbolic::Fresh(0));
-        let p_have = ctx.add(Symbolic::Fresh(1));
-        let p_take = ctx.add(Symbolic::Fresh(2));
-        let v1 = ctx.add(Symbolic::Fresh(3));
-        let _v2 = ctx.add(Symbolic::Fresh(4));
+        let a = ctx.fresh_symbolic_value(Type::Ref);
+        let p_have = ctx.fresh_symbolic_value(Type::Real);
+        let p_take = ctx.fresh_symbolic_value(Type::Real);
+        let v1 = ctx.fresh_symbolic_value(Type::Int);
 
         let h1 = Heap::empty().with_chunk(&test_kind(), Chunk::new(a, p_have, v1));
         // Symbolic perms → `have >= take` not provable by equality saturation.
@@ -429,11 +428,10 @@ mod tests {
         let interner = lasso::Rodeo::new();
         let mut ctx = fresh_ctx(&interner);
 
-        let a = ctx.add(Symbolic::Fresh(0));
+        let a = ctx.fresh_symbolic_value(Type::Ref);
         let p1 = ctx.add(Symbolic::Lit(Literal::Real(num::BigInt::from(1).into())));
         let p2 = ctx.add(Symbolic::Lit(Literal::Real(num::BigInt::from(2).into())));
-        let v1 = ctx.add(Symbolic::Fresh(2));
-        let _v2 = ctx.add(Symbolic::Fresh(3));
+        let v1 = ctx.fresh_symbolic_value(Type::Int);
 
         let h1 = Heap::empty().with_chunk(&test_kind(), Chunk::new(a, p1, v1));
         let err = heap_subtract(

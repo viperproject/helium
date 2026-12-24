@@ -35,9 +35,9 @@ pub enum Symbolic {
     ///
     /// Addresses are ordinary function applications too: a field/predicate's
     /// address function (its own `FuncId`) over its args, with the rich
-    /// `Type::Addr{group,value,bound}` as its return type (its signature, so
-    /// recoverable by `infer_type`). No dedicated location
-    /// sort or sentinel id.
+    /// `Type::Addr{group,value,bound}` as its return type, which
+    /// `types::type_of` reads from its signature. No dedicated location sort
+    /// or sentinel id.
     FuncApp(FuncId, Box<[Type]>, Box<[Id]>),
     RealCast(Id),
     /// A pure `forall`: the compiled body (`RecipeId`, interned program-wide) as
@@ -160,7 +160,7 @@ mod tests {
     use crate::dhash::HashMap;
     use crate::verify::egraph::EGraph;
     use crate::verify::func_registry::FuncRegistry;
-    use crate::verify::types::infer_type;
+    use crate::verify::types::type_of;
     use crate::vmir::{MapOp, MultisetOp, SeqOp, SetOp};
 
     fn graph() -> EGraph {
@@ -171,14 +171,21 @@ mod tests {
         g.add(Symbolic::Coll(Box::new([elem]), op.into(), args.into()))
     }
 
-    fn ty_of(g: &EGraph, id: Id) -> Option<Type> {
-        infer_type(
-            g,
-            &HashMap::default(),
-            &|_, _| None,
-            id,
-            &mut HashMap::default(),
-        )
+    fn ty_of(g: &EGraph, id: Id) -> Type {
+        type_of(g, &HashMap::default(), |_, _| unreachable!(), id)
+    }
+
+    /// An `ite` has the type of its branches, through any number of them.
+    #[test]
+    fn ite_has_the_type_of_its_branches() {
+        let mut g = graph();
+        let c = g.add(Symbolic::Fresh(0));
+        let (one, two) = [1, 2]
+            .map(|n: i64| g.add(Symbolic::Lit(Literal::Int(n.into()))))
+            .into();
+        let inner = g.add(Symbolic::Ite([c, one, two]));
+        let outer = g.add(Symbolic::Ite([c, inner, two]));
+        assert_eq!(ty_of(&g, outer), Type::Int);
     }
 
     /// The same operands under a sequence and a set operation, or in a
@@ -220,7 +227,7 @@ mod tests {
 
     /// Each set node's type is recovered from the node alone.
     #[test]
-    fn set_node_types_are_inferred() {
+    fn set_nodes_have_types() {
         let mut g = graph();
         let (a, b, x) = (
             g.add(Symbolic::Fresh(0)),
@@ -264,7 +271,7 @@ mod tests {
         ];
         g.rebuild();
         for (id, want) in cases {
-            assert_eq!(ty_of(&g, id), Some(want), "{}", g.term(id));
+            assert_eq!(ty_of(&g, id), want, "{}", g.term(id));
         }
     }
 
@@ -272,7 +279,7 @@ mod tests {
     /// types: a lookup is a value, `domain` a set of keys, `range` a set of
     /// values.
     #[test]
-    fn map_node_types_are_inferred() {
+    fn map_nodes_have_types() {
         let mut g = graph();
         let (m, n, k, v) = (
             g.add(Symbolic::Fresh(0)),
@@ -299,7 +306,7 @@ mod tests {
         ];
         g.rebuild();
         for (id, want) in cases {
-            assert_eq!(ty_of(&g, id), Some(want), "{}", g.term(id));
+            assert_eq!(ty_of(&g, id), want, "{}", g.term(id));
         }
     }
 
@@ -326,7 +333,7 @@ mod tests {
     /// Each multiset node's type is recovered from the node and its element
     /// type: `x in m` is an `Int` count, not a `Bool`.
     #[test]
-    fn multiset_node_types_are_inferred() {
+    fn multiset_nodes_have_types() {
         let mut g = graph();
         let (a, b, x) = (
             g.add(Symbolic::Fresh(0)),
@@ -365,7 +372,7 @@ mod tests {
         ];
         g.rebuild();
         for (id, want) in cases {
-            assert_eq!(ty_of(&g, id), Some(want), "{}", g.term(id));
+            assert_eq!(ty_of(&g, id), want, "{}", g.term(id));
         }
     }
 

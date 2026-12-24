@@ -109,7 +109,7 @@ pub(super) fn spread_value(
     }
 
     let args = b.args();
-    let params = types_of(ctx, &args).expect("a spread map's arguments have inferable types");
+    let params = types_of(ctx, &args);
     let map_fn = map_function(ctx, kind, &b, &chosen, params);
     for (def, of) in ctx.alloc.spread_definitions(map_fn).to_vec() {
         let caps: Vec<Id> = of.iter().map(|&i| args[i]).collect();

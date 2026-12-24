@@ -1,66 +1,48 @@
 //! One e-node as a term over its operands' class constants.
 
-use super::classes::{class_const, class_const_given_sort, class_type, operand_consts};
-use super::collections::{CollFn, coll_apply, coll_to_smt};
+use super::classes::{class_const, class_consts};
+use super::collections::{CollFn, coll_apply, coll_unit};
 use super::expr::{Expr, binary, ite, to_real};
-use super::functions::translate_function;
+use super::functions::apply_function;
 use super::sorts::sort;
 use crate::verify::context::VerifyContext;
 use crate::verify::lang::Symbolic;
 use crate::verify::smt::{Sort, Term};
 use crate::vmir::{Literal, Type};
 
-/// `⟦symbol⟧`, or `None` when an operand's sort is not certain.
-pub(super) fn symbol_to_smt(ctxt: &mut VerifyContext, symbol: &Symbolic) -> Option<Expr> {
-    Some(match symbol {
+/// `⟦symbol⟧`. Not for a quantifier, which is asserted per instance (`forall_fact`).
+pub(super) fn symbol_to_smt(ctxt: &mut VerifyContext, symbol: &Symbolic) -> Expr {
+    match symbol {
         Symbolic::Fresh(i) => {
-            let ty = ctxt.fresh_types.get(i)?.clone();
+            let ty = ctxt.fresh_types[i].clone();
             let sort = sort(ctxt, &ty);
             ctxt.smt.constant(format!("fresh{i}"), &sort)
         }
         Symbolic::Lit(literal) => literal_to_smt(ctxt, literal),
-        Symbolic::Binary(op, [l, r]) => {
-            // `Eq` is the only operator without a fixed operand sort; either
-            // side fixes it.
-            let operand_ty = match op.sort() {
-                Some(ty) => ty,
-                None => class_type(ctxt, *l).or_else(|| class_type(ctxt, *r))?,
-            };
-            let sort = sort(ctxt, &operand_ty);
-            let l = class_const_given_sort(ctxt, *l, &sort);
-            let r = class_const_given_sort(ctxt, *r, &sort);
-            binary(*op, l, r).expect("both operands were read at the operator's sort")
+        Symbolic::Binary(op, [l, r]) => binary(*op, class_const(ctxt, *l), class_const(ctxt, *r)),
+        Symbolic::Ite([cond, then, els]) => ite(
+            class_const(ctxt, *cond),
+            class_const(ctxt, *then),
+            class_const(ctxt, *els),
+        ),
+        Symbolic::FuncApp(f, tys, args) => {
+            let args = class_consts(ctxt, args);
+            // As with the parameter types in `apply_function`: this records the type.
+            let ret = ctxt.func_ret_type(*f, tys);
+            sort(ctxt, &ret);
+            apply_function(ctxt, f, tys, &args)
         }
-        Symbolic::Ite([cond, then, els]) => {
-            let then_ty = class_type(ctxt, *then).or_else(|| class_type(ctxt, *els))?;
-            let sort = sort(ctxt, &then_ty);
-            let cond = class_const_given_sort(ctxt, *cond, &Sort::Bool);
-            let then = class_const_given_sort(ctxt, *then, &sort);
-            let els = class_const_given_sort(ctxt, *els, &sort);
-            ite(cond, then, els).expect("the branches were read at one sort")
-        }
-        Symbolic::FuncApp(id, ty, args) => translate_function(ctxt, id, ty, args),
-        Symbolic::RealCast(id) => {
-            to_real(class_const(ctxt, *id)?).expect("a cast to Real is of an Int")
-        }
-        Symbolic::Forall(..) => {
-            unreachable!("a quantifier is asserted per instance (`forall_fact`)")
-        }
+        Symbolic::RealCast(id) => to_real(class_const(ctxt, *id)),
+        Symbolic::Forall(..) => unreachable!("a quantifier is asserted per instance"),
         Symbolic::Coll(tys, op, args) => {
-            let args = operand_consts(ctxt, args, &op.operand_types(tys));
-            coll_to_smt(ctxt, tys, *op, &args)
+            let args = class_consts(ctxt, args);
+            coll_apply(ctxt, CollFn::Op(*op), tys, &args)
         }
         Symbolic::CollLit(kind, elem_ty, elem) => {
-            let s = sort(ctxt, elem_ty);
-            let elem = class_const_given_sort(ctxt, *elem, &s);
-            coll_apply(
-                ctxt,
-                CollFn::Unit(*kind),
-                std::slice::from_ref(&**elem_ty),
-                &[elem],
-            )
+            let elem = class_const(ctxt, *elem);
+            coll_unit(ctxt, *kind, elem_ty, elem)
         }
-    })
+    }
 }
 
 pub(super) fn literal_to_smt(ctxt: &mut VerifyContext, literal: &Literal) -> Expr {

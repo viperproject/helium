@@ -550,8 +550,7 @@ fn mint_amount(
     set: &QuantChunk,
 ) -> Result<(FuncId, RecipeId), VerifyError> {
     let (q, caps) = (&set.q, &set.caps);
-    let mut params = types_of(ctx, &caps.cap_ids())
-        .expect("the captures of a held chunk set have inferable types");
+    let mut params = types_of(ctx, &caps.cap_ids());
     params.push(q.loc_ty.clone());
     let func = ctx.alloc.qp_amount(params);
 
@@ -804,12 +803,9 @@ impl Steps {
     }
 }
 
-/// The types of `ids`, inferred; `None` if one cannot be.
-pub(super) fn types_of(ctx: &VerifyContext<'_>, ids: &[Id]) -> Option<Vec<Type>> {
-    let mut memo = HashMap::default();
-    ids.iter()
-        .map(|&id| ctx.infer_type(id, &mut memo))
-        .collect()
+/// The types of `ids`.
+pub(super) fn types_of(ctx: &VerifyContext<'_>, ids: &[Id]) -> Vec<Type> {
+    ids.iter().map(|&id| ctx.class_type(id)).collect()
 }
 
 /// Assume that the sets `a` and `b` of `kind` agree wherever both hold a

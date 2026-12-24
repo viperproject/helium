@@ -3301,13 +3301,32 @@ mod tests {
         let mut ctx = fresh_ctx(&interner);
 
         // A free boolean never driven to `true` is not provable.
-        let g = ctx.add(Symbolic::Fresh(0));
+        let g = ctx.fresh_symbolic_value(Type::Bool);
         assert!(!ctx.prove_under_pc(
             g,
             &[],
             Effort::Obligation,
             crate::verify::origin::Obligation::Assert
         ));
+    }
+
+    /// An ill-typed term is a mistake in Helium. Leaving out its fact would hide it.
+    #[test]
+    #[should_panic(expected = "the sort of")]
+    fn ill_typed_term_panics_in_a_query() {
+        let interner = lasso::Rodeo::new();
+        let mut ctx = fresh_ctx(&interner);
+        let (n, b) = (
+            ctx.fresh_symbolic_value(Type::Int),
+            ctx.fresh_symbolic_value(Type::Bool),
+        );
+        ctx.add(Symbolic::Binary(BinOp::AddI, [n, b]));
+        ctx.prove_under_pc(
+            b,
+            &[],
+            Effort::Obligation,
+            crate::verify::origin::Obligation::Assert,
+        );
     }
 
     #[test]
