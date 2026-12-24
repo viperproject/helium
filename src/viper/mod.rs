@@ -5,7 +5,7 @@ pub mod parsed;
 pub mod typed;
 pub mod units;
 pub mod unsupported;
-pub mod walk;
+pub mod visit;
 pub mod warnings;
 
 mod globals;

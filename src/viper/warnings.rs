@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::viper::Interner;
 use crate::viper::parsed::ast::*;
 use crate::viper::units::unit_name_interned;
-use crate::viper::walk::{AstWalkable, AstWalker};
+use crate::viper::visit::AstVisitor;
 
 /// One thing to know about a file, with everything in the file it applies to.
 /// Its text gives only their number: a large file can have thousands.
@@ -53,12 +53,12 @@ pub fn warnings(program: &Program, interner: &Interner) -> Vec<Warning> {
 /// Whether `decl` has a `decreases` clause, in its contract or at a loop.
 fn has_decreases(decl: &Declaration) -> bool {
     struct FindDecreases(bool);
-    impl<'a> AstWalker<'a> for FindDecreases {
-        fn walk_decreases(&mut self, _: &'a Decreases) {
+    impl AstVisitor for FindDecreases {
+        fn visit_decreases(&mut self, _: &Decreases) {
             self.0 = true;
         }
     }
     let mut find = FindDecreases(false);
-    decl.walk(&mut find);
+    find.visit(decl);
     find.0
 }
