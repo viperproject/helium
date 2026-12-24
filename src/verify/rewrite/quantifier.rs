@@ -38,7 +38,7 @@ use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 use smallvec::SmallVec;
 
-use super::recipe::{Body, Calls, CompiledCalls, Operand, Step, operand};
+use super::recipe::{Body, CompiledCalls, Operand, Step, operand};
 use super::{MAX_GENERATION, applied};
 use crate::dhash::{HashMap, HashSet};
 use crate::verify::egraph::generation::{GenerationId, TriggerSet};
@@ -48,7 +48,7 @@ use crate::verify::egraph::{
     primitive, words,
 };
 use crate::verify::lang::{FuncId, RecipeId};
-use crate::verify::quant::{QuantRecipe, SetLimit};
+use crate::verify::quant::{QuantRecipe, RecipeTable, SetLimit};
 use crate::verify::{qp_trace, stats};
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, Type};
 
@@ -115,10 +115,10 @@ impl PreparedTrigger {
 /// A [`QuantRecipe`] as the rules use it: the body and guard with their symbols
 /// interned. The triggers become rules ([`install_quantifier`]).
 pub(crate) struct CompiledRecipe {
+    /// Its triggers become the rules, and its arities split the temps of a match.
+    source: Arc<QuantRecipe>,
     /// Captures and binders: the leading temps of the body.
     n_seed: usize,
-    n_caps: usize,
-    own_tys: Vec<usize>,
     body: Body,
     res: Operand,
     calls: Option<CompiledCalls>,
@@ -132,19 +132,13 @@ pub(crate) struct CompiledRecipe {
 }
 
 impl CompiledRecipe {
-    pub(crate) fn compile(
-        symbols: &Symbols,
-        recipe: &QuantRecipe,
-        calls: Option<&Calls>,
-        limits: &[SetLimit],
-        counted_as: RecipeId,
-    ) -> Self {
+    pub(crate) fn compile(symbols: &Symbols, table: &RecipeTable, rid: RecipeId) -> Self {
+        let (recipe, calls) = (table.get(rid), table.calls(rid));
         Self {
-            limits: limits.into(),
-            counted_as,
+            source: Arc::clone(recipe),
+            limits: table.limits(rid).into(),
+            counted_as: table.quantifier(rid),
             n_seed: recipe.n_caps + recipe.bound.len(),
-            n_caps: recipe.n_caps,
-            own_tys: recipe.own_tys.clone(),
             body: Body::compile(symbols, &recipe.insts),
             res: operand(symbols, &recipe.res),
             calls: calls.map(|calls| CompiledCalls::compile(symbols, calls)),
@@ -218,10 +212,10 @@ impl Prims {
                 // Looked up here, not matched: one table less to join for every
                 // quantifier.
                 let mut quantifier = vec![Id(symbols.head(Head::Forall(rid)).0), *payload];
-                quantifier.extend_from_slice(&seed[..recipe.n_caps]);
+                quantifier.extend_from_slice(&seed[..recipe.source.n_caps]);
                 let quantifier = b
                     .rows
-                    .get(Table::App(recipe.n_caps), &quantifier)
+                    .get(Table::App(recipe.source.n_caps), &quantifier)
                     .expect("a term with a generation has a class");
                 let m = Match {
                     rid,
@@ -315,10 +309,8 @@ fn arities(term: &PreparedTerm, out: &mut Vec<usize>) {
 /// Install the rules that instantiate every quantifier of the recipe `rid`.
 pub(crate) fn install_quantifier(g: &mut EGraph, rid: RecipeId) {
     let symbols = Arc::clone(g.symbols());
-    symbols.recipe(rid);
-    let table = Arc::clone(symbols.recipe_table());
-    let table = table.read().expect("recipe table lock");
-    let recipe = table.get(rid);
+    let compiled = symbols.recipe(rid);
+    let recipe = &compiled.source;
     let prims = g.prims();
 
     let mut used = vec![recipe.n_caps];
@@ -329,7 +321,7 @@ pub(crate) fn install_quantifier(g: &mut EGraph, rid: RecipeId) {
 
     // The quantifier may be in the graph already, as a recipe with other
     // limits: whatever is known of one is known of the other.
-    if let Some(earlier) = g.state_as(table.quantifier(rid), rid) {
+    if let Some(earlier) = g.state_as(compiled.counted_as, rid) {
         g.rule(Phase::Reduce, "forall-other-depths", |r| {
             let payload = r.symbol();
             let caps: Vec<Term> = (0..recipe.n_caps).map(|_| r.class()).collect();
@@ -470,12 +462,12 @@ impl Match<'_> {
         // parameter this level uses (translation-enforced, `check_typed`); one
         // only a nested quantifier uses may stay open.
         assert!(
-            recipe.own_tys.iter().all(|&i| is_ground(&tys[i])),
+            recipe.source.own_tys.iter().all(|&i| is_ground(&tys[i])),
             "a trigger match of a generic quantifier must fix the types it uses"
         );
         let depth = symbols.generation_depth(generation);
         if qp_trace::wants_instances(self.rid) {
-            let binders = &vals[recipe.n_caps..];
+            let binders = &vals[recipe.source.n_caps..];
             qp_trace::record_instance(b.host, self.rid, binders, depth);
         }
         stats::bump(|s| s.inst_generation_peak = s.inst_generation_peak.max(depth.into()));
@@ -490,7 +482,7 @@ impl Match<'_> {
                 self.payload,
                 self.tys,
                 &vals,
-                recipe.n_caps,
+                recipe.source.n_caps,
             );
         }
         let res = b.operand(&vals, recipe.res);

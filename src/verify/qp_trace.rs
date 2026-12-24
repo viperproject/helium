@@ -283,7 +283,7 @@ pub(crate) fn recipe(ctx: &VerifyContext<'_>, what: &str, rid: RecipeId, caps: &
         let _ = writeln!(out, "  c{k} := {}", eclass(ctx, id));
     }
     if first {
-        let table = ctx.alloc.quant_table().read().expect("recipe table lock");
+        let table = &ctx.alloc.recipes;
         indent_into(
             &mut out,
             &render_recipe(ctx, table.get(rid), table.calls(rid)),

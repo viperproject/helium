@@ -14,6 +14,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard};
 
 use indexmap::{IndexMap, IndexSet};
 use rustc_hash::FxBuildHasher;
+use typed_index_collections::TiVec;
 
 use super::generation::{GenerationId, Generations, TriggerSet};
 use crate::dhash::HashMap;
@@ -128,13 +129,15 @@ struct Inner {
 }
 
 /// See the module docs.
+///
+/// All graphs share it while it grows, so its tables have locks, although Helium runs on
+/// one thread. For `inner` and `generations` there is no other way: egglog's merge functions
+/// read them, must be `Send + Sync`, and get no context of ours.
 pub(crate) struct Symbols {
     roles: HashMap<FuncId, Role>,
     inner: RwLock<Inner>,
-    /// The program's quantifiers as the registry collects them, and those a
-    /// graph has reached, compiled.
-    recipe_table: Arc<RwLock<RecipeTable>>,
-    recipes: RwLock<HashMap<RecipeId, Arc<CompiledRecipe>>>,
+    /// The program's quantifiers, compiled when the registry adds them.
+    recipes: RwLock<TiVec<RecipeId, Arc<CompiledRecipe>>>,
     generations: RwLock<Generations>,
     /// The compiled function definitions, by the index their fact row carries.
     defs: RwLock<Vec<Arc<CompiledDef>>>,
@@ -142,17 +145,14 @@ pub(crate) struct Symbols {
 
 impl Default for Symbols {
     fn default() -> Self {
-        Self::new(HashMap::default(), Default::default())
+        Self::new(HashMap::default())
     }
 }
 
 const POISON: &str = "a thread panicked while interning";
 
 impl Symbols {
-    pub(crate) fn new(
-        roles: HashMap<FuncId, Role>,
-        recipe_table: Arc<RwLock<RecipeTable>>,
-    ) -> Self {
+    pub(crate) fn new(roles: HashMap<FuncId, Role>) -> Self {
         let mut inner = Inner::default();
         for lit in builtin_literals() {
             inner.lits.insert(lit);
@@ -164,7 +164,6 @@ impl Symbols {
         Self {
             roles,
             inner: RwLock::new(inner),
-            recipe_table,
             recipes: Default::default(),
             generations: Default::default(),
             defs: Default::default(),
@@ -556,30 +555,22 @@ impl Symbols {
         (generations.depth(of), generations.count(of, set))
     }
 
-    pub(crate) fn recipe_table(&self) -> &Arc<RwLock<RecipeTable>> {
-        &self.recipe_table
-    }
-
-    /// The quantifier `rid`, compiled on first use.
-    pub(crate) fn recipe(&self, rid: RecipeId) -> Arc<CompiledRecipe> {
-        if let Some(r) = self.recipes.read().expect(POISON).get(&rid) {
-            return Arc::clone(r);
-        }
-        let compiled = {
-            let table = self.recipe_table.read().expect(POISON);
-            Arc::new(CompiledRecipe::compile(
-                self,
-                table.get(rid),
-                table.calls(rid),
-                table.limits(rid),
-                table.quantifier(rid),
-            ))
-        };
-        self.recipes
+    /// Compile the quantifier `rid`, the newest of `table`.
+    pub(crate) fn add_recipe(&self, table: &RecipeTable, rid: RecipeId) {
+        let compiled = Arc::new(CompiledRecipe::compile(self, table, rid));
+        let added = self
+            .recipes
             .write()
             .expect(POISON)
-            .insert(rid, Arc::clone(&compiled));
-        compiled
+            .push_and_get_key(compiled);
+        assert_eq!(
+            added, rid,
+            "every recipe of the table is added once, in order"
+        );
+    }
+
+    pub(crate) fn recipe(&self, rid: RecipeId) -> Arc<CompiledRecipe> {
+        Arc::clone(&self.recipes.read().expect(POISON)[rid])
     }
 
     pub(crate) fn add_def(&self, def: CompiledDef) -> u32 {

@@ -27,12 +27,7 @@ pub(super) fn sync_facts(ctxt: &mut VerifyContext) {
         // A quantifier is asserted per instance, after the ground facts: a
         // collection axiom for good, a program's only on a retry.
         if let Symbolic::Forall(rid, ..) = node {
-            let coll_axiom = ctxt
-                .alloc
-                .quant_table()
-                .read()
-                .expect("recipe table lock")
-                .is_coll_axiom(rid);
+            let coll_axiom = ctxt.alloc.recipes.is_coll_axiom(rid);
             let tr = &mut ctxt.smt;
             if coll_axiom {
                 tr.coll_axiom_nodes.push(i);

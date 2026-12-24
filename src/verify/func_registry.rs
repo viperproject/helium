@@ -160,13 +160,11 @@ pub struct FuncRegistry {
     symbols: std::sync::OnceLock<Arc<Symbols>>,
     /// The ids of every `unique` domain function (`vmir::Function::unique`).
     unique_fns: HashSet<FuncId>,
-    /// The `forall`s **reached so far**, compiled on demand (see
-    /// [`crate::verify::quant::intern_forall`]). It lives here because interning a
-    /// recipe needs the `FuncId` minting this registry owns. Shared with the
-    /// interner ([`Symbols`]), through which a graph compiles the recipe of a
-    /// quantifier that reaches it: a recipe is added on the eval walk, never from
-    /// inside a rule.
-    quant_table: std::sync::Arc<std::sync::RwLock<crate::verify::quant::RecipeTable>>,
+    /// The `forall`s **reached so far** (see [`crate::verify::quant::intern`]), and the
+    /// built-in axioms in use. It lives here because interning a recipe needs the `FuncId`
+    /// minting this registry owns. The graphs do not read it: they use what [`Symbols`]
+    /// compiles of each recipe when it is added.
+    pub(crate) recipes: crate::verify::quant::RecipeTable,
     /// The functions of amounts and spread value maps (`heap::spread`), with their
     /// definitions. For the whole program: what a function or a predicate says of such a map
     /// is about the map that its caller names, too.
@@ -281,15 +279,6 @@ impl FuncRegistry {
         registry
     }
 
-    /// The program's compiled `forall`s, filled in **as bodies are walked** —
-    /// a recipe exists only once the quantifier that needs it has been reached.
-    /// Cheap to clone (`Arc`).
-    pub(crate) fn quant_table(
-        &self,
-    ) -> &std::sync::Arc<std::sync::RwLock<crate::verify::quant::RecipeTable>> {
-        &self.quant_table
-    }
-
     /// An allocator with no ADT heads: only the builtin `Option` ids, names and
     /// roles. The base [`FuncRegistry::new`] builds on; also used directly by
     /// tests / programs without ADTs.
@@ -367,7 +356,7 @@ impl FuncRegistry {
             roles,
             symbols: Default::default(),
             unique_fns: HashSet::default(),
-            quant_table: Default::default(),
+            recipes: Default::default(),
             spread_fns: Default::default(),
             quantifier_names: Default::default(),
             skolems: Vec::new(),
@@ -685,10 +674,8 @@ impl FuncRegistry {
         kind: &LocationKind,
     ) -> Vec<(FuncId, crate::verify::lang::RecipeId)> {
         let f = self.value_map(kind);
-        self.quant_table
-            .write()
-            .expect("recipe table lock")
-            .value_map_axioms(kind, f)
+        let symbols = self.symbols();
+        self.recipes.value_map_axioms(&symbols, kind, f)
     }
 
     /// The parameter and return types of the skolem function of kind
@@ -714,11 +701,10 @@ impl FuncRegistry {
             });
             self.coll_skolems[slot] = Some(s);
         }
+        let symbols = self.symbols();
         let skolems = self.coll_skolems[slot].as_ref().expect("just minted");
-        self.quant_table
-            .write()
-            .expect("recipe table lock")
-            .coll_axioms(kind, skolems, antecedent_triggers)
+        self.recipes
+            .coll_axioms(&symbols, kind, skolems, antecedent_triggers)
     }
 
     // ---- Builtin `Option` resolution -------------------------------------
@@ -745,7 +731,7 @@ impl FuncRegistry {
     /// The program's interner, with the role of every function known to the
     /// structural rules.
     pub(crate) fn symbols(&self) -> Arc<Symbols> {
-        let make = || Arc::new(Symbols::new(self.roles.clone(), self.quant_table.clone()));
+        let make = || Arc::new(Symbols::new(self.roles.clone()));
         Arc::clone(self.symbols.get_or_init(make))
     }
 

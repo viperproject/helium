@@ -88,7 +88,6 @@
 
 use crate::verify::egraph::Id;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::verify::cert::{BodyRecipe, SeedRef, map_operands};
 use crate::verify::context::{Effort, VerifyContext};
@@ -402,10 +401,8 @@ fn define(
     let (interner, decls) = (ctx.interner, ctx.decls);
     let names = move |m| crate::verify::context::member_name_in(interner, decls, m);
     intern_nested(ctx.alloc, &names, &q.body.insts)?;
-    let table = Arc::clone(ctx.alloc.quant_table());
     let mut set = Canonical::new(
         ctx.alloc,
-        &table.read().expect("recipe table lock"),
         &names,
         ctx.certs,
         q.binder_base,
@@ -500,8 +497,7 @@ fn define(
             set.groups.into_iter().map(group).collect()
         }
     };
-    let mut table = table.write().expect("recipe table lock");
-    Ok(table.push_fresh(QuantRecipe {
+    let recipe = QuantRecipe {
         n_caps: 0,
         bound: bound.into(),
         n_tys: 0,
@@ -510,7 +506,8 @@ fn define(
         insts,
         res,
         guard: None,
-    }))
+    };
+    Ok(ctx.alloc.add_fresh_recipe(recipe, vec![]))
 }
 
 /// The pattern `p` of a set with the patterns `captures` for its captures and its

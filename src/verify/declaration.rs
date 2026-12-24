@@ -2044,14 +2044,7 @@ fn assume_program_axioms(
             .alloc
             .coll_axioms(kind, ctx.config.triggers.antecedent_triggers);
         for rid in ids {
-            let tys: Box<[Type]> = ctx
-                .alloc
-                .quant_table()
-                .read()
-                .expect("recipe table lock")
-                .get(rid)
-                .open_types()
-                .into();
+            let tys: Box<[Type]> = ctx.alloc.recipes.get(rid).open_types().into();
             let q = ctx.add(Symbolic::Forall(rid, tys, Box::new([])));
             let true_ = expr!(ctx, true);
             ctx.union(q, true_);
@@ -2285,7 +2278,6 @@ pub(crate) fn trig_head(
 /// ([`Call`](crate::verify::rewrite::Call)).
 pub(crate) fn prepare_body(
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-    quants: &crate::verify::quant::RecipeTable,
     names: &dyn Fn(MemberId) -> String,
     insts: &[vmir::Inst],
     rename: &dyn Fn(&Val) -> Val,
@@ -2337,6 +2329,7 @@ pub(crate) fn prepare_body(
         // capture list is derived (`Forall::free_temps`) and cached on the table by
         // the innermost-first intern that ran just before this one.
         if let InstKind::Pure(_, PureInst::Forall(q)) = &inst.kind {
+            let quants = &alloc.recipes;
             let (recipe, free) = quants.entry_of(q)?;
             let caps: Vec<Val> = free.iter().map(|&k| Val::Temp(k)).collect();
             if let Some(inner) = quants.calls(*recipe) {

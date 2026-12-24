@@ -1045,13 +1045,8 @@ pub(crate) fn eval_pure_inst(
             // not borrow `ctx` across the `&mut ctx.alloc`.
             let (interner, decls) = (ctx.interner, ctx.decls);
             let names = move |m| crate::verify::context::member_name_in(interner, decls, m);
-            let (recipe_id, free) = crate::verify::quant::intern_forall(
-                ctx.alloc,
-                &names,
-                q,
-                &reads.shape(),
-                ctx.certs,
-            )?;
+            let (recipe_id, free) =
+                crate::verify::quant::intern(ctx.alloc, &names, q, &reads.shape(), ctx.certs)?;
             let free: Vec<Val> = free.iter().map(|&k| Val::Temp(k)).collect();
             // Children: the captured temps, then the read stand-ins and call
             // snapshots (`Canonical`).
@@ -1059,13 +1054,7 @@ pub(crate) fn eval_pure_inst(
             let caps: Box<[Id]> = temps.chain(reads.cap_ids()).collect();
             // Stated directly (not inside an instantiated quantifier), so every
             // type parameter of a generic axiom's quantifier is still open.
-            let type_args = ctx
-                .alloc
-                .quant_table()
-                .read()
-                .expect("recipe table lock")
-                .get(recipe_id)
-                .open_types();
+            let type_args = ctx.alloc.recipes.get(recipe_id).open_types();
             if !reads.is_empty() {
                 crate::verify::qp_trace::recipe(ctx, "pure forall recipe", recipe_id, &caps);
             }
@@ -1077,7 +1066,9 @@ pub(crate) fn eval_pure_inst(
             ));
             // The recipe is paused while the body of an outer quantifier is checked: the
             // instances of that one state the token ([`Gate::Made`](crate::verify::rewrite::Gate)).
-            let made = (ctx.alloc.quant_table().read().expect("recipe table lock"))
+            let made = ctx
+                .alloc
+                .recipes
                 .calls(recipe_id)
                 .and_then(|calls| calls.made)
                 .filter(|_| ctx.recipe.is_some());
@@ -1126,8 +1117,7 @@ pub(crate) fn eval_pure_inst(
                     id,
                     recipe: recipe.clone(),
                 };
-                let quantifier = (ctx.alloc.quant_table().read().expect("recipe table lock"))
-                    .quantifier(recipe_id);
+                let quantifier = ctx.alloc.recipes.quantifier(recipe_id);
                 let pc_r = pc_r.as_deref();
                 crate::verify::heap::name_by_reads(
                     ctx, quantifier, &forall, temps, reads, pc_lits, pc_r,

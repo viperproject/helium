@@ -558,10 +558,8 @@ fn mint_amount(
     let shape = caps.reads.shape();
     let (interner, decls) = (ctx.interner, ctx.decls);
     let names = move |m| crate::verify::context::member_name_in(interner, decls, m);
-    let table = std::sync::Arc::clone(ctx.alloc.quant_table());
     let mut c = Canonical::at_binding(
         ctx.alloc,
-        &table.read().expect("recipe table lock"),
         &names,
         ctx.certs,
         q.binder_base,
@@ -764,23 +762,20 @@ pub(super) fn push_recipe(
     insts: Vec<AxiomInst>,
     res: Val,
 ) -> RecipeId {
-    ctx.alloc
-        .quant_table()
-        .write()
-        .expect("recipe table lock")
-        .push_fresh(QuantRecipe {
-            n_caps,
-            bound: Box::new([loc_ty.clone()]),
-            n_tys: 0,
-            own_tys: vec![],
-            groups: groups
-                .into_iter()
-                .map(|g| g.into_iter().map(PreparedTrigger::any).collect())
-                .collect(),
-            insts,
-            res,
-            guard: None,
-        })
+    let recipe = QuantRecipe {
+        n_caps,
+        bound: Box::new([loc_ty.clone()]),
+        n_tys: 0,
+        own_tys: vec![],
+        groups: groups
+            .into_iter()
+            .map(|g| g.into_iter().map(PreparedTrigger::any).collect())
+            .collect(),
+        insts,
+        res,
+        guard: None,
+    };
+    ctx.alloc.add_fresh_recipe(recipe, vec![])
 }
 
 /// Recipe steps whose temps count from `first`.

@@ -9,7 +9,6 @@ use super::sorts::{sort, type_args};
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::lang::RecipeId;
-use crate::verify::quant::RecipeTable;
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
 use crate::verify::smt::{Binder, Quantifier, Sort, Symbol, Term};
 use crate::vmir::{BinOp, Polarity, Type, Val};
@@ -36,12 +35,8 @@ pub(super) fn forall_to_smt(
     caps: &[Id],
     says: Says,
 ) -> Term {
-    // Lock a clone of the `Arc`, so the guard borrows this local and `ctxt` stays
-    // free for `&mut`. Nothing in the SMT rung interns, so no writer can wait on it.
-    let table = std::sync::Arc::clone(ctxt.alloc.quant_table());
-    let table = table.read().expect("recipe table lock");
     let caps = class_consts(ctxt, caps);
-    translate_for_all(ctxt, &table, rid, tys, &caps, says)
+    translate_for_all(ctxt, rid, tys, &caps, says)
 }
 
 /// What a quantified term says at each binding.
@@ -76,13 +71,12 @@ pub(super) enum Says {
 /// from its encloser's (a recipe never contains itself).
 fn translate_for_all(
     ctxt: &mut VerifyContext,
-    table: &RecipeTable,
     rid: RecipeId,
     tys: &[Type],
     caps: &[Expr],
     says: Says,
 ) -> Term {
-    let recipe = table.get(rid);
+    let recipe = std::sync::Arc::clone(ctxt.alloc.recipes.get(rid));
     debug_assert_eq!(
         recipe.n_caps,
         caps.len(),
@@ -124,8 +118,7 @@ fn translate_for_all(
                     .iter()
                     .map(|v| translate_val(ctxt, &lookup, v))
                     .collect();
-                let inner =
-                    translate_for_all(ctxt, table, *recipe, &inner_tys, &inner_caps, Says::Body);
+                let inner = translate_for_all(ctxt, *recipe, &inner_tys, &inner_caps, Says::Body);
                 lookup.push(step(Expr::bool(inner)));
             }
         }
@@ -133,7 +126,12 @@ fn translate_for_all(
     let body = match says {
         Says::Body => translate_val(ctxt, &lookup, &recipe.res).of_sort(&Sort::Bool),
         Says::Shown => {
-            let shown = table.calls(rid).into_iter().flat_map(|c| c.shown());
+            let shown = ctxt
+                .alloc
+                .recipes
+                .calls(rid)
+                .into_iter()
+                .flat_map(|c| c.shown());
             let shown = shown.cloned().collect::<Vec<_>>();
             let facts = shown.iter().map(|call| {
                 let types: Vec<Type> = call
@@ -172,7 +170,7 @@ fn translate_for_all(
 
     // One multi-pattern per trigger group; the groups are alternatives. MBQI is
     // off in Z3, so these are the only way it instantiates the quantifier.
-    let weight = if table.is_coll_axiom(rid) {
+    let weight = if ctxt.alloc.recipes.is_coll_axiom(rid) {
         COLL_AXIOM_WEIGHT
     } else {
         0

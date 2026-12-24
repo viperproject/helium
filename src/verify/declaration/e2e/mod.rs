@@ -2735,9 +2735,7 @@ method quantified() {
     };
     let config = &crate::Config::default();
     let mut alloc = crate::verify::func_registry::FuncRegistry::new(&program);
-    let recipes = |alloc: &crate::verify::func_registry::FuncRegistry| {
-        alloc.quant_table().read().expect("recipe table lock").len()
-    };
+    let recipes = |alloc: &crate::verify::func_registry::FuncRegistry| alloc.recipes.len();
     assert_eq!(
         recipes(&alloc),
         0,
