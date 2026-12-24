@@ -13,7 +13,7 @@
 //! frozen thereafter: instantiation can materialize new forall *nodes* mid-run
 //! (an outer instance builds its inner quantifier with the outer σ as capture
 //! children) but never a new *recipe* — a nested body is interned innermost-first
-//! along with its encloser. That is what lets a quantifier be compiled to its egglog
+//! along with its encloser. That is what lets a quantifier be compiled to its
 //! rules once, when its first node appears, with no staleness risk
 //! (`rewrite::install_quantifier`).
 

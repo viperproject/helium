@@ -6,20 +6,17 @@
 //! rest: algebraic data types, and what follows from several terms together or from
 //! what is known about a term itself.
 //!
-//! A rule that merges classes existing already is a plain egglog rule. One that
+//! A rule that merges classes existing already is a plain rule. One that
 //! needs a new term ends in an *action*, a callback building it.
 
 use std::sync::Arc;
-
-use egglog_bridge::EGraph as Db;
-use egglog_core_relations::ExternalFunctionId;
 
 use super::{applied, as_deep_as};
 use crate::verify::egraph::generation::GenerationId;
 use crate::verify::egraph::symbols::{HeadId, Role, Symbols, TysId, ValueId};
 use crate::verify::egraph::{
-    EGraph, FALSE, Id, Phase, Rows as _, Rule, TRUE, Table, Term, action, op_code, op_of,
-    primitive, words,
+    ActionId, EGraph, FALSE, Id, Phase, Prim, Relations, Rows as _, Rule, TRUE, Table, Term,
+    op_code, op_of, words,
 };
 use crate::vmir::BinOp;
 
@@ -57,49 +54,49 @@ pub(crate) fn static_rule_names() -> Vec<String> {
 
 pub(crate) struct Prims {
     /// Whether two values exclude each other.
-    differ: ExternalFunctionId,
+    differ: Prim,
     /// `(head, value) -> true or false`, for a tester.
-    test: ExternalFunctionId,
+    test: Prim,
     /// `(head, types, true or false) -> value`, for a tester.
-    narrowing: ExternalFunctionId,
-    is_ctor: ExternalFunctionId,
-    is_projection: ExternalFunctionId,
-    is_func: ExternalFunctionId,
-    is_lt: ExternalFunctionId,
+    narrowing: Prim,
+    is_ctor: Prim,
+    is_projection: Prim,
+    is_func: Prim,
+    is_lt: Prim,
     /// Whether a class is neither `true` nor `false`.
-    undecided: ExternalFunctionId,
+    undecided: Prim,
     /// Whether two operators are the `+` and the `-` of one sort.
-    add_sub: ExternalFunctionId,
-    sub_add: ExternalFunctionId,
+    add_sub: Prim,
+    sub_add: Prim,
 
     /// `(x, value)`.
-    refine: ExternalFunctionId,
+    refine: ActionId,
     /// `(head, types, arg.., x)`: state the fields of the construction `x`.
-    accessors: ExternalFunctionId,
+    accessors: ActionId,
     /// `(projection, types, x, c, a, b)`: the field of `x` is `c ? a : b`.
-    field_of_ite: ExternalFunctionId,
+    field_of_ite: ActionId,
     /// `(projection, types, x, 0)`: ask for the field of `x`, unless it is known.
-    demand: ExternalFunctionId,
+    demand: ActionId,
     /// `(read, types, generation, x, c, m1, m2, at)`: the read `x` at `at` of the map
     /// `c ? m1 : m2` is `c ? read(m1, at) : read(m2, at)`.
-    read_of_ite: ExternalFunctionId,
+    read_of_ite: ActionId,
     /// `(a, b)`: they differ.
-    disequal: ExternalFunctionId,
+    disequal: ActionId,
     /// `(c, a1, b1, a2, b2)`: `c ? a1 : b1` and `c ? a2 : b2` differ.
-    arms_differ: ExternalFunctionId,
+    arms_differ: ActionId,
     /// `(a.., b..)`: some `f(a..)` and `f(b..)` differ.
-    args_differ: ExternalFunctionId,
+    args_differ: ActionId,
     /// `(head, l, r, x, a.., b..)`: `x`, which is `l == r`, is also `a == b`.
-    inject: ExternalFunctionId,
+    inject: ActionId,
 }
 
 impl Prims {
-    pub(crate) fn register(db: &mut Db, symbols: &Arc<Symbols>) -> Self {
+    pub(crate) fn register(rows: &mut Relations, symbols: &Arc<Symbols>) -> Self {
         let holds = |b: bool| b.then_some(0);
         macro_rules! prim {
             (|$s:ident, [$($a:ident),*]| $body:expr) => {{
                 let $s = Arc::clone(symbols);
-                primitive(db, move |args| {
+                rows.add_prim(move |args| {
                     let [$($a),*] = words(args);
                     let _ = &$s;
                     $body
@@ -135,11 +132,11 @@ impl Prims {
                 (BinOp::SubI, BinOp::AddI) | (BinOp::SubR, BinOp::AddR)
             ))),
 
-            refine: action(db, |act, args| {
+            refine: rows.add_action(|act, args| {
                 let &[x, value] = args else { unreachable!() };
                 act.host.refine(x, ValueId(value.0));
             }),
-            accessors: action(db, |act, args| {
+            accessors: rows.add_action(|act, args| {
                 let [head, tys, generation, fields @ .., x] = args else {
                     unreachable!()
                 };
@@ -162,7 +159,7 @@ impl Prims {
                     act.insert(Table::Field, &[Id(projection.0), *tys, *x, field]);
                 }
             }),
-            field_of_ite: action(db, |act, args| {
+            field_of_ite: rows.add_action(|act, args| {
                 let &[projection, tys, x, c, a, b] = args else {
                     unreachable!()
                 };
@@ -178,13 +175,13 @@ impl Prims {
                 let field = build.host.ite(&build.rows, c, a, b);
                 act.insert(Table::Field, &[projection, tys, x, field]);
             }),
-            demand: action(db, |act, args| {
+            demand: rows.add_action(|act, args| {
                 let field = &args[..3];
                 if act.builder().rows.get(Table::Field, field).is_none() {
                     act.insert(Table::Wanted, args);
                 }
             }),
-            read_of_ite: action(db, |act, args| {
+            read_of_ite: rows.add_action(|act, args| {
                 let &[read, tys, generation, x, c, m1, m2, at] = args else {
                     unreachable!()
                 };
@@ -196,7 +193,7 @@ impl Prims {
                     b.host.union(x, value);
                 });
             }),
-            arms_differ: action(db, |act, args| {
+            arms_differ: rows.add_action(|act, args| {
                 let &[c, a1, b1, a2, b2] = args else {
                     unreachable!()
                 };
@@ -206,13 +203,13 @@ impl Prims {
                 let same = b.host.ite(&b.rows, c, then, els);
                 b.host.union(same, FALSE);
             }),
-            disequal: action(db, |act, args| {
+            disequal: rows.add_action(|act, args| {
                 let &[l, r] = args else { unreachable!() };
                 let b = act.builder();
                 let eq = b.host.bin(&b.rows, BinOp::Eq, l, r);
                 b.host.union(eq, FALSE);
             }),
-            args_differ: action(db, |act, args| {
+            args_differ: rows.add_action(|act, args| {
                 let (a, b) = args.split_at(args.len() / 2);
                 let host = &*act.host;
                 let mut open = a
@@ -227,7 +224,7 @@ impl Prims {
                 let eq = b.host.bin(&b.rows, BinOp::Eq, l, r);
                 b.host.union(eq, FALSE);
             }),
-            inject: action(db, |act, args| {
+            inject: rows.add_action(|act, args| {
                 let [head, l, r, class, args @ ..] = args else {
                     unreachable!()
                 };
@@ -260,10 +257,10 @@ impl Prims {
 /// Two variables over the operands of an equality and the class of it, stating
 /// the equality in one of its two orders. Equality is symmetric, its rows are
 /// not: a rule about one particular operand is stated for both orders.
-fn eq_row(r: &mut Rule<'_>, flip: bool, l: &Term, rhs: &Term, class: &Term) {
+fn eq_row(r: &mut Rule, flip: bool, l: &Term, rhs: &Term, class: &Term) {
     let op = r.sym(op_code(BinOp::Eq));
     let (a, b) = if flip { (rhs, l) } else { (l, rhs) };
-    r.row(Table::Bin, &[op, a.clone(), b.clone(), class.clone()]);
+    r.row(Table::Bin, &[op, *a, *b, *class]);
 }
 
 /// The rules over the fixed tables.
@@ -279,22 +276,19 @@ pub(crate) fn install_structural(g: &mut EGraph) {
         let [c, t, e, x] = r.classes();
         let [f, tys] = r.symbols();
         let no = r.sym(0);
-        r.row(
-            Table::Wanted,
-            &[f.clone(), tys.clone(), x.clone(), no.clone()],
-        );
-        r.row(Table::Ite, &[c, t.clone(), e.clone(), x]);
-        r.insert(Table::Wanted, &[f.clone(), tys.clone(), t, no.clone()]);
+        r.row(Table::Wanted, &[f, tys, x, no]);
+        r.row(Table::Ite, &[c, t, e, x]);
+        r.insert(Table::Wanted, &[f, tys, t, no]);
         r.insert(Table::Wanted, &[f, tys, e, no]);
     });
     g.rule(Phase::Reduce, "proj-ite", |r| {
         let [c, t, e, x, a, b] = r.classes();
         let [f, tys] = r.symbols();
         let no = r.sym(0);
-        r.row(Table::Wanted, &[f.clone(), tys.clone(), x.clone(), no]);
-        r.row(Table::Ite, &[c.clone(), t.clone(), e.clone(), x.clone()]);
-        r.row(Table::Field, &[f.clone(), tys.clone(), t, a.clone()]);
-        r.row(Table::Field, &[f.clone(), tys.clone(), e, b.clone()]);
+        r.row(Table::Wanted, &[f, tys, x, no]);
+        r.row(Table::Ite, &[c, t, e, x]);
+        r.row(Table::Field, &[f, tys, t, a]);
+        r.row(Table::Field, &[f, tys, e, b]);
         r.run(p.field_of_ite, &[f, tys, x, c, a, b]);
     });
 
@@ -329,15 +323,9 @@ pub(crate) fn install_structural(g: &mut EGraph) {
             } else {
                 (&q, &inner)
             };
-            r.row(
-                Table::Bin,
-                &[outer_op.clone(), a.clone(), b.clone(), whole.clone()],
-            );
+            r.row(Table::Bin, &[outer_op, *a, *b, whole]);
             let (a, b) = if p_first { (&q, &x) } else { (&x, &q) };
-            r.row(
-                Table::Bin,
-                &[inner_op.clone(), a.clone(), b.clone(), inner.clone()],
-            );
+            r.row(Table::Bin, &[inner_op, *a, *b, inner]);
             r.check(ops, &[outer_op, inner_op]);
             r.union(&whole, &x);
         });
@@ -348,8 +336,8 @@ pub(crate) fn install_structural(g: &mut EGraph) {
         let [a, b, y] = r.classes();
         let op = r.symbol();
         let t = r.the(TRUE);
-        r.row(Table::Bin, &[op.clone(), a.clone(), b.clone(), t]);
-        r.row(Table::Bin, &[op.clone(), b, a, y.clone()]);
+        r.row(Table::Bin, &[op, a, b, t]);
+        r.row(Table::Bin, &[op, b, a, y]);
         r.check(p.is_lt, &[op]);
         let f = r.the(FALSE);
         r.union(&y, &f);
@@ -372,7 +360,7 @@ pub(crate) fn install_structural(g: &mut EGraph) {
                 let f = r.the(FALSE);
                 eq_row(r, flip, &whole, &z, &f);
                 let (a, b) = if then { (&z, &other) } else { (&other, &z) };
-                r.row(Table::Ite, &[c.clone(), a.clone(), b.clone(), whole]);
+                r.row(Table::Ite, &[c, *a, *b, whole]);
                 let taken = r.the(if then { FALSE } else { TRUE });
                 r.union(&c, &taken);
                 r.run(p.disequal, &[other, z]);
@@ -390,11 +378,8 @@ pub(crate) fn install_structural(g: &mut EGraph) {
         let [c, a1, b1, a2, b2, l, rhs] = r.classes();
         let f = r.the(FALSE);
         eq_row(r, false, &l, &rhs, &f);
-        r.row(Table::Ite, &[c.clone(), a1.clone(), b1.clone(), l.clone()]);
-        r.row(
-            Table::Ite,
-            &[c.clone(), a2.clone(), b2.clone(), rhs.clone()],
-        );
+        r.row(Table::Ite, &[c, a1, b1, l]);
+        r.row(Table::Ite, &[c, a2, b2, rhs]);
         r.check(p.undecided, &[l]);
         r.check(p.undecided, &[rhs]);
         r.run(p.arms_differ, &[c, a1, b1, a2, b2]);
@@ -407,10 +392,10 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
     let p = &prims.structural;
 
     /// A row of applications to `args` with output `x`.
-    fn app(r: &mut Rule<'_>, head: &Term, tys: &Term, args: &[Term], x: &Term) {
-        let mut row = vec![head.clone(), tys.clone()];
+    fn app(r: &mut Rule, head: &Term, tys: &Term, args: &[Term], x: &Term) {
+        let mut row = vec![*head, *tys];
         row.extend_from_slice(args);
-        row.push(x.clone());
+        row.push(*x);
         r.row(Table::App(args.len()), &row);
     }
 
@@ -420,8 +405,8 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
             let [a, x, holds] = r.classes();
             let [head, tys, va] = r.symbols();
             app(r, &head, &tys, std::slice::from_ref(&a), &x);
-            r.row(Table::Value, &[a, va.clone()]);
-            r.prim(p.test, &[head, va, holds.clone()]);
+            r.row(Table::Value, &[a, va]);
+            r.prim(p.test, &[head, va, holds]);
             r.union(&x, &holds);
         });
         // A decided tester narrows the variants of its argument. Exclusivity,
@@ -435,7 +420,7 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
                 let [head, tys, v] = r.symbols();
                 let holds = r.the(holds);
                 app(r, &head, &tys, std::slice::from_ref(&a), &holds);
-                r.prim(p.narrowing, &[head, tys, holds, v.clone()]);
+                r.prim(p.narrowing, &[head, tys, holds, v]);
                 r.run(p.refine, &[a, v]);
             });
         }
@@ -454,7 +439,7 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
             let [a, x, field] = r.classes();
             let [head, tys] = r.symbols();
             app(r, &head, &tys, std::slice::from_ref(&a), &x);
-            r.row(Table::Field, &[head, tys, a, field.clone()]);
+            r.row(Table::Field, &[head, tys, a, field]);
             r.union(&x, &field);
         });
 
@@ -472,8 +457,8 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
             eq_row(r, false, &a, &b, &x);
             app(r, &head, &tys, &[a], &fa);
             app(r, &head, &tys, &[b], &fb);
-            r.row(Table::Value, &[fa, va.clone()]);
-            r.row(Table::Value, &[fb, vb.clone()]);
+            r.row(Table::Value, &[fa, va]);
+            r.row(Table::Value, &[fb, vb]);
             r.check(p.is_func, &[head]);
             r.check(p.differ, &[va, vb]);
             let f = r.the(FALSE);
@@ -488,9 +473,9 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
             let [m, at, x, c, m1, m2] = r.classes();
             let [read, tys] = r.symbols();
             let no = r.sym(0);
-            r.row(Table::MapRead, &[read.clone(), no]);
-            r.row(Table::Ite, &[c.clone(), m1.clone(), m2.clone(), m.clone()]);
-            let key = vec![read.clone(), tys.clone(), m, at.clone()];
+            r.row(Table::MapRead, &[read, no]);
+            r.row(Table::Ite, &[c, m1, m2, m]);
+            let key = vec![read, tys, m, at];
             let generation = applied(r, key, Some(&x));
             r.run(p.read_of_ite, &[read, tys, generation, x, c, m1, m2, at]);
         });
@@ -514,7 +499,7 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
         let args: Vec<Term> = (0..n).map(|_| r.class()).collect();
         let x = r.class();
         let [head, tys] = r.symbols();
-        let mut key = vec![head.clone(), tys.clone()];
+        let mut key = vec![head, tys];
         key.extend_from_slice(&args);
         let generation = applied(r, key, Some(&x));
         r.check(p.is_ctor, std::slice::from_ref(&head));
@@ -556,7 +541,7 @@ pub(crate) fn install_arity(g: &mut EGraph, n: usize) {
         let [l, rhs, x] = r.classes();
         let [head, tys] = r.symbols();
         let no = r.sym(0);
-        r.row(Table::Address, &[head.clone(), no]);
+        r.row(Table::Address, &[head, no]);
         eq_row(r, false, &l, &rhs, &x);
         app(r, &head, &tys, &a, &l);
         app(r, &head, &tys, &b, &rhs);

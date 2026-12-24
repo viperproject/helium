@@ -1,5 +1,5 @@
 //! Pure `forall`s: each is a term, and each distinct one that reaches a graph is
-//! compiled into egglog rules that instantiate it.
+//! compiled into rules that instantiate it.
 //!
 //! A quantifier `Q[tys](caps)` with trigger group `{f(x, g(c)), h(x)}` is the
 //! rule
@@ -10,13 +10,13 @@
 //!        and state its calls, behind the token of q
 //! ```
 //!
-//! one per group. So trigger matching is a join of egglog's, over every
+//! one per group. So trigger matching is a join over every
 //! quantifier of that shape in the graph at once, and semi-naive: a match is
 //! found when the last of its terms appears. A true- or false-trigger is the same
 //! atom with `true` or `false` in its output column.
 //!
 //! The rule also joins the generation of each term it matches
-//! ([`Table::Depth`]), and an instance is one deeper than the deepest. These are
+//! ([`Table::App`]), and an instance is one deeper than the deepest. These are
 //! the generations of the terms, not of their classes: `tag(A(x))` merged with
 //! the literal `1` is as deep as the instance that built it, though its class is
 //! that of a term of the program. A match is found again when one of its
@@ -32,8 +32,6 @@
 
 use std::sync::Arc;
 
-use egglog_bridge::EGraph as Db;
-use egglog_core_relations::ExternalFunctionId;
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 use smallvec::SmallVec;
@@ -44,8 +42,8 @@ use crate::dhash::{HashMap, HashSet};
 use crate::verify::egraph::generation::{GenerationId, TriggerSet};
 use crate::verify::egraph::symbols::{Head, HeadId, LitId, Symbols, TysId, ValueId};
 use crate::verify::egraph::{
-    Builder, EGraph, FALSE, Host, Id, Node, Phase, Rows, Rule, TRUE, Table, Term, action,
-    primitive, words,
+    ActionId, Builder, EGraph, FALSE, Host, Id, Node, Phase, Prim, Relations, Rows, Rule, TRUE,
+    Table, Term, words,
 };
 use crate::verify::lang::{FuncId, RecipeId};
 use crate::verify::quant::{QuantRecipe, SetLimit};
@@ -159,24 +157,24 @@ impl CompiledRecipe {
 pub(crate) struct Prims {
     /// `(pattern, types, payload) -> payload`: the type payload of a generic
     /// quantifier after matching the types of one trigger application.
-    match_types: ExternalFunctionId,
+    match_types: Prim,
     /// `(recipe, payload, types, group, captures.., binders.., generations..)`:
     /// the types the quantifier was built with, then those the match fixed, and
     /// the index of the trigger group that matched.
-    instantiate: ExternalFunctionId,
+    instantiate: ActionId,
 }
 
 impl Prims {
-    pub(crate) fn register(db: &mut Db, symbols: &Arc<Symbols>) -> Self {
+    pub(crate) fn register(rows: &mut Relations, symbols: &Arc<Symbols>) -> Self {
         let symbols = Arc::clone(symbols);
         Self {
-            match_types: primitive(db, move |args| {
+            match_types: rows.add_prim(move |args| {
                 let [pattern, ground, payload] = words(args);
                 symbols
                     .match_types(TysId(pattern), TysId(ground), TysId(payload))
                     .map(|t| t.0)
             }),
-            instantiate: action(db, |act, args| {
+            instantiate: rows.add_action(|act, args| {
                 let [rid, payload, tys, group, args @ ..] = args else {
                     unreachable!()
                 };
@@ -254,15 +252,15 @@ struct Group {
 
 impl Group {
     /// The variable or constant `term` matches, with the atoms that say so.
-    fn term(&mut self, r: &mut Rule<'_>, symbols: &Symbols, term: &PreparedTerm) -> Term {
+    fn term(&mut self, r: &mut Rule, symbols: &Symbols, term: &PreparedTerm) -> Term {
         match term {
-            PreparedTerm::Bound(i) => self.binders[*i].get_or_insert_with(|| r.class()).clone(),
-            PreparedTerm::Capture(c) => self.caps[*c].clone(),
+            PreparedTerm::Bound(i) => *self.binders[*i].get_or_insert_with(|| r.class()),
+            PreparedTerm::Capture(c) => self.caps[*c],
             PreparedTerm::Wild => r.class(),
             PreparedTerm::Lit(lit) => {
                 let lit = r.sym(symbols.lit(lit).0);
                 let class = r.class();
-                r.row(Table::Lit, &[lit, class.clone()]);
+                r.row(Table::Lit, &[lit, class]);
                 class
             }
             PreparedTerm::App { .. } => {
@@ -275,13 +273,7 @@ impl Group {
 
     /// The atoms that match the application `term`, in class `class` if it
     /// matters which.
-    fn app(
-        &mut self,
-        r: &mut Rule<'_>,
-        symbols: &Symbols,
-        term: &PreparedTerm,
-        class: Option<&Term>,
-    ) {
+    fn app(&mut self, r: &mut Rule, symbols: &Symbols, term: &PreparedTerm, class: Option<&Term>) {
         let PreparedTerm::App { head, args } = term else {
             panic!("only an application can be a trigger");
         };
@@ -290,10 +282,7 @@ impl Group {
         let tys = if tys.iter().all(is_ground) {
             r.sym(pattern.0)
         } else {
-            self.generic
-                .entry(pattern)
-                .or_insert_with(|| r.symbol())
-                .clone()
+            *self.generic.entry(pattern).or_insert_with(|| r.symbol())
         };
         let mut row = vec![r.sym(symbols.head(head).0), tys];
         for arg in args {
@@ -333,11 +322,11 @@ pub(crate) fn install_quantifier(g: &mut EGraph, rid: RecipeId) {
         g.rule(Phase::Reduce, "forall-other-depths", |r| {
             let payload = r.symbol();
             let caps: Vec<Term> = (0..recipe.n_caps).map(|_| r.class()).collect();
-            let node = |r: &mut Rule<'_>, rid: RecipeId| {
-                let mut row = vec![r.sym(symbols.head(Head::Forall(rid)).0), payload.clone()];
+            let node = |r: &mut Rule, rid: RecipeId| {
+                let mut row = vec![r.sym(symbols.head(Head::Forall(rid)).0), payload];
                 row.extend(caps.iter().cloned());
                 let class = r.class();
-                row.push(class.clone());
+                row.push(class);
                 r.row(Table::App(recipe.n_caps), &row);
                 class
             };
@@ -357,7 +346,7 @@ pub(crate) fn install_quantifier(g: &mut EGraph, rid: RecipeId) {
         g.rule(Phase::Instantiate, "forall-instantiate", |r| {
             let payload = r.symbol();
             let caps: Vec<Term> = (0..recipe.n_caps).map(|_| r.class()).collect();
-            let mut row = vec![r.sym(symbols.head(Head::Forall(rid)).0), payload.clone()];
+            let mut row = vec![r.sym(symbols.head(Head::Forall(rid)).0), payload];
             row.extend(caps.iter().cloned());
             let generation = applied(r, row, None);
 
@@ -377,16 +366,13 @@ pub(crate) fn install_quantifier(g: &mut EGraph, rid: RecipeId) {
             }
             // A generic quantifier's open type parameters are fixed by the types
             // of the applications matched.
-            let mut tys = payload.clone();
+            let mut tys = payload;
             let mut generic: Vec<(TysId, Term)> = vars.generic.into_iter().collect();
             generic.sort_by_key(|(pattern, _)| *pattern);
             for (pattern, ground) in generic {
                 let fixed = r.symbol();
                 let pattern = r.sym(pattern.0);
-                r.prim(
-                    prims.quantifier.match_types,
-                    &[pattern, ground, tys, fixed.clone()],
-                );
+                r.prim(prims.quantifier.match_types, &[pattern, ground, tys, fixed]);
                 tys = fixed;
             }
             let mut row = vec![r.sym(rid.0 as u32), payload, tys, r.sym(index as u32)];
@@ -534,7 +520,7 @@ impl GuardReads {
 }
 
 /// The matches whose guard did not hold, in the order they were found, each with
-/// the generation of its instance. egglog reports a match once, so they are kept
+/// the generation of its instance. A match is found once, so they are kept
 /// here, and looked at again every round.
 #[derive(Clone, Default)]
 pub(crate) struct Waiting {

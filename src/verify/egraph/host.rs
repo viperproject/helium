@@ -1,22 +1,21 @@
 //! The verifier's side of the e-graph: every term, which class each is in, and the
 //! **smart constructor**, the only way a term comes into being.
 //!
-//! egglog holds the same terms as rows of its tables, where the rules join over
-//! them. What it does not offer cheaply is the reverse direction, from a class
-//! to its terms and to what is known about it, which the prover asks all the
-//! time. [`Host`] keeps that as flat vectors: a clone is a few `memcpy`s, and a
-//! `find` is one load.
+//! It also goes from a class to its terms and to what is known about it, which the
+//! prover asks all the time. [`Host`] keeps that as flat vectors: a clone is a few
+//! `memcpy`s, and a `find` is one load.
 //!
-//! The two sides stay equal by construction. New terms, unions and class values
-//! are collected in [`Pending`] and handed to egglog together
-//! ([`EGraph::rebuild`](super::EGraph::rebuild)); unions egglog makes (by a rule
-//! or by congruence) come back through its union-find log.
+//! [`Relations`](super::Relations) has the same terms as rows, for the rules. New terms
+//! and class values are collected in [`Pending`] and written to the rows together
+//! ([`EGraph::rebuild`](super::EGraph::rebuild)). Which terms are equal is only here:
+//! the rows follow the log of [`Host::absorbed`] ids, and a rule or congruence makes a
+//! union by calling [`Host::union`].
 //!
 //! What an operator, a cast or an `ite` equals because of what is known about its
 //! operands is the host's part: the constructors fold a term as it is built, and
 //! [`Host::fold`] folds it again when an operand changes. So a sum whose parts
-//! become numbers folds at once, however long it is, with one rebuild of egglog's
-//! tables after it. The other direction is there where it needs no search
+//! become numbers folds at once, however long it is, with one update
+//! of the rows after it. The other direction is there where it needs no search
 //! ([`Host::decide_parts`]): an `==` that becomes `true` merges its operands, an `ite`
 //! that cannot equal one of its arms decides its condition, and a sum gives an operand
 //! where the rest of it folds.
@@ -122,12 +121,16 @@ fn folds(words: &[Id]) -> bool {
 /// Reads of the tables as of the last rebuild: from outside a run, or from a
 /// rule's action, which sees the state the run started from.
 pub(crate) trait Rows {
+    /// What a row with this key is mapped to.
     fn get(&self, table: Table, key: &[Id]) -> Option<Id>;
+
+    /// The generation of the application with this key (head, types, arguments).
+    fn generation(&self, key: &[Id]) -> Option<GenerationId>;
 }
 
-/// What is left to do before host and egglog agree
-/// ([`EGraph::rebuild`](super::EGraph::rebuild)): what the host has done that
-/// egglog has not been told yet, and what the host has to fold first.
+/// What is left to do before the terms and the rows agree
+/// ([`EGraph::rebuild`](super::EGraph::rebuild)): the terms and
+/// values that no row says yet, and what the host has to fold first.
 #[derive(Clone, Default)]
 pub(super) struct Pending {
     /// New terms by their encoding, so that a term built twice before the next
@@ -136,10 +139,9 @@ pub(super) struct Pending {
     /// They come with the generation they were built at.
     pub(super) nodes: Vec<(Id, GenerationId)>,
     /// Applications that were built again at a lower generation, by the key
-    /// of their row of [`Table::Depth`] (head, types, arguments), in the
+    /// of their row of [`Table::App`] (head, types, arguments), in the
     /// order they were first lowered: the generation to give the row.
     pub(super) shallower: IndexMap<Box<[Id]>, GenerationId, FxBuildHasher>,
-    pub(super) unions: Vec<[Id; 2]>,
     /// Values to merge into classes.
     pub(super) values: Vec<(Id, ValueId)>,
     /// Ids whose class changed since the terms over them were last folded. A set, so
@@ -151,21 +153,28 @@ impl Pending {
     pub(super) fn is_empty(&self) -> bool {
         self.nodes.is_empty()
             && self.shallower.is_empty()
-            && self.unions.is_empty()
             && self.values.is_empty()
             && self.changed.is_empty()
     }
 
-    fn clear(&mut self) {
-        assert!(
-            self.changed.is_empty(),
-            "pending terms must be folded before egglog is told of them"
-        );
-        self.index.clear();
-        self.nodes.clear();
-        self.shallower.clear();
-        self.unions.clear();
-        self.values.clear();
+    /// Whether nothing of this is written to the rows.
+    pub(super) fn has_no_rows(&self, host: &Host) -> bool {
+        self.shallower.is_empty()
+            && self.values.is_empty()
+            && (self.nodes.iter()).all(|&(id, _)| table_of(host.encoding(id)).is_none())
+    }
+
+    /// The numbers of arguments of the new applications.
+    pub(super) fn arities(&self, host: &Host) -> Vec<usize> {
+        let mut arities = Vec::new();
+        for &(id, _) in &self.nodes {
+            if let Some((Table::App(n), _)) = table_of(host.encoding(id))
+                && !arities.contains(&n)
+            {
+                arities.push(n);
+            }
+        }
+        arities
     }
 }
 
@@ -306,7 +315,7 @@ pub(crate) struct Host {
     /// Per class root: what is known about its value, and the least generation
     /// of its terms ([`generation`](super::generation)). New terms over the
     /// class are at least that deep; a trigger match goes by the generations of
-    /// the terms themselves ([`Table::Depth`]).
+    /// the terms themselves ([`Table::App`]).
     value: Vec<ValueId>,
     generation: Vec<GenerationId>,
     /// Every id that stopped being a class root, in order.
@@ -381,9 +390,13 @@ impl Host {
         &self.pending
     }
 
-    /// Everything pending has been handed to egglog.
-    pub(super) fn clear_pending(&mut self) {
-        self.pending.clear();
+    /// What is to be written to the rows. The caller does that now.
+    pub(super) fn take_pending(&mut self) -> Pending {
+        assert!(
+            self.pending.changed.is_empty(),
+            "pending terms must be folded before they are written to the rows"
+        );
+        std::mem::take(&mut self.pending)
     }
 
     pub(super) fn take_new_recipes(&mut self) -> Vec<RecipeId> {
@@ -535,18 +548,9 @@ impl Host {
 
     // ---- Unions -------------------------------------------------------------
 
-    /// Merge the classes of `a` and `b`. `false` if they were one already.
+    /// Merge the classes of `a` and `b`. `false` if they were one already. The surviving
+    /// root is the smaller id.
     pub(crate) fn union(&mut self, a: Id, b: Id) -> bool {
-        let merged = self.merge(a, b);
-        if merged {
-            self.pending.unions.push([a, b]);
-        }
-        merged
-    }
-
-    /// [`Self::union`] of two classes egglog has merged itself. The surviving
-    /// root is the smaller id, as in egglog's union-find.
-    pub(super) fn merge(&mut self, a: Id, b: Id) -> bool {
         let (a, b) = (self.find(a), self.find(b));
         if a == b {
             return false;
@@ -672,7 +676,7 @@ impl Host {
     }
 
     /// Fold every term once more. Up to congruence nothing may change by it:
-    /// [`Self::merge`] and [`Self::refine`] queue all that can.
+    /// [`Self::union`] and [`Self::refine`] queue all that can.
     #[cfg(test)]
     pub(super) fn fold_all(&mut self, rows: &impl Rows) {
         self.pending
@@ -901,7 +905,7 @@ impl Host {
     /// shallow as its children: otherwise a term an instance happened to
     /// build first would stay as deep as that instance, and what is proved
     /// would depend on what was proved before. What follows from such a term
-    /// follows it: its row of [`Table::Depth`] changes, the rules that read
+    /// follows it: its row of [`Table::App`] changes, the rules that read
     /// it are found again, and what was built from the term when it was
     /// deeper is built again and lowers what it builds in turn: an instance
     /// or the unfolding of a call ([`Self::taken_at`]), and the fields of a
@@ -919,7 +923,7 @@ impl Host {
         if (self.symbols).generation_shallower(now, self.generation[class.index()]) {
             self.set_generation(class, now);
         }
-        let Some((Table::App(n), skip)) = table_of(words) else {
+        let Some((Table::App(_), skip)) = table_of(words) else {
             return;
         };
         let key = &words[skip..];
@@ -927,10 +931,7 @@ impl Host {
         // lowering since the last flush, else the row, else the generation of
         // a term that is new since then and has no row yet.
         let own = (self.pending.shallower.get(key).copied())
-            .or_else(|| {
-                rows.get(Table::Depth(n), key)
-                    .map(|row| GenerationId(row.0))
-            })
+            .or_else(|| rows.generation(key))
             .or_else(|| self.pending_generation(words));
         if own.is_none_or(|own| self.symbols.generation_shallower(now, own)) {
             self.pending.shallower.insert(key.into(), now);

@@ -1,44 +1,38 @@
-//! The e-graph: egglog's relational engine (`egglog-bridge`) holding the terms,
-//! and a host-side index of the same terms.
+//! The e-graph: the terms, which of them are known to be equal, and the rules.
 //!
-//! Terms are rows ([`Table`]), so the verifier's rules are egglog rules: joins
-//! evaluated semi-naively, each match found once, when the last of its rows
-//! appears or changes. What is known about a class is a row too
-//! ([`Table::Value`]), whose merge function is the lattice of
-//! [`ClassValue`](crate::verify::analysis::ClassValue).
+//! - [`Host`] has the terms and says which class each is in. It builds terms, folds
+//!   them (as they are built, and again when an operand changes), and reads a class's
+//!   terms and value.
+//! - [`Relations`] has the same terms as rows of tables ([`Table`]), and finds the matches
+//!   of the rules, which are joins over them. What is known about a class is a row too
+//!   ([`Table::Value`]).
 //!
-//! The half that is not relational is [`Host`]: building terms, folding them (as
-//! they are built, and again when an operand changes), and reading a class's terms
-//! and value. See its module docs for how the two are kept equal.
+//! A rule's match is found once, when the last of its rows appears or changes.
 //!
 //! The rules are in [`crate::verify::rewrite`].
 
-mod cow_db;
 pub(crate) mod generation;
 mod host;
+mod relations;
 pub(crate) mod symbols;
-mod tables;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::any::Any;
-use std::sync::{Arc, Mutex};
+use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egglog_bridge::{EGraph as Db, RuleId, UnionAction};
-use egglog_core_relations::{ExecutionState, ExternalFunctionId, Value, make_external_func};
-use egglog_numeric_id::NumericId as _;
+use smallvec::SmallVec;
 
 use crate::verify::analysis::ClassValue;
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
-use crate::verify::{rewrite, stats};
+use crate::verify::rewrite;
 use crate::vmir::{Literal, Polarity, Type};
 
-use cow_db::CowDb;
 pub(crate) use host::{Answer, FALSE, Host, Node, Rows, TRUE, op_code, op_of};
+use relations::Effect;
+pub(crate) use relations::{ActionId, Prim, Relations, Rule, Table, Term};
 use symbols::{Head, Symbols};
-use tables::Tables;
-pub(crate) use tables::{DbRows, Rule, StateRows, Table, Term};
 
 /// An e-class, by any of the terms in it: the `n`-th term built has id `n`. Two
 /// ids are equal when [`EGraph::find`] maps them to the same root.
@@ -109,50 +103,32 @@ pub(crate) struct Saturation {
     pub(crate) stopped_early: bool,
 }
 
-/// What a rule's action can reach: the host, lent to the run.
-///
-/// egglog calls an action through a shared `Fn`, registered once per database
-/// and shared by its clones, and hands it nothing of ours but a shared reference
-/// to this. Hence the lock: it is how an action gets its `&mut Host`. A run has
-/// one thread (`Db::new(1)`), so nobody ever waits for it.
-///
-/// Actions write to the host directly, not to a buffer applied after the run,
-/// because later ones of the same run rely on what earlier ones wrote: the
-/// [`Pending`](host::Pending) terms, so that two matches building one term get
-/// one id; [`Host::first_time`], so that one instance is built once; and the
-/// unions and values, which the constructors fold by. The tables are the other
-/// way around: an action reads them as the run found them ([`StateRows`]).
-///
-/// [`EGraph::run_once`] takes the host back when the run is over. Nothing can
-/// still hold it: `Lent` is a local of that call, lent by reference, and an
-/// action's lock ends with the action.
-struct Lent {
-    host: Mutex<Host>,
-    tables: Arc<Tables>,
-}
-
 /// A rule's action at one match.
-pub(crate) struct Action<'a, 'b> {
+///
+/// It writes to the host directly, because later actions of the same run rely on what
+/// earlier ones wrote: the [`Pending`](host::Pending) terms, so that two matches building
+/// one term get one id; [`Host::first_time`], so that one instance is built once; and the
+/// unions and values, which the constructors fold by. The rows are the other way
+/// around: an action reads them as the run found them.
+pub(crate) struct Action<'a> {
     pub(crate) host: &'a mut Host,
-    tables: &'a Tables,
-    state: &'a mut ExecutionState<'b>,
+    rows: &'a Relations,
+    /// The rows to add after the run.
+    new: &'a mut Vec<(Table, SmallVec<[Id; 6]>)>,
 }
 
-impl<'b> Action<'_, 'b> {
-    /// Build terms, reading the tables as the run found them.
-    pub(crate) fn builder(&mut self) -> Builder<'_, StateRows<'_, 'b>> {
+impl Action<'_> {
+    /// Build terms, reading the rows as the run found them.
+    pub(crate) fn builder(&mut self) -> Builder<'_, &Relations> {
         Builder {
             host: self.host,
-            rows: StateRows {
-                state: self.state,
-                tables: self.tables,
-            },
+            rows: self.rows,
         }
     }
 
     /// Add a row to a table that holds no terms.
     pub(crate) fn insert(&mut self, table: Table, row: &[Id]) {
-        self.tables.insert(self.state, table, row);
+        self.new.push((table, row.into()));
     }
 }
 
@@ -201,18 +177,14 @@ fn application(node: &Symbolic) -> (Head, &[Type], &[Id]) {
     }
 }
 
-/// See the module docs. `'b` is how long its database is lent to it ([`EGraph::lend`]). A
-/// graph with a database of its own can be `'static`.
+/// See the module docs. `'b` is how long its rows are lent to it ([`EGraph::lend`]). A
+/// graph with rows of its own can be `'static`.
 #[derive(Clone)]
 pub(crate) struct EGraph<'b> {
-    db: CowDb<'b>,
+    /// Lent until the first change makes a copy of them.
+    rows: Cow<'b, Relations>,
     host: Host,
-    tables: Arc<Tables>,
-    /// The installed rules, by [`Phase`].
-    rules: [Vec<RuleId>; 3],
     prims: Arc<rewrite::Prims>,
-    /// How much of egglog's union-find log the host has seen.
-    unions_seen: usize,
     /// How far the rules have been run on exactly this graph. `None` once
     /// anything was added since.
     settled: Option<Level>,
@@ -221,61 +193,20 @@ pub(crate) struct EGraph<'b> {
 }
 
 /// The arguments of a primitive, as many as it takes.
-pub(crate) fn words<const N: usize>(args: &[Value]) -> [u32; N] {
-    let args: &[Value; N] = args.try_into().expect("a primitive's arguments");
-    args.map(|v| v.rep())
-}
-
-/// Register a pure function of symbols and classes for use in rules.
-pub(crate) fn primitive(
-    db: &mut Db,
-    f: impl Fn(&[Value]) -> Option<u32> + Clone + Send + Sync + 'static,
-) -> ExternalFunctionId {
-    db.register_external_func(Box::new(make_external_func(
-        move |_: &mut ExecutionState, args: &[Value]| f(args).map(Value::new),
-    )))
-}
-
-/// Register an action for use in rules.
-pub(crate) fn action(
-    db: &mut Db,
-    f: impl Fn(&mut Action<'_, '_>, &[Id]) + Clone + Send + Sync + 'static,
-) -> ExternalFunctionId {
-    db.register_external_func(Box::new(make_external_func(
-        move |state: &mut ExecutionState, args: &[Value]| {
-            let lent: &Lent = state
-                .external_context()
-                .and_then(|c| (c as &dyn Any).downcast_ref())
-                .expect("rules with actions run through `EGraph::run_once`");
-            let mut host = lent.host.lock().expect("an earlier action panicked");
-            let args: smallvec::SmallVec<[Id; 16]> = args.iter().map(|&v| v.into()).collect();
-            let mut action = Action {
-                host: &mut host,
-                tables: &lent.tables,
-                state,
-            };
-            f(&mut action, &args);
-            Some(Value::new(0))
-        },
-    )))
+pub(crate) fn words<const N: usize>(args: &[u32]) -> [u32; N] {
+    args.try_into().expect("a primitive's arguments")
 }
 
 impl<'b> EGraph<'b> {
     /// A graph of nothing but the builtin literals, under the structural rules
     /// except those in `dropped`.
     pub(crate) fn new(symbols: Arc<Symbols>, dropped: &[String]) -> Self {
-        // One thread: the order of matches, and so every id, is a function of
-        // the input.
-        let mut db = Db::new(1);
-        let prims = Arc::new(rewrite::Prims::register(&mut db, &symbols));
-        let tables = Arc::new(Tables::new(&mut db, prims.merge_values, prims.min));
+        let mut rows = Relations::new();
+        let prims = Arc::new(rewrite::Prims::register(&mut rows, &symbols));
         let mut graph = Self {
-            db: CowDb::new(db),
+            rows: Cow::Owned(rows),
             host: Host::new(symbols),
-            tables,
-            rules: Default::default(),
             prims,
-            unions_seen: 0,
             settled: None,
             dropped: dropped.into(),
         };
@@ -292,15 +223,14 @@ impl<'b> EGraph<'b> {
         Arc::clone(&self.prims)
     }
 
-    /// Install a rule, unless it is dropped. `body` states its atoms and actions.
-    pub(crate) fn rule(&mut self, phase: Phase, name: &str, body: impl FnOnce(&mut Rule<'_>)) {
+    /// Install a rule, unless it is dropped. `body` states its atoms and effects.
+    pub(crate) fn rule(&mut self, phase: Phase, name: &str, body: impl FnOnce(&mut Rule)) {
         if self.dropped.iter().any(|d| d == name) {
             return;
         }
-        let mut rule = Rule::new(self.db.to_mut(), &self.tables, name);
+        let mut rule = Rule::default();
         body(&mut rule);
-        let id = rule.build();
-        self.rules[phase as usize].push(id);
+        self.rows.to_mut().add_rule(phase, name, rule);
         self.settled = None;
     }
 
@@ -312,20 +242,15 @@ impl<'b> EGraph<'b> {
     /// Make sure applications to `n` arguments have their tables, and with them
     /// the rules that are stated per number of arguments.
     pub(crate) fn ensure_arity(&mut self, n: usize) {
-        if !self.tables.has(Table::App(n)) {
-            let tables = Arc::make_mut(&mut self.tables);
-            tables.create(self.db.to_mut(), Table::App(n));
-            tables.create(self.db.to_mut(), Table::Depth(n));
+        if !self.rows.has(Table::App(n)) {
+            self.rows.to_mut().create(Table::App(n));
             rewrite::install_arity(self, n);
         }
     }
 
     /// Add a row to a table that holds no terms.
     pub(crate) fn insert(&mut self, table: Table, row: &[Id]) {
-        let tables = &self.tables;
-        let db = self.db.to_mut();
-        db.with_execution_state(None, |state| tables.insert(state, table, row));
-        db.flush_updates_no_rebuild();
+        self.rows.to_mut().insert(&mut self.host, table, row);
         self.settled = None;
     }
 
@@ -417,30 +342,24 @@ impl<'b> EGraph<'b> {
         self.host.members(id).map(|m| self.host.node(m))
     }
 
-    /// A graph that holds what this one does. It reads this one's tables and copies them
-    /// only when it changes them; the index of the terms is copied at once.
+    /// A graph that holds what this one does. It reads this one's rows and copies them
+    /// only when it changes them; the terms are copied at once.
     pub(crate) fn lend(&self) -> EGraph<'_> {
         EGraph {
-            db: self.db.lend(),
+            rows: Cow::Borrowed(&*self.rows),
             host: self.host.clone(),
-            tables: Arc::clone(&self.tables),
-            rules: self.rules.clone(),
             prims: Arc::clone(&self.prims),
-            unions_seen: self.unions_seen,
             settled: self.settled,
             dropped: Arc::clone(&self.dropped),
         }
     }
 
-    /// This graph, with tables of its own: they are copied if they are lent.
+    /// This graph, with rows of its own: they are copied if they are lent.
     pub(crate) fn into_owned(self) -> EGraph<'static> {
         EGraph {
-            db: self.db.into_owned(),
+            rows: Cow::Owned(self.rows.into_owned()),
             host: self.host,
-            tables: self.tables,
-            rules: self.rules,
             prims: self.prims,
-            unions_seen: self.unions_seen,
             settled: self.settled,
             dropped: self.dropped,
         }
@@ -465,7 +384,7 @@ impl<'b> EGraph<'b> {
 
     #[cfg(test)]
     pub(crate) fn is_lent(&self) -> bool {
-        self.db.is_lent()
+        matches!(self.rows, Cow::Borrowed(_))
     }
 
     /// How many terms `id`'s class was built as.
@@ -533,10 +452,6 @@ impl<'b> EGraph<'b> {
 
     /// The class of `node`, if the graph holds it or can tell without it.
     pub(crate) fn lookup(&self, node: &Symbolic) -> Option<Id> {
-        let rows = DbRows {
-            db: &self.db,
-            tables: &self.tables,
-        };
         let symbols = self.symbols();
         let node = match node {
             Symbolic::Fresh(n) => Node::Fresh(*n),
@@ -549,19 +464,16 @@ impl<'b> EGraph<'b> {
                 Node::App(symbols.head(head), symbols.tys(tys), args)
             }
         };
-        self.host.peek(&rows, node)
+        self.host.peek(&&*self.rows, node)
     }
 
     // ---- Writing --------------------------------------------------------------
 
     /// Build terms directly with the [`Host`]'s constructors.
-    pub(crate) fn builder(&mut self) -> Builder<'_, DbRows<'_>> {
+    pub(crate) fn builder(&mut self) -> Builder<'_, &Relations> {
         Builder {
             host: &mut self.host,
-            rows: DbRows {
-                db: &self.db,
-                tables: &self.tables,
-            },
+            rows: &self.rows,
         }
     }
 
@@ -584,117 +496,96 @@ impl<'b> EGraph<'b> {
         host.decide(&rows, &path, goal)
     }
 
-    /// Bring everything up to date with the terms and unions added since the
-    /// last call: folding, by the host, and congruence, by egglog. Each hands its
-    /// changes to the other until neither has any the other has not seen.
+    /// Bring everything up to date with the terms and unions added since the last call:
+    /// folding, by the host, and congruence, by the rows. Each hands its changes to the
+    /// other until neither has any the other has not seen.
     pub(crate) fn rebuild(&mut self) {
+        let before = self.rows.now();
         loop {
             let Builder { host, rows } = self.builder();
             host.fold(&rows);
-            self.stage_pending();
-            let in_step = self.sync_unions();
-            if in_step && self.host.pending().is_empty() {
+            self.flush();
+            if self.host.pending().is_empty() && self.rows.is_in_step(&self.host) {
                 break;
             }
+        }
+        if self.rows.now() != before {
+            self.settled = None;
         }
         for recipe in self.host.take_new_recipes() {
             rewrite::install_quantifier(self, recipe);
         }
     }
 
-    fn stage_pending(&mut self) {
-        if self.host.pending().is_empty() {
+    /// Write what the host has done since the last call to the rows.
+    fn flush(&mut self) {
+        let pending = self.host.take_pending();
+        if self.rows.is_in_step(&self.host) && pending.has_no_rows(&self.host) {
+            // Only fresh values, which have no row: lent rows stay lent.
             return;
         }
-        self.settled = None;
-        let mut rows = Vec::with_capacity(self.host.pending().nodes.len());
-        let mut arities = Vec::new();
-        for &(id, generation) in &self.host.pending().nodes {
-            let mut row = Vec::with_capacity(6);
-            if let Some(table) = self.host.row(id, &mut row) {
-                if let Table::App(n) = table {
-                    if !self.tables.has(table) && !arities.contains(&n) {
-                        arities.push(n);
-                    }
-                    let mut depth = row.clone();
-                    depth.push(Id(generation.0));
-                    rows.push((Table::Depth(n), depth));
-                }
-                row.push(self.host.find(id));
-                rows.push((table, row));
-            }
-        }
-        for (key, &generation) in &self.host.pending().shallower {
-            let mut row = key.to_vec();
-            row.push(Id(generation.0));
-            rows.push((Table::Depth(key.len() - 2), row));
-        }
-        let pending = self.host.pending();
-        if rows.is_empty() && pending.unions.is_empty() && pending.values.is_empty() {
-            // Only fresh values, which have no row: a lent database stays lent.
-            self.host.clear_pending();
-            return;
-        }
-        for n in arities {
+        for n in pending.arities(&self.host) {
             self.ensure_arity(n);
         }
-        let (host, tables) = (&self.host, &self.tables);
-        let db = self.db.to_mut();
-        let union = UnionAction::new(db);
-        db.with_execution_state(None, |state| {
-            for (table, row) in &rows {
-                tables.insert(state, *table, row);
+        let (host, rows) = (&mut self.host, self.rows.to_mut());
+        rows.absorb(host);
+        let mut row = Vec::new();
+        for (id, generation) in pending.nodes {
+            if let Some(table) = host.row(id, &mut row) {
+                row.push(id);
+                if let Table::App(_) = table {
+                    row.push(Id(generation.0));
+                }
+                rows.insert(host, table, &row);
             }
-            for &[a, b] in &host.pending().unions {
-                union.union(state, a.into(), b.into());
-            }
-            for &(id, value) in &host.pending().values {
-                tables.insert(state, Table::Value, &[host.find(id), Id(value.0)]);
-            }
-        });
-        self.host.clear_pending();
-        db.flush_updates_no_rebuild();
-    }
-
-    /// Rebuild egglog's tables if it has unions the host has not seen, and repeat
-    /// them in the host. Whether there were none.
-    fn sync_unions(&mut self) -> bool {
-        if self.db.union_count() == self.unions_seen {
-            return true;
         }
-        self.db
-            .to_mut()
-            .rebuild_now()
-            .unwrap_or_else(|e| panic!("egglog failed to rebuild: {e:?}"));
-        for [a, b] in self.db.unions_since(self.unions_seen) {
-            self.host.merge(a.into(), b.into());
+        rows.absorb(host);
+        for (key, generation) in pending.shallower {
+            let args = key.iter().skip(2).map(|&arg| host.find(arg));
+            let key: SmallVec<[Id; 8]> = key[..2].iter().copied().chain(args).collect();
+            rows.built_again(host, &key, generation);
         }
-        self.unions_seen = self.db.union_count();
-        self.settled = None;
-        false
+        for (id, value) in pending.values {
+            rows.insert(host, Table::Value, &[id, Id(value.0)]);
+        }
     }
 
     /// Run the rules of `phase` once, at every match new since their last run,
-    /// and take the results in. Whether anything changed, and the time spent
-    /// running.
-    fn run_once(&mut self, phase: Phase) -> (bool, Duration) {
+    /// and take the results in. Returns the time spent running.
+    fn run_once(&mut self, phase: Phase) -> Duration {
         let start = Instant::now();
-        let vacant = Host::vacant(Arc::clone(self.symbols()));
-        let lent = Lent {
-            host: Mutex::new(std::mem::replace(&mut self.host, vacant)),
-            tables: Arc::clone(&self.tables),
-        };
-        let report = self
-            .db
-            .to_mut()
-            .run_rules_no_rebuild(&self.rules[phase as usize], Some(&lent))
-            .unwrap_or_else(|e| panic!("egglog failed to run the {phase:?} rules: {e:?}"));
-        self.host = lent.host.into_inner().expect("an action panicked");
-        stats::bump(|s| s.note_rules(&report));
-        let changed = report.changed() || !self.host.pending().is_empty();
-        let took = start.elapsed();
-        self.rebuild();
-        (changed, took)
+        let matches = self.rows.to_mut().search(phase);
+        let mut new = Vec::new();
+        let rows = &*self.rows;
+        for (effects, words) in matches.iter() {
+            for effect in effects {
+                match effect {
+                    Effect::Union(a, b) => {
+                        self.host.union(a.of(words), b.of(words));
+                    }
+                    Effect::Insert(table, terms) => {
+                        new.push((*table, terms.iter().map(|t| t.of(words)).collect()));
+                    }
+                    Effect::Run(action, terms) => {
+                        let args: SmallVec<[Id; 16]> = terms.iter().map(|t| t.of(words)).collect();
+                        let mut act = Action {
+                            host: &mut self.host,
+                            rows,
+                            new: &mut new,
+                        };
+                        matches.action(*action)(&mut act, &args);
+                    }
+                }
+            }
+        }
+        if !new.is_empty() {
+            let rows = self.rows.to_mut();
+            for (table, row) in new {
+                rows.insert(&mut self.host, table, &row);
+            }
+            self.settled = None;
+        }
+        start.elapsed()
     }
 
     /// Run the rules up to `level` until nothing changes or the facts contradict each
@@ -742,22 +633,31 @@ impl<'b> EGraph<'b> {
         }
     }
 
+    /// Run the rules of `phase` once. Whether anything changed. Costs nothing if no row
+    /// that they read has changed and no instance is waiting.
     fn step(&mut self, phase: Phase, log: &mut Saturation) -> bool {
         let start = Instant::now();
-        let (mut changed, mut took) = self.run_once(phase);
+        let before = (self.rows.now(), self.host.absorbed().len());
+        let mut took = Duration::ZERO;
+        let runs = !self.rows.is_up_to_date(phase);
+        if runs {
+            took = self.run_once(phase);
+            self.rebuild();
+        }
         if phase == Phase::Instantiate {
             let retry = Instant::now();
             rewrite::retry_waiting(&mut self.builder());
-            changed |= !self.host.pending().is_empty();
             took += retry.elapsed();
             self.rebuild();
         }
-        log.iterations.push(Iteration {
-            search_and_apply: took,
-            rebuild: start.elapsed().saturating_sub(took),
-            nodes: self.len(),
-            classes: self.number_of_classes(),
-        });
-        changed
+        if runs {
+            log.iterations.push(Iteration {
+                search_and_apply: took,
+                rebuild: start.elapsed().saturating_sub(took),
+                nodes: self.len(),
+                classes: self.number_of_classes(),
+            });
+        }
+        before != (self.rows.now(), self.host.absorbed().len())
     }
 }

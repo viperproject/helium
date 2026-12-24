@@ -1,4 +1,0 @@
-[submodule "vendor/egglog"]
-	path = vendor/egglog
-	url = https://github.com/viperproject/helium-egglog.git
-	branch = main

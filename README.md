@@ -26,7 +26,7 @@ Helium was initially developed by Jakub Adam Trzykowski.
 - `src/translate/` – lowering from typed Viper to VMIR
 - `src/vmir/` – intermediate representation used by the verifier
 - `src/verify/` – verification engine
-    - `egraph/` – the e-graph: egglog's tables and the verifier's own view of their terms and classes
+    - `egraph/` – the e-graph: the terms and their classes, the same terms as rows, and the joins that find a rule's matches
     - `rewrite/` – the rules over it: structural rules, function definitions and quantifiers
 - `src/bin/` – command-line tools:
     - `parse.rs` – parse a file and dump the AST
@@ -39,7 +39,6 @@ Helium was initially developed by Jakub Adam Trzykowski.
     - `known_limitations/` – tracked incompletenesses
     - `unsupported/` – unsupported constructs that must be reported cleanly
 - `benchmarks/` – benchmark programs and their expected verdicts and cost counters (see `benchmarks/README.md`)
-- `vendor/egglog/` – the [egglog](https://github.com/egraphs-good/egglog) e-graph library, as a submodule of the fork [viperproject/helium-egglog](https://github.com/viperproject/helium-egglog); `src/verify/egraph/` is built on its `egglog-bridge`, the layer below its language
 - `Cargo.toml` – Rust project configuration
 - `rust-toolchain.toml` – pins the nightly toolchain
 
@@ -57,10 +56,7 @@ The repository pins that toolchain in `rust-toolchain.toml`.
 
 ### Build the project
 
-egglog is a git submodule, so fetch it before the first build (or clone with `--recursive`):
-
 ```bash
-git submodule update --init
 cargo build
 ```
 

@@ -51,8 +51,7 @@ fn entry<'m, V: Default>(map: &'m mut BTreeMap<String, V>, rule: &str) -> &'m mu
 /// compared in the gating snapshot.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct Timing {
-    /// Running the rules: finding their matches and applying them, which egglog
-    /// does in one pass.
+    /// Running the rules: finding their matches and applying them.
     pub rules: f64,
     /// Folding and congruence closure: after every iteration, and once
     /// at the start of a run.
@@ -166,7 +165,7 @@ pub struct VerifyStats {
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct GraphTiming {
     /// `saturate()` + `reduce()` on the persistent ground graph, and the start of every
-    /// unit (`unit_context`). Not the copy of egglog's database that a unit makes at its
+    /// unit (`unit_context`). Not the copy of the rows that a unit makes at its
     /// first write, unless that write is in one of these.
     pub ground: f64,
     /// `saturate_scratch()` on the per-block scratch.
@@ -305,16 +304,9 @@ impl VerifyStats {
     }
 
     /// Count what one run of a rule set did, per rule.
-    pub(crate) fn note_rules(&mut self, report: &egglog_reports::IterationReport) {
-        for (rule, runs) in report.rule_reports() {
-            let matches: u64 = runs.iter().map(|run| run.num_matches as u64).sum();
-            let time: f64 = runs
-                .iter()
-                .map(|run| run.search_and_apply_time.as_secs_f64())
-                .sum();
-            self.rule_applications += matches;
-            *entry(&mut self.per_rule, rule) += matches;
-            *entry(&mut self.rule_timing, rule) += time;
-        }
+    pub(crate) fn note_rule(&mut self, rule: &str, matches: u64, seconds: f64) {
+        self.rule_applications += matches;
+        *entry(&mut self.per_rule, rule) += matches;
+        *entry(&mut self.rule_timing, rule) += seconds;
     }
 }

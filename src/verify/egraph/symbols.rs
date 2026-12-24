@@ -1,14 +1,14 @@
-//! The program-wide interner behind the e-graph's base columns.
+//! The program-wide interner behind the columns of the rows that hold no class.
 //!
-//! An egglog table stores 32-bit values. Ids of e-classes are such values
+//! A row stores 32-bit words. Ids of e-classes are such words
 //! already; everything else a [`Symbolic`](crate::verify::lang::Symbolic) node
 //! carries (its operator, its type arguments, a literal) and everything a rule
 //! reads about a class ([`ClassValue`]) is interned here, once per program, and
 //! shared by every e-graph of the run through an [`Arc`].
 //!
 //! Interning is append-only, so an index means the same thing in every graph and
-//! every clone of one. That is what lets a merge function or a rule primitive,
-//! which egglog shares between a graph and its clones, hold on to this table.
+//! every clone of one. That is what lets a rule's test, which a graph
+//! shares with its clones, hold on to this table.
 
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 

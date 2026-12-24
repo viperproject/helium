@@ -1,4 +1,4 @@
-//! The rules of the verifier, as egglog rules over the tables of
+//! The rules of the verifier, as rules over the tables of
 //! [`crate::verify::egraph`].
 //!
 //! - [`structural`]: conditionals, arithmetic, equality, algebraic data types.
@@ -13,12 +13,9 @@
 
 use std::sync::Arc;
 
-use egglog_bridge::EGraph as Db;
-use egglog_core_relations::ExternalFunctionId;
-
 use crate::verify::egraph::generation::GenerationId;
 use crate::verify::egraph::symbols::Symbols;
-use crate::verify::egraph::{Builder, Rows, Rule, Table, Term};
+use crate::verify::egraph::{Builder, Relations, Rows, Rule, Term};
 
 pub(crate) mod function;
 pub(crate) mod quantifier;
@@ -55,55 +52,32 @@ pub(crate) use structural::{install_arity, install_structural, static_rule_names
 /// what keeps those few; it only ever defers an instance this bound allows.
 pub(crate) const MAX_GENERATION: u32 = 16;
 
-/// The primitives and actions the rules call, registered once per database and
+/// The primitives and actions the rules call, registered once per graph and
 /// shared by its clones.
 pub(crate) struct Prims {
-    /// The merge function of the value table.
-    pub(crate) merge_values: ExternalFunctionId,
-    /// The merge function of the generations.
-    pub(crate) min: ExternalFunctionId,
     pub(crate) structural: structural::Prims,
     pub(crate) function: function::Actions,
     pub(crate) quantifier: quantifier::Prims,
 }
 
 impl Prims {
-    pub(crate) fn register(db: &mut Db, symbols: &Arc<Symbols>) -> Self {
-        let values = Arc::clone(symbols);
+    pub(crate) fn register(rows: &mut Relations, symbols: &Arc<Symbols>) -> Self {
         Self {
-            merge_values: crate::verify::egraph::primitive(db, move |args| {
-                use crate::verify::egraph::symbols::ValueId;
-                let [a, b] = crate::verify::egraph::words(args);
-                Some(values.merge(ValueId(a), ValueId(b)).0)
-            }),
-            min: {
-                let symbols = Arc::clone(symbols);
-                crate::verify::egraph::primitive(db, move |args| {
-                    let [a, b] = crate::verify::egraph::words(args);
-                    Some(symbols.generation_min(GenerationId(a), GenerationId(b)).0)
-                })
-            },
-            structural: structural::Prims::register(db, symbols),
-            function: function::Actions::register(db),
-            quantifier: quantifier::Prims::register(db, symbols),
+            structural: structural::Prims::register(rows, symbols),
+            function: function::Actions::register(rows),
+            quantifier: quantifier::Prims::register(rows, symbols),
         }
     }
 }
 
 /// The atoms that match an application by its key `row` (head, types,
 /// arguments), in class `class` if it matters which. Its own generation
-/// ([`Table::Depth`]): a rule that reads it is found again when the
+/// ([`Table::App`](crate::verify::egraph::Table::App)): a rule that reads it is found again when the
 /// application becomes shallower.
-pub(super) fn applied(r: &mut Rule<'_>, mut row: Vec<Term>, class: Option<&Term>) -> Term {
-    let n = row.len() - 2;
+pub(super) fn applied(r: &mut Rule, row: Vec<Term>, class: Option<&Term>) -> Term {
     let generation = r.symbol();
-    if let Some(class) = class {
-        row.push(class.clone());
-        r.row(Table::App(n), &row);
-        row.pop();
-    }
-    row.push(generation.clone());
-    r.row(Table::Depth(n), &row);
+    let class = class.copied().unwrap_or_else(|| r.class());
+    r.application(row, class, generation);
     generation
 }
 
@@ -116,7 +90,7 @@ pub(super) fn applied(r: &mut Rule<'_>, mut row: Vec<Term>, class: Option<&Term>
 /// matches what the call unfolds to would go on for ever. So would one that
 /// builds a construction and matches its fields.
 ///
-/// As deep as the term itself (its `Table::Depth` row), and not as its class:
+/// As deep as the term itself (its `Table::App` row), and not as its class:
 /// a call that holds, or equals a value of the program, is in a class of the
 /// input however deep it was built.
 pub(super) fn as_deep_as<R: Rows>(
