@@ -24,7 +24,9 @@ pub use adt::TyParams;
 pub use adt::{Adt, AdtVariant};
 pub use analyze::{AnalysisError, AnalyzedProgram, Cycle, DepGraph, analyze};
 pub use domain::{Axiom, Domain};
-pub use function::{Args, ContractArg, ContractCall, Function, FunctionBody, FunctionCall, Params};
+pub use function::{
+    Args, ContractArg, ContractCall, Function, FunctionBody, FunctionCall, Opening, Params,
+};
 pub use inst::{Inst, InstKind, Origin, PathConds, Polarity};
 pub use method::{Block, BlockId, Method, Preds};
 pub use quant::{

@@ -9,8 +9,8 @@ use crate::translate::sink::{PcKind, Sink};
 use crate::translate::{TranslationContext, TranslationError};
 use crate::viper::typed::{self, TrigNode};
 use crate::vmir::{
-    self, CollKind, CollOp, FALSE, HeapInst, HeapVal, Literal, MapOp, MultisetOp, Polarity,
-    PureInst, ResourceCall, SeqOp, SetOp, TRUE, Val,
+    self, CollKind, CollOp, FALSE, HeapInst, HeapVal, Literal, MapOp, MultisetOp, Opening,
+    Polarity, PureInst, ResourceCall, SeqOp, SetOp, TRUE, Val,
 };
 
 /// Earlier heap states an `old(...)` expression can read from. `baseline` is the
@@ -95,6 +95,7 @@ pub(crate) fn emit_unfold_pair(
             args: call.args.clone().into(),
             // A predicate `@addr`, not a Viper `function`: nothing to unfold.
             export: false,
+            opening: Opening::Closed,
         }),
     );
     let (h_sub, opt) = sink.emit_sub_yielding(base, addr, perm.clone());
@@ -141,6 +142,7 @@ pub(crate) fn emit_fold_pair(
             args: call.args.clone().into(),
             // A predicate `@addr`, not a Viper `function`: nothing to unfold.
             export: false,
+            opening: Opening::Closed,
         }),
     );
     let (h_ex, snap) = sink.emit_resource_exhale(base, call, perm.clone());
@@ -301,6 +303,7 @@ pub(crate) fn lower<Ext: PureExt>(
                     args: args.into(),
                     // A domain function: no body recipe, no precondition token.
                     export: false,
+                    opening: Opening::Closed,
                 }),
             ))
         }
@@ -808,7 +811,7 @@ fn lower_func_app<Ext: PureExt>(
     sink: &mut Sink,
     hctx: HeapCtx<'_>,
     ty: vmir::Type,
-    call: &typed::Call<Ext>,
+    typed::FunctionCall { call, reveal }: &typed::FunctionCall<Ext>,
 ) -> Result<Val, TranslationError> {
     let mut args = Vec::with_capacity(call.args.len());
     for a in &call.args {
@@ -820,6 +823,10 @@ fn lower_func_app<Ext: PureExt>(
     let contracts = b.contracts.get(&call.name.0);
     let requires = contracts.and_then(|c| c.requires);
     let heap_dep = contracts.is_some_and(|c| c.heap_dep);
+    let opening = match contracts.is_some_and(|c| c.opaque) && !reveal {
+        true => Opening::Closed,
+        false => Opening::Open,
+    };
     // Use-side precondition, and the call's actual argument list.
     let mut call_args = args.clone();
     let mut req_args = args;
@@ -871,6 +878,7 @@ fn lower_func_app<Ext: PureExt>(
             type_args: Vec::new(),
             args: call_args.into(),
             export: !sink.in_method_body,
+            opening,
         }),
     );
     Ok(ret)
@@ -894,7 +902,7 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
             Ok(sink.emit_pure_guarded(ty, PureInst::Deref(hctx.value, addr)))
         }
         // A heap-dependent Viper `function` — not generic yet, so no type args.
-        H::FunctionCall(call) => lower_func_app(b, env, sink, hctx, ty, call),
+        H::FunctionCall(f) => lower_func_app(b, env, sink, hctx, ty, f),
         H::Unfolding(_, _) if hctx.in_quantifier => Err(TranslationError::Unsupported(
             "`unfolding` inside a quantifier",
         )),
@@ -953,7 +961,7 @@ impl PureExt for typed::AxiomExt {
         ext: &Self,
     ) -> Result<Val, TranslationError> {
         match ext {
-            typed::AxiomExt::FunctionCall(call) => lower_func_app(b, env, sink, hctx, ty, call),
+            typed::AxiomExt::FunctionCall(f) => lower_func_app(b, env, sink, hctx, ty, f),
             typed::AxiomExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
         }
     }
@@ -1640,6 +1648,7 @@ fn call_contract(sink: &mut Sink, func: vmir::MemberId, args: Vec<Val>) -> Val {
             // needs to re-mint this token when it is replayed at its own call
             // sites. The token minted here, at this occurrence, is unaffected.
             export: false,
+            opening: Opening::Open,
         }),
     )
 }

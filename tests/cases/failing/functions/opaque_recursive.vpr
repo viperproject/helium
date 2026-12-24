@@ -1,0 +1,48 @@
+// Without `@reveal()` nothing of the body of an `@opaque()` function is known, not even the
+// arm that makes no recursive call, and `@reveal()` opens one call only.
+
+@opaque()
+function len(n: Int): Int
+  requires n >= 0
+  ensures result >= 0
+{ n == 0 ? 0 : 1 + len(n - 1) }
+
+method hidden()
+{
+  assert len(0) == 0 //~ ERROR: assertion failed
+}
+
+method revealed_one_step_later()
+{
+  assert @reveal() len(1) == 1 + len(0)
+  assert len(0) == 0 //~ ERROR: assertion failed
+}
+
+@opaque()
+function even(n: Int): Bool
+  requires n >= 0
+{ n == 0 ? true : odd(n - 1) }
+
+@opaque()
+function odd(n: Int): Bool
+  requires n >= 0
+{ n == 0 ? false : even(n - 1) }
+
+method revealed_in_the_other_function(n: Int)
+  requires n >= 2
+{
+  assert @reveal() even(n) == odd(n - 1)
+  assert odd(n - 1) == even(n - 2) //~ ERROR: assertion failed
+}
+
+// The recursive call in the body is revealed, but that opens no call made elsewhere.
+@opaque()
+function deep(n: Int): Int
+  requires n >= 0
+{ n == 0 ? 0 : 1 + @reveal() deep(n - 1) }
+
+method revealed_in_the_body()
+{
+  assert @reveal() deep(2) == 1 + deep(1)
+  assert deep(1) == 1 + deep(0) //~ ERROR: assertion failed
+}

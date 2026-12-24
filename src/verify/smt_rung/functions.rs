@@ -56,6 +56,7 @@ pub(super) fn apply_function(
         | FuncKind::Limited(_)
         | FuncKind::PreToken(_)
         | FuncKind::MadeToken(_)
+        | FuncKind::OpenToken(_)
         | FuncKind::Skolem(_) => {
             let decl = uninterpreted(ctxt, *f, tys);
             app(&decl.name, args, &decl.ret)
@@ -90,7 +91,8 @@ pub(super) fn param_types(ctxt: &VerifyContext, f_id: &FuncId, ty: &[Type]) -> V
         FuncKind::Decl(m)
         | FuncKind::Limited(m)
         | FuncKind::PreToken(m)
-        | FuncKind::MadeToken(m) => ctxt.function_signature(m, ty).0,
+        | FuncKind::MadeToken(m)
+        | FuncKind::OpenToken(m) => ctxt.function_signature(m, ty).0,
         FuncKind::Cons { head, variant } => ctxt.field_types(head, variant, ty),
         FuncKind::Proj { head, .. } | FuncKind::IsVariant { head, .. } => {
             vec![ctxt.adt_type(head, ty)]

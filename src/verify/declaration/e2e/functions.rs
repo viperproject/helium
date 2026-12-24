@@ -67,3 +67,27 @@ method m(y: Ref)
         "expected InsufficientPermission, got {result:?}"
     );
 }
+
+/// Only an `@opaque()` function with a body gets a token `f%open`, whether or not a call
+/// reveals it.
+#[test]
+fn only_an_opaque_function_has_an_open_token() {
+    let program = lower(
+        r#"
+@opaque() function hidden(i: Int): Int ensures result > i { i + 1 }
+@opaque() function revealed(i: Int): Int { i + 1 }
+function plain(i: Int): Int { i + 1 }
+
+method m()
+{
+    assert hidden(3) > plain(3) && @reveal() revealed(3) == 4
+}
+"#,
+    );
+    let registry = crate::verify::func_registry::FuncRegistry::new(&program);
+    let has_token = |name| registry.open_token(program.id(name).unwrap()).is_some();
+    assert!(has_token("hidden"));
+    assert!(has_token("revealed"));
+    assert!(!has_token("plain"));
+    assert!(!has_token("hidden#ensures"));
+}

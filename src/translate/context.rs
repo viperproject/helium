@@ -50,6 +50,9 @@ pub(crate) struct MethodContracts<'a> {
     /// Set only for functions whose `requires` grants permission (`acc`):
     /// call sites pass a `Snap` of the `requires` resource as an extra argument.
     pub heap_dep: bool,
+    /// Set for an `@opaque()` function: a call of it is closed unless it is written with
+    /// `@reveal()` ([`vmir::Opening`]).
+    pub opaque: bool,
     /// Set for a function with an inhale-exhale pair `[A, B]` in either clause:
     /// `#requires` and `#ensures` then take a trailing `is_caller: Bool` (before
     /// an `#ensures`' snapshot), `true` at a call and `false` in the function's

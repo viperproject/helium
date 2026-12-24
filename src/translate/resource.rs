@@ -61,6 +61,7 @@ fn addr_call(
             args: args.into(),
             // An address function, not a Viper `function`.
             export: false,
+            opening: vmir::Opening::Closed,
         }),
     ))
 }

@@ -10,6 +10,9 @@
 //! own, so one Helium does not know is a mistake in the file, not something
 //! meant for another tool. The ones it knows are listed here, each with where
 //! it may be written and what its values must be.
+//!
+//! Of Viper's own keys, Helium gives a meaning to [`OPAQUE`] and [`REVEAL`]. One of
+//! them where it means nothing is ignored, as in Silicon.
 
 use std::fmt;
 
@@ -42,6 +45,14 @@ pub const NAMESPACE: &str = "helium.";
 /// and over `m2`) count as one, and an instance of either is on the way for
 /// both. The depth is still that of the quantifier whose trigger set matches.
 pub const DEPTH: &str = "helium.depth";
+
+/// `@opaque()` on a function: a call sees its postcondition but not its body, except a
+/// call with [`REVEAL`]. Viper's own key.
+pub const OPAQUE: &str = "opaque";
+
+/// `@reveal()` on a call of an [`OPAQUE`] function, wherever the call stands: this call
+/// sees the body. Viper's own key.
+pub const REVEAL: &str = "reveal";
 
 /// What [`DEPTH`] states for one trigger set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

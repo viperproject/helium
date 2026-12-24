@@ -1,0 +1,27 @@
+// suite: no-z3
+// `@reveal()` shows the body of an `@opaque()` function where the call is made.
+
+@opaque()
+function step(x: Int): Int
+  ensures result > x
+{ x + 1 }
+
+method implication(x: Int, b: Bool)
+{
+  assert b ==> @reveal() step(x) == x + 1
+  assert b ==> step(x) == x + 1
+}
+
+method branch(x: Int, b: Bool)
+{
+  if (b) { assert @reveal() step(x) == x + 1 }
+  assert b ==> step(x) == x + 1
+}
+
+function one_arm(x: Int, b: Bool): Int
+{ b ? @reveal() step(x) : step(x) }
+
+method through_a_body(x: Int)
+{
+  assert one_arm(x, true) == x + 1
+}

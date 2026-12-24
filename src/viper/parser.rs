@@ -281,7 +281,7 @@ peg::parser! {
             // `@a("x") (@b("y") e)` leaves both on `e`, the outer one first.
             anns:atom_annotations() x:@ {
                 let mut x = x;
-                x.annotations.0.splice(0..0, anns);
+                x.annotate(Annotations(anns));
                 x
             }
             --
@@ -303,7 +303,7 @@ peg::parser! {
         rule suffix_exp() -> Exp = anns:annotations() a:atom_exp() _ suff:(("." id:ident() { Ok(id) } / "[" _ e:exp() _ "]" { Err(e) }) ** _)
             {
                 let mut res = a;
-                res.annotations.0.splice(0..0, anns.0);
+                res.annotate(anns);
                 for s in suff {
                     res = Exp::unknown(match s {
                         Ok(id) => ExpKind::Field(res, id),
