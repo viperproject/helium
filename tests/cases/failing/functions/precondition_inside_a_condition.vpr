@@ -1,0 +1,39 @@
+// The first condition calls a function whose precondition does not hold. Both start at the
+// same position, but it is the call that fails, and not one of the conditions.
+
+field f: Int
+
+function half(x: Int): Int
+  requires x > 0
+{ x \ 2 }
+
+function get(x: Ref): Int
+  requires acc(x.f) && x.f > 0
+{ x.f }
+
+method in_assert(x: Int)
+{
+  assert half(x) < x && //~ ERROR: the precondition of a called function may not hold
+    half(x) <= x
+}
+
+method with_a_permission(x: Ref)
+  requires acc(x.f)
+{
+  assert get(x) > 0 && //~ ERROR: the precondition of a called function may not hold
+    get(x) >= 1
+}
+
+method in_a_postcondition(x: Int) //~ NOTE: depends on `in_a_postcondition#ensures`
+  ensures half(x) < x && //~ ERROR: the precondition of a called function may not hold
+    half(x) <= x
+{ }
+
+method in_an_invariant(x: Int)
+{
+  var i: Int := 0
+  while (i < 3)
+    invariant half(x) < x && //~ ERROR: the precondition of a called function may not hold
+      half(x) <= x
+  { i := i + 1 }
+}

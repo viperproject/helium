@@ -12,12 +12,12 @@ method binary_search(xs: Seq[Int], key: Int) returns (index: Int)
   var high: Int := |xs|
   index := -1
 
-  while (low < high && index == -1) //~ ERROR: assertion failed: an invariant may not hold
+  while (low < high && index == -1)
     invariant 0 <= low && low <= high && high <= |xs|
     invariant -1 <= index && index < |xs|
     invariant 0 <= index ==> xs[index] == key
-    invariant index == -1 ==>
-      forall i: Int :: { xs[i] } 0 <= i && i < |xs| && !(low <= i && i < high) ==> xs[i] != key // This does not hold.
+    invariant index == -1 ==> //~ ERROR: assertion failed: an invariant may not hold
+      forall i: Int :: { xs[i] } 0 <= i && i < |xs| && !(low <= i && i < high) ==> xs[i] != key
   {
     var mid: Int := (low + high) \ 2
     if (xs[mid] < key) {

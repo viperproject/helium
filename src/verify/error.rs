@@ -8,6 +8,8 @@ pub enum VerifyError {
     /// One of the clauses of such a contract is not proven. Which one is not known: their
     /// conjunction is one goal.
     ClauseFailed(&'static str),
+    /// The precondition of a function is not proven where the function is called.
+    PreconditionFailed,
     /// A `refute` whose expression turned out to be provable (so the refutation
     /// fails).
     RefuteFailed,
@@ -50,6 +52,10 @@ impl std::fmt::Display for VerifyError {
         match self {
             Self::AssertionFailed => write!(f, "assertion failed"),
             Self::ClauseFailed(what) => write!(f, "assertion failed: {what} may not hold"),
+            Self::PreconditionFailed => write!(
+                f,
+                "assertion failed: the precondition of a called function may not hold"
+            ),
             Self::RefuteFailed => write!(f, "refuted expression is actually provable"),
             Self::InsufficientPermission => write!(f, "insufficient permission"),
             Self::SideCondition(what) => write!(f, "side condition may not hold: {what}"),
@@ -76,6 +82,7 @@ impl VerifyError {
     pub(crate) fn of_assertion(inst: &crate::vmir::Inst) -> Self {
         match inst.origin {
             crate::vmir::Origin::Amount => Self::SideCondition("permission may be negative"),
+            crate::vmir::Origin::FunctionPre => Self::PreconditionFailed,
             _ => Self::AssertionFailed,
         }
     }
@@ -125,8 +132,7 @@ impl VerifyError {
 
     /// The innermost error, peeling any `At` and `AtInst` wrapping. Used by tests to
     /// assert on the underlying cause.
-    #[cfg(test)]
-    pub(crate) fn root_cause(&self) -> &VerifyError {
+    pub fn root_cause(&self) -> &VerifyError {
         match self {
             Self::At { source, .. } | Self::AtInst { source, .. } => source.root_cause(),
             _ => self,

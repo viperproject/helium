@@ -34,10 +34,12 @@
 
 - Helium stops at the first failure in a member. Put independent negative
   checks in separate members and mark each intended failure with
-  `//~ ERROR: <message>` on the line that Helium reports. The suite compares
-  the line, but not which condition fails: if the line stands for several
-  (several `ensures`, `a && b`), confirm that the member verifies without the
-  one you mean.
+  `//~ ERROR: <message>` on the line where the condition that does not hold
+  starts, or of the call or `fold` that needs it. Mark any other error on the
+  line that Helium reports. Start each `ensures`, `invariant` and side of an
+  `&&` on its own line: then the suite confirms that the member verifies
+  without the marked one. Elsewhere, such as at a call whose precondition has
+  several conditions, confirm that yourself.
 - To catch e-graph regressions that Z3 would hide, put `// suite: no-z3` on
   its own line in the case. Use `verify --suite` to reproduce the run.
 - Check new proofs for vacuity. Negate the goal or insert `assert false` at

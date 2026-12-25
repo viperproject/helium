@@ -16,9 +16,9 @@ method outer_label_inner_invariant_broken(x: Ref, n: Int, m: Int)
   {
     label Outer
     var j: Int := 0
-    while (j < m) //~ ERROR: assertion failed: an invariant may not hold
+    while (j < m)
       invariant acc(x.g)
-      invariant x.g == old[Outer](x.g) // This does not hold.
+      invariant x.g == old[Outer](x.g) //~ ERROR: assertion failed: an invariant may not hold
     {
       x.g := x.g + 1
       j := j + 1

@@ -15,6 +15,20 @@
 //! after the colon must occur in the reported message. Every report needs an
 //! annotation of its own. `//~^` annotates the line above.
 //!
+//! Helium proves some conditions together, such as all postconditions of a
+//! method, and does not know which one fails. The annotation of such a failure
+//! stands on the line where the condition that does not hold starts:
+//!
+//! ```text
+//! method decrement(x: Int) returns (y: Int)
+//!   requires x > 0
+//!   ensures y < x
+//!   ensures y > 0      //~ ERROR: a postcondition may not hold
+//! ```
+//!
+//! The suite runs the case again without a proof of this condition, and the
+//! member has to verify. See [`assume_condition`].
+//!
 //! `ui_test` rejects any other comment whose text begins with `@`, `~`, `[`,
 //! `]`, `^` or `|`, such as `// [MIR] ...`. Its `//@` directives are rejected
 //! here, because they would replace the checks of the case's directory.
@@ -22,7 +36,15 @@
 //! `ui_test` runs a command per case, so this binary runs itself with
 //! [`CASE`] to verify a single file.
 
-use helium::pipeline::{self, MemberStatus, Outcome};
+use helium::{
+    pipeline::{self, MemberStatus, Outcome},
+    position::{LineColumn, Lines, Position},
+    verify::VerifyError,
+    viper::{
+        BinOp, Clause, ConstKind, Exp, ExpKind, Function, Method, Program, Statement,
+        StatementKind, viper_parser, visit::AstVisitorMut,
+    },
+};
 use std::{
     path::{Path, PathBuf},
     process::ExitCode,
@@ -130,9 +152,19 @@ fn run_case(path: &Path) -> ExitCode {
             MemberStatus::Skipped { .. } => eprintln!("note: {member}: {status}"),
             // A failure continues on a second line with the instruction it
             // occurred at, which `diagnostics` skips.
-            MemberStatus::Failed(_, at) => {
+            MemberStatus::Failed(error, at) => {
                 let at = at.expect("a failure has a position");
-                eprintln!("error:{}: {member}: {status}", at.line);
+                // Every other error is reported on the line of what it is about.
+                let line = match error.root_cause() {
+                    VerifyError::AssertionFailed | VerifyError::ClauseFailed(_) => {
+                        condition_that_fails(path, member, at)
+                    }
+                    _ => Ok(at.line),
+                };
+                match line {
+                    Ok(line) => eprintln!("error:{line}: {member}: {status}"),
+                    Err(reason) => eprintln!("error:{}: {member}: {reason}", at.line),
+                }
             }
             _ => eprintln!("error: {member}: {status}"),
         }
@@ -141,6 +173,135 @@ fn run_case(path: &Path) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// The line that the annotation of the failure of `member` at `at` has to stand on, or why
+/// there is none.
+///
+/// If the failure is that of conditions on several lines, it is the annotated one of them,
+/// provided that `member` verifies without having to prove that condition.
+fn condition_that_fails(path: &Path, member: &str, at: LineColumn) -> Result<usize, String> {
+    let source = std::fs::read_to_string(path).unwrap();
+    let mut program = viper_parser::vpr_program(&source).expect("it was verified");
+    let lines = assume_condition(&mut program, &source, at, None);
+    let Some(&first) = lines.first() else {
+        return Ok(at.line);
+    };
+    if lines.iter().all(|&line| line == first) {
+        return Ok(first);
+    }
+    let line = annotations(&source)
+        .into_iter()
+        .filter(|(_, level, _)| *level == Level::Error)
+        .find_map(|(line, ..)| lines.contains(&line).then_some(line))
+        .ok_or("annotate the line where the failing condition starts")?;
+
+    let config = helium::Config::for_suite(path);
+    let changed = pipeline::run_file_with(path, &config, |program| {
+        assume_condition(program, &source, at, Some(line));
+    });
+    // The reason must not fit an annotation, so the new failure is on a line of its own.
+    let reason = format!("it also fails if the condition on line {line} need not be proven");
+    let changed = changed.map_err(|e| format!("{reason}\n    {e}"))?;
+    let (_, status) = changed
+        .results
+        .iter()
+        .find(|(name, _)| name == member)
+        .expect("the member is still there");
+    if !status.is_ok() {
+        return Err(format!("{reason}\n    {status}"));
+    }
+    Ok(line)
+}
+
+/// Replace the conditions that start on the line `assumed` by `[E, true]`, if they belong to
+/// the group whose failure is reported at `at`. Returns the line of each condition of this
+/// group.
+///
+/// A group is the postconditions of a member, the invariants of a loop, or the assertion of
+/// an `assert` or `exhale`. A condition of it is one side of an `&&` that is not inside
+/// of another operator.
+///
+/// Nobody has to prove `[E, true]`, but where an invariant or a contract is assumed, `E`
+/// still is, for example behind the loop.
+fn assume_condition(
+    program: &mut Program,
+    source: &str,
+    at: LineColumn,
+    assumed: Option<usize>,
+) -> Vec<usize> {
+    let mut groups = Groups {
+        lines: Lines::of(source),
+        at,
+        assumed,
+        conditions: Vec::new(),
+    };
+    groups.visit(program);
+    groups.conditions
+}
+
+/// See [`assume_condition`].
+struct Groups<'a> {
+    lines: Lines<'a>,
+    at: LineColumn,
+    assumed: Option<usize>,
+    conditions: Vec<usize>,
+}
+
+impl Groups<'_> {
+    /// Visit the group of `clauses` that belong to the member or the loop at `whole`.
+    fn clauses(&mut self, whole: Position, clauses: &mut [Clause]) {
+        // As in `combine_spatial`: only several clauses are reported at `whole`.
+        let reported = match clauses {
+            [clause] => clause.exp.pos,
+            _ => whole,
+        };
+        for clause in clauses {
+            self.group(reported, &mut clause.exp);
+        }
+    }
+
+    /// Visit the conditions of `exp`, a group or a part of it that is reported at `reported`.
+    fn group(&mut self, reported: Position, exp: &mut Exp) {
+        if self.lines.find(reported.start()) == self.at {
+            self.conditions_of(exp);
+        }
+    }
+
+    fn conditions_of(&mut self, exp: &mut Exp) {
+        if let ExpKind::BinOp(BinOp::And, left, right) = &mut *exp.kind {
+            self.conditions_of(left);
+            self.conditions_of(right);
+            return;
+        }
+        let line = self.lines.find(exp.pos.start()).line;
+        self.conditions.push(line);
+        if self.assumed == Some(line) {
+            let proven = Exp::new(exp.pos, ExpKind::Const(ConstKind::Bool(true)));
+            let known = std::mem::replace(exp, proven.clone());
+            *exp.kind = ExpKind::BinOp(BinOp::InhaleExhale, known, proven);
+        }
+    }
+}
+
+impl AstVisitorMut for Groups<'_> {
+    fn enter_function(&mut self, function: &mut Function) {
+        self.clauses(function.pos, &mut function.contract.postcondition);
+    }
+
+    fn enter_method(&mut self, method: &mut Method) {
+        self.clauses(method.pos, &mut method.contract.postcondition);
+    }
+
+    fn enter_statement(&mut self, statement: &mut Statement) {
+        match &mut statement.kind {
+            StatementKind::While(_, invariants, ..) | StatementKind::Label(_, invariants) => {
+                self.clauses(statement.pos, invariants);
+            }
+            StatementKind::Assert(exp) | StatementKind::Exhale(exp) => self.group(exp.pos, exp),
+            _ => {}
+        }
     }
 }
 
@@ -153,19 +314,7 @@ fn run_case(path: &Path) -> ExitCode {
 /// annotation in another form that `ui_test` accepts stays unmatched.
 fn diagnostics(path: &Path, stderr: &[u8]) -> Diagnostics {
     let source = std::fs::read_to_string(path).unwrap_or_default();
-    // The target line, level and text of each annotation. Each `^` after the
-    // `~` moves the target up a line.
-    let annotations: Vec<(usize, Level, &str)> = source
-        .lines()
-        .enumerate()
-        .filter_map(|(index, line)| {
-            let (_, annotation) = line.split_once("//~")?;
-            let up = annotation.bytes().take_while(|&b| b == b'^').count();
-            let (level, text) = annotation[up..].split_once(':')?;
-            let target = (index + 1).checked_sub(up)?;
-            Some((target, level.trim().parse().ok()?, text.trim()))
-        })
-        .collect();
+    let annotations = annotations(&source);
     let stderr_text = String::from_utf8_lossy(stderr);
     let reports: Vec<(Level, Option<usize>, &str)> = stderr_text
         .lines()
@@ -236,6 +385,22 @@ fn diagnostics(path: &Path, stderr: &[u8]) -> Diagnostics {
         diagnostics.messages[line].push(message);
     }
     diagnostics
+}
+
+/// The target line, level and text of each annotation. Each `^` after the `~` moves the
+/// target up a line.
+fn annotations(source: &str) -> Vec<(usize, Level, &str)> {
+    source
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let (_, annotation) = line.split_once("//~")?;
+            let up = annotation.bytes().take_while(|&b| b == b'^').count();
+            let (level, text) = annotation[up..].split_once(':')?;
+            let target = (index + 1).checked_sub(up)?;
+            Some((target, level.trim().parse().ok()?, text.trim()))
+        })
+        .collect()
 }
 
 /// Give `report` an annotation it fits, moving earlier reports to other
