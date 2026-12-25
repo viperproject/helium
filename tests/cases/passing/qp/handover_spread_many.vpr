@@ -1,5 +1,5 @@
 // QP medium: repeated exhales that no single set covers (taken from both sets
-// together, `take_spread`). Each records a `Taken::Share` debit that is
+// together). Each records a take that is
 // evaluated from amounts only; defining values there (handovers) made every
 // further exhale multiply the cost (54 s for these six).
 //

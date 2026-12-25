@@ -43,3 +43,16 @@ method differing_guards_still_write(x: Ref, b: Bool)
         assert x.f == 7
     }
 }
+
+// Each arm holds all of what `x` and `y` name together, so there is no room for more.
+method aliases_are_full(x: Ref, y: Ref, b: Bool)
+{
+    if (b) {
+        inhale acc(x.f)
+    } else {
+        inhale acc(y.f)
+    }
+    inhale x == y
+    inhale acc(x.f, 1/2)
+    assert false
+}

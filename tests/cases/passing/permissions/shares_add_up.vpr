@@ -1,0 +1,74 @@
+// suite: no-z3
+// Shares that are held under different conditions, and what follows from their sum.
+
+field f: Int
+
+predicate P(x: Ref) { acc(x.f) }
+
+function read_if(x: Ref, b: Bool): Int
+  requires b ==> acc(x.f, 1/2)
+
+// More than everything cannot be held, so one of the conditions is false.
+method taken_on_a_branch(x: Ref, y: Ref, b: Bool)
+{
+  if (!b) { inhale acc(x.f) }
+  inhale acc(y.f, 1/2)
+  assume x == y
+  assert b
+}
+
+method taken_by_an_implication(x: Ref, y: Ref, b: Bool)
+{
+  inhale !b ==> acc(x.f)
+  inhale acc(y.f, 1/2)
+  assume x == y
+  assert b
+}
+
+method aliased_on_a_branch(x: Ref, y: Ref, b: Bool)
+{
+  inhale !b ==> acc(x.f)
+  inhale acc(y.f, 1/2)
+  if (x == y) { assert b }
+}
+
+// A call reads through all of the shares, whatever their conditions are.
+function under_part_of_the_condition(x: Ref, b: Bool, c: Bool): Int
+  requires (b ==> acc(x.f, 3/4)) && (b && c ==> acc(x.f, 1/2) && x.f == 1)
+{ read_if(x, b) + read_if(x, b && c) }
+
+function some_share_and_all(x: Ref, b: Bool, c: Bool): Int
+  requires (c ==> acc(x.f, wildcard)) && (!b ==> acc(x.f))
+  ensures result == (!b ? x.f : 1)
+{ !b ? x.f : 1 }
+
+function under_either(x: Ref, b: Bool, c: Bool): Int
+  requires b || c ==> acc(x.f) && x.f != 0
+  ensures result == read_if(x, b || c)
+{ read_if(x, b || c) }
+
+// The amount of a predicate is a choice.
+method unfolded(x: Ref, a: Bool)
+  requires acc(P(x))
+{ unfold acc(P(x), a ? 1/2 : 1/4) }
+
+method folded(x: Ref, a: Bool)
+  requires acc(x.f)
+{ fold acc(P(x), a ? 1/2 : 1/4) }
+
+method looked_into(x: Ref, a: Bool)
+  requires acc(P(x))
+{ assert unfolding acc(P(x), a ? 1/2 : 1/4) in x.f == x.f }
+
+// Whichever of them it is, nothing was taken from it before.
+method one_of_eight(r: Ref, x0: Ref, x1: Ref, x2: Ref, x3: Ref, x4: Ref, x5: Ref, x6: Ref, x7: Ref,
+                    b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool)
+  requires (b0 ==> acc(x0.f, 1/2)) && (b1 ==> acc(x1.f, 1/2)) && (b2 ==> acc(x2.f, 1/2))
+  requires (b3 ==> acc(x3.f, 1/2)) && (b4 ==> acc(x4.f, 1/2)) && (b5 ==> acc(x5.f, 1/2))
+  requires (b6 ==> acc(x6.f, 1/2)) && (b7 ==> acc(x7.f, 1/2))
+  requires (b0 && r == x0) || (b1 && r == x1) || (b2 && r == x2) || (b3 && r == x3) ||
+           (b4 && r == x4) || (b5 && r == x5) || (b6 && r == x6) || (b7 && r == x7)
+{
+  exhale acc(r.f, 1/4)
+  exhale acc(r.f, 1/4)
+}

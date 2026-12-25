@@ -1,0 +1,36 @@
+// suite: no-z3
+// A set of the same field is held, too. It is left as it is if the single permissions have
+// enough, also for a wildcard.
+field f: Int
+domain Locations {
+  function loc(i: Int): Ref
+  axiom injective { forall i: Int, j: Int :: { loc(i), loc(j) } i != j ==> loc(i) != loc(j) }
+}
+
+method from_one_of_two(x: Ref, y: Ref, b: Bool, i: Int, s: Set[Int])
+  requires forall k: Int :: { loc(k) } k in s ==> acc(loc(k).f, 1/2)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && i in s
+{
+  var z: Ref := b ? x : y
+  exhale acc(z.f, 1/2)
+  exhale acc(loc(i).f, 1/2)
+}
+
+method the_whole_set(x: Ref, y: Ref, b: Bool, s: Set[Int])
+  requires forall k: Int :: { loc(k) } k in s ==> acc(loc(k).f, 1/2)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  var z: Ref := b ? x : y
+  exhale acc(z.f, 1/2)
+  exhale forall k: Int :: { loc(k) } k in s ==> acc(loc(k).f, 1/2)
+}
+
+method a_wildcard_first(x: Ref, i: Int, s: Set[Int])
+  requires forall k: Int :: { loc(k) } k in s ==> acc(loc(k).f, 1/4)
+  requires acc(loc(i).f, 1/2) && i in s
+{
+  if (x == loc(i)) {
+    exhale acc(x.f, wildcard)
+    exhale acc(x.f, 1/4)
+  }
+}

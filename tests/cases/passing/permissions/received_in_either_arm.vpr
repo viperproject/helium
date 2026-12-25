@@ -1,0 +1,37 @@
+// suite: no-z3
+// What each arm of a branch has received can be given away after it, although no holder
+// has it on both paths.
+
+field f: Int
+
+method some_share(b: Bool)
+{
+  var r: Ref
+  if (b) { r := new(f) } else { r := new(f) }
+  exhale acc(r.f, wildcard)
+  exhale acc(r.f, wildcard)
+}
+
+method some_share_by_another_name(x: Ref, y: Ref)
+  requires acc(y.f, 1/2)
+{
+  exhale x == y ==> acc(x.f, wildcard)
+  exhale x == y ==> acc(x.f, wildcard)
+}
+
+method as_a_set(b: Bool)
+{
+  var r: Ref
+  if (b) { r := new(f) } else { r := new(f) }
+  exhale forall o: Ref :: {o in Set(r)} o in Set(r) ==> acc(o.f, 1/2)
+  exhale forall o: Ref :: {o in Set(r)} o in Set(r) ==> acc(o.f, 1/2)
+}
+
+method the_whole_set(s: Set[Ref], x: Ref, b: Bool)
+  requires x in s
+{
+  if (b) { inhale forall r: Ref :: {r in s} r in s ==> acc(r.f, 1/2) }
+  else { inhale forall r: Ref :: {r in s} r in s ==> acc(r.f, 1/2) }
+  exhale forall r: Ref :: {r in s} r in s ==> acc(r.f, 1/2)
+  assert perm(x.f) == none
+}

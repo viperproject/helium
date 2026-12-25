@@ -11,14 +11,12 @@
 // literal `merge_heaps` records in the one-sided chunk's presence.
 //
 // Everything the three members need follows from taking that guard seriously:
-//   - `View::point_shares` decides the address gate under `pc ∧ presence`
-//     rather than on ground, so the chain is released and the gate disappears;
-//   - the summarized total stays a `ChunkPerm` tree, so `prove_sufficient` splits
-//     it per leaf with the guard literal in the pc — the split set is the guards
-//     the chunks already carry, not a searched one;
-//   - the guard survives a consume (`heap_subtract` skips the gating
-//     entirely when the pc already entails it; `Shares::take` carries
-//     it onto the remainder), so it is still there for the join-level consume;
+//   - the address gate `c.addr == addr` stays in the sum (`where_at`) and is settled where
+//     the guard is assumed, which releases the chain;
+//   - the total counts what a chunk holds only where its guard holds, so
+//     `prove_sufficient` needs no case split;
+//   - the guard survives a consume (`Shares::take` carries it onto the remainder),
+//     so it is still there for the join-level consume;
 //   - the `SlotPerm::Presence` framing check falls back to the same summary,
 //     which is what `m_call_in_arm_then_read`'s `p_C_snap#requires` needs.
 //

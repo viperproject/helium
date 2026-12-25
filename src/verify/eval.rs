@@ -3,9 +3,9 @@
 //! Shared by the body walks in `declaration` and by the heap, which evaluates
 //! a quantified permission's body at given binder values.
 
-use crate::dhash::HashMap;
+use crate::dhash::{HashMap, HashSet};
 use crate::verify::egraph::Id;
-use crate::verify::heap::Loc;
+use crate::verify::heap::{Loc, comparison};
 
 use crate::verify::cert::PermRecipe;
 use crate::verify::declaration::RecursiveScc;
@@ -282,45 +282,32 @@ impl EvalState {
         self.perm_defs.push(def);
     }
 
-    /// Whether a permission operand is wildcard-derived, without evaluating it.
-    /// A `Temp` answers from its already-evaluated `ChunkPerm`, whose `wild` flag
-    /// carries the provenance the e-graph cannot.
+    /// Whether a permission operand is a `wildcard` on some path.
     ///
-    /// A wildcard-derived amount is taken as `wildcard` on every arm (a scale
-    /// by it marks every leaf wild), so a `Temp` must not also have a fixed
-    /// non-zero arm: `b ? wildcard : 1/2` would make the `1/2` arm demand only
-    /// a positive share. Typecheck (`typecheck::wildcard`, rule B) and lowering
-    /// (a compound amount in a function is unsupported) keep such a temp out;
-    /// the translator pairs a wildcard arm only with `none`. Panics if one
-    /// gets through anyway.
+    /// Then it is demanded as one, so it must not also have a fixed non-zero arm:
+    /// `b ? wildcard : 1/2` would ask for nothing where `b` fails. Typecheck
+    /// (`typecheck::wildcard`, rule B) and lowering (a compound amount in a function is
+    /// unsupported) keep such a temp out; the translator pairs a wildcard arm only with
+    /// `none`. Panics if one gets through anyway.
     pub(crate) fn perm_is_wild(&self, pv: &vmir::PermVal) -> bool {
-        match pv {
-            vmir::PermVal::Amount(_) => false,
-            vmir::PermVal::Wildcard => true,
-            vmir::PermVal::Temp(i) => {
-                let wild = self.perms[*i].has_wild();
-                if wild {
-                    assert!(
-                        !self.has_fixed_arm(pv),
-                        "permission temp p{i} mixes a `wildcard` arm with a fixed non-zero amount"
-                    );
+        let (mut wild, mut fixed) = (false, false);
+        let (mut open, mut seen) = (vec![pv], HashSet::default());
+        while let Some(pv) = open.pop() {
+            match pv {
+                vmir::PermVal::Amount(v) => fixed |= *v != vmir::none(),
+                vmir::PermVal::Wildcard => wild = true,
+                vmir::PermVal::Temp(i) if seen.insert(*i) => {
+                    let vmir::PermInst::Ite(_, t, e) = &self.perm_defs[*i];
+                    open.extend([t, e]);
                 }
-                wild
+                vmir::PermVal::Temp(_) => {}
             }
         }
-    }
-
-    /// Whether `pv` has an arm that is neither `wildcard` nor the literal
-    /// `none`, by its IR definition (`perm_defs`).
-    fn has_fixed_arm(&self, pv: &vmir::PermVal) -> bool {
-        match pv {
-            vmir::PermVal::Amount(v) => *v != vmir::none(),
-            vmir::PermVal::Wildcard => false,
-            vmir::PermVal::Temp(i) => {
-                let vmir::PermInst::Ite(_, t, e) = &self.perm_defs[*i];
-                self.has_fixed_arm(t) || self.has_fixed_arm(e)
-            }
-        }
+        assert!(
+            !(wild && fixed),
+            "permission {pv:?} mixes a `wildcard` arm with a fixed non-zero amount"
+        );
+        wild
     }
 }
 
@@ -805,7 +792,7 @@ pub(crate) fn eval_pure_inst(
         PureInst::Binary(op, l, r) => {
             let lhs = state.get_val(ctx, l);
             let rhs = state.get_val(ctx, r);
-            let id = ctx.add(Symbolic::Binary(*op, [lhs, rhs]));
+            let id = comparison(ctx, *op, lhs, rhs);
             let recipe = if ctx.recipe.is_some() {
                 let l = state.require_recipe(l, OPERAND_RECIPE)?;
                 let r = state.require_recipe(r, OPERAND_RECIPE)?;
@@ -1145,7 +1132,7 @@ pub(crate) fn eval_pure_inst(
             }
             let heap = get_heap(ctx, state, hv, pc_lits)?;
             let id = match state.loc(ctx, loc) {
-                Some(l) => heap.perm(ctx, &l, pc_lits)?,
+                Some(l) => heap.perm(ctx, &l, pc_lits),
                 None => expr!(ctx, 0 / 1),
             };
             (id, None)
@@ -1288,22 +1275,11 @@ pub(crate) fn eval_perm(
     state: &EvalState,
     perm: &vmir::PermVal,
 ) -> Id {
-    eval_perm_structural(ctx, state, perm).to_id(ctx)
+    eval_perm_structural(ctx, state, perm).to_id()
 }
 
-/// [`eval_perm`], but keeping the permission's **branch structure** as a
-/// [`ChunkPerm`] instead of flattening it into one `Ite` term — the method-body
-/// twin of [`build_perm`], which does the same for a footprint slot.
-///
-/// The term is identical either way (`ChunkPerm::to_id` rebuilds exactly the `Ite`
-/// this used to add); what differs is that the structure is visible ABOVE the
-/// e-graph, so a consume can align the demand's arms against the held permission's
-/// (`prove_sufficient_aligned`, `perm_sub_aligned`) rather than proving against an
-/// opaque `ite`. Without this, `exhale c ==> acc(x.f)` in a *method* stays opaque
-/// even though the same assertion inside a predicate does not.
-///
-/// `ChunkPerm::select` is the smart constructor, so an ungated permission still
-/// builds exactly the `Leaf` it did before.
+/// [`eval_perm`], with where it is a `wildcard`: the method-body twin of [`build_perm`],
+/// which does the same for a footprint slot.
 pub(crate) fn eval_perm_structural(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
@@ -1311,13 +1287,16 @@ pub(crate) fn eval_perm_structural(
 ) -> ChunkPerm {
     match perm {
         vmir::PermVal::Amount(v) => ChunkPerm::leaf(state.get_val(ctx, v)),
-        vmir::PermVal::Wildcard => ChunkPerm::wild_leaf(ctx.fresh_wildcard()),
-        vmir::PermVal::Temp(i) => state.perms[*i].clone(),
+        vmir::PermVal::Wildcard => {
+            let amount = ctx.fresh_wildcard();
+            ChunkPerm::wild_leaf(ctx, amount)
+        }
+        vmir::PermVal::Temp(i) => state.perms[*i],
     }
 }
 
 /// Evaluate a permission *instruction*, the definition of a `p` temp. The one
-/// place a permission gains branch structure in a method body.
+/// place a permission becomes conditional in a method body.
 pub(crate) fn eval_perm_inst(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
@@ -1383,42 +1362,25 @@ pub(crate) fn perm_recipe(
 mod tests {
     use super::*;
 
-    /// `p0 := c ? <inner> : none`, evaluated as a select over a wild `then`.
-    fn state_with(inner: vmir::PermVal) -> EvalState {
-        let mut state = EvalState::new();
-        let id = Id::from(0usize);
-        let perm = ChunkPerm::Select {
-            cond: id,
-            then: Box::new(ChunkPerm::wild_leaf(id)),
-            els: Box::new(ChunkPerm::leaf(id)),
-        };
-        state.push_perm(
-            perm,
-            vmir::PermInst::Ite(vmir::TRUE, inner, vmir::PermVal::none()),
-        );
-        state
+    /// `p := c ? <then> : <els>`.
+    fn push(state: &mut EvalState, then: vmir::PermVal, els: vmir::PermVal) {
+        let amount = ChunkPerm::leaf(Id::from(0usize));
+        state.push_perm(amount, vmir::PermInst::Ite(vmir::TRUE, then, els));
     }
 
     #[test]
     fn gated_wildcard_is_wild() {
-        let state = state_with(vmir::PermVal::Wildcard);
+        let mut state = EvalState::new();
+        push(&mut state, vmir::PermVal::Wildcard, vmir::PermVal::none());
         assert!(state.perm_is_wild(&vmir::PermVal::Temp(0)));
     }
 
     #[test]
     #[should_panic(expected = "mixes a `wildcard` arm with a fixed non-zero amount")]
     fn wildcard_mixed_with_fixed_amount_panics() {
-        let mut state = state_with(vmir::PermVal::Wildcard);
-        // `p1 := c ? p0 : 1/2`
-        let p1 = ChunkPerm::Select {
-            cond: Id::from(0usize),
-            then: Box::new(state.perms[0].clone()),
-            els: Box::new(ChunkPerm::leaf(Id::from(0usize))),
-        };
-        state.push_perm(
-            p1,
-            vmir::PermInst::Ite(vmir::TRUE, vmir::PermVal::Temp(0), vmir::PermVal::write()),
-        );
+        let mut state = EvalState::new();
+        push(&mut state, vmir::PermVal::Wildcard, vmir::PermVal::none());
+        push(&mut state, vmir::PermVal::Temp(0), vmir::PermVal::write());
         state.perm_is_wild(&vmir::PermVal::Temp(1));
     }
 }

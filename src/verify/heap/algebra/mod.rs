@@ -15,9 +15,11 @@
 //! - `lookup`: which chunks sit at an address,
 //! - `combine`: joining and summing whole heaps.
 
+mod bound;
 mod combine;
 mod consume;
 mod lookup;
+mod number;
 mod perm;
 mod produce;
 
@@ -25,6 +27,7 @@ pub(super) use combine::*;
 pub(super) use consume::*;
 pub(super) use lookup::*;
 pub(super) use perm::*;
+pub(crate) use perm::{comparison, is_positive, prove_not_negative, prove_positive};
 pub(super) use produce::*;
 
 #[cfg(test)]
@@ -40,8 +43,24 @@ use crate::vmir::{BinOp, Bound, Literal, Polarity};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::verify::egraph::Id;
     use crate::verify::test_support::{fresh_ctx, real, test_kind};
     use crate::vmir::Type;
+
+    fn heap_subtract(
+        ctx: &mut VerifyContext<'_>,
+        heap: &Heap,
+        kind: &LocationKind,
+        addr: Id,
+        needed: ChunkPerm,
+        pc: &[(Id, Polarity)],
+    ) -> Result<(Heap, crate::verify::heap::interface::Value), VerifyError> {
+        let demand = Demand {
+            needed,
+            taken: needed,
+        };
+        super::heap_subtract(ctx, heap, kind, addr, demand, None, pc)
+    }
 
     // A multi-arg bounded location (not Viper-reachable; only via direct VMIR):
     // two chunks of the same location whose perms sum > bound, with all args
@@ -182,16 +201,8 @@ mod tests {
         ctx.egraph.rebuild();
 
         let one = real(&mut ctx, 1, 1);
-        let (out, _) = heap_subtract(
-            &mut ctx,
-            &h,
-            &test_kind(),
-            a,
-            ChunkPerm::leaf(one),
-            &[],
-            Demand::Concrete,
-        )
-        .expect("full permission is held across the two aliased fragments");
+        let (out, _) = heap_subtract(&mut ctx, &h, &test_kind(), a, ChunkPerm::leaf(one), &[])
+            .expect("full permission is held across the two aliased fragments");
         // 1/2 + 1/2 − 1/1 = 0 const-folds → the emptied chunk is dropped.
         assert_eq!(out.entries().count(), 0);
     }
@@ -337,16 +348,8 @@ mod tests {
 
         let h1 = Heap::empty().with_chunk(&test_kind(), Chunk::new(a, p_have, v1));
         // Symbolic perms → `have >= take` not provable by equality saturation.
-        let err = heap_subtract(
-            &mut ctx,
-            &h1,
-            &test_kind(),
-            a,
-            ChunkPerm::leaf(p_take),
-            &[],
-            Demand::Concrete,
-        )
-        .expect_err("symbolic-perm exhale must fail without a proof");
+        let err = heap_subtract(&mut ctx, &h1, &test_kind(), a, ChunkPerm::leaf(p_take), &[])
+            .expect_err("symbolic-perm exhale must fail without a proof");
         assert!(matches!(
             err.root_cause(),
             VerifyError::InsufficientPermission
@@ -369,16 +372,9 @@ mod tests {
         ctx.union(a, b);
         ctx.egraph.rebuild();
 
-        let (result, taken) = heap_subtract(
-            &mut ctx,
-            &h1,
-            &test_kind(),
-            b,
-            ChunkPerm::leaf(p1),
-            &[],
-            Demand::Concrete,
-        )
-        .expect("subtract should succeed");
+        let (result, taken) =
+            heap_subtract(&mut ctx, &h1, &test_kind(), b, ChunkPerm::leaf(p1), &[])
+                .expect("subtract should succeed");
 
         let canon = ctx.egraph.find(a);
         let chunk = result
@@ -406,16 +402,8 @@ mod tests {
         let _v2 = ctx.add(Symbolic::Fresh(3));
 
         let h1 = Heap::empty().with_chunk(&test_kind(), Chunk::new(a, p1, v1));
-        let (result, _) = heap_subtract(
-            &mut ctx,
-            &h1,
-            &test_kind(),
-            a,
-            ChunkPerm::leaf(p1),
-            &[],
-            Demand::Concrete,
-        )
-        .expect("subtract should succeed");
+        let (result, _) = heap_subtract(&mut ctx, &h1, &test_kind(), a, ChunkPerm::leaf(p1), &[])
+            .expect("subtract should succeed");
 
         let canon = ctx.egraph.find(a);
         assert!(
@@ -435,16 +423,8 @@ mod tests {
         let v1 = ctx.fresh_symbolic_value(Type::Int);
 
         let h1 = Heap::empty().with_chunk(&test_kind(), Chunk::new(a, p1, v1));
-        let err = heap_subtract(
-            &mut ctx,
-            &h1,
-            &test_kind(),
-            a,
-            ChunkPerm::leaf(p2),
-            &[],
-            Demand::Concrete,
-        )
-        .expect_err("over-consumption must fail");
+        let err = heap_subtract(&mut ctx, &h1, &test_kind(), a, ChunkPerm::leaf(p2), &[])
+            .expect_err("over-consumption must fail");
         assert!(matches!(
             err.root_cause(),
             VerifyError::InsufficientPermission
@@ -456,22 +436,12 @@ mod tests {
         let interner = lasso::Rodeo::new();
         let mut ctx = fresh_ctx(&interner);
 
-        let a = ctx.add(Symbolic::Fresh(0));
-        let _b = ctx.add(Symbolic::Fresh(1));
+        let a = ctx.fresh_symbolic_value(Type::Ref);
         let p1 = ctx.add(Symbolic::Lit(Literal::Real(num::BigInt::from(1).into())));
-        let _v1 = ctx.add(Symbolic::Fresh(2));
 
         let h1 = Heap::empty();
-        let err = heap_subtract(
-            &mut ctx,
-            &h1,
-            &test_kind(),
-            a,
-            ChunkPerm::leaf(p1),
-            &[],
-            Demand::Concrete,
-        )
-        .expect_err("subtract from empty must fail");
+        let err = heap_subtract(&mut ctx, &h1, &test_kind(), a, ChunkPerm::leaf(p1), &[])
+            .expect_err("subtract from empty must fail");
         assert!(matches!(
             err.root_cause(),
             VerifyError::InsufficientPermission
@@ -498,7 +468,6 @@ mod tests {
             a,
             ChunkPerm::leaf(demand),
             &[(c, Polarity::Negative)],
-            Demand::Concrete,
         )
         .expect("the demand is zero under the pc");
     }

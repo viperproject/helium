@@ -1,0 +1,68 @@
+// suite: no-z3
+// A permission that comes in under a condition, beside several that may be at its location, and
+// `perm` after a take under a condition. Each of these needs what two conditions say together.
+field f: Int
+
+method one_beside_two(x: Ref, u: Ref, w: Ref, e: Bool, d: Bool)
+{
+  inhale d ==> acc(w.f)
+  inhale acc(u.f)
+  inhale !e ==> acc(x.f)
+  assert u != x || e
+}
+
+method half_beside_a_whole(x: Ref, u: Ref, w: Ref, e: Bool, d: Bool)
+{
+  inhale d ==> acc(w.f, 1/2)
+  inhale acc(u.f)
+  inhale !e ==> acc(x.f, 1/2)
+  assert u != x || e
+}
+
+// What is there after the `exhale` is not less than nothing, so `u.f` and `x.f` are two locations.
+method after_a_take(x: Ref, u: Ref, w: Ref, z: Ref, y: Ref, e: Bool)
+{
+  inhale acc(w.f) && acc(z.f) && (y == w || y == z)
+  exhale acc(y.f)
+  inhale acc(u.f)
+  inhale !e ==> acc(x.f)
+  inhale u == x
+  assert e
+}
+
+// If `e` holds, `x` is `w`, whose permission is still there beside that of `u`.
+method in_both_cases(x: Ref, w: Ref, y: Ref, z: Ref, b: Bool, e: Bool, u: Ref)
+  requires acc(w.f) && acc(z.f) && w != z
+  requires (b ==> y == w) && (!b ==> y == z)
+  requires (e ==> !b && x == w) && (!e ==> b && x != w)
+{
+  exhale acc(y.f)
+  inhale acc(u.f)
+  inhale !e ==> acc(x.f)
+  var n: Int := u.f
+  x.f := 7
+  assert u.f == n
+}
+
+predicate All(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+method fold_in_a_branch(x: Ref, s: Set[Ref], b: Bool)
+  requires All(s) && x in s
+{
+  unfold All(s)
+  if (b) { fold acc(All(s), b ? 1/4 : none - 1/2) }
+  assert perm(x.f) == (b ? 3/4 : write)
+}
+
+method lends(s: Set[Ref], b: Bool)
+  requires b && (forall r: Ref :: { r in s } r in s ==> acc(r.f, b ? 1/4 : none - 1/2))
+
+method call_in_a_branch(x: Ref, s: Set[Ref], b: Bool, c: Bool)
+  requires (forall r: Ref :: { r in s } r in s ==> acc(r.f)) && x in s
+{
+  if (c) {
+    assume b
+    lends(s, b)
+  }
+  assert perm(x.f) == (c ? 3/4 : write)
+}

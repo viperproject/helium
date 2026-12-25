@@ -5,6 +5,9 @@
 field f: Int
 
 predicate Part(x: Ref, p: Perm) { p >= none && acc(x.f, p) }
+predicate Parts(s: Set[Ref], p: Perm) {
+  p >= none && forall r: Ref :: { r.f } r in s ==> acc(r.f, p)
+}
 
 method less(x: Ref, p: Perm)
   requires p >= none && acc(x.f)
@@ -44,4 +47,18 @@ method less_of_a_set(x: Ref, p: Perm, s: Set[Ref])
 {
   fold acc(Part(x, p), wildcard)
   assert perm(x.f) < write //~ ERROR: assertion failed
+}
+
+method less_of_a_part_of_a_set(x: Ref, p: Perm, s: Set[Ref])
+  requires p >= none && x in s && forall r: Ref :: { r.f } r in s ==> acc(r.f)
+{
+  fold acc(Parts(s, p), wildcard)
+  assert perm(x.f) < write //~ ERROR: assertion failed
+}
+
+method more(x: Ref, p: Perm)
+  requires p >= none && acc(x.f, 1/2) && acc(Part(x, p), wildcard)
+{
+  unfold acc(Part(x, p), wildcard)
+  assert perm(x.f) > 1/2 //~ ERROR: assertion failed
 }

@@ -1,7 +1,6 @@
 // The method-level twin of `fold_symbolic_gate.vpr`: a conditional `acc` in an
-// `exhale` (not in a predicate body). `eval_perm_structural` keeps the gate as
-// `ChunkPerm::Select`, so sufficiency splits the demand — `1/1 >= 1/1` under `c`,
-// `1/1 >= 0` under `!c` — instead of proving against an opaque `ite`.
+// `exhale` (not in a predicate body). What is demanded is read as `1/1` where `c`
+// holds, which is no more than what is held.
 field f: Int
 
 method exhale_gated_while_holding_full(x: Ref, c: Bool)

@@ -1,0 +1,17 @@
+// KNOWN LIMITATION: the loop takes a half of the set and gives it back. The other half stays, so the values do, too.
+// For one element this is proven, but not for all of them in a quantifier. Silicon and Carbon
+// verify it.
+field f: Int
+
+method all_zero(s: Set[Ref])
+    requires forall x: Ref :: { x in s } x in s ==> acc(x.f)
+    requires forall x: Ref :: { x in s } x in s ==> x.f == 0
+{
+    var n: Int := 0
+    while (n < 3)
+        invariant forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+    {
+        n := n + 1
+    }
+    assert forall x: Ref :: { x.f } x in s ==> x.f == 0 //~ ERROR: assertion failed
+}

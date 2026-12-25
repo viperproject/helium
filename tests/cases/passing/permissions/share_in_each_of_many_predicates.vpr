@@ -1,0 +1,171 @@
+// suite: no-z3
+// Each of these predicates has a share of one location, under a condition of its own, and the
+// next predicate. The amount held at the location is one sum with a part for each condition, not
+// a case for each combination of them.
+
+field f: Int
+
+predicate P0(x: Ref, b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b0 ==> acc(x.f, 1/25)) && P1(x, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P1(x: Ref, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b1 ==> acc(x.f, 1/25)) && P2(x, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P2(x: Ref, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b2 ==> acc(x.f, 1/25)) && P3(x, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P3(x: Ref, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b3 ==> acc(x.f, 1/25)) && P4(x, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P4(x: Ref, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b4 ==> acc(x.f, 1/25)) && P5(x, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P5(x: Ref, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b5 ==> acc(x.f, 1/25)) && P6(x, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P6(x: Ref, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b6 ==> acc(x.f, 1/25)) && P7(x, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P7(x: Ref, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b7 ==> acc(x.f, 1/25)) && P8(x, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P8(x: Ref, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b8 ==> acc(x.f, 1/25)) && P9(x, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P9(x: Ref, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b9 ==> acc(x.f, 1/25)) && P10(x, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P10(x: Ref, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b10 ==> acc(x.f, 1/25)) && P11(x, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P11(x: Ref, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b11 ==> acc(x.f, 1/25)) && P12(x, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P12(x: Ref, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b12 ==> acc(x.f, 1/25)) && P13(x, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P13(x: Ref, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b13 ==> acc(x.f, 1/25)) && P14(x, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P14(x: Ref, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b14 ==> acc(x.f, 1/25)) && P15(x, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P15(x: Ref, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b15 ==> acc(x.f, 1/25)) && P16(x, b16, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P16(x: Ref, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b16 ==> acc(x.f, 1/25)) && P17(x, b17, b18, b19, b20, b21, b22, b23)
+}
+predicate P17(x: Ref, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b17 ==> acc(x.f, 1/25)) && P18(x, b18, b19, b20, b21, b22, b23)
+}
+predicate P18(x: Ref, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b18 ==> acc(x.f, 1/25)) && P19(x, b19, b20, b21, b22, b23)
+}
+predicate P19(x: Ref, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b19 ==> acc(x.f, 1/25)) && P20(x, b20, b21, b22, b23)
+}
+predicate P20(x: Ref, b20: Bool, b21: Bool, b22: Bool, b23: Bool) {
+  (b20 ==> acc(x.f, 1/25)) && P21(x, b21, b22, b23)
+}
+predicate P21(x: Ref, b21: Bool, b22: Bool, b23: Bool) {
+  (b21 ==> acc(x.f, 1/25)) && P22(x, b22, b23)
+}
+predicate P22(x: Ref, b22: Bool, b23: Bool) {
+  (b22 ==> acc(x.f, 1/25)) && P23(x, b23)
+}
+predicate P23(x: Ref, b23: Bool) {
+  (b23 ==> acc(x.f, 1/25)) && acc(x.f, 1/25)
+}
+
+method in_the_contract(x: Ref, b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool)
+  requires P0(x, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  requires
+  unfolding P0(x, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P1(x, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P2(x, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P3(x, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P4(x, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P5(x, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P6(x, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P7(x, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P8(x, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P9(x, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P10(x, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P11(x, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P12(x, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P13(x, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P14(x, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P15(x, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P16(x, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P17(x, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P18(x, b18, b19, b20, b21, b22, b23) in
+  unfolding P19(x, b19, b20, b21, b22, b23) in
+  unfolding P20(x, b20, b21, b22, b23) in
+  unfolding P21(x, b21, b22, b23) in
+  unfolding P22(x, b22, b23) in
+  unfolding P23(x, b23) in
+  x.f == 0
+{ }
+
+method in_an_inhale(x: Ref, b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool)
+  requires P0(x, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+{
+  inhale
+  unfolding P0(x, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P1(x, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P2(x, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P3(x, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P4(x, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P5(x, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P6(x, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P7(x, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P8(x, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P9(x, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P10(x, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P11(x, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P12(x, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P13(x, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P14(x, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P15(x, b15, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P16(x, b16, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P17(x, b17, b18, b19, b20, b21, b22, b23) in
+  unfolding P18(x, b18, b19, b20, b21, b22, b23) in
+  unfolding P19(x, b19, b20, b21, b22, b23) in
+  unfolding P20(x, b20, b21, b22, b23) in
+  unfolding P21(x, b21, b22, b23) in
+  unfolding P22(x, b22, b23) in
+  unfolding P23(x, b23) in
+  x.f == 0
+}
+
+method step_by_step(x: Ref, b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool, b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool)
+  requires P0(x, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+{
+  unfold P0(x, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P1(x, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P2(x, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P3(x, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P4(x, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P5(x, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P6(x, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P7(x, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P8(x, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P9(x, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P10(x, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P11(x, b11, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P12(x, b12, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P13(x, b13, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P14(x, b14, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P15(x, b15, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P16(x, b16, b17, b18, b19, b20, b21, b22, b23)
+  unfold P17(x, b17, b18, b19, b20, b21, b22, b23)
+  unfold P18(x, b18, b19, b20, b21, b22, b23)
+  unfold P19(x, b19, b20, b21, b22, b23)
+  unfold P20(x, b20, b21, b22, b23)
+  unfold P21(x, b21, b22, b23)
+  unfold P22(x, b22, b23)
+  unfold P23(x, b23)
+  assert perm(x.f) >= 1/25
+  var v: Int := x.f
+}

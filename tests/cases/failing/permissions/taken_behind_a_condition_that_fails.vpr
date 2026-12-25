@@ -1,0 +1,75 @@
+// An exhale proves the conditions in front of a permission after it has taken it. What it says
+// of the heap after the take must not say that they hold. Where they fail, an amount may be
+// negative, and of a `wildcard` nothing may have been held.
+field f: Int
+
+method takes(x: Ref, b: Bool)
+  requires b && acc(x.f, b ? 1/4 : none - 1/2) && acc(x.f, 1/4)
+
+predicate P(x: Ref, b: Bool) {
+  b && acc(x.f, b ? 1/4 : none - 1/2) && acc(x.f, 1/4)
+}
+
+method takes_set(s: Set[Ref], x: Ref, b: Bool)
+  requires b && (forall r: Ref :: r in s ==> acc(r.f, b ? 1/4 : none - 1/2)) && acc(x.f, 1/4)
+
+// Where `b` fails, more would be left than there was, with a value that `y` does not have.
+method called(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && x.f == 1
+  requires !b ==> x == y
+{
+  exhale acc(x.f, b ? none : write)
+  inhale acc(y.f, b ? none : write)
+  inhale !b ==> y.f == 2
+  takes(x, b) //~ ERROR: assertion failed
+}
+
+method folded(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && x.f == 1
+  requires !b ==> x == y
+{
+  exhale acc(x.f, b ? none : write)
+  inhale acc(y.f, b ? none : write)
+  inhale !b ==> y.f == 2
+  fold P(x, b) //~ ERROR: assertion failed
+}
+
+method promised(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && x.f == 1
+  requires !b ==> x == y
+  ensures b && acc(x.f, b ? 1/4 : none - 1/2) && acc(x.f, 1/4) //~ ERROR: assertion failed
+{
+  exhale acc(x.f, b ? none : write)
+  inhale acc(y.f, b ? none : write)
+  inhale !b ==> y.f == 2
+}
+
+method called_with_set(s: Set[Ref], x: Ref, y: Ref, b: Bool)
+  requires x in s
+  requires forall r: Ref :: r in s ==> acc(r.f, b ? 1/2 : 1/4)
+  requires acc(y.f, 1/4) && (!b ==> x == y)
+{
+  takes_set(s, x, b) //~ ERROR: assertion failed
+}
+
+method wildcard_behind(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f, b ? 1/2 : none) && acc(y.f)
+  requires !b ==> x == y
+{
+  exhale b && acc(x.f, wildcard) //~ ERROR: assertion failed
+}
+
+method wildcard_of_nothing(x: Ref, b: Bool)
+  requires acc(x.f, b ? 1/2 : none)
+{
+  exhale b ==> acc(x.f, wildcard)
+  assert perm(x.f) > none //~ ERROR: assertion failed
+}
+
+method wildcard_of_an_empty_set(s: Set[Ref], x: Ref, b: Bool)
+  requires x in s
+  requires forall r: Ref :: r in s ==> acc(r.f, b ? 1/2 : none)
+{
+  exhale b ==> (forall r: Ref :: r in s ==> acc(r.f, wildcard))
+  assert perm(x.f) > none //~ ERROR: assertion failed
+}

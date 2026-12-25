@@ -33,10 +33,9 @@ method client(s: Set[Ref], x: Int, y: Int)
     assert!(asked.calls > 0 && asked.init > 0.0, "{asked:?}");
 }
 
-/// Taking permissions one by one asks many times whether a path can be taken (the goal
-/// `false`). Once the rules have run, the graph knows most of the answers, and the known
-/// comparisons are searched for fewer than one goal in five. If that came before the rules,
-/// it would be done for half of them.
+/// Taking permissions one by one asks a few goals for each that the rules do not decide. The
+/// known comparisons are searched for no more than two of them: only once the rules have run,
+/// and not for each path.
 #[test]
 fn comparisons_are_not_searched_for_every_path() {
     let calls: String = (0..8).map(|i| format!("    part(a, {i})\n")).collect();
@@ -63,7 +62,7 @@ method client(a: Array, n: Int)
     let (results, _, stats) =
         crate::verify::verify_with_stats(&analyzed, &crate::Config::default());
     assert!(results.iter().all(|(_, r)| r.is_ok()), "{results:?}");
-    assert!(stats.linear_tried * 5 < stats.prove_calls, "{stats:?}");
+    assert!(stats.linear_tried <= 2 * 8, "{stats:?}");
 }
 
 #[test]

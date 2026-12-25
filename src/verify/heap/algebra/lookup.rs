@@ -1,65 +1,42 @@
-//! Who sits at an address: a chunk's share there, the summary over a group, and the chunks a path condition makes alias it.
+//! Who sits at an address: where each chunk of a group does, and which one does under a path condition.
 
-use crate::verify::egraph::{FALSE, Id, TRUE};
+use crate::verify::egraph::{EGraph, FALSE, Id, TRUE};
 use crate::verify::{
-    context::{Effort, VerifyContext},
-    heap::{Chunk, ChunkPerm, Cube},
+    context::VerifyContext,
+    heap::{Chunk, Cube, cond::Lit},
     lang::Symbolic,
 };
-use crate::vmir::{Literal, Polarity};
+use crate::vmir::{BinOp, Polarity};
 
-/// What the single chunk `c` contributes at `addr`: its gated amount there and
-/// the cube that contribution is conditional on (empty on a ground match, the
-/// chunk's guard when the equality holds wherever it is held, else the address
-/// equality itself). `None` when it provably contributes nothing (aliasing
-/// disproven, or its guard contradicts the pc). One summand of
-/// the Σ-ite summary (`View::point_shares`).
-pub(in crate::verify::heap) fn chunk_share_at(
+/// Where the single chunk `c`, being held, sits at `addr`, as far as the graph has decided it:
+/// everywhere, or where the address equality holds. `None` when it contributes nothing there:
+/// it is held elsewhere, or not on the path.
+pub(in crate::verify::heap) fn where_at(
     ctx: &mut VerifyContext<'_>,
     c: &Chunk,
     addr: Id,
-    pc_lits: &[(Id, Polarity)],
-) -> Option<(ChunkPerm, Cube)> {
-    let canon = ctx.egraph.find(addr);
-    let held = c.gated_perm(ctx);
+    pc_lits: &[Lit],
+) -> Option<Cube> {
     // Ground match: no address gate at all (and no `Eq` node minted).
-    let share: (ChunkPerm, Cube) = if ctx.egraph.find(c.addr) == canon {
-        (held, Cube::empty())
-    } else {
-        let eq = expr!(ctx, { c.addr } == { addr });
-        // Disproven aliasing contributes nothing — skip before minting the gate.
-        if ctx.egraph.truth(eq) == Some(false) {
-            return None;
-        }
-        // Equal wherever this chunk is held: no address gate, and the
-        // condition on the contribution is the guard `held` already carries.
-        let presence = c.presence_within(ctx, pc_lits)?;
-        // A probe: on `false` the share is gated by the equality instead.
-        if !c.presence().is_empty()
-            && ctx.prove_under_pc(
-                eq,
-                &presence,
-                Effort::Probe,
-                crate::verify::origin::Obligation::AliasEq,
-            )
-        {
-            (held, c.presence().clone())
-        } else {
-            // Structural, not folded into the term. Gating the amount as
-            // `ite(eq, held, 0)` collapses the whole summary to one flat
-            // leaf, and the proof about the sum then has no arms to see:
-            // sufficiency has to be shown against
-            // `ite(a==c, p, 0) + ite(b==c, q, 0)` with every alias gate
-            // still open. Kept as a gate, an arm that covers the demand
-            // alone is settled structurally (`perm::unsettled`).
-            let cube = vec![(eq, Polarity::Positive)];
-            (
-                ChunkPerm::select(ctx, eq, held, ChunkPerm::Zero),
-                Cube::from(cube),
-            )
-        }
-    };
-    Some(share)
+    if ctx.egraph.find(c.addr) == ctx.egraph.find(addr) {
+        return Some(Cube::empty());
+    }
+    // Disproven aliasing contributes nothing.
+    if known_apart(&ctx.egraph, c.addr, addr) {
+        return None;
+    }
+    let eq = expr!(ctx, { c.addr } == { addr });
+    c.presence_within(ctx, pc_lits)?;
+    Some(Cube::from(vec![(eq, Polarity::Positive)]))
+}
+
+/// Whether the graph knows that two addresses differ. Either order may have been stated, and the
+/// rule for the other one not have run yet.
+pub(in crate::verify::heap) fn known_apart(graph: &EGraph, a: Id, b: Id) -> bool {
+    [[a, b], [b, a]].into_iter().any(|sides| {
+        let same = graph.lookup(&Symbolic::Binary(BinOp::Eq, sides));
+        same.is_some_and(|same| graph.truth(same) == Some(false))
+    })
 }
 
 /// Resolve which of `chunks` sits at address `addr`, consulting aliasing
@@ -108,72 +85,17 @@ pub(in crate::verify::heap) fn chunk_under_pc<'c>(
     chunks.iter().find(move |c| probe.find(c.addr) == canon)
 }
 
-/// The chunks that alias `addr` **only under `pc_lits`** — pc-equal but not
-/// ground-equal. These are the partners a consume may draw on (invariant 7): at
-/// a state where the pc holds they are the *same* location as `addr`, so their
-/// fractions add, while on ground they stay distinct and must not be merged.
-/// Returns their addresses (stable keys into the heap group). Same probe shape as
-/// [`Self::chunk_under_pc`], but collects every match: sufficiency needs the sum.
-pub(super) fn pc_alias_partners(
+/// `at ? amount : otherwise`.
+pub(in crate::verify::heap) fn amount_where(
     ctx: &mut VerifyContext<'_>,
-    chunks: &[Chunk],
-    addr: Id,
-    pc_lits: &[(Id, Polarity)],
-) -> Vec<Id> {
-    if pc_lits.is_empty() {
-        return Vec::new();
-    }
-    // Inside a method block the answer is already sitting in the block scratch: it is
-    // ground with this block's cube assumed and saturated, warm from the sufficiency
-    // proof that got us here. Reading the coincidence off it costs a `find` per
-    // chunk, where the clone+saturate below is a full probe — half of every probe
-    // saturation on the enum grid was this one lookup (40 of `enum_v8_p1`'s 80,
-    // 16.8s of its 70.5s). Measured to return the identical partner set on every
-    // call it was asked (55/55 across `structs_enums` and `enum_v5_p1`).
-    //
-    // Only when the instruction's pc *is* the block cube: a wider pc would ask the
-    // scratch about literals it never assumed.
-    if ctx.cube_matches(pc_lits)
-        && let Some(partners) =
-            ctx.scratch_alias_partners(addr, &chunks.iter().map(|c| c.addr).collect::<Vec<_>>())
-    {
-        return partners;
-    }
-    let ground = ctx.egraph.find(addr);
-    let mut probe = ctx.egraph.scratch_clone();
-    for (id, pol) in pc_lits {
-        let want_true = matches!(pol, Polarity::Positive);
-        // Unsatisfiable pc: the consume is vacuous, so inventing partners would
-        // only mask that — leave it to the (vacuous-pc) obligation check.
-        if probe.truth(*id) == Some(!want_true) {
-            return Vec::new();
-        }
-        probe.union(*id, if want_true { TRUE } else { FALSE });
-    }
-    ctx.run_probe(&mut probe);
-    let canon = probe.find(addr);
-    chunks
-        .iter()
-        .filter(|c| probe.find(c.addr) == canon && ctx.egraph.find(c.addr) != ground)
-        .map(|c| c.addr)
-        .collect()
-}
-
-/// Gate a permission amount by a path condition: `pc ? amount : 0`. The ground
-/// heap records a pc-alias consume as a **guarded** debit (invariant 7) — the
-/// full amount comes off the demanded chunk where the pc holds, and nothing comes
-/// off where it does not (there the chunks are distinct and nothing was given up).
-pub(in crate::verify::heap) fn gate_amount_by_pc(
-    ctx: &mut VerifyContext<'_>,
+    at: &[Lit],
     amount: Id,
-    pc_lits: &[(Id, Polarity)],
+    otherwise: Id,
 ) -> Id {
-    let zero = ctx.add(Symbolic::Lit(Literal::Real(num::BigInt::from(0).into())));
-    pc_lits.iter().fold(amount, |acc, (lit, pol)| {
-        let arms = if matches!(pol, Polarity::Positive) {
-            [*lit, acc, zero]
-        } else {
-            [*lit, zero, acc]
+    at.iter().fold(amount, |amount, &(lit, polarity)| {
+        let arms = match polarity {
+            Polarity::Positive => [lit, amount, otherwise],
+            Polarity::Negative => [lit, otherwise, amount],
         };
         ctx.add(Symbolic::Ite(arms))
     })

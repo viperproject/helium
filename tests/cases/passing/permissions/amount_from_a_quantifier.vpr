@@ -1,0 +1,34 @@
+// Only a quantifier says how much is held, and only the solver can use it. The other
+// permission may be to this location, too, and is not taken: it is still there afterwards.
+predicate P(x: Ref)
+function q(i: Int): Perm
+function h(i: Int): Bool
+
+method at_the_location(x: Ref, y: Ref, i: Int, j: Int)
+  requires forall k: Int :: { q(k), h(k) } q(k) > none
+  requires q(i) >= none && 2 * i == 2 * j && h(j)
+  requires acc(P(y), 1/2) && acc(P(x), q(i))
+{
+  exhale acc(P(x), wildcard)
+  exhale acc(P(y), 1/2)
+}
+
+method at_an_alias(x: Ref, y: Ref, z: Ref, i: Int, j: Int)
+  requires forall k: Int :: { q(k), h(k) } q(k) > none
+  requires q(i) >= none && 2 * i == 2 * j && h(j)
+  requires acc(P(z), 1/2) && acc(P(x), q(i))
+{
+  if (x == y) {
+    exhale acc(P(y), wildcard)
+    exhale acc(P(z), 1/2)
+  }
+}
+
+method in_a_set(s: Set[Ref], x: Ref, z: Ref, i: Int, j: Int)
+  requires forall k: Int :: { q(k), h(k) } q(k) > none
+  requires q(i) >= none && 2 * i == 2 * j && h(j) && x in s
+  requires acc(P(z), 1/2) && forall r: Ref :: { r in s } r in s ==> acc(P(r), q(i))
+{
+  exhale acc(P(x), wildcard)
+  exhale acc(P(z), 1/2)
+}

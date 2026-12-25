@@ -1,48 +1,51 @@
 //! A heap as seen from one state: [`View`] binds a heap to the path condition
-//! of the instruction that reads it, and answers who holds a location there
-//! ([`Shares`]) and what follows from that: the total permission, the one value
-//! the holders agree on.
+//! of the instruction that reads it, and answers what is held at a location there
+//! ([`Shares`]): how much, and with which value.
 //!
-//! Every read of a location goes through [`View::shares`], single chunks and
-//! chunk sets alike. Each [`Share`] is already gated by everything that
-//! conditions it (the holder's presence, the address gate, a set's domain and
-//! what was taken from it), so a share's amount can be summed and proven about
-//! as it stands.
+//! # How much
 //!
-//! Every take of a single location goes through [`Shares::take`]: the consume
-//! ladder only decides *which* shares to take from (the chunk on ground, the
-//! chunks the pc makes alias, every chunk that may alias, the chunk sets), and
-//! the proof and the debit are the same for all of them.
+//! What was given at the location, less what was taken there ([`Shares::total`]). Every
+//! term counts under a condition of its own (that it is held, that it is at this address), and
+//! none inside of another. Before a take it is shown that so much is held, so the sum is never
+//! negative, anywhere and at any time. That is why a take need not say from whom it is.
 //!
-//! # A value only comes out of shares
+//! # Which value
 //!
-//! A holder's value is the location's only where the holder holds a positive
-//! share of it: a chunk drained to zero on some path (a pc-gated debit leaves
-//! `1 - (b ? 1 : 0)`, which does not fold away) stays in the heap with the value
-//! it had. So no value is read off a holder directly. [`Shares::value`]
-//! resolves the location's value from the shares it was asked of, each value
-//! counting only where its share is positive, and [`Shares::take`] hands back
-//! the value of what it took, resolved the same way; a consume is never handed a
-//! value to bind. A [`Shares`] also carries the pc of the [`View`] it came from,
-//! and every fact it states is stated under that pc: the holders exist only on
-//! paths where it holds.
+//! A holder keeps the value that it came in with, also when it was given away since and the
+//! location has come back with another one. So no value is read off a holder directly.
+//! [`Shares::value`] rests on two facts.
+//!
+//! - *Where anything is held, the value that came in last is the current one.* Since then the
+//!   location was only taken from. It is held now, so it was held all the time, and nobody
+//!   else could change it.
+//! - *A holder has the current value where its amount is more than all that was taken since it
+//!   came* ([`Share::undrained`]): so much of it was held all the time. That holds without a
+//!   look at the others, and is the usual case.
+//!
+//! A [`Shares`] also carries the pc of the [`View`] it came from, and every fact it states is
+//! stated under that pc: the holders exist only on paths where it holds. Only what a holder
+//! keeps of itself ([`Shares::left`]) is stated wherever that holder has something: it is about
+//! no other one, and a fresh amount.
 
 use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::egraph::Id;
-use crate::verify::error::VerifyError;
 use crate::verify::heap::agree::assume_agree;
 use crate::verify::heap::algebra::{
-    Demand, PermSum, WildcardAsks, chunk_share_at, chunk_under_pc, deciding_factor,
-    demands_nothing, gate_amount_by_pc, known_positive as amount_known_positive, perm_sub,
-    perm_sub_aligned, prove_perm_positive, prove_sufficient, prove_sufficient_aligned,
+    Demand, PermSum, WildcardAsks, amount_where, assume_within, chunk_under_pc, comparison, exceed,
+    first_known_positive, is_nothing, is_positive, one_positive, perm_sub, prove_perm_positive,
+    prove_sufficient, where_at,
 };
-use crate::verify::heap::cond::{Cube, Lit};
+use crate::verify::heap::cond::{Cube, Lit, gate_bool_by_cube};
+use crate::verify::heap::holder::{Holder, SetBody};
 use crate::verify::heap::interface::{ReadRecipe, Value};
-use crate::verify::heap::quantified_permissions::qp_perm_at;
+use crate::verify::heap::quantified_permissions::{gate_at, qp_perm_at, set_perm_at};
 use crate::verify::heap::value::Map;
-use crate::verify::heap::{Chunk, ChunkPerm, Heap, LocationKind, QuantChunk, Shape, Taken};
+use crate::verify::heap::{
+    Chunk, ChunkPerm, Heap, LocationKind, QuantChunk, Since, Stamp, Take, Taken, Taking, Valued,
+    amount,
+};
 use crate::verify::lang::Symbolic;
-use crate::vmir::{BinOp, Literal, Polarity, Type, Val};
+use crate::vmir::{BinOp, Polarity, Val};
 
 /// A heap bound to the path condition of the state it is read in. Built by
 /// [`Heap::view`]; every question about who holds a location is asked of one,
@@ -70,69 +73,762 @@ pub(super) enum HolderAt {
 /// What one holder holds at an address (see [`View::shares`]).
 #[derive(Clone)]
 pub(super) struct Share {
-    /// Its amount at the address, gated by everything that conditions it: what
-    /// it contributes to the location's total.
-    pub(super) perm: ChunkPerm,
-    /// What it can give up where it sits at the address: its amount as it
-    /// counts under the pc, without the address gate (`when` gates the debit
-    /// instead).
-    hold: ChunkPerm,
-    /// The condition under which this holder sits at the address: empty when it
-    /// does outright, else an address equality, its presence, or the pc it
-    /// aliases under. A debit from it and an agreement with it hold only there.
-    when: Cube,
+    /// Its amount where it sits at the address, and where it is held.
+    amount: Holder<ChunkPerm>,
+    /// Where it sits at the address, being held: everywhere (on ground), where the pc
+    /// holds (a known alias), or where an address equality does (a possible one).
+    sits: Cube,
+    /// The value it was given, not the location's (see [`Shares::value`]).
     pub(super) value: Id,
-    /// What is already settled about `perm` being positive here, so that
-    /// [`Share::positive`] does not ask again (see [`Positivity`]).
-    positivity: Positivity,
     source: ShareSource,
-    pub(super) at: HolderAt,
+    since: Since,
+    valued: Valued,
 }
 
-/// Whether a [`Share`]'s amount is positive under the pc of its [`Shares`],
-/// as far as it is known.
-///
-/// A failed positivity question is not recorded: [`View::shares`] only probes
-/// its sole chunk (e-graph tiers, no Z3), so a miss there says nothing about
-/// what Z3 would answer, and a repeat of a failed Z3 query is answered by the
-/// prover's own negative memo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Positivity {
-    /// Not known: [`Share::positive`] proves it.
-    Open,
-    /// Known positive: the sole chunk a read resolved to, or the one holder a
-    /// take of a positive amount proved covers it.
-    Proven,
+/// What was taken at one address: when, and how much of it was at that address.
+#[derive(Clone, Default)]
+pub(super) struct TakesAt(Vec<(Taking, Id)>);
+
+impl TakesAt {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// All that was taken after `since`, or `None` if that is nothing.
+    pub(super) fn after(&self, ctx: &mut VerifyContext<'_>, since: Since) -> Option<Id> {
+        self.sum(ctx, |take| take.after(since))
+    }
+
+    fn all(&self, ctx: &mut VerifyContext<'_>) -> Option<Id> {
+        self.sum(ctx, |_| true)
+    }
+
+    fn sum(&self, ctx: &mut VerifyContext<'_>, of: impl Fn(&Taking) -> bool) -> Option<Id> {
+        let amounts = self.0.iter().filter(|(take, _)| of(take));
+        let amounts = amounts.map(|&(_, amount)| amount);
+        amounts.reduce(|a, b| ctx.add(Symbolic::Binary(BinOp::AddR, [a, b])))
+    }
 }
 
-/// The holder behind a [`Share`], with its recipe provenance (certificate walks).
+/// The holder behind a [`Share`].
 #[derive(Clone)]
 enum ShareSource {
-    /// A single chunk, as it is debited; the recipe is its value's own.
     Chunk(Chunk),
-    /// A quantified chunk set; the recipe is its map's (the value is
-    /// `lookup(map, addr)`).
-    Set(Option<Val>),
+    /// A chunk set and its index. Its value is `lookup(map, addr)`.
+    Set(usize, QuantChunk),
 }
 
-/// Everything a heap holds at one address, in heap order (single chunks first),
-/// as seen under one pc.
+/// The holders of one address in a heap, as seen under one pc.
+#[derive(Clone)]
 pub(super) struct Shares {
     kind: LocationKind,
-    shares: Vec<Share>,
+    addr: Id,
     /// The pc of the [`View`] these came from: the paths on which these holders
-    /// exist. Every fact stated about them is guarded by it.
+    /// exist. Every fact stated about them together is guarded by it.
     pc: Vec<Lit>,
-    /// The shares are exactly one single chunk that *is* the location under the
-    /// pc and is known to hold a positive share of it, and no chunk set of its
-    /// kind is held (other single chunks of the kind may be: a location that
-    /// one chunk holds a positive share of outright is not held by another
-    /// beyond the bound, see the non-aliasing axiom). Its value is the
-    /// location's, with no agreement to state.
-    sole: bool,
+    /// Single chunks first, in heap order.
+    list: Vec<Share>,
+    takes: TakesAt,
+}
+
+impl<'a> View<'a> {
+    fn listed(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        addr: Id,
+        list: Vec<Share>,
+    ) -> Shares {
+        Shares {
+            kind: kind.clone(),
+            addr,
+            pc: self.pc.to_vec(),
+            list,
+            takes: self.takes_at(ctx, kind, addr),
+        }
+    }
+
+    /// What was taken at `addr`, and that each `wildcard` left something. Whether an address is
+    /// this one is left to the term, unless the graph has decided it.
+    pub(super) fn takes_at(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        addr: Id,
+    ) -> TakesAt {
+        for take in self.heap.takes_of(kind) {
+            if let Taken::Set { before, .. } = &take.what
+                && let Some(before) = before
+                && let Some(amount) = taken_at(ctx, take, addr)
+            {
+                // Each take before it says this for itself.
+                let before = before.view(self.pc);
+                let had = Account {
+                    given: before.given_at(ctx, kind, addr),
+                    takes: before.amounts_taken_at(ctx, kind, addr),
+                    pc: self.pc.to_vec(),
+                };
+                bound_wildcard_take(ctx, amount, &had, take);
+            }
+        }
+        self.amounts_taken_at(ctx, kind, addr)
+    }
+
+    fn amounts_taken_at(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        addr: Id,
+    ) -> TakesAt {
+        let takes = self.heap.takes_of(kind).iter();
+        let at = takes.filter_map(|t| Some((Taking::clone(t), taken_at(ctx, t, addr)?)));
+        TakesAt(at.collect())
+    }
+
+    /// What all holders were given at `addr`, and what was taken there. It is used to state
+    /// facts, so the prover is not asked: whether an address is `addr` stays in the terms.
+    pub(super) fn account_at(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        addr: Id,
+    ) -> Account {
+        let given = self.given_at(ctx, kind, addr);
+        let takes = self.takes_at(ctx, kind, addr);
+        let pc = self.pc.to_vec();
+        Account { given, takes, pc }
+    }
+
+    /// What the single chunk `c` was given at its own location.
+    pub(super) fn amount_of(&self, ctx: &mut VerifyContext<'_>, c: &Chunk) -> Id {
+        counted(ctx, &c.amount_held(), &[], self.pc).to_id()
+    }
+
+    fn given_at(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        addr: Id,
+    ) -> Vec<(Since, ChunkPerm)> {
+        let mut given = Vec::new();
+        for c in self.heap.chunks_of(kind) {
+            if let Some(sits) = where_at(ctx, c, addr, self.pc) {
+                given.push((c.since(), counted(ctx, &c.amount_held(), &sits, self.pc)));
+            }
+        }
+        for set in self.heap.qp_chunks_of(kind) {
+            let amount = set.with_body(set_perm_at(ctx, set, addr));
+            given.push((set.since(), counted(ctx, &amount, &[], self.pc)));
+        }
+        given
+    }
+
+    /// The single chunks `there`, each the location itself. If there are none, nobody holds
+    /// anything, and only a take of nothing succeeds.
+    pub(super) fn outright<'c>(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        addr: Id,
+        there: impl IntoIterator<Item = &'c Chunk>,
+    ) -> Shares {
+        let list = there.into_iter().map(|c| Share::of(c, Cube::empty()));
+        let list = list.collect();
+        self.listed(ctx, kind, addr, list)
+    }
+
+    /// The single chunks that may sit at `addr`, in group order: one share for each,
+    /// with where it does ([`where_at`]). What they hold there together is
+    ///
+    /// ```text
+    /// Σ_c  c.addr == addr ? (presence(c) ? c.perm : 0) : 0
+    /// ```
+    ///
+    /// The address condition stays in the term as long as the graph has not decided it: an
+    /// inhaled `a == b` merges the two addresses only in a saturation, so comparing classes
+    /// here would miss a chunk that the proof about the sum still finds. A chunk that is
+    /// known to be elsewhere is left out, else the sum grows with every chunk of the group.
+    fn point_shares(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        addr: Id,
+    ) -> Vec<Share> {
+        let chunks = self.heap.chunks_of(kind).iter();
+        let list = chunks.filter_map(|c| Some(Share::of(c, where_at(ctx, c, addr, self.pc)?)));
+        list.collect()
+    }
+
+    /// Who may hold `addr` (of `kind`) here, for a read.
+    ///
+    /// When the kind has no chunk sets and one single chunk sits at the address
+    /// under the pc ([`chunk_under_pc`]: on ground, else in a probe that assumes
+    /// the pc) **and holds a positive share there**, that chunk alone: it is the
+    /// location. Otherwise everybody ([`View::all_shares`]). A chunk that sits there but
+    /// may hold nothing is not the location: its value is stale wherever it is empty, and
+    /// another holder (a pc alias) may hold the location there.
+    pub(super) fn shares(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        addr: Id,
+    ) -> Shares {
+        let chunks = self.heap.chunks_of(kind);
+        if self.heap.qp_chunks_of(kind).is_empty()
+            && let Some(c) = chunk_under_pc(ctx, chunks, addr, self.pc)
+        {
+            let sole = self.outright(ctx, kind, addr, [c]);
+            if sole.list[0].known_undrained(ctx, &sole.takes, self.pc) {
+                return sole;
+            }
+            let all = self.all_shares(ctx, kind, addr);
+            // A probe: on `false` every holder is asked instead, and the ones that need Z3
+            // get it there (`Shares::frames`). Most misses here are a drained chunk whose
+            // remainder really is `0` on this path, which Z3 can only answer `unknown` once
+            // the program's quantifiers are in.
+            let alone = matches!(&all.list[..], [only] if only.at() == sole.list[0].at())
+                || sole.list[0].is_undrained(ctx, &sole.takes, self.pc, Effort::Probe);
+            return if alone { sole } else { all };
+        }
+        self.all_shares(ctx, kind, addr)
+    }
+
+    /// Everybody who may hold `addr` (of `kind`): every single chunk that may sit there
+    /// ([`where_at`]) and every chunk set.
+    pub(super) fn all_shares(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        addr: Id,
+    ) -> Shares {
+        let mut list = self.point_shares(ctx, kind, addr);
+        for (i, set) in self.heap.qp_chunks_of(kind).iter().enumerate() {
+            list.push(self.set_share(ctx, kind, i, set, addr));
+        }
+        self.listed(ctx, kind, addr, list)
+    }
+
+    /// The value that the location `addr` has now, if the chunks `beside` are held, too, and when
+    /// that came in: with the newest of the holders it is read from. It means something where the
+    /// location is held, and one of the holders has to be a chunk at `addr`.
+    pub(super) fn current(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        addr: Id,
+        beside: &[&Chunk],
+    ) -> (Value, Valued) {
+        let mut shares = self.all_shares(ctx, kind, addr);
+        for chunk in beside {
+            let at = where_at(ctx, chunk, addr, self.pc);
+            shares.list.extend(at.map(|at| Share::of(chunk, at)));
+        }
+        let newest = shares.list.iter().map(|h| h.valued).max();
+        let newest = newest.expect("the chunk whose value is asked for sits at its own address");
+        // Nobody is asked who has something: it is for one chunk in place of two, not for a proof.
+        let value = match ctx.recipe {
+            Some(_) => shares.resolve(ctx),
+            None => Value::plain(shares.newest_value(ctx)),
+        };
+        (value, newest)
+    }
+
+    /// The chunk set `i` of `kind` alone, as a holder of `addr`.
+    pub(super) fn set_alone(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        i: usize,
+        addr: Id,
+    ) -> Shares {
+        let set = &self.heap.qp_chunks_of(kind)[i];
+        let list = vec![self.set_share(ctx, kind, i, set, addr)];
+        self.listed(ctx, kind, addr, list)
+    }
+
+    /// What the chunk set `i` was given at `addr`, and its value there. What its map is tied to
+    /// (the sets it agrees with) is stated once, quantified, where it arises
+    /// (`heap::amount`), not per address here.
+    fn set_share(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        i: usize,
+        set: &QuantChunk,
+        addr: Id,
+    ) -> Share {
+        let value = Map(kind).read_at(ctx, set.value_map.id, addr);
+        let amount = set.with_body(set_perm_at(ctx, set, addr));
+        amount::check(ctx, kind, set, addr, *amount);
+        Share {
+            amount,
+            sits: Cube::empty(),
+            value,
+            source: ShareSource::Set(i, set.clone()),
+            since: set.since(),
+            valued: set.valued(),
+        }
+    }
+}
+
+/// What was given at one address, each since when, and what was taken there.
+pub(super) struct Account {
+    given: Vec<(Since, ChunkPerm)>,
+    takes: TakesAt,
+    /// The pc of the [`View`] this came from. The amounts are those only where it holds: a
+    /// holder that is not there under it is left out.
+    pc: Vec<Lit>,
+}
+
+impl Account {
+    /// What is held of it. Of one holder what was not taken since it came: so much is held at
+    /// least, whoever else there is. Of nobody nothing.
+    pub(super) fn held(&self, ctx: &mut VerifyContext<'_>) -> PermSum {
+        let taken = match self.given[..] {
+            [] => None,
+            [(since, _)] => self.takes.after(ctx, since),
+            _ => self.takes.all(ctx),
+        };
+        let given = self.given.iter().map(|&(_, amount)| amount).collect();
+        PermSum { given, taken }
+    }
+
+    /// State `fact` where `guard` holds, on the paths of these amounts. Whatever is said about
+    /// them goes through here or through [`Account::assume_room`].
+    fn assume(&self, ctx: &mut VerifyContext<'_>, fact: Id, guard: &[Lit]) {
+        ctx.assume_all_guarded([fact], &[guard, &self.pc[..]].concat());
+    }
+
+    /// State that no more than `limit` is held, and what follows of it: `acc(x.f)` beside
+    /// `acc(y.f)` is `x != y`. The chunk that sits here has `own`.
+    ///
+    /// What was given after all that was taken is by itself no more than the limit, since what
+    /// was there before is not less than nothing. Of pairs, only the chunk that sits here with
+    /// each other holder is stated: all pairs would be too many, and the other ones were stated
+    /// when their holders came in.
+    pub(super) fn assume_room(&self, ctx: &mut VerifyContext<'_>, limit: Id, own: Option<Id>) {
+        let takes = &self.takes.0;
+        let newest = self.given.iter();
+        let newest = newest.filter(|(since, _)| !takes.iter().any(|(take, _)| take.after(*since)));
+        let newest: Vec<Id> = newest.map(|(_, amount)| amount.to_id()).collect();
+        let own = own.filter(|own| newest.contains(own));
+        // One term, which all facts share: in `b1 && acc(x1.f, p1) && b2 && ..` the
+        // condition is as long as there are permissions.
+        let when = expr!(ctx, true);
+        let when = gate_bool_by_cube(ctx, when, &self.pc);
+        let when = [(when, Polarity::Positive)];
+        let beside = |&other: &Id| Some(vec![own.filter(|&own| own != other)?, other]);
+        let pairs = newest.iter().filter_map(beside);
+        let mut sums: Vec<(Vec<Id>, bool)> = pairs.map(|pair| (pair, true)).collect();
+        sums.push((newest.clone(), false));
+        let total = self.held(ctx);
+        if let Some(taken) = total.taken {
+            let zero = expr!(ctx, 0 / 1);
+            let taken = ctx.add(Symbolic::Binary(BinOp::SubR, [zero, taken]));
+            let given = total.given.iter().map(|held| held.to_id());
+            sums.push((given.chain([taken]).collect(), false));
+        }
+        for (sum, two) in sums {
+            assume_within(ctx, sum, limit, (&self.pc, &when), two);
+        }
+    }
+
+    /// State that `some`, a `wildcard` of what is held, is less than that where `guard` holds,
+    /// and less than what each holder has by itself where that is something: `acc(y.f, 1/2)`
+    /// can still be taken after a `wildcard` of `x.f`, also if the two are one location. It was
+    /// shown that something is held there.
+    fn assume_part_of_each(&self, ctx: &mut VerifyContext<'_>, some: Id, guard: &[Lit]) {
+        let all = self.held(ctx).to_id(ctx);
+        let less = comparison(ctx, BinOp::LtR, some, all);
+        self.assume(ctx, less, guard);
+        if self.given.len() == 1 {
+            return;
+        }
+        let each = self.given.iter();
+        let each = each.map(|&(since, has)| (has, self.takes.after(ctx, since)));
+        let each: Vec<_> = each.collect();
+        let has_some = exceed(ctx, each.clone());
+        for ((has, gone), has_some) in each.into_iter().zip(has_some) {
+            let left = gone.map_or(has, |gone| perm_sub(ctx, has, gone));
+            let less = comparison(ctx, BinOp::LtR, some, left.to_id());
+            let guard = [guard, &[(has_some, Polarity::Positive)]].concat();
+            self.assume(ctx, less, &guard);
+        }
+    }
+}
+
+/// `amount` where it is held and where its holder `sits` at the address, of which `pc` says a
+/// part already.
+fn counted(
+    ctx: &mut VerifyContext<'_>,
+    amount: &Holder<ChunkPerm>,
+    sits: &[Lit],
+    pc: &[Lit],
+) -> ChunkPerm {
+    let held = amount.presence().without(ctx, pc);
+    let held = ChunkPerm::gate(ctx, &held, **amount);
+    let sits = Cube::from(sits).without(ctx, pc);
+    ChunkPerm::gate(ctx, &sits, held)
+}
+
+/// How much of `take` was at `addr`. `None` if it is known to be nothing.
+fn taken_at(ctx: &mut VerifyContext<'_>, take: &Take, addr: Id) -> Option<Id> {
+    let amount = match &take.what {
+        Taken::Single { addr: at, perm } => {
+            let same = expr!(ctx, { *at } == { addr });
+            if ctx.egraph.truth(same) == Some(false) {
+                return None;
+            }
+            gate_at(ctx, *perm, *at, addr)
+        }
+        Taken::Set { body, .. } => {
+            let set = take.with_body(SetBody::clone(body));
+            return Some(qp_perm_at(ctx, &set, addr).to_id());
+        }
+    };
+    Some(take.gate(ctx, amount).to_id())
+}
+
+/// The bound on a `wildcard` that was taken for a set, at one address
+/// ([`Account::assume_part_of_each`]): where it took something, something was left,
+/// `0 < taken ==> taken < had`. `taken` is `w · p(addr)` for the one `w` of the take, and the
+/// exhale has shown `0 < had` wherever it took, so each of these bounds can be met by itself.
+/// That one `w` meets all of them is an assumption: true for finitely many addresses, but
+/// possibly false for infinitely many (`passing/qp/wildcard_assumes_one_amount.vpr`).
+///
+/// Only under the exhale's path condition, since that was shown only there. `taken` alone does
+/// not confine it: the exhaled set may share inverses with a set held on every path
+/// (`failing/qp/wildcard_exhale_bound_off_path.vpr`).
+fn bound_wildcard_take(ctx: &mut VerifyContext<'_>, taken: Id, had: &Account, take: &Take) {
+    if let Taken::Set { body, .. } = &take.what {
+        let took = (is_positive(ctx, taken), Polarity::Positive);
+        let pc = take.presence().iter().rev().chain(body.pc.iter().rev());
+        let guard: Vec<Lit> = std::iter::once(took).chain(pc.copied()).collect();
+        had.assume_part_of_each(ctx, taken, &guard);
+    }
 }
 
 impl Shares {
+    pub(super) fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// The first of these holders that has the current value by itself under the
+    /// pc, with that value. A probe per share: all but that one are expected to
+    /// fail.
+    pub(super) fn holder_alone(&self, ctx: &mut VerifyContext<'_>) -> Option<(HolderAt, Id)> {
+        let mut alone = self.list.iter();
+        let alone = alone.find(|s| s.is_undrained(ctx, &self.takes, &self.pc, Effort::Probe));
+        alone.map(|s| (s.at(), s.value))
+    }
+
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, Share> {
+        self.list.iter()
+    }
+
+    /// Whether these holders are shown to have `needed` together, under the pc.
+    pub(super) fn have(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        needed: ChunkPerm,
+        effort: Effort,
+    ) -> bool {
+        let (total, asks) = (self.total(ctx), WildcardAsks::AnyShare);
+        prove_sufficient(ctx, &total, needed, asks, &self.pc, effort)
+    }
+
+    /// Take a [`Demand`] from these holders in `heap`: the heap after, and the value of what
+    /// was taken. `None` when they are not shown to hold enough under the pc, with
+    /// `effort`, and then nothing has been changed.
+    ///
+    /// They have to hold it **together**, on every path. From nobody only nothing can be
+    /// taken. A `wildcard` stands for an amount that is positive and less than what is held.
+    ///
+    /// The value is [`Shares::value`] of these holders, resolved *before* anything is taken,
+    /// or `value` if the location's is known already.
+    pub(super) fn take(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        heap: &Heap,
+        Demand { needed, taken }: Demand,
+        value: Option<Value>,
+        effort: Effort,
+    ) -> Option<(Heap, Value)> {
+        if !self.have(ctx, needed, effort) {
+            return None;
+        }
+        // One that has the amount by itself has something, and so the value, where anything is
+        // taken. Elsewhere the value of a take says nothing (`Heap::consume`). A recipe has no
+        // place for that condition, so in a certificate walk it has to be shown.
+        let value = match &self.list[..] {
+            [holder] if ctx.recipe.is_none() => self.value_of(ctx, holder, None),
+            _ => value.unwrap_or_else(|| self.resolve(ctx)),
+        };
+        if is_nothing(ctx, needed.to_id(), &self.pc) {
+            return Some((heap.clone(), value));
+        }
+        let after = match &self.list[..] {
+            // A chunk that covers it at its own location: the same sum with a term less.
+            [
+                Share {
+                    source: ShareSource::Chunk(c),
+                    sits,
+                    ..
+                },
+            ] if sits.is_empty() => {
+                let left = self.left(ctx, taken);
+                let rest = c.map_perm(|_| ChunkPerm::leaf(left));
+                with_remainder(ctx, heap.clone(), &self.kind, rest)
+            }
+            _ => {
+                let perm = match taken.wild() {
+                    None => taken,
+                    Some(wild) => self.some_of(ctx, wild),
+                };
+                let (time, what) = (
+                    Stamp::now(ctx),
+                    Taken::Single {
+                        addr: self.addr,
+                        perm,
+                    },
+                );
+                heap.with_take(&self.kind, Take::unconditional(Taking { time, what }))
+            }
+        };
+        Some((after, value))
+    }
+
+    /// What is left of the one holder when it gives `taken`.
+    fn left(&self, ctx: &mut VerifyContext<'_>, taken: ChunkPerm) -> Id {
+        let holder = &self.list[0];
+        let has = holder.amount.to_id();
+        let Some(wild) = taken.wild() else {
+            return perm_sub(ctx, *holder.amount, taken.to_id()).to_id();
+        };
+        // A part of it that is not all: a fresh amount, which stays one term, whatever was
+        // taken before.
+        let shown = [&self.pc[..], &[(wild, Polarity::Positive)]].concat();
+        let has_some = undrained(ctx, [holder], &self.takes, &[])[0];
+        ctx.assume_all_guarded([has_some], &shown);
+        let some = ctx.fresh_wildcard();
+        let mut keeps = vec![expr!(ctx, { some } < r { has })];
+        if let Some(gone) = self.takes.after(ctx, holder.since) {
+            keeps.push(comparison(ctx, BinOp::LtR, gone, some));
+        }
+        ctx.assume_all_guarded(keeps, &[(has_some, Polarity::Positive)]);
+        let left = amount_where(ctx, &[(wild, Polarity::Positive)], some, has);
+        // Whether or not it gives something, it keeps something if it had any. Said here,
+        // since the next `wildcard` asks for it, and would find it only by going through all
+        // that was taken before.
+        let keeps = expr!(ctx, (0 / 1) < r { left });
+        ctx.assume_all_guarded([keeps], &[(has_some, Polarity::Positive)]);
+        left
+    }
+
+    /// A `wildcard` of what these hold together, where `wild` holds
+    /// ([`Account::assume_part_of_each`]).
+    fn some_of(&self, ctx: &mut VerifyContext<'_>, wild: Id) -> ChunkPerm {
+        let some = ctx.fresh_wildcard();
+        let wild = [(wild, Polarity::Positive)];
+        self.account(ctx).assume_part_of_each(ctx, some, &wild);
+        let nothing = expr!(ctx, 0 / 1);
+        ChunkPerm::leaf(amount_where(ctx, &wild, some, nothing))
+    }
+
+    /// [`Shares::value`] for a consume: a fresh value when nothing is known to
+    /// hold the location (it states nothing).
+    pub(super) fn resolve(&self, ctx: &mut VerifyContext<'_>) -> Value {
+        self.value(ctx, None)
+            .unwrap_or_else(|| Value::plain(ctx.fresh_symbolic_value(self.kind.value.clone())))
+    }
+
+    /// Whether the shares together hold a positive amount under their pc.
+    pub(super) fn frames(&self, ctx: &mut VerifyContext<'_>) -> bool {
+        !self.is_empty() && self.positive(ctx, Effort::Obligation)
+    }
+
+    fn positive(&self, ctx: &mut VerifyContext<'_>, effort: Effort) -> bool {
+        let obligation = crate::verify::origin::Obligation::PermPositive;
+        let total = self.total(ctx);
+        prove_perm_positive(ctx, &total, &self.pc, effort, obligation)
+    }
+
+    /// Everything held at the address, if these are all holders ([`Account::held`]).
+    pub(super) fn total(&self, ctx: &mut VerifyContext<'_>) -> PermSum {
+        self.account(ctx).held(ctx)
+    }
+
+    fn account(&self, ctx: &mut VerifyContext<'_>) -> Account {
+        let given = self.list.iter();
+        let given = given.map(|s| (s.since, s.perm(ctx, &self.pc)));
+        Account {
+            given: given.collect(),
+            takes: self.takes.clone(),
+            pc: self.pc.clone(),
+        }
+    }
+
+    /// The value at the address, `None` when nothing holds it. A single holder names it by
+    /// itself if its amount is known to be positive. Not otherwise: it can be empty and still
+    /// have its old value, while the location has come back with another one. In all other
+    /// cases it is [`Shares::value_here`], outside of a certificate walk. A certificate names one of the
+    /// holders instead: the first known to hold a positive share, with its recipe (see
+    /// [`Share::recipe`]), and `None` too when no holder is known positive there.
+    ///
+    /// Naming one holder drops what the others hold there; their agreement is
+    /// assumed in the walk ([`Shares::agree_with`]). A graft site re-derives it in
+    /// its own heap.
+    pub(super) fn value(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        read_recipe: Option<&ReadRecipe>,
+    ) -> Option<Value> {
+        let named = match &self.list[..] {
+            [] => return None,
+            [holder] if holder.known_undrained(ctx, &self.takes, &self.pc) => 0,
+            _ if ctx.recipe.is_none() => {
+                return Some(Value::plain(self.value_here(ctx)));
+            }
+            holders => {
+                let known =
+                    |h: &Share| h.is_undrained(ctx, &self.takes, &self.pc, Effort::Obligation);
+                let named = holders.iter().position(known)?;
+                self.agree_with(ctx, named);
+                named
+            }
+        };
+        Some(self.value_of(ctx, &self.list[named], read_recipe))
+    }
+
+    /// What `holder` has as the value. It is the location's only where that holds a share.
+    fn value_of(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        holder: &Share,
+        read_recipe: Option<&ReadRecipe>,
+    ) -> Value {
+        let addr_r = read_recipe.and_then(|r| r.addr.as_ref());
+        Value {
+            id: holder.value,
+            recipe: holder.recipe(ctx, &self.kind, addr_r),
+        }
+    }
+
+    /// Assume that these holders agree on the
+    /// value where they have it, under the pc: a location has one value. What an exhale states
+    /// before it takes from one of them, so the value survives in the others
+    /// (see `amount::assume_sets_agree` for the quantified counterpart).
+    ///
+    /// Returns the location's value, if it was worked out for that.
+    pub(super) fn assume_agreement(&self, ctx: &mut VerifyContext<'_>) -> Option<Value> {
+        if self.takes.is_empty() {
+            self.agree_pairwise(ctx);
+            return None;
+        }
+        if self.list.is_empty() {
+            return None;
+        }
+        let value = self.newest_value(ctx);
+        ctx.recipe.is_none().then(|| Value::plain(value))
+    }
+
+    /// State that `a` and `b` are one value where all of `held` holds, on the paths of these
+    /// holders. Whatever is said about their values goes through here.
+    fn agree(&self, ctx: &mut VerifyContext<'_>, [a, b]: [Id; 2], held: &[Id]) {
+        assume_agree(ctx, a, b, held, &self.pc);
+    }
+
+    /// The value at the location, outside of a certificate walk.
+    fn value_here(&self, ctx: &mut VerifyContext<'_>) -> Id {
+        if !self.takes.is_empty() {
+            return self.newest_value(ctx);
+        }
+        self.agree_pairwise(ctx);
+        let left = self.list.iter();
+        let left = left.map(|h| h.left_of(ctx, &self.takes, &self.pc));
+        let left: Vec<PermSum> = left.collect();
+        // Without a named holder the value is an `ite` chain, and later obligations on it can fail
+        // (`functions.rs_m_test04_get_t`, a predicate exhale 70 instructions on).
+        if let Some(named) = one_positive(ctx, &left, &self.pc) {
+            return self.list[named].value;
+        }
+        let nobody = ctx.fresh_symbolic_value(self.kind.value.clone());
+        self.first_given(ctx, &self.list, nobody)
+    }
+
+    /// The value of the first of `holders` that was given something, or else `nobody`.
+    fn first_given<'a>(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        holders: impl IntoIterator<Item = &'a Share, IntoIter: DoubleEndedIterator>,
+        nobody: Id,
+    ) -> Id {
+        holders.into_iter().rev().fold(nobody, |before, h| {
+            let has = h.perm(ctx, &self.pc).to_id();
+            let came = is_positive(ctx, has);
+            ctx.add(Symbolic::Ite([came, h.value, before]))
+        })
+    }
+
+    /// The value at a location that something may have been taken from: the one that came in last
+    /// of those who were given something there. Each holder that still has something by itself has
+    /// it, too.
+    ///
+    /// Who has something by itself is stated, not asked: the answer is not needed, and asking each
+    /// holder goes through all takes for each condition in them. Only if the terms name one, its
+    /// value stands for itself.
+    fn newest_value(&self, ctx: &mut VerifyContext<'_>) -> Id {
+        let mut newest: Vec<&Share> = self.list.iter().collect();
+        newest.sort_by_key(|h| std::cmp::Reverse(h.valued));
+        // Of several the oldest, so that a location which lends a share has the same value after
+        // as before, also where that was only on one side of a branch.
+        let oldest = newest.iter().rev();
+        let left = oldest.map(|h| h.left_of(ctx, &self.takes, &self.pc));
+        let left: Vec<PermSum> = left.collect();
+        let named = first_known_positive(ctx, &left, &self.pc);
+        let value = match (named, &newest[..]) {
+            (Some(i), _) => newest[newest.len() - 1 - i].value,
+            // Where nobody was given anything the value is never read: the oldest one.
+            (None, [others @ .., oldest]) => {
+                self.first_given(ctx, others.iter().copied(), oldest.value)
+            }
+            (None, []) => unreachable!("a location that nobody holds has no value"),
+        };
+        newest.retain(|h| ctx.egraph.find(h.value) != ctx.egraph.find(value));
+        let have_it = undrained(ctx, newest.iter().copied(), &self.takes, &self.pc);
+        for (h, has_it) in newest.iter().zip(have_it) {
+            self.agree(ctx, [value, h.value], &[has_it]);
+        }
+        value
+    }
+
+    /// Any two of these agree where both hold something, if nothing was ever taken there.
+    fn agree_pairwise(&self, ctx: &mut VerifyContext<'_>) {
+        let held = undrained(ctx, &self.list, &TakesAt::default(), &self.pc);
+        for (i, first) in self.list.iter().enumerate() {
+            for (j, second) in self.list.iter().enumerate().skip(i + 1) {
+                self.agree(ctx, [first.value, second.value], &[held[j], held[i]]);
+            }
+        }
+    }
+
+    /// In a certificate walk, the agreement between the holder `named` and every later one also
+    /// known to have the current value. Assumed here, in the walk's graph.
+    ///
+    /// It is not recorded in the certificate: a graft site holds the same slots in
+    /// its own heap, which ties their values itself (at a read that meets both, or
+    /// at an exhale that takes from one, see `Heap::consume`).
+    fn agree_with(&self, ctx: &mut VerifyContext<'_>, named: usize) {
+        let value = self.list[named].value;
+        for h in &self.list[named + 1..] {
+            if ctx.egraph.find(value) != ctx.egraph.find(h.value)
+                && h.is_undrained(ctx, &self.takes, &self.pc, Effort::Obligation)
+            {
+                self.agree(ctx, [value, h.value], &[]);
+            }
+        }
+    }
+
     pub(super) fn kind(&self) -> &LocationKind {
         &self.kind
     }
@@ -142,858 +838,97 @@ impl Shares {
     }
 }
 
-impl<'a> View<'a> {
-    /// Who may hold `addr` (of `kind`) here.
-    ///
-    /// When the kind has no chunk sets and one single chunk sits at the address
-    /// under the pc ([`chunk_under_pc`]: on ground, else in a probe that assumes
-    /// the pc) **and holds a positive share there**, that chunk alone: it is the
-    /// location. Otherwise every single chunk that may sit there
-    /// ([`chunk_share_at`], its aliasing gate folded in) and every chunk set that
-    /// can name it ([`qp_perm_at`], its presence folded in, what was exhaled from
-    /// it subtracted). A chunk that sits there but may hold nothing is not the
-    /// location: its value is stale wherever it is empty, and another holder
-    /// (a pc alias) may hold the location there.
-    pub(super) fn shares(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        kind: &LocationKind,
-        addr: Id,
-    ) -> Result<Shares, VerifyError> {
-        let heap = self.heap;
-        let chunks = heap.chunks_of(kind);
-        if heap.qp_chunks_of(kind).is_empty()
-            && let Some(c) = chunk_under_pc(ctx, chunks, addr, self.pc)
-        {
-            // On ground it is the location; otherwise only under the pc.
-            let when = if ctx.egraph.find(c.addr) == ctx.egraph.find(addr) {
-                Cube::empty()
-            } else {
-                Cube::from(self.pc)
-            };
-            let perm = c.gated_perm(ctx);
-            // A probe: on `false` every holder below is asked instead, and the
-            // ones that need Z3 get it there (`Shares::frames`). Most misses
-            // here are a drained chunk whose remainder really is `0` on this
-            // path, which Z3 can only answer `unknown` once the program's
-            // quantifiers are in.
-            if prove_perm_positive(
-                ctx,
-                &PermSum::of(&perm),
-                self.pc,
-                Effort::Probe,
-                crate::verify::origin::Obligation::PermPositive,
-            ) {
-                let hold = c.perm_under(ctx, self.pc);
-                let mut share = chunk_share(c, perm, hold, when);
-                share.positivity = Positivity::Proven;
-                return Ok(Shares {
-                    kind: kind.clone(),
-                    shares: vec![share],
-                    pc: self.pc.to_vec(),
-                    sole: true,
-                });
-            }
-            // Not proven by the probe: the same chunk is among the holders
-            // below, its positivity still open, since only the e-graph tiers
-            // were asked.
-            return self.all_shares(ctx, kind, addr);
-        }
-        self.all_shares(ctx, kind, addr)
-    }
-
-    /// The **Σ-ite summary** of a location: the permission held at `addr`, summed over
-    /// *every* chunk of the group, each gated by whether it sits at that address.
-    ///
-    /// ```text
-    /// perm(addr) = Σ_c  ite(c.addr == addr, guard(c) ? c.perm : 0, 0)
-    /// ```
-    ///
-    /// Two gates compose per chunk, and they are different things:
-    /// - the **presence guard** (`guard ? perm : 0`, `Holder::gate`) — the
-    ///   guard-hoisted merge stores a conditionally-held chunk as a flat cube over a
-    ///   guard-free amount, so reading `Chunk.perm` raw reports a conditional footprint
-    ///   as fully held;
-    /// - the **address gate** (`c.addr == addr`) — whether this chunk is *at* the
-    ///   location at all.
-    ///
-    /// The address gate is resolved by the engine, not by Rust-side `find` at walk
-    /// time. That distinction is the point: an inhaled `a == b` merges the two address
-    /// classes only once the graph is rebuilt, so a
-    /// walk-time `find` reads the pre-merge graph and silently drops the aliasing chunk.
-    /// Leaving the condition in the term lets whatever saturation the obligation runs
-    /// settle it.
-    ///
-    /// Cheap in the common case, because the gate is decided structurally where it can be:
-    /// - **ground-equal address** — ungated, contributing exactly the term the old
-    ///   ground-match sum built, so the fast path mints no extra nodes;
-    /// - **provably distinct** — skipped outright, minting nothing. This prune is what
-    ///   keeps the sum from growing the `ite` tower recorded in
-    ///   `project_perm_collapse_root_cause`;
-    /// - **equal under the chunk's own presence cube** — ungated too, see below;
-    /// - **otherwise** — gated, and the cube it was gated by is returned alongside, so a
-    ///   consume can gate its debit by the very same condition.
-    ///
-    /// # The address gate is decided under the chunk's presence cube
-    ///
-    /// A chunk's address means nothing where the chunk is not held, so the question is
-    /// never "is `c.addr == addr` valid?" but "is it valid **wherever `c` exists**?" —
-    /// i.e. under `pc ∧ c.guard`. Deciding it on ground instead is what left the `&mut`
-    /// reborrow shape unprovable: the arm mints a fresh reference whose pointee equals
-    /// the parameter's, so the two `p_C(..)` addresses coincide — but only through a
-    /// chain released under the arm's own reach literal, which is exactly the literal
-    /// the chunk's guard carries. Ground `find` cannot see it; a probe under the guard
-    /// settles it immediately.
-    ///
-    /// When the probe succeeds the address gate is dropped entirely and the returned
-    /// cube is the chunk's **guard**: the contribution is conditional on presence, not
-    /// on an equality, and `held` already encodes that condition. One `prove_under_pc`,
-    /// paid only by a chunk that missed on ground and was not disproven — the same
-    /// budget the disproof check above already spends.
-    ///
-    /// The shares stay **structural**, so their total ([`Shares::total`]) is too: a
-    /// conditionally-present chunk contributes a branch on its presence literal, and
-    /// `prove_sufficient` discharges the sum per leaf with that literal in the pc.
-    ///
-    /// One share per chunk ([`chunk_share_at`]), in group order; its `when` is
-    /// the cube its contribution is conditional on, so a take gates its debit by
-    /// the very same condition.
-    pub(super) fn point_shares(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        kind: &LocationKind,
-        addr: Id,
-    ) -> Shares {
-        let mut shares = Vec::new();
-        for c in self.heap.chunks_of(kind) {
-            if let Some((perm, when)) = chunk_share_at(ctx, c, addr, self.pc) {
-                let hold = c.perm_under(ctx, self.pc);
-                shares.push(chunk_share(c, perm, hold, when));
-            }
-        }
-        Shares {
-            kind: kind.clone(),
-            shares,
-            pc: self.pc.to_vec(),
-            sole: false,
-        }
-    }
-
-    /// The chunk set `i` of `kind` alone, as a holder of `addr`.
-    pub(super) fn set_shares(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        kind: &LocationKind,
-        i: usize,
-        addr: Id,
-    ) -> Result<Shares, VerifyError> {
-        let set = &self.heap.qp_chunks_of(kind)[i];
-        Ok(Shares {
-            kind: kind.clone(),
-            shares: vec![set_amount(ctx, kind, set, i, addr)?],
-            pc: self.pc.to_vec(),
-            sole: false,
-        })
-    }
-
-    /// Every holder that may hold `addr` (of `kind`), without the sole-chunk
-    /// resolution [`View::shares`] tries first.
-    pub(super) fn all_shares(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        kind: &LocationKind,
-        addr: Id,
-    ) -> Result<Shares, VerifyError> {
-        let mut shares = self.point_shares(ctx, kind, addr);
-        for (i, set) in self.heap.qp_chunks_of(kind).iter().enumerate() {
-            shares.shares.push(set_amount(ctx, kind, set, i, addr)?);
-        }
-        Ok(shares)
-    }
-}
-
-fn chunk_share(c: &Chunk, perm: ChunkPerm, hold: ChunkPerm, when: Cube) -> Share {
-    Share {
-        perm,
-        hold,
-        when,
-        value: c.stored_value(),
-        positivity: Positivity::Open,
-        source: ShareSource::Chunk(c.clone()),
-        at: HolderAt::Chunk(c.addr),
-    }
-}
-
-/// What the chunk set `set` (number `i`) holds at `addr`: its amount there and
-/// `lookup(map, addr)`. What its map is tied to (the sets it agrees with, a
-/// restored map's definition) is stated once, quantified, where it arises
-/// (`heap::amount`), not per address here.
-fn set_amount(
+/// Of each of these that it holds more at the address than all that was taken there since it came.
+/// Then it has the current value.
+fn undrained<'a>(
     ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    set: &QuantChunk,
-    i: usize,
-    addr: Id,
-) -> Result<Share, VerifyError> {
-    let value = Map(kind).read_at(ctx, set.value_map.id, addr);
-    let perm = qp_perm_at(ctx, set, addr)?;
-    let p = perm.to_id(ctx);
-    crate::verify::heap::amount::check(ctx, kind, set, addr, p);
-    Ok(Share {
-        hold: perm.clone(),
-        perm,
-        when: Cube::empty(),
-        value,
-        positivity: Positivity::Open,
-        source: ShareSource::Set(set.value_map.recipe.clone()),
-        at: HolderAt::Set(i),
-    })
-}
-
-impl Shares {
-    /// The single chunk `c`, the location itself on ground (normalized for the
-    /// consume, see `Chunk::normalized_for`).
-    pub(super) fn exact(
-        ctx: &VerifyContext<'_>,
-        kind: &LocationKind,
-        c: &Chunk,
-        pc: &[Lit],
-    ) -> Shares {
-        let perm = c.perm_under(ctx, pc);
-        Shares {
-            kind: kind.clone(),
-            shares: vec![chunk_share(c, perm.clone(), perm, Cube::empty())],
-            pc: pc.to_vec(),
-            sole: false,
-        }
-    }
-
-    /// The chunks `members`, each the location only where `pc` holds (invariant
-    /// 7: aliasing a path condition implies). Each counts what it holds under
-    /// `pc`; the pc gate on the amount is left to the proof, which runs under it.
-    pub(super) fn pc_aliased(
-        ctx: &VerifyContext<'_>,
-        kind: &LocationKind,
-        members: &[Chunk],
-        pc: &[Lit],
-    ) -> Shares {
-        let when = Cube::from(pc);
-        let shares = members
-            .iter()
-            .map(|c| {
-                let perm = c.perm_under(ctx, pc);
-                chunk_share(c, perm.clone(), perm, when.clone())
-            })
-            .collect();
-        Shares {
-            kind: kind.clone(),
-            shares,
-            pc: pc.to_vec(),
-            sole: false,
-        }
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.shares.len()
-    }
-
-    /// Assume that any two of these holders with a positive share agree on the
-    /// value, under the pc: a location has one value. What an exhale states
-    /// before it takes from one of them, so the value survives in the others
-    /// (see `amount::assume_sets_agree` for the quantified counterpart).
-    pub(super) fn assume_agreement(&self, ctx: &mut VerifyContext<'_>) {
-        assume_pairwise(ctx, &self.shares, &self.pc);
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.shares.is_empty()
-    }
-
-    /// The first of these holders whose share is positive on its own under the
-    /// pc, with its value. A probe per share: all but that one are expected to
-    /// fail.
-    pub(super) fn holder_alone(&self, ctx: &mut VerifyContext<'_>) -> Option<(HolderAt, Id)> {
-        let alone = self.shares.iter().find(|s| {
-            prove_perm_positive(
-                ctx,
-                &PermSum::of(&s.perm),
-                &self.pc,
-                Effort::Probe,
-                crate::verify::origin::Obligation::PermPositive,
-            )
-        });
-        alone.map(|s| (s.at, s.value))
-    }
-
-    /// Take `needed` at `addr` from these holders in `out`, and hand back the
-    /// value of what was taken; `Err(InsufficientPermission)` when they are not
-    /// shown to hold enough under the pc, and then nothing has been changed.
-    ///
-    /// - **One holder, outright at the address** — `held ≥ needed` is proven
-    ///   aligned with both amounts' branch structure, and exactly `needed` is
-    ///   taken. A single chunk's remainder is aligned against the demand's arms
-    ///   too, so a guarded consume cancels per arm (`c ? 0 : 1/1`) rather than
-    ///   leaving `1/1 - (c ? 1/1 : 0/1)` in every leaf.
-    /// - **Otherwise** — the total is proven to cover `needed`, per path (a holder
-    ///   present on one arm only contributes a branch on its literal, and each leaf
-    ///   is discharged with it in the pc: flattening to one goal was the whole of
-    ///   the `&mut`-reborrow incompleteness). The debit is then **distributed**
-    ///   greedily, in order: each holder gives `min(it holds, still needed)` gated
-    ///   by its `when`, and the demand is retired by that gated amount, so a
-    ///   holder that does not sit at the address gives up nothing and retires
-    ///   nothing. No holder is merged — where `when` fails the locations are
-    ///   distinct. Distributing (rather than parking the debit on one holder)
-    ///   drives every holder to its true remainder, so a later consume needs no
-    ///   second alias probe.
-    ///
-    /// The value is [`Shares::value`] of these holders, resolved *before* the
-    /// debit: each holder's value counts only where its share is positive, under
-    /// the pc. A holder that sits at the address but is empty on this path (a
-    /// pc-gated debit's residue) contributes nothing, so its stale value never
-    /// becomes the location's. When the one outright holder covers a demand
-    /// known positive, its share is known positive too and no proof is spent.
-    ///
-    /// A single chunk emptied on every branch (const-fold, not a proof: heap
-    /// hygiene must stay O(1), and keeping an empty chunk is sound) is dropped;
-    /// otherwise it keeps its presence, the remainder taken from its bare amount.
-    /// A chunk set records what was taken at `addr` ([`Taken::Single`]).
-    pub(super) fn take(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        out: Heap,
-        addr: Id,
-        needed: &ChunkPerm,
-    ) -> Result<(Heap, Value), VerifyError> {
-        self.take_with(ctx, out, addr, needed, Effort::Obligation)
-    }
-
-    /// [`Shares::take`], its sufficiency proven with `effort`: a caller with a
-    /// fallback for a take that fails probes first.
-    pub(super) fn take_with(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        out: Heap,
-        addr: Id,
-        needed: &ChunkPerm,
-        effort: Effort,
-    ) -> Result<(Heap, Value), VerifyError> {
-        let kind = &self.kind;
-        let pc = &self.pc[..];
-        if let [s] = &self.shares[..]
-            && s.when.is_empty()
-        {
-            if !prove_sufficient_aligned(
-                ctx,
-                &PermSum::of(&s.hold),
-                needed,
-                WildcardAsks::ItsAmount,
-                pc,
-                effort,
-            ) {
-                return Err(VerifyError::InsufficientPermission);
-            }
-            // `held ≥ needed > 0`: the holder holds a positive share.
-            let mut covered = self.clone_shares();
-            if demand_positive(ctx, needed) {
-                covered.shares[0].positivity = Positivity::Proven;
-            }
-            let value = covered.resolve(ctx, None);
-            let out = match &s.source {
-                ShareSource::Chunk(c) => {
-                    let rest = c.map_perm(|held| perm_sub_aligned(ctx, held, needed));
-                    with_remainder(ctx, out, kind, rest)
-                }
-                ShareSource::Set(_) => {
-                    let what = Taken::Single {
-                        addr,
-                        perm: needed.clone(),
-                    };
-                    take_from_set(ctx, out, kind, s.at, what)
-                }
-            };
-            return Ok((out, value));
-        }
-
-        let needed = needed.to_id(ctx);
-        let total = self.total();
-        if !prove_sufficient(ctx, &total, needed, pc, effort) {
-            if crate::verify::viz::dump_perm_enabled() {
-                let total = total.to_id(ctx);
-                eprintln!(
-                    "[perm-dump] insufficient in summarized subtract, group {:?}, {} holder(s)\n\
-                     total:\n{}needed:\n{}",
-                    kind.group,
-                    self.shares.len(),
-                    crate::verify::viz::dump_term(ctx, total, 64),
-                    crate::verify::viz::dump_term(ctx, needed, 64),
-                );
-            }
-            return Err(VerifyError::InsufficientPermission);
-        }
-        let value = self.resolve(ctx, None);
-        let mut out = out;
-        let mut remaining = needed;
-        for s in &self.shares {
-            let hold = s.hold.to_id(ctx);
-            // `min(hold, remaining)` — a symbolic hold needs the `ite`; concrete
-            // fractions fold it away.
-            let take = expr!(ctx, if ({hold} <r {remaining}) then {hold} else {remaining});
-            let gated = gate_amount_by_pc(ctx, take, &s.when);
-            // Retired by what was actually taken, the **gated** amount: a holder
-            // whose `when` fails gives up nothing, and must retire nothing.
-            remaining = ctx.add(Symbolic::Binary(BinOp::SubR, [remaining, gated]));
-            out = match &s.source {
-                ShareSource::Chunk(c) => {
-                    let rest = c.map_perm(|held| perm_sub(ctx, held, gated));
-                    with_remainder(ctx, out, kind, rest)
-                }
-                ShareSource::Set(_) => {
-                    let what = Taken::Single {
-                        addr,
-                        perm: ChunkPerm::leaf(gated),
-                    };
-                    take_from_set(ctx, out, kind, s.at, what)
-                }
-            };
-        }
-        Ok((out, value))
-    }
-
-    /// Take `needed` at `addr` from these holders by the rule for its `demand`:
-    /// a fixed amount must be covered ([`Shares::take`]), a `wildcard` asks only
-    /// for a positive share ([`Shares::take_wildcard`]).
-    pub(super) fn take_demand(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        out: Heap,
-        addr: Id,
-        needed: &ChunkPerm,
-        demand: Demand,
-    ) -> Result<(Heap, Value), VerifyError> {
-        match demand {
-            Demand::Concrete => self.take(ctx, out, addr, needed),
-            Demand::Wildcard => self.take_wildcard(ctx, out, addr, needed),
-        }
-    }
-
-    /// Take a `wildcard` share at `addr` from these holders. The rule is the
-    /// one `debit_wildcard` applies to a single chunk, per arm of the demand
-    /// ([`wildcard_debit`]): where something is demanded the holders must hold
-    /// a positive amount, and a fresh `d` leaves them, `0 < d` and `d < held`
-    /// there, so what stays is positive and smaller.
-    ///
-    /// - **One chunk set** ([`View::set_shares`]), held there outright: `d` is
-    ///   recorded as a debit at `addr` ([`Taken::Single`]), which
-    ///   [`qp_perm_at`] subtracts from then on.
-    /// - **Otherwise**: `held` is their total, and `d` is taken by
-    ///   [`Shares::take`], split greedily over them.
-    ///
-    /// `Err(InsufficientPermission)` when the holders are not shown to hold a
-    /// positive amount where one is demanded.
-    pub(super) fn take_wildcard(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        out: Heap,
-        addr: Id,
-        needed: &ChunkPerm,
-    ) -> Result<(Heap, Value), VerifyError> {
-        let [
-            s @ Share {
-                source: ShareSource::Set(_),
-                ..
-            },
-        ] = &self.shares[..]
-        else {
-            let total = self.total();
-            let debit = wildcard_debit(ctx, &total, needed, &mut self.pc.clone())?;
-            if matches!(debit, ChunkPerm::Zero) {
-                return Ok((out, self.resolve(ctx, None)));
-            }
-            return self.take(ctx, out, addr, &debit);
-        };
-        // A set's condition, its address gate and its debits are all inside
-        // its amount (`qp_perm_at`), so its share has no `when` today. Checked
-        // at run time anyway: a debit taken without its `when` would take
-        // where the holder does not sit.
-        if !s.when.is_empty() {
-            unreachable!("a set is never held conditionally")
-        }
-        let mut pc = self.pc.clone();
-        let debit = wildcard_debit(ctx, &PermSum::of(&s.hold), needed, &mut pc)?;
-        if matches!(debit, ChunkPerm::Zero) {
-            return Ok((out, self.resolve(ctx, None)));
-        }
-        let mut covered = self.clone_shares();
-        let asked = needed.to_id(ctx);
-        if amount_known_positive(ctx, asked, &pc) {
-            // Demanded on every path, so the set was shown to hold some there.
-            covered.shares[0].positivity = Positivity::Proven;
-        }
-        let value = covered.resolve(ctx, None);
-        let what = Taken::Single { addr, perm: debit };
-        Ok((take_from_set(ctx, out, &self.kind, s.at, what), value))
-    }
-
-    fn clone_shares(&self) -> Shares {
-        Shares {
-            kind: self.kind.clone(),
-            shares: self.shares.clone(),
-            pc: self.pc.clone(),
-            sole: self.sole,
-        }
-    }
-
-    /// [`Shares::value`] for a consume: a fresh value when nothing is known to
-    /// hold the location (it states nothing).
-    pub(super) fn resolve(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        read_recipe: Option<&ReadRecipe>,
-    ) -> Value {
-        self.value(ctx, read_recipe)
-            .unwrap_or_else(|| Value::plain(ctx.fresh_symbolic_value(self.kind.value.clone())))
-    }
-
-    /// Whether the shares together hold a positive amount under their pc,
-    /// reusing what [`View::shares`] decided: a sole chunk was proven positive.
-    pub(super) fn frames(&self, ctx: &mut VerifyContext<'_>) -> bool {
-        match &self.shares[..] {
-            [] => false,
-            _ if self.sole => true,
-            _ => {
-                let total = self.total();
-                prove_perm_positive(
-                    ctx,
-                    &total,
-                    &self.pc,
-                    Effort::Obligation,
-                    crate::verify::origin::Obligation::PermPositive,
-                )
-            }
-        }
-    }
-
-    pub(super) fn iter(&self) -> std::slice::Iter<'_, Share> {
-        self.shares.iter()
-    }
-
-    /// The sum of the shares: everything held at the address.
-    /// Newest chunk first: older ones tend to be drained, and a proof over the sum
-    /// stops at the first addend that covers it on every path (`perm::unsettled`).
-    pub(super) fn total(&self) -> PermSum {
-        PermSum(self.shares.iter().rev().map(|s| s.perm.clone()).collect())
-    }
-
-    /// Split `demand` greedily over the shares, in order: each gives
-    /// `min(what it holds, what is still needed)`, so the takes sum to the
-    /// demand wherever the holders hold enough. One take per share.
-    pub(super) fn greedy_takes(&self, ctx: &mut VerifyContext<'_>, demand: Id) -> Vec<Id> {
-        let mut remaining = demand;
-        self.shares
-            .iter()
-            .map(|s| {
-                let hold = s.perm.to_id(ctx);
-                let take = expr!(ctx, if ({hold} <r {remaining}) then {hold} else {remaining});
-                remaining = ctx.add(Symbolic::Binary(BinOp::SubR, [remaining, take]));
-                take
-            })
-            .collect()
-    }
-
-    /// The value at the address, `None` when nothing holds it. A sole chunk's
-    /// value is the location's. Otherwise, outside a certificate walk, it is
-    /// [`value_at`]; a certificate names one holder instead: the first known to
-    /// hold a positive share, with its recipe (see [`holder_recipe`]), and
-    /// `None` too when no holder is known positive there.
-    ///
-    /// Naming one holder drops what the others hold there; their agreement is
-    /// assumed in the walk ([`agree_with_named`]). A graft site re-derives it in
-    /// its own heap.
-    pub(super) fn value(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        read_recipe: Option<&ReadRecipe>,
-    ) -> Option<Value> {
-        let pc_lits = &self.pc[..];
-        let holders = &self.shares[..];
-        if self.sole {
-            let s = &holders[0];
-            let ShareSource::Chunk(c) = &s.source else {
-                unreachable!("a sole share is a single chunk")
-            };
-            return Some(Value {
-                id: s.value,
-                recipe: c.recipe().cloned(),
-            });
-        }
-        if holders.is_empty() {
-            return None;
-        }
-        if ctx.recipe.is_none() {
-            return Some(Value::plain(value_at(
-                ctx,
-                holders,
-                &self.kind.value,
-                pc_lits,
-            )));
-        }
-        let k = holders
-            .iter()
-            .position(|h| h.positive(ctx, pc_lits, Effort::Obligation))?;
-        let addr_r = read_recipe.and_then(|r| r.addr.as_ref());
-        let recipe = holder_recipe(ctx, &self.kind, &holders[k], addr_r);
-        agree_with_named(ctx, holders, k, pc_lits);
-        Some(Value {
-            id: holders[k].value,
-            recipe,
-        })
-    }
+    holders: impl IntoIterator<Item = &'a Share>,
+    takes: &TakesAt,
+    pc: &[Lit],
+) -> Vec<Id> {
+    let each = holders.into_iter();
+    let each = each.map(|h| (h.perm(ctx, pc), takes.after(ctx, h.since)));
+    let each: Vec<_> = each.collect();
+    exceed(ctx, each)
 }
 
 impl Share {
-    /// Whether this share is positive under `pc`: known, or proven per leaf
-    /// with `effort`.
-    fn positive(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit], effort: Effort) -> bool {
-        match self.positivity {
-            Positivity::Proven => true,
-            Positivity::Open => prove_perm_positive(
-                ctx,
-                &PermSum::of(&self.perm),
-                pc,
-                effort,
-                crate::verify::origin::Obligation::PermPositive,
-            ),
+    /// The single chunk `c`, which sits at the address where `sits` holds.
+    fn of(c: &Chunk, sits: Cube) -> Share {
+        Share {
+            amount: c.amount_held(),
+            sits,
+            value: c.stored_value(),
+            source: ShareSource::Chunk(c.clone()),
+            since: c.since(),
+            valued: c.valued(),
         }
     }
-}
 
-/// What a `wildcard` takes from a holder of `held` where a share is demanded: a fresh
-/// `d` with `d < held` assumed under `pc`, after proving `0 < held` there.
-fn share_debit(
-    ctx: &mut VerifyContext<'_>,
-    held: &PermSum,
-    pc: &[Lit],
-) -> Result<ChunkPerm, VerifyError> {
-    if !prove_perm_positive(
-        ctx,
-        held,
-        pc,
-        Effort::Obligation,
-        crate::verify::origin::Obligation::PermPositive,
-    ) {
-        return Err(VerifyError::InsufficientPermission);
+    pub(super) fn at(&self) -> HolderAt {
+        match &self.source {
+            ShareSource::Chunk(c) => HolderAt::Chunk(c.addr),
+            ShareSource::Set(i, _) => HolderAt::Set(*i),
+        }
     }
-    let held = held.to_id(ctx);
-    let d = ctx.fresh_wildcard();
-    let below = expr!(ctx, { d } < r { held });
-    ctx.assume_all_guarded([below], pc);
-    Ok(ChunkPerm::wild_leaf(d))
-}
 
-/// [`share_debit`] where it is open whether a share is demanded: it is where `decides`
-/// is positive, and elsewhere `d` is nothing. As in `debit_share_where`, one fresh `d` for
-/// both cases: a branch would be copied into what stays, again at each take.
-fn share_debit_where(
-    ctx: &mut VerifyContext<'_>,
-    held: &PermSum,
-    decides: Id,
-    pc: &[Lit],
-) -> Result<ChunkPerm, VerifyError> {
-    let pos = expr!(ctx, (0 / 1) < r { decides });
-    let mut demanded = pc.to_vec();
-    demanded.push((pos, Polarity::Positive));
-    if !prove_perm_positive(
-        ctx,
-        held,
-        &demanded,
-        Effort::Obligation,
-        crate::verify::origin::Obligation::PermPositive,
-    ) {
-        return Err(VerifyError::InsufficientPermission);
+    /// What it contributes to the location's total in a state under `pc`, gated by
+    /// everything that conditions it and that `pc` does not say.
+    pub(super) fn perm(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit]) -> ChunkPerm {
+        counted(ctx, &self.amount, &self.sits, pc)
     }
-    let held = held.to_id(ctx);
-    let d = ctx.fresh_symbolic_value(Type::Real);
-    let some = expr!(ctx, (0 / 1) < r { d });
-    let less = expr!(ctx, { d } < r { held });
-    ctx.assume_all_guarded([some, less], &demanded);
-    let nothing = expr!(ctx, { d } == (0 / 1));
-    let mut elsewhere = pc.to_vec();
-    elsewhere.push((pos, Polarity::Negative));
-    ctx.assume_all_guarded([nothing], &elsewhere);
-    // These follow by cases on `pos`, which only Z3 splits.
-    let not_negative = expr!(ctx, not({ d } < r(0 / 1)));
-    let no_more = expr!(ctx, not({ held } < r { d }));
-    ctx.assume_all_guarded([not_negative, no_more], pc);
-    if amount_known_positive(ctx, held, pc) {
-        ctx.assume_all_guarded([less], pc);
-    }
-    Ok(ChunkPerm::wild_leaf(d))
-}
 
-/// What a `wildcard` demand `needed` takes from a holder that holds `held`,
-/// walking the demand's branches with their literals pushed onto `pc`: nothing
-/// on an arm where the demand is provably not positive; elsewhere a fresh
-/// `d` with `d < held` assumed under the arm's pc, after proving `0 < held`
-/// there, or where that is open, a `d` that may be nothing
-/// ([`share_debit_where`]). The debits keep the demand's branch structure, so a
-/// guarded `exhale b ==> acc(x.f, wildcard)` takes only where `b` holds.
-fn wildcard_debit(
-    ctx: &mut VerifyContext<'_>,
-    held: &PermSum,
-    needed: &ChunkPerm,
-    pc: &mut Vec<Lit>,
-) -> Result<ChunkPerm, VerifyError> {
-    match needed.shape() {
-        Shape::Zero => Ok(ChunkPerm::Zero),
-        Shape::Leaf { id, .. } => {
-            if amount_known_positive(ctx, id, pc) {
-                return share_debit(ctx, held, pc);
+    fn left_of(&self, ctx: &mut VerifyContext<'_>, takes: &TakesAt, pc: &[Lit]) -> PermSum {
+        PermSum {
+            given: vec![self.perm(ctx, pc)],
+            taken: takes.after(ctx, self.since),
+        }
+    }
+
+    /// Whether [`undrained`] is known by the terms.
+    fn known_undrained(&self, ctx: &mut VerifyContext<'_>, takes: &TakesAt, pc: &[Lit]) -> bool {
+        self.left_of(ctx, takes, pc).known_positive(ctx, pc)
+    }
+
+    /// Whether [`undrained`] is shown under `pc`.
+    fn is_undrained(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        takes: &TakesAt,
+        pc: &[Lit],
+        effort: Effort,
+    ) -> bool {
+        let left = self.left_of(ctx, takes, pc);
+        let obligation = crate::verify::origin::Obligation::PermPositive;
+        prove_perm_positive(ctx, &left, pc, effort, obligation)
+    }
+
+    /// The recipe naming what it holds at the address in a certificate walk: a
+    /// single chunk's own recipe, `lookup(map, addr)` for a chunk set (from its
+    /// map's recipe and the address recipe `addr_r`). `None` when a part is
+    /// missing.
+    fn recipe(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        addr_r: Option<&Val>,
+    ) -> Option<Val> {
+        match &self.source {
+            ShareSource::Chunk(c) => c.recipe().cloned(),
+            ShareSource::Set(_, set) => {
+                let map_r = set.value_map.recipe.as_ref()?;
+                Some(Map(kind).read_recipe(ctx, map_r, addr_r?))
             }
-            // As in `debit_wildcard_walk`: nothing where nothing is demanded.
-            let decides = deciding_factor(ctx, id, pc);
-            if demands_nothing(ctx, decides, pc, Effort::Probe) {
-                return Ok(ChunkPerm::Zero);
-            }
-            share_debit_where(ctx, held, decides, pc)
-        }
-        Shape::Branch { cond, then, els } => {
-            pc.push((cond, Polarity::Positive));
-            let t = wildcard_debit(ctx, held, &then, pc);
-            pc.pop();
-            pc.push((cond, Polarity::Negative));
-            let e = wildcard_debit(ctx, held, &els, pc);
-            pc.pop();
-            Ok(ChunkPerm::select(ctx, cond, t?, e?))
         }
     }
 }
 
-/// Whether a demand is positive by its own terms (a positive literal amount):
-/// then a holder that covers it holds a positive share, with no proof.
-fn demand_positive(ctx: &VerifyContext<'_>, needed: &ChunkPerm) -> bool {
-    needed.as_leaf().is_some_and(|id| {
-        matches!(
-            ctx.egraph.known(id).as_ref(),
-            Some(Literal::Real(r)) if *r > num::BigRational::from(num::BigInt::from(0))
-        )
-    })
-}
-
-/// `out` with the single chunk `rest` in place of the one at its address, or
-/// without it when `rest` holds nothing on any branch.
-fn with_remainder(ctx: &VerifyContext<'_>, out: Heap, kind: &LocationKind, rest: Chunk) -> Heap {
-    if rest.is_emptied(ctx) {
-        out.without_chunk(kind, rest.addr)
-    } else {
-        out.with_chunk(kind, rest)
-    }
-}
-
-/// `out` with `what` recorded as taken from its chunk set `at`.
-fn take_from_set(
-    ctx: &mut VerifyContext<'_>,
-    out: Heap,
-    kind: &LocationKind,
-    at: HolderAt,
-    what: Taken,
-) -> Heap {
-    let HolderAt::Set(i) = at else {
-        unreachable!("a chunk set's share sits at a set index")
-    };
-    let set = out.qp_chunks_of(kind)[i].with_taken(ctx, what);
-    out.with_qp_chunk_replaced(kind, i, set)
-}
-
-/// The value at a location from its `holders`. A location has one value, so
-/// any two holders with a positive share there agree; that is assumed here,
-/// under the pc. A holder known positive under the pc therefore names the value
-/// by itself. When none is known positive, the value is an `ite` on each holder
-/// that may be positive, and fresh where none is.
-fn value_at(ctx: &mut VerifyContext<'_>, holders: &[Share], ty: &Type, pc_lits: &[Lit]) -> Id {
-    let perms = assume_pairwise(ctx, holders, pc_lits);
-    if let Some(h) = known_positive(ctx, holders, pc_lits) {
-        return h.value;
-    }
-    let mut value = ctx.fresh_symbolic_value(ty.clone());
-    for (h, &p) in holders.iter().zip(&perms).rev() {
-        let positive = expr!(ctx, (0 / 1) < r { p });
-        value = ctx.add(Symbolic::Ite([positive, h.value, value]));
-    }
-    value
-}
-
-/// A holder known to hold a positive share under the pc, if there is one.
-///
-/// The e-graph is asked about every holder before Z3 is asked about any: a location
-/// can have many drained holders, positive on no path, and each would cost a query
-/// per read. The newest is asked first, since older ones tend to be the drained ones.
-///
-/// Z3 is still asked when the e-graph knows none: without a named holder the value
-/// is an `ite` chain, and later obligations on it can fail
-/// (`functions.rs_m_test04_get_t`, a predicate exhale 70 instructions on). There the
-/// oldest goes first: in those programs it is the one Z3 proves. The program's
-/// quantifiers are left out, whose retry runs to `unknown` on a drained holder.
-fn known_positive<'h>(
-    ctx: &mut VerifyContext<'_>,
-    holders: &'h [Share],
-    pc_lits: &[Lit],
-) -> Option<&'h Share> {
-    let mut known = |h: &&Share, effort| h.positive(ctx, pc_lits, effort);
-    let by_probe = holders.iter().rev().find(|h| known(h, Effort::Probe));
-    by_probe.or_else(|| holders.iter().find(|h| known(h, Effort::QuantifierFree)))
-}
-
-/// For every two `holders`, `pc ∧ 0 < p_i ∧ 0 < p_j ⇒ v_i == v_j`. Returns the
-/// holders' amounts as ids, in order.
-fn assume_pairwise(ctx: &mut VerifyContext<'_>, holders: &[Share], pc_lits: &[Lit]) -> Vec<Id> {
-    let perms: Vec<Id> = holders.iter().map(|h| h.perm.to_id(ctx)).collect();
-    let held = perms.iter().map(|&p| expr!(ctx, (0 / 1) < r { p }));
-    let held: Vec<Id> = held.collect();
-    for i in 0..holders.len() {
-        for j in i + 1..holders.len() {
-            let (vi, vj) = (holders[i].value, holders[j].value);
-            assume_agree(ctx, vi, vj, &[held[j], held[i]], pc_lits);
-        }
-    }
-    perms
-}
-
-/// The recipe naming what `h` holds at the address in a certificate walk: a
-/// single chunk's own recipe, `lookup(map, addr)` for a chunk set (from its
-/// map's recipe and the address recipe `addr_r`). `None` when a part is
-/// missing.
-fn holder_recipe(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    h: &Share,
-    addr_r: Option<&Val>,
-) -> Option<Val> {
-    match (&h.source, addr_r) {
-        (ShareSource::Chunk(c), _) => c.recipe().cloned(),
-        (ShareSource::Set(Some(map_r)), Some(addr_r)) => {
-            Some(Map(kind).read_recipe(ctx, map_r, addr_r))
-        }
-        (ShareSource::Set(_), _) => None,
-    }
-}
-
-/// In a certificate walk, the agreement between the named holder `holders[k]`
-/// and every later holder also known to hold a positive share: a location has
-/// one value. Assumed here, in the walk's graph, under the pc.
-///
-/// It is not recorded in the certificate: a graft site holds the same slots in
-/// its own heap, which ties their values itself (at a read that meets both, or
-/// at an exhale that takes from one, see `Heap::consume`).
-fn agree_with_named(ctx: &mut VerifyContext<'_>, holders: &[Share], k: usize, pc_lits: &[Lit]) {
-    let vk = holders[k].value;
-    for h in &holders[k + 1..] {
-        if ctx.egraph.find(vk) == ctx.egraph.find(h.value) {
-            continue;
-        }
-        if !h.positive(ctx, pc_lits, Effort::Obligation) {
-            continue;
-        }
-        // Both are known positive here, so only the pc conditions it.
-        assume_agree(ctx, vk, h.value, &[], pc_lits);
+/// `heap` with `rest` in place of the single chunk at its address, or without that one
+/// when nothing is left where it is held.
+fn with_remainder(ctx: &VerifyContext<'_>, heap: Heap, kind: &LocationKind, rest: Chunk) -> Heap {
+    let held = rest.amount_held();
+    match is_nothing(ctx, held.to_id(), held.presence()) {
+        true => heap.without_chunk(kind, rest.addr),
+        false => heap.with_chunk(kind, rest),
     }
 }

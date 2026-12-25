@@ -1,0 +1,49 @@
+// suite: no-z3
+// Each program asks for more than one path has received.
+
+field f: Int
+
+method given_back(x: Ref, b: Bool, c: Bool, d: Bool)
+  requires acc(x.f)
+{
+  exhale b ==> acc(x.f, 1/4)
+  exhale c ==> acc(x.f, 1/4)
+  inhale b ==> acc(x.f, 1/4)
+  inhale d ==> acc(x.f, 1/4)
+  x.f := 1 //~ ERROR: insufficient permission
+}
+
+method given_back_in_branches(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  if (b) { exhale acc(x.f, 1/2) }
+  if (c) { exhale acc(x.f, 1/2) }
+  if (b) { inhale acc(x.f, 1/4) }
+  if (c) { inhale acc(x.f, 1/2) }
+  x.f := 1 //~ ERROR: insufficient permission
+}
+
+method wildcards(x: Ref, b: Bool, c: Bool)
+{
+  inhale b ==> acc(x.f, wildcard)
+  inhale c ==> acc(x.f, wildcard)
+  exhale b ==> acc(x.f, wildcard)
+  var v: Int := x.f //~ ERROR: insufficient permission
+}
+
+method not_too_much(x: Ref, b: Bool, c: Bool, d: Bool)
+{
+  inhale b ==> acc(x.f, 1/2)
+  inhale c ==> acc(x.f, 1/2)
+  inhale d ==> acc(x.f, 1/2)
+  assert !(b && c) //~ ERROR: assertion failed
+}
+
+method counted(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  if (b) { exhale acc(x.f, 1/4) }
+  if (c) { exhale acc(x.f, 1/4) }
+  if (b) { inhale acc(x.f, 1/4) }
+  assert perm(x.f) == write //~ ERROR: assertion failed
+}

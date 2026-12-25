@@ -1,0 +1,62 @@
+// The twins of `failing/permissions/taken_behind_a_condition_that_fails.vpr`: the conditions
+// in front of a permission hold, and then what was taken counts in full.
+field f: Int
+
+method takes(x: Ref, b: Bool)
+  requires b && acc(x.f, b ? 1/4 : none - 1/2) && acc(x.f, 1/4)
+
+predicate P(x: Ref, b: Bool) {
+  b && acc(x.f, b ? 1/4 : none - 1/2) && acc(x.f, 1/4)
+}
+
+method takes_set(s: Set[Ref], x: Ref, b: Bool)
+  requires b && (forall r: Ref :: r in s ==> acc(r.f, b ? 1/4 : none - 1/2)) && acc(x.f, 1/4)
+
+method called(x: Ref, b: Bool)
+  requires acc(x.f) && b
+{
+  takes(x, b)
+  assert perm(x.f) == 1/2
+}
+
+method called_in_a_branch(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  if (b) {
+    takes(x, b)
+  }
+  assert perm(x.f) == (b ? 1/2 : write)
+}
+
+method folded(x: Ref, b: Bool)
+  requires acc(x.f) && b
+{
+  fold P(x, b)
+  assert perm(x.f) == 1/2
+  unfold P(x, b)
+  assert perm(x.f) == write
+}
+
+method called_with_set(s: Set[Ref], x: Ref, b: Bool)
+  requires x in s && b
+  requires forall r: Ref :: r in s ==> acc(r.f)
+{
+  takes_set(s, x, b)
+  assert perm(x.f) == 1/2
+}
+
+method wildcard_behind(x: Ref, b: Bool)
+  requires acc(x.f, b ? 1/2 : none)
+{
+  exhale b ==> acc(x.f, wildcard)
+  assert b ==> perm(x.f) > none
+  assert !b ==> perm(x.f) == none
+}
+
+method wildcard_of_a_set(s: Set[Ref], x: Ref, b: Bool)
+  requires x in s
+  requires forall r: Ref :: r in s ==> acc(r.f, b ? 1/2 : none)
+{
+  exhale b ==> (forall r: Ref :: r in s ==> acc(r.f, wildcard))
+  assert b ==> perm(x.f) > none
+}

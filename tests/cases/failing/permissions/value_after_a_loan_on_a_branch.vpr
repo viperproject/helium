@@ -1,0 +1,13 @@
+// What `passing/permissions/value_after_a_loan_on_a_branch.vpr` does not allow.
+field f: Int
+
+method takes_all(x: Ref)
+  requires acc(x.f, 1/2)
+  ensures acc(x.f, 1/2)
+
+method client(x: Ref, b: Bool)
+  requires acc(x.f, 1/2) && x.f > 0
+{
+  if (b) { takes_all(x) }
+  assert x.f > 0 //~ ERROR: assertion failed
+}

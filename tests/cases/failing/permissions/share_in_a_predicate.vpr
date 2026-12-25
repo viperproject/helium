@@ -1,0 +1,35 @@
+field f: Int
+
+predicate Two(x: Ref, y: Ref) { acc(x.f) && acc(y.f) }
+
+function body(b: Bool): Bool
+  requires b
+  ensures b
+{ true }
+
+// No more than everything is held here if the two are one location.
+method some_share(x: Ref, y: Ref)
+  requires acc(x.f, wildcard) && acc(Two(x, y), 1/2)
+{
+  unfold acc(Two(x, y), 1/2)
+  assert false //~ ERROR: assertion failed
+}
+
+method half_of_it(x: Ref, y: Ref)
+  requires acc(Two(x, y), 1/2)
+{
+  unfold acc(Two(x, y), 1/2)
+  assert x != y //~ ERROR: assertion failed
+}
+
+method half_of_it_in_the_contract(x: Ref, y: Ref) //~ NOTE: depends on `half_of_it_in_the_contract#requires`, which was not verified
+  requires acc(Two(x, y), 1/2)
+  requires unfolding acc(Two(x, y), 1/2) in body(x != y) //~ ERROR: assertion failed
+{ }
+
+method unknown_amount(x: Ref, y: Ref, p: Perm)
+  requires p >= none && acc(x.f, p) && acc(Two(x, y), 1/2)
+{
+  unfold acc(Two(x, y), 1/2)
+  assert x != y //~ ERROR: assertion failed
+}

@@ -13,10 +13,7 @@ use crate::verify::linear::{self, Proof};
 use crate::verify::smt_rung::{self, Foralls};
 use crate::{
     verify::{
-        context::{
-            VerifyContext,
-            scratch::{BlockScratch, ScratchId},
-        },
+        context::{VerifyContext, scratch::BlockScratch},
         egraph::{Answer, EGraph, FALSE, Id, TRUE},
         lang::Symbolic,
         stats,
@@ -306,6 +303,15 @@ impl<'a> VerifyContext<'a> {
         self.in_block = true;
     }
 
+    /// Record that the block that ends here cannot be reached, if its copy has found
+    /// that: the copy ends with the block, and the blocks after it need to know.
+    pub(crate) fn record_unreachable_block(&mut self) {
+        if self.block_dead || self.scratch.as_ref().is_some_and(|sc| sc.is_inconsistent()) {
+            let cube = self.current_cube.clone();
+            self.assume_guarded(FALSE, cube.into_iter().rev());
+        }
+    }
+
     /// Leave the block walk (after the last block, or before a non-block walk):
     /// discard the scratch and clear block state.
     pub(crate) fn end_block(&mut self) {
@@ -362,6 +368,20 @@ impl<'a> VerifyContext<'a> {
         }
     }
 
+    /// The graph that knows most about the current path, saturated, and `ids` in it.
+    pub(crate) fn path_graph(&mut self, ids: &[Id]) -> (&EGraph<'a>, Vec<Id>) {
+        self.saturate();
+        if !self.in_block {
+            return (&self.egraph, ids.to_vec());
+        }
+        self.ensure_scratch();
+        let scratch = self.scratch.as_mut().expect("scratch live");
+        let import = |&id: &Id| scratch.import(&self.egraph, id).in_clone();
+        let ids = ids.iter().map(import).collect();
+        self.saturate_scratch();
+        (self.block_scratch().graph(), ids)
+    }
+
     /// The SMT rung ([`smt_rung::prove`]), as far as `effort` allows.
     fn prove_by_smt(
         &mut self,
@@ -387,45 +407,6 @@ impl<'a> VerifyContext<'a> {
         smt_rung::prove(self, goal, &pc, foralls, obligation)
     }
 
-    /// Which held chunk addresses coincide with `addr` in the **block scratch** —
-    /// the graph that already has this block's cube assumed and saturated, reused
-    /// across the block's obligations. `None` outside a block (functions and
-    /// resources have no CFG, so no scratch); the caller then falls back to its own
-    /// clone-and-probe.
-    ///
-    /// This is the pc-alias question [`pc_alias_partners`](crate::verify::heap::algebra::pc_alias_partners)
-    /// asks, answered by `find` instead of by a fresh saturation.
-    pub(crate) fn scratch_alias_partners(
-        &mut self,
-        addr: Id,
-        chunk_addrs: &[Id],
-    ) -> Option<Vec<Id>> {
-        if !self.in_block {
-            return None;
-        }
-        self.ensure_scratch();
-        if self.block_dead {
-            return None;
-        }
-        // Translate everything first: `import` can copy nodes and dirty the scratch.
-        let sc = self.scratch.as_mut().expect("scratch live");
-        let ta = sc.import(&self.egraph, addr);
-        let tcs: Vec<ScratchId> = chunk_addrs
-            .iter()
-            .map(|c| sc.import(&self.egraph, *c))
-            .collect();
-        self.saturate_scratch();
-        let ground = self.egraph.find(addr);
-        let sc = self.block_scratch();
-        let mut out = Vec::new();
-        for (c, tc) in chunk_addrs.iter().zip(tcs) {
-            if sc.same_class(tc, ta) && self.egraph.find(*c) != ground {
-                out.push(*c);
-            }
-        }
-        Some(out)
-    }
-
     /// The block scratch, to read an answer off. The answer holds only under the
     /// cube the scratch assumed, and every reader takes that to be the current
     /// block's cube, so a mismatch is a broken invariant and panics.
@@ -437,17 +418,6 @@ impl<'a> VerifyContext<'a> {
             "the block scratch is read under a cube it did not assume"
         );
         sc
-    }
-
-    /// Whether `pc_lits` *is* the current block's control cube — the precondition
-    /// for reading an answer off the scratch, which has assumed exactly that cube.
-    pub(crate) fn cube_matches(&self, pc_lits: &[(Id, Polarity)]) -> bool {
-        self.current_cube.len() == pc_lits.len()
-            && self
-                .current_cube
-                .iter()
-                .zip(pc_lits)
-                .all(|(a, b)| self.egraph.find(a.0) == self.egraph.find(b.0) && a.1 == b.1)
     }
 
     /// Run every rule over the throwaway graph `probe`.

@@ -1,0 +1,15 @@
+// KNOWN LIMITATION: that `a` is not negative follows from `4 * a >= write`, and that `p(0)` is not
+// from an axiom. Each by itself is found, but not for a sum with both. Silicon and Carbon verify it.
+field f: Int
+
+domain Amounts {
+  function p(i: Int): Perm
+  axiom { forall i: Int :: { p(i) } none <= p(i) ==> none <= p(i - 1) }
+}
+
+method one_location(x: Ref, s: Set[Ref], t: Set[Ref], a: Perm)
+  requires 4 * a >= write && a <= 1/2 && x in s && p(20) >= none && acc(x.f, a)
+  requires (forall r: Ref :: { r in s } r in s ==> acc(r.f, a)) && (forall r: Ref :: { r in t } r in t ==> acc(r.f, p(0)))
+{
+  exhale acc(x.f, 1/2) //~ ERROR: insufficient permission
+}

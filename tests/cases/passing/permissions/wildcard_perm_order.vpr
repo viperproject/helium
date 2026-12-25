@@ -8,9 +8,9 @@
 // one consequence it needed (`0 < sum`, `0 < held - w`). Neither could state that
 // the amount actually GREW or SHRANK, so both asserts below failed.
 //
-// Both now hand back a fresh share carrying the facts instead of the node:
-// `merge_chunks` -> `perm_add` (`0 < s`, `held < s`), and
-// `debit_wildcard` (`0 < r`, `r < held`). Silicon proves both, non-vacuously.
+// Now a sum is read term by term (`heap/algebra/bound.rs`), so `held < held + w` is `0 < w`.
+// What stays after a take of a `wildcard` is a fresh amount, with `0 < r` and `r < held`
+// (`Shares::left`). Silicon proves both, non-vacuously.
 //
 // Verified against Silicon 1.1-SNAPSHOT (cec06e49+) 2026-08-18; both methods are
 // non-vacuous there and here (`assert false` rejected).

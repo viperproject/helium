@@ -1,0 +1,44 @@
+// suite: no-z3
+// The locations taken from a set may be the same one.
+
+field f: Int
+field n: Ref
+
+method read_other(xs: Set[Ref], y: Ref, z: Ref)
+  requires forall x: Ref :: {x.f} x in xs ==> acc(x.f)
+  requires y in xs && z in xs
+{
+  exhale acc(y.f)
+  var t: Int := z.f //~ ERROR: insufficient permission
+}
+
+method take_both(xs: Set[Ref], y: Ref, z: Ref)
+  requires forall x: Ref :: {x.f} x in xs ==> acc(x.f)
+  requires y in xs && z in xs
+{
+  exhale acc(y.f, 1/2)
+  exhale acc(z.f, 3/4) //~ ERROR: insufficient permission
+}
+
+method take_as_set(x: Ref)
+  requires acc(x.n) && forall r: Ref :: {r in Set(x.n)} r in Set(x.n) ==> acc(r.f)
+  ensures acc(x.n)
+
+method taken_as_set(x: Ref, b: Bool, c: Bool)
+  requires acc(x.n) && acc(x.n.f)
+{
+  if (b) { take_as_set(x) }
+  if (c) { take_as_set(x) } //~ ERROR: insufficient permission
+}
+
+method step(x: Ref)
+  requires acc(x.n) && acc(x.n.f)
+  ensures acc(x.n) && forall r: Ref :: { r in Set(x.n) } r in Set(x.n) ==> acc(r.f)
+
+method steps_and_a_debit(x: Ref, a: Bool, b: Bool)
+  requires acc(x.n) && forall r: Ref :: { r in Set(x.n) } r in Set(x.n) ==> acc(r.f)
+  ensures acc(x.n) && forall r: Ref :: { r in Set(x.n) } r in Set(x.n) ==> acc(r.f) //~ ERROR: insufficient permission
+{
+  if (a) { step(x) }
+  exhale b ==> acc(x.n.f, 1/2)
+}

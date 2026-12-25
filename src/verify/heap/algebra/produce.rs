@@ -1,16 +1,16 @@
 //! Producing: adding a chunk to a heap, merging it with one already at its address, value agreement and the location axioms.
 
+use num::BigRational;
+
+use super::lookup::known_apart;
+use super::perm::known_real;
 use crate::verify::egraph::Id;
-use crate::verify::heap::algebra::known_real;
-use crate::verify::heap::cond::gate_bool_by_cube;
-use crate::verify::heap::quantified_permissions::{in_one_sum, qp_perm_and_takes_at};
 use crate::verify::{
     context::VerifyContext,
-    heap::{Chunk, ChunkPerm, Heap, LocationKind, QuantChunk, Shape},
+    heap::{Chunk, Heap, LocationKind, QuantChunk},
     lang::Symbolic,
 };
 use crate::vmir::{Amounts, Bound, Literal, Polarity};
-use num::BigRational;
 
 /// Merge two fractional chunks at the same address. Decouples the operational
 /// value pick from the declarative agreement axiom: `perm = p0 + p1`,
@@ -49,17 +49,24 @@ use num::BigRational;
 /// values of two chunks that are never held at the same time. With equal guards
 /// the amounts are bare, and [`Chunk::sum`] states it under the guard instead.
 ///
-/// The total of two amounts stays one leaf, never a [`ChunkPerm::Select`]: a
-/// `Select`'s arms are *alternatives* (the bound axiom is assumed per leaf,
-/// correctly), while these two are *summands* and only their sum is bounded. A
-/// concrete leaf is an `AddR` (which const-folds); a wildcard-bearing one is a
-/// fresh share carrying facts — see [`perm_add`].
-fn merge_chunks(
+/// Only the sum of the two amounts is bounded, as they are held at once.
+///
+/// # After a take that is recorded
+///
+/// Where `b` holds nothing the value is that of `a`, which may be from before the location was
+/// given away and came back with another value in a third holder. So once something was taken
+/// ([`Heap::takes_of`]) the sum gets the value that the location has now, from all holders in
+/// `heap` and those that are to come `beside` them, which have to be all there are. It came in
+/// with the newest of these (`heap::Valued`), and the sum is held since the earlier of the two
+/// (`heap::Since`).
+pub(super) fn merge_chunks(
     ctx: &mut VerifyContext<'_>,
-    addr: Id,
+    (heap, kind): (&Heap, &LocationKind),
     a: &Chunk,
     b: &Chunk,
+    beside: &[&Chunk],
     pc_lits: &[(Id, Polarity)],
+    ask: bool,
 ) -> Chunk {
     // In a certificate walk no holder is conditional (only a join makes one),
     // so the two amounts are summed bare and their positivity recipes apply.
@@ -72,166 +79,102 @@ fn merge_chunks(
     // `Chunk::sum` compares the presences by canonical e-class (`Cube::same`): a
     // false negative is merely conservative — it takes the gated path, still
     // sound — but costs an `ite` per merge.
-    // Neither amount is asked about: an inhale merges at once.
-    let mut merged = Chunk::sum(ctx, a, b, pc_lits, false);
-    merged.addr = addr;
-    merged
+    if heap.takes_of(kind).is_empty() {
+        return Chunk::sum(ctx, a, b, pc_lits, ask);
+    }
+    let (value, valued) = heap.view(pc_lits).current(ctx, kind, a.addr, beside);
+    let [a, b] = [a, b].map(|c| c.revalued(valued, value.clone()));
+    Chunk::sum(ctx, &a, &b, pc_lits, false)
 }
 
-/// `h` with `chunk`: from then on it is beside the others of its kind, so what a bounded
-/// location allows them is stated ([`assume_room_for`]).
+/// `h` with `chunk`, and what its location allows ([`assume_room_at`]).
 pub(super) fn with_room_for(
     ctx: &mut VerifyContext<'_>,
     h: &Heap,
     kind: &LocationKind,
     chunk: Chunk,
 ) -> Heap {
-    let others = h.chunks_of(kind).iter().filter(|c| c.addr != chunk.addr);
-    assume_room_for(ctx, kind, &chunk, others, h.qp_chunks_of(kind), &h.region);
-    ctx.egraph.rebuild();
-    h.with_chunk(kind, chunk)
+    let addr = chunk.addr;
+    let heap = h.with_chunk(kind, chunk);
+    assume_room_for(ctx, &heap, kind, [addr]);
+    heap
 }
 
-/// [`with_room_for`] a chunk set: it is stated at the address of each single chunk.
+/// State what the locations of the single chunks `at` in `h` allow ([`assume_room_at`]).
+pub(super) fn assume_room_for(
+    ctx: &mut VerifyContext<'_>,
+    h: &Heap,
+    kind: &LocationKind,
+    at: impl IntoIterator<Item = Id>,
+) {
+    for addr in at {
+        assume_room_at(ctx, h, kind, addr);
+    }
+    ctx.egraph.rebuild();
+}
+
+/// `h` with `set`, and what the location of each single chunk allows ([`assume_room_at`]).
 pub(in crate::verify::heap) fn with_room_for_set(
     ctx: &mut VerifyContext<'_>,
     h: &Heap,
     kind: &LocationKind,
     set: QuantChunk,
 ) -> Heap {
-    for chunk in h.chunks_of(kind) {
-        assume_room_for(ctx, kind, chunk, [], std::slice::from_ref(&set), &h.region);
-    }
-    h.with_qp_chunk(kind, set)
+    let heap = h.with_qp_chunk(kind, set);
+    let singles = h.chunks_of(kind).iter().map(|c| c.addr);
+    assume_room_for(ctx, &heap, kind, singles);
+    heap
 }
 
-/// State what a bounded location allows `chunk`, which is beside `others` and `sets` of
-/// its kind in a heap of `region`: no more than the location has, alone and together with
-/// each of them. An unbounded location (a predicate) allows everything.
-///
-/// A fact about another chunk is stated for the case that its address is the one of `chunk`.
-/// Then both amounts are at one location, so if they are more than it has, the addresses are
-/// different. Of two that are known to fit nothing is stated.
-///
-/// A set holds its amount for the address of `chunk` there, so `x in s ? 1/1 : 0` beside
-/// `1/1` is `!(x in s)`.
+/// State that all that `heap` holds at `addr` is no more than what a bounded location has.
+/// `acc(x.f)` beside `acc(y.f)` is `x != y` that way, and beside a set `s` of locations it is
+/// `!(x in s)`. An unbounded location (a predicate) allows everything.
 ///
 /// Every amount counts under the presence of its holder: two chunks from the arms of
 /// one `if` are never held at once (`failing/guarded_nonaliasing_two_arms.vpr`). What
 /// an `unfolding` brings is held only where it is reached, which is the region of the
 /// heap inside of it ([`Heap::region`]).
 ///
+/// All that was taken has to be in `heap` already, and of what was given nothing has to be: a
+/// part of the sum is no more than the sum.
+///
 /// Nothing is stated in a body whose amounts are per share ([`Amounts::PerShare`]). Who
 /// uses it has the real amounts in a heap of its own.
-fn assume_room_for<'c>(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    chunk: &Chunk,
-    others: impl IntoIterator<Item = &'c Chunk>,
-    sets: &[QuantChunk],
-    region: &[(Id, Polarity)],
-) {
+fn assume_room_at(ctx: &mut VerifyContext<'_>, heap: &Heap, kind: &LocationKind, addr: Id) {
     let Bound::Bounded(b) = &kind.bound else {
         return;
     };
     if ctx.amounts == Amounts::PerShare {
         return;
     }
-    // If it has only one amount, all is stated under the condition of that.
-    let amount = chunk.gated_perm(ctx).under(ctx, region);
-    if amount.is_zero(ctx) {
+    if fits_by_numbers(ctx, heap, kind, addr, b) {
         return;
     }
-    let (amount, when) = match &amount.arms()[..] {
-        [(only, when)] => (ChunkPerm::leaf(*only), when.clone()),
-        _ => (amount, Vec::new()),
-    };
-    let under = [region, &when[..]].concat();
-    let nothing = expr!(ctx, 0 / 1);
-    let mut facts = vec![fits(ctx, &amount, nothing, (b, None))];
-    let given = amount.to_id(ctx);
-    // For an amount with branches the fact above is `b ? p <= 1 : q <= 1`, and the e-graph does
-    // not get from there to `(b ? p : q) <= 1`.
-    facts.push(fits(ctx, &ChunkPerm::Zero, given, (b, None)));
-    for other in others {
-        // The e-graph gets nothing from `b ==> (b ? p : q)`, only from `b ==> p`.
-        let held = other.gated_perm(ctx).under(ctx, &under);
-        if held.is_zero(ctx) {
-            continue;
-        }
-        // Such as two halves: their addresses need no comparison.
-        let both_fit = fits(ctx, &held, given, (b, None));
-        if ctx.egraph.truth(both_fit) != Some(true) {
-            let same = expr!(ctx, { other.addr } == { chunk.addr });
-            facts.push(expr!(ctx, if {same} then {both_fit} else true));
-        }
-    }
-    for set in sets {
-        // Such as two halves: there is room for both, wherever the set holds something.
-        let both = set.at_most(ctx).zip(known_real(ctx, given));
-        if both.is_some_and(|(held, given)| held + given <= *b) {
-            continue;
-        }
-        let (held, takes) = qp_perm_and_takes_at(ctx, set, chunk.addr)
-            .expect("the body of a held set is well-formed (`QpCheck`)");
-        let held = set.gate(ctx, held).under(ctx, &under);
-        if held.is_zero(ctx) {
-            continue;
-        }
-        // What was taken is added to the other side. Subtracted from `held`, each take would
-        // be a branch, and there would be one case for each subset of them.
-        let takes: Vec<_> = takes.iter().map(|take| take.under(ctx, &under)).collect();
-        let taken = (!takes.is_empty()).then(|| in_one_sum(ctx, &takes));
-        facts.push(fits(ctx, &held, given, (b, taken)));
-    }
-    // One term, which all facts share: in `b1 && acc(x1.f, p1) && b2 && ..` the
-    // condition is as long as there are permissions.
-    let when = expr!(ctx, true);
-    let when = gate_bool_by_cube(ctx, when, &under);
-    ctx.assume_all_guarded(facts, &[(when, Polarity::Positive)]);
+    let limit = ctx.add(Symbolic::Lit(Literal::Real(b.clone())));
+    let view = heap.view(&heap.region);
+    let own = heap.chunk(kind, addr);
+    let own = own.map(|chunk| view.amount_of(ctx, chunk));
+    // If it is a number, the fact about the whole sum already says all about each pair.
+    let own = own.filter(|&own| known_real(&ctx.egraph, own).is_none());
+    let account = view.account_at(ctx, kind, addr);
+    account.assume_room(ctx, limit, own);
 }
 
-/// `held + given <= limit + taken`. If one of the two is a number, it is subtracted from the limit,
-/// so that there is no sum to reason about: a whole beside `p` gives `p <= 0`. `held` is
-/// taken branch by branch where that decides something: where a branch is nothing, or
-/// `given` is a number. Otherwise two amounts with many branches are one sum, and not one
-/// for each pair of branches.
-fn fits(
-    ctx: &mut VerifyContext<'_>,
-    held: &ChunkPerm,
-    given: Id,
-    (limit, taken): (&BigRational, Option<Id>),
-) -> Id {
-    let number = |ctx: &VerifyContext<'_>, id| match ctx.egraph.known(id) {
-        Some(Literal::Real(n)) => Some(n.clone()),
-        _ => None,
-    };
-    let (sum, limit) = match held.shape() {
-        Shape::Zero => (given, limit.clone()),
-        Shape::Branch { cond, then, els }
-            if number(ctx, given).is_some() || then.is_zero(ctx) || els.is_zero(ctx) =>
-        {
-            let then = fits(ctx, &then, given, (limit, taken));
-            let els = fits(ctx, &els, given, (limit, taken));
-            if ctx.egraph.find(then) == ctx.egraph.find(els) {
-                return then;
-            }
-            return expr!(ctx, if {cond} then {then} else {els});
-        }
-        _ => {
-            let held = held.to_id(ctx);
-            match (number(ctx, held), number(ctx, given)) {
-                (Some(held), _) => (given, limit - held),
-                (_, Some(given)) => (held, limit - given),
-                _ => (expr!(ctx, { held } + r { given }), limit.clone()),
-            }
-        }
-    };
-    let mut limit = ctx.add(Symbolic::Lit(Literal::Real(limit)));
-    if let Some(taken) = taken {
-        limit = expr!(ctx, { taken } + r { limit });
-    }
-    expr!(ctx, not({ limit } < r { sum }))
+/// Whether all that was given is no more than `limit`, wherever it is, as two halves. Then
+/// nothing need be stated, and what the sets hold at `addr` need not be built.
+fn fits_by_numbers(
+    ctx: &VerifyContext<'_>,
+    heap: &Heap,
+    kind: &LocationKind,
+    addr: Id,
+    limit: &BigRational,
+) -> bool {
+    let singles = heap.chunks_of(kind).iter();
+    let singles = singles.filter(|c| !known_apart(&ctx.egraph, c.addr, addr));
+    let singles = singles.map(|c| Some(known_real(&ctx.egraph, c.amount_held().to_id())?.to_big()));
+    let sets = heap.qp_chunks_of(kind).iter().map(|set| set.at_most(ctx));
+    let most: Option<BigRational> = singles.chain(sets).sum();
+    most.is_some_and(|most| most <= *limit)
 }
 
 /// The consolidating chunk lookup shared by [`heap_union`] and
@@ -258,8 +201,8 @@ pub(in crate::verify::heap) fn find_chunk_consolidated(
     retry_on_miss: bool,
 ) -> (Heap, Option<Chunk>) {
     // The whole group, not just the chunks at `addr`: the caller goes on to pair
-    // `addr` with other chunks of the group by class (the consume ladder's alias
-    // partners, its Σ-ite summary), and that pairing needs one chunk per class.
+    // `addr` with other chunks of the group by class, and that pairing needs one
+    // chunk per class.
     let mut out = consolidate_kind(ctx, h, kind);
     let mut found = out.chunk_canon(ctx, kind, addr).cloned();
     // Retry-on-miss: the subtracted address may be a recipe-rebuilt snapshot spine
@@ -303,7 +246,7 @@ pub(in crate::verify::heap) fn consolidate_kind(
     while let Some((a, b)) = out.aliased(ctx, kind) {
         // Keep the first chunk's stored address as the key; `merge_chunks` folds in
         // both presence guards.
-        let folded = merge_chunks(ctx, a.addr, &a, &b, &h.region);
+        let folded = merge_chunks(ctx, (&out, kind), &a, &b, &[], &h.region, false);
         out = with_room_for(ctx, &out.without_chunk(kind, b.addr), kind, folded);
     }
     out
@@ -317,6 +260,9 @@ pub(in crate::verify::heap) fn consolidate_both(
     a: &Heap,
     b: &Heap,
 ) -> (Heap, Heap) {
+    // An equality that was assumed makes two locations one only once the rules have run, and
+    // after the join nobody need look at the location again.
+    ctx.simplify();
     let (mut a, mut b) = (a.clone(), b.clone());
     let next = |ctx: &VerifyContext<'_>, h: &Heap| {
         let kind = h.kinds().find(|kind| h.aliased(ctx, kind).is_some());
@@ -345,7 +291,10 @@ pub(in crate::verify::heap) fn heap_union(
         // Replace the existing chunk in place (keep its stored address key).
         // `merge_chunks` reconciles the two presence guards — the held chunk may
         // be conditional (a one-sided join arm) while an inhaled `chunk2` is not.
-        Some(existing) => merge_chunks(ctx, existing.addr, &existing, &chunk2, &h1.region),
+        Some(existing) => {
+            let new = &chunk2;
+            merge_chunks(ctx, (&out, kind), &existing, new, &[new], &h1.region, false)
+        }
         None => chunk2,
     };
     with_room_for(ctx, &out, kind, chunk)

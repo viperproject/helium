@@ -1,0 +1,17 @@
+// A location is lent as a set of one location, which `lend_as_set` can replace by another one.
+// Which holder has more is a question inside of the one that is asked, so this needs Z3.
+
+field f: Int
+field n: Ref
+
+method lend_as_set(x: Ref)
+  requires acc(x.n) && forall r: Ref :: {r in Set(x.n)} r in Set(x.n) ==> acc(r.f)
+  ensures acc(x.n) && acc(x.n.f)
+
+method lent_as_set(x: Ref, b: Bool, c: Bool)
+  requires acc(x.n) && acc(x.n.f)
+  ensures acc(x.n) && acc(x.n.f)
+{
+  if (b) { lend_as_set(x) }
+  if (c) { lend_as_set(x) }
+}

@@ -1,0 +1,32 @@
+// suite: no-z3
+// A wildcard is taken from a chunk whose address is the demanded one only on this path,
+// as any other amount is. What is left there is positive.
+field f: Int
+
+predicate Part(x: Ref, p: Perm) { p >= none && acc(x.f, p) }
+
+method elsewhere(x: Ref, y: Ref)
+  requires acc(x.f)
+{
+  if (x == y) {
+    exhale acc(y.f, wildcard)
+  }
+  if (x != y) {
+    assert acc(x.f)
+  }
+}
+
+method one_of_two_and_its_own(x: Ref, y: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  exhale acc(x.f, wildcard) && acc(y.f, 1/2)
+}
+
+method part_of_an_alias(x: Ref, y: Ref, p: Perm, b: Bool)
+  requires p > none && acc(y.f) && (b ==> x == y)
+{
+  if (b) {
+    fold acc(Part(x, p), wildcard)
+    assert none < perm(y.f) && perm(y.f) < write
+  }
+}

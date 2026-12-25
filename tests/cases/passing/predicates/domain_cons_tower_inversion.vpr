@@ -10,8 +10,8 @@
 // shape with an ADT discriminant, which needs only the second half.
 //
 // Targets the tower's *innermost* arm; `tower_inversion_outermost_arm.vpr` is the
-// same shape at the outermost one, which additionally needs the gate split in
-// `sufficient_leaf`.
+// same shape at the outermost one, which additionally needs the gate of the amount
+// to be excluded.
 domain S {
   function cons(arg0: Int): S
   function value(arg0: S): Int

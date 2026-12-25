@@ -1,0 +1,81 @@
+// Counterpart of passing/permissions/one_of_several_locations.vpr.
+field f: Int
+predicate P(x: Ref)
+
+method three_halves(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f) && acc(y.f) && (z == x || z == y)
+{
+  exhale acc(z.f, 1/2)
+  exhale acc(z.f, 1/2)
+  exhale acc(z.f, 1/2) //~ ERROR: insufficient permission
+}
+
+method all_and_some(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f) && acc(y.f) && (z == x || z == y)
+{
+  exhale acc(z.f, 1/2)
+  exhale acc(z.f, 1/2)
+  exhale acc(z.f, wildcard) //~ ERROR: insufficient permission
+}
+
+method one_of_four(w: Ref, x: Ref, y: Ref, z: Ref, r: Ref)
+  requires acc(P(w)) && acc(P(x)) && acc(P(y)) && acc(P(z))
+  requires r == w || r == x || r == y || r == z
+{
+  exhale acc(P(r), 1/2)
+  exhale acc(P(r), 1/2)
+  exhale acc(P(r), 1/2) //~ ERROR: insufficient permission
+}
+
+method not_chosen(x: Ref, y: Ref, b: Bool)
+  requires acc(P(x), 2/1) && acc(P(y), 2/1)
+{
+  var r: Ref := b ? x : y
+  exhale acc(P(r))
+  exhale acc(P(r))
+  exhale acc(P(x)) //~ ERROR: insufficient permission
+}
+
+method held_where_not_chosen(x: Ref, y: Ref, b: Bool)
+  requires b ==> acc(x.f)
+  requires !b ==> acc(y.f)
+{
+  var r: Ref := b ? y : x
+  exhale acc(r.f) //~ ERROR: insufficient permission
+}
+
+method asked_where_not_enough(x: Ref, y: Ref, z: Ref, b: Bool)
+{
+  if (b) { inhale acc(x.f, 1/2) } else { inhale acc(y.f, 1/2) }
+  exhale perm(z.f) >= 1/4 ==> acc(z.f, 3/4) //~ ERROR: insufficient permission
+}
+
+method beside_its_own_half(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && acc(z.f, 1/2) && (z == x || z == y)
+{
+  exhale acc(z.f, 1/2)
+  exhale acc(z.f, 1/2)
+  exhale acc(z.f, 1/2) //~ ERROR: insufficient permission
+}
+
+method lend(x: Ref)
+  requires acc(P(x), 1/2)
+  ensures acc(P(x), 1/2)
+
+method lent(x: Ref, y: Ref, b: Bool)
+  requires acc(P(x)) && acc(P(y))
+{
+  var r: Ref := b ? x : y
+  lend(r)
+  exhale acc(P(r))
+  exhale acc(P(r), 1/2) //~ ERROR: insufficient permission
+}
+
+method both_back(x: Ref, y: Ref, b: Bool)
+  requires acc(P(x)) && acc(P(y))
+{
+  var r: Ref := b ? x : y
+  lend(r)
+  exhale acc(P(x)) && acc(P(y))
+  exhale acc(P(r), 1/2) //~ ERROR: insufficient permission
+}

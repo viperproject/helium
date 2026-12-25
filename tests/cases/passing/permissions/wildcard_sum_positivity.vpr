@@ -3,11 +3,10 @@
 // `design/wildcards` [20] gap 1, fixed 2026-08-17. The e-graph has no real-order
 // arithmetic, so `merge_chunks` built an opaque `AddR` total and said nothing
 // about it: `0 < 1/2 + w` was underivable even with `0 < w` assumed at mint, and
-// the field read below failed. `merge_chunks` now routes a wildcard-bearing sum
-// through `perm_add`, which hands back a fresh share whose positivity
-// comes with the mint — sound because one summand is structurally positive and
-// the other's non-negativity is the chunk-permission invariant (`Combine`'s
-// `perm >= 0` obligation).
+// the field read below failed. A sum is now read term by term
+// (`heap/algebra/bound.rs`): one summand is structurally positive, and the other
+// is not negative by the chunk-permission invariant (`Combine`'s `perm >= 0`
+// obligation).
 //
 // `m_bare` is the control: a wildcard in an EMPTY location, where the permission
 // is `w` alone and the mint-time fact already carried the read. That is the shape

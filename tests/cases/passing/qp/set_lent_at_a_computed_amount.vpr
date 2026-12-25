@@ -1,0 +1,33 @@
+// suite: no-z3
+// That the amount of a set is positive has to be known also where it follows from another amount.
+// Else it stays open which element a location belongs to, and the set does not come back whole.
+
+field f: Int
+
+method lend_half(s: Set[Ref], p: Perm)
+    requires none < p
+    requires forall r: Ref :: { r in s } r in s ==> acc(r.f, p/2)
+    ensures forall r: Ref :: { r in s } r in s ==> acc(r.f, p/2)
+
+method half(s: Set[Ref], p: Perm)
+    requires none < p
+    requires forall r: Ref :: { r in s } r in s ==> acc(r.f, p/2)
+    ensures forall r: Ref :: { r in s } r in s ==> acc(r.f, p/2)
+{
+    lend_half(s, p)
+    lend_half(s, p)
+}
+
+method lend_rest(s: Set[Ref], p: Perm)
+    requires none < p && p < write
+    requires forall r: Ref :: { r in s } r in s ==> acc(r.f, write - p)
+    ensures forall r: Ref :: { r in s } r in s ==> acc(r.f, write - p)
+
+method rest(s: Set[Ref], p: Perm)
+    requires none < p && p < write
+    requires forall r: Ref :: { r in s } r in s ==> acc(r.f, write - p)
+    ensures forall r: Ref :: { r in s } r in s ==> acc(r.f, write - p)
+{
+    lend_rest(s, p)
+    lend_rest(s, p)
+}

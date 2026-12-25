@@ -73,7 +73,8 @@ const VERSION: &str = concat!(
 /// `block_scratch_freehits` are gone. `stats.prove_goal_true` also counts goals that are
 /// true after the rules have run on the live graph, and `stats.prove_refuted` also those
 /// outside a block.
-const JSON_SCHEMA: u64 = 4;
+/// 5: `stats.prove_perm_positive_structural` is gone.
+const JSON_SCHEMA: u64 = 5;
 
 #[derive(Parser)]
 #[command(version = VERSION)]

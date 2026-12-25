@@ -1,0 +1,50 @@
+// A set that is given and a set that is taken leave together only if they are equal at every
+// location, also where one of them has nothing.
+
+field f: Int
+
+method bad_less_was_given(s: Set[Ref], x: Ref, b: Bool, p: Perm)
+    requires none < p && p <= 1/4 && x in s
+    requires forall r: Ref :: { r in s } r in s ==> acc(r.f, p)
+{
+    inhale forall r: Ref :: { r in s } r in s ==> acc(r.f, b ? p/2 : none)
+    exhale forall r: Ref :: { r in s } r in s ==> acc(r.f, p/2)
+    exhale acc(x.f, p) //~ ERROR: insufficient permission
+}
+
+method bad_less_was_taken(s: Set[Ref], x: Ref, b: Bool, p: Perm)
+    requires none < p && p <= 1/4 && x in s
+{
+    inhale forall r: Ref :: { r in s } r in s ==> acc(r.f, p/2)
+    exhale forall r: Ref :: { r in s } r in s ==> acc(r.f, b ? p/2 : none)
+    assert perm(x.f) == none //~ ERROR: assertion failed
+}
+
+method bad_part_of_the_set(s: Set[Ref], t: Set[Ref], x: Ref, p: Perm)
+    requires none < p && p <= 1/4 && x in s && !(x in t) && t subset s
+    requires forall r: Ref :: { r in s } r in s ==> acc(r.f, p)
+{
+    inhale forall r: Ref :: { r in t } r in t ==> acc(r.f, p/2)
+    exhale forall r: Ref :: { r in s } r in s ==> acc(r.f, p/2)
+    exhale acc(x.f, p) //~ ERROR: insufficient permission
+}
+
+method bad_amount_may_be_nothing(s: Set[Ref], x: Ref, p: Perm, q: Perm)
+    requires none <= p && p <= 1/4 && none <= q && q <= 1/4 && x in s
+{
+    inhale forall r: Ref :: { r in s } r in s ==> acc(r.f, p)
+    inhale forall r: Ref :: { r in s } r in s ==> acc(r.f, q)
+    exhale forall r: Ref :: { r in s } r in s ==> acc(r.f, p)
+    assert perm(x.f) == none //~ ERROR: assertion failed
+}
+
+method ok(s: Set[Ref], x: Ref, b: Bool, p: Perm)
+    requires none < p && p <= 1/4 && x in s
+    requires forall r: Ref :: { r in s } r in s ==> acc(r.f, p)
+{
+    inhale forall r: Ref :: { r in s } r in s ==> acc(r.f, b ? p/2 : none)
+    exhale forall r: Ref :: { r in s } r in s ==> acc(r.f, p/2)
+    exhale acc(x.f, p/2)
+    exhale acc(x.f, b ? p/2 : none)
+    assert perm(x.f) == none
+}

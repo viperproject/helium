@@ -1,0 +1,21 @@
+// suite: no-z3
+// An amount that is a choice is not negative if neither side is. In the contract of a method
+// the same goes for a sum and a product.
+//
+// Should VERIFY.
+field f: Int
+
+function choice(x: Ref, b: Bool): Int
+  requires acc(x.f, b ? 1/2 : none)
+
+function nested(x: Ref, b: Bool, c: Bool): Int
+  requires acc(x.f, b ? (c ? 1/4 : none) : 1/2)
+
+method choice_in_a_method(x: Ref, b: Bool)
+  requires acc(x.f, b ? 1/2 : none)
+
+method sum_in_a_method(x: Ref, p: Perm, q: Perm)
+  requires p >= none && q >= none && acc(x.f, p + q)
+
+method product_in_a_method(x: Ref, p: Perm, q: Perm)
+  requires p >= none && q >= none && acc(x.f, p * q)

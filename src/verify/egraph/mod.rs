@@ -87,6 +87,8 @@ pub(crate) enum Phase {
 pub(crate) enum Level {
     /// [`Phase::Reduce`] only.
     Reduced,
+    /// What follows from the terms that are there: no [`Phase::Instantiate`].
+    Simplified,
     /// Every phase.
     Full,
 }
@@ -727,6 +729,9 @@ impl<'b> EGraph<'b> {
             }
             if self.step(Phase::Simplify, log) {
                 continue;
+            }
+            if level == Level::Simplified {
+                return;
             }
             if !self.step(Phase::Instantiate, log) {
                 return;

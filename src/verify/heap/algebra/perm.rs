@@ -1,503 +1,192 @@
 //! Permission amounts: arithmetic over [`ChunkPerm`] and the proofs about it (sufficient, positive, write).
 
+use super::bound::{self, Ask, Case, Held, Says, Side, Unit, Weight};
+use super::number::Number;
 use crate::dhash::HashMap;
-use crate::verify::egraph::{Id, Node};
-use crate::verify::heap::cond::{Lit, contains, meet, negate_cube};
+use crate::verify::egraph::{EGraph, Id};
+use crate::verify::heap::cond::{Lit, gate_bool_by_cube};
 use crate::verify::{
     context::{Effort, VerifyContext},
-    heap::{ChunkPerm, Shape},
+    heap::ChunkPerm,
     lang::Symbolic,
+    origin::Obligation,
 };
-use crate::vmir::{BinOp, Bound, Literal, Polarity};
-use num::Signed;
+use crate::vmir::{BinOp, Bound, Literal, Polarity, Type};
 
-/// The structural **sum** of two permission trees, distributing `AddR` over
-/// `Select` so the branch structure survives into the result instead of being
-/// flattened into an `ite` in the graph.
-///
-/// That survival is the whole point: a merged chunk's amount is what
-/// [`prove_sufficient`] then discharges **per leaf**, with each branch literal
-/// pushed into the pc.
-///
-/// Descending into one side restricts the other to the same arm
-/// ([`ChunkPerm::restrict`], `ite`-idempotence), so two trees branching on one
-/// condition class yield a single `Select` layer rather than two. The result's
-/// conditions are exactly the union of the operands' — no condition is invented,
-/// so no split is either. The leaf count is the product of the operands' on
-/// unrelated conditions, so a sum over many chunks stays a [`PermSum`].
-///
-/// # Wildcards
-///
-/// A leaf whose sum mentions a `wildcard` becomes a **fresh share carrying
-/// facts** instead of an `AddR` node.
-///
-/// The e-graph has no real-order arithmetic, so an `AddR` over a wildcard is an
-/// opaque leaf: `0 < 1/2 + w` is underivable even though `0 < w` was assumed at
-/// mint, and so is `1/2 < 1/2 + w`. Building the node and then bolting facts onto
-/// it means restating those facts over a tree that keeps getting deeper. Building
-/// a fresh `s` instead states them once, at any depth:
-///
-/// - `0 < s` — free, from [`VerifyContext::fresh_wildcard`]'s mint-time assumption;
-/// - `x < s` for each summand `x` whose **other** summand is positive.
-///
-/// That second fact is what the `AddR` never gave: it makes `perm(x.f) > 1/2`
-/// provable after inhaling a wildcard onto `1/2`, and — meeting the bound
-/// `not (b <r leaf)` of `assume_room_for` — makes `inhale write; inhale
-/// wildcard` inconsistent, which is Silicon's verdict on that state.
-///
-/// Silicon materializes the same sums we do and leans on Z3's linear real
-/// arithmetic (`PermPlus` → `mkAdd`); it has no wildcard case for `+` at all. What
-/// it *does* do is throw a wildcard's magnitude away under `*`
-/// (`WildcardSimplifyingPermTimes`: `w * q` with `q` a positive literal collapses
-/// to `w`), which is the same observation from the other side — a wildcard carries
-/// no magnitude, only a sign.
-///
-/// # Per leaf, not per tree
-///
-/// Both tests are made on the **leaf**, after the distribution over the operands'
-/// `Select`s has already split the guard arms apart:
-///
-/// - **`wild`** — a concrete leaf keeps its `AddR`, which const-folds
-///   (`1/2 + 0` is `1/2`, not an opaque symbol). Replacing those would *lose*
-///   information, so the arm where a gated wildcard chunk is absent — a literal
-///   `0` leaf — is untouched.
-/// - **[`perm_known_positive`]** — a fresh share may only be minted where the sum
-///   really is positive. A conditionally-present wildcard (`ite(g, w, 0)`) is not
-///   positive, so a leaf with no positive summand keeps its `AddR` and states
-///   nothing, which is the truth.
-///
-/// Both facts are **ungated**: [`perm_known_positive`] is a structural,
-/// path-independent judgement, so `x < x + y` with `y` positive holds on every
-/// path. The arm-dependence lives entirely in *which leaf* — which the per-leaf
-/// positivity test already decides — not in whether the leaf's fact holds. This is
-/// why no pc/guard cube is threaded here, unlike the bound axiom.
-pub(in crate::verify::heap) fn perm_add(
-    ctx: &mut VerifyContext<'_>,
-    a: &ChunkPerm,
-    b: &ChunkPerm,
-) -> ChunkPerm {
-    match (a.shape(), b.shape()) {
-        // Nothing to add: the other summand is the sum.
-        (Shape::Zero, _) => b.clone(),
-        (_, Shape::Zero) => a.clone(),
-        (Shape::Leaf { id: x, wild: wx }, Shape::Leaf { id: y, wild: wy }) => {
-            let wild = wx || wy;
-            // Only a sum with a wildcard asks for the signs.
-            let xpos = wild && perm_known_positive(ctx, x);
-            let ypos = wild && perm_known_positive(ctx, y);
-            if !(xpos || ypos) {
-                return ChunkPerm::Leaf {
-                    id: ctx.add(Symbolic::Binary(BinOp::AddR, [x, y])),
-                    wild,
-                };
-            }
-            // `0 < s` comes with the mint.
-            let s = ctx.fresh_wildcard();
-            // `x < x + y` needs *y* strictly positive, and vice versa. The other
-            // summand's non-negativity is the chunk-permission invariant, not a
-            // proof: every permission reaching a chunk has passed `Combine`'s
-            // `perm ≥ 0`, or — for the wildcard-bearing perms that skip it
-            // (a [`crate::vmir::PermVal`]) — is non-negative by construction.
-            let mut facts: Vec<Id> = Vec::new();
-            if ypos {
-                facts.push(expr!(ctx, { x } < r { s }));
-            }
-            if xpos {
-                facts.push(expr!(ctx, { y } < r { s }));
-            }
-            ctx.assume_all_guarded(facts, &[]);
-            ChunkPerm::wild_leaf(s)
-        }
-        // Descend on `a` (this arm also covers `Branch`/`Branch`).
-        (Shape::Branch { cond, then, els }, _) => {
-            let ot = ChunkPerm::restrict(ctx, cond, b.clone(), true);
-            let oe = ChunkPerm::restrict(ctx, cond, b.clone(), false);
-            let t = perm_add(ctx, &then, &ot);
-            let e = perm_add(ctx, &els, &oe);
-            ChunkPerm::select(ctx, cond, t, e)
-        }
-        (_, Shape::Branch { cond, then, els }) => {
-            let ot = ChunkPerm::restrict(ctx, cond, a.clone(), true);
-            let oe = ChunkPerm::restrict(ctx, cond, a.clone(), false);
-            let t = perm_add(ctx, &ot, &then);
-            let e = perm_add(ctx, &oe, &els);
-            ChunkPerm::select(ctx, cond, t, e)
-        }
-    }
-}
-
-/// Syntactic `0 < t`, decided by structure alone — no prover call, no saturation.
-///
-/// A wildcard is positive by its mint-time assumption; a real literal by its
-/// value; a sum by one positive and one non-negative summand; a product by two
-/// positive factors; an `ite` when **both** arms are. `SubR` is deliberately
-/// absent: a remainder `held − w` is positive only under the pc that assumed it,
-/// which is a fact about a path, not about the term.
-fn perm_known_positive(ctx: &VerifyContext<'_>, id: Id) -> bool {
-    perm_has_sign(ctx, id, true, &[])
-}
-
-/// Whether `0 < id` is already a **proven** fact in the graph or a condition of `pc`,
-/// by pure lookup: the `<r` node must exist and its class be the `true` class or that
-/// of the condition. A freshly minted share has its positivity unioned into `true` at
-/// the mint, and `requires q > none` is a condition of what follows in the contract.
-///
-/// Deliberately not a `prove_under_pc`: this runs inside [`perm_sign`], a structural
-/// judgement on the *term*, and a probe there would put a prover call under every leaf
-/// of every merge.
-fn positivity_known(ctx: &VerifyContext<'_>, id: Id, pc: &[Lit]) -> bool {
-    let zero = num::BigRational::from(num::BigInt::from(0));
-    let Some(z) = ctx.egraph.lookup(&Symbolic::Lit(Literal::Real(zero))) else {
-        return false;
-    };
-    let Some(lt) = ctx.egraph.lookup(&Symbolic::Binary(BinOp::LtR, [z, id])) else {
-        return false;
-    };
-    ctx.egraph.truth(lt) == Some(true) || contains(ctx, pc, (lt, Polarity::Positive))
-}
-
-/// Whether `id` is a positive literal, or stated to be positive ([`positivity_known`]).
-fn stated_positive(ctx: &VerifyContext<'_>, id: Id) -> bool {
-    known_real(ctx, id).map_or_else(|| positivity_known(ctx, id, &[]), |r| r.is_positive())
-}
-
-/// `strict`: `0 < t`. Otherwise `0 ≤ t`, which additionally admits `0` itself and
-/// a sum/product/`ite` of non-negatives.
-///
-/// An e-class can be a subterm of itself. Where [`perm_sign`] meets a sign it is still
-/// deciding it answers "not proven", and signs that depend on it may be left unproven
-/// for that reason alone. So keep only what is proven and repeat until a pass proves
-/// nothing new.
-fn perm_has_sign(ctx: &VerifyContext<'_>, id: Id, strict: bool, pc: &[Lit]) -> bool {
-    let mut seen = HashMap::default();
-    loop {
-        let before = seen.len();
-        if perm_sign(ctx, id, strict, pc, &mut seen) {
-            return true;
-        }
-        seen.retain(|_, proven| *proven);
-        if seen.len() == before {
-            return false;
-        }
-    }
-}
-
-/// One pass of [`perm_has_sign`]. `seen` holds its answers (`false` while a sign is
-/// being decided), so each sign is decided once, however often the term is shared.
-fn perm_sign(
-    ctx: &VerifyContext<'_>,
-    id: Id,
-    strict: bool,
-    pc: &[Lit],
-    seen: &mut HashMap<(Id, bool), bool>,
-) -> bool {
-    let id = ctx.egraph.find(id);
-    if let Some(&proven) = seen.get(&(id, strict)) {
-        return proven;
-    }
-    seen.insert((id, strict), false);
-    // A known literal settles the class outright, whatever nodes it holds.
-    let out = match ctx.egraph.known(id) {
-        Some(Literal::Real(r)) => {
-            let zero = num::BigRational::from(num::BigInt::from(0));
-            if strict { r > zero } else { r >= zero }
-        }
-        // A standing positivity fact settles it too, without inspecting nodes: a
-        // wildcard is minted with `0 < w` unioned into `true`, and so is every fresh
-        // share `perm_add` hands back. Reading the fact rather than
-        // recognising the `Wildcard` node keeps this true of any leaf the graph
-        // happens to know is positive, and is what lets the node itself go away.
-        // A pure `lookup` — no node is added, so asking never grows the graph.
-        _ if positivity_known(ctx, id, pc) => true,
-        // Any node witnessing the sign settles it: all nodes of a class are equal.
-        _ => ctx.egraph.members(id).any(|n| match n {
-            // Only the arm that `pc` can reach. In a function, `q` stands for
-            // `0 < q ? wildcard : none`.
-            Node::Ite([c, t, e]) => {
-                (contains(ctx, pc, (c, Polarity::Negative)) || perm_sign(ctx, t, strict, pc, seen))
-                    && (contains(ctx, pc, (c, Polarity::Positive))
-                        || perm_sign(ctx, e, strict, pc, seen))
-            }
-            Node::Bin(BinOp::AddR, [x, y]) => {
-                if strict {
-                    (perm_sign(ctx, x, true, pc, seen) && perm_sign(ctx, y, false, pc, seen))
-                        || (perm_sign(ctx, y, true, pc, seen) && perm_sign(ctx, x, false, pc, seen))
-                } else {
-                    perm_sign(ctx, x, false, pc, seen) && perm_sign(ctx, y, false, pc, seen)
-                }
-            }
-            Node::Bin(BinOp::MulR, [x, y]) => {
-                perm_sign(ctx, x, strict, pc, seen) && perm_sign(ctx, y, strict, pc, seen)
-            }
-            _ => false,
-        }),
-    };
-    seen.insert((id, strict), out);
-    out
-}
-
-/// The permission **held** at a location, which every proof here is about: the
-/// sum of the amounts of the chunks that may occupy it, one addend each. Not distributed into one tree with
-/// [`perm_add`], whose leaves are the product of the addends' arms: n chunks
-/// behind unrelated gates give 2^n. [`prove_sum`] goes through the list once instead.
+/// The permission **held** at a location, which every proof here is about: the sum of
+/// what was given there, less what was taken.
 #[derive(Debug)]
-pub(in crate::verify::heap) struct PermSum(pub(in crate::verify::heap) Vec<ChunkPerm>);
+pub(in crate::verify::heap) struct PermSum {
+    /// One amount for each holder that may sit there. None is negative.
+    pub(in crate::verify::heap) given: Vec<ChunkPerm>,
+    /// `None`: nothing was taken.
+    pub(in crate::verify::heap) taken: Option<Id>,
+}
 
 impl PermSum {
     /// What a single holder holds: the sum of one addend.
     pub(in crate::verify::heap) fn of(perm: &ChunkPerm) -> Self {
-        PermSum(vec![perm.clone()])
+        PermSum {
+            given: vec![*perm],
+            taken: None,
+        }
     }
 
-    /// The sum as one term, linear in the size of the addends.
+    fn to_ids(&self) -> Vec<Id> {
+        self.given.iter().map(|p| p.to_id()).collect()
+    }
+
+    /// The sum as one term.
     pub(in crate::verify::heap) fn to_id(&self, ctx: &mut VerifyContext<'_>) -> Id {
-        let ids: Vec<Id> = self.0.iter().map(|p| p.to_id(ctx)).collect();
-        sum_of(ctx, &ids)
-    }
-}
-
-/// A lower bound to prove of the permission held at a location.
-///
-/// It must be **monotone** in the amount: every addend is non-negative, so what one
-/// addend settles alone, the sum settles too.
-struct AmountGoal<'a> {
-    /// Whether an amount meets the bound by its own terms, without a proof.
-    settled: &'a dyn Fn(&VerifyContext<'_>, Id) -> bool,
-    /// The bound on an amount, as a goal to prove.
-    goal: &'a dyn Fn(&mut VerifyContext<'_>, Id) -> Id,
-    obligation: crate::verify::origin::Obligation,
-}
-
-impl AmountGoal<'_> {
-    fn prove(&self, ctx: &mut VerifyContext<'_>, amount: Id, pc: &[Lit], effort: Effort) -> bool {
-        if (self.settled)(ctx, amount) {
-            return true;
-        }
-        let goal = (self.goal)(ctx, amount);
-        ctx.prove_under_pc(goal, pc, effort, self.obligation)
-    }
-}
-
-/// Prove `ok(ctx, amount, pc)` on every arm of one permission tree, with the arm's
-/// literals in the pc. This is the CFG case split done through the pc: no `ite`
-/// node, no goal-directed split, and no perm-tower bloat in the live graph.
-fn prove_perm_leaves(
-    ctx: &mut VerifyContext<'_>,
-    held: &ChunkPerm,
-    pc: &[Lit],
-    ok: &dyn Fn(&mut VerifyContext<'_>, Id, &[Lit]) -> bool,
-) -> bool {
-    perm_arms(ctx, held, pc).into_iter().all(|arm| {
-        let amount = arm.amount.unwrap_or_else(|| expr!(ctx, 0 / 1));
-        ok(ctx, amount, &arm.pc)
-    })
-}
-
-/// Prove `ask` of the sum of several addends.
-///
-/// The arms of different addends are never combined: that would give a question for
-/// every combination, exponential in the number of addends. [`unsettled`] goes
-/// through the addends once, and what it leaves is one question. Reasoning about
-/// combinations is left to Z3.
-///
-/// When that question is too hard, [`prove_by_first_holder`] asks simpler ones.
-fn prove_sum(
-    ctx: &mut VerifyContext<'_>,
-    held: &PermSum,
-    pc: &[Lit],
-    ask: &AmountGoal<'_>,
-    effort: Effort,
-) -> bool {
-    let Some(Unsettled { pc, addends }) = unsettled(ctx, held, pc, ask.settled) else {
-        return true;
-    };
-    let sum = sum_of(ctx, &addends);
-    ask.prove(ctx, sum, &pc, effort)
-        || (effort == Effort::Obligation && prove_by_first_holder(ctx, &addends, pc, ask, effort))
-}
-
-/// Prove `ask` of what is held: per arm of a single addend, else by [`prove_sum`].
-fn prove_bound(
-    ctx: &mut VerifyContext<'_>,
-    held: &PermSum,
-    pc: &[Lit],
-    ask: &AmountGoal<'_>,
-    effort: Effort,
-) -> bool {
-    match &held.0[..] {
-        [one] => prove_perm_leaves(ctx, one, pc, &|ctx, h, pc| ask.prove(ctx, h, pc, effort)),
-        _ => prove_sum(ctx, held, pc, ask, effort),
-    }
-}
-
-/// What [`unsettled`] leaves to prove: the bound on the sum of `addends`, under `pc`.
-struct Unsettled {
-    pc: Vec<Lit>,
-    addends: Vec<Id>,
-}
-
-/// Go through the addends once and drop every arm that settles the bound alone: where
-/// the arm is taken there is nothing left to prove, so its negation joins the pc.
-/// An addend whose other arms are all zero contributes nothing there and is dropped.
-/// `None`: the bound is settled on every path.
-///
-/// Linear in the size of the addends, and asks the prover nothing.
-fn unsettled(
-    ctx: &mut VerifyContext<'_>,
-    held: &PermSum,
-    pc: &[Lit],
-    settled: &dyn Fn(&VerifyContext<'_>, Id) -> bool,
-) -> Option<Unsettled> {
-    let mut pc = pc.to_vec();
-    let mut addends = Vec::new();
-    for addend in &held.0 {
-        let (mut contributes, mut all_settled) = (false, true);
-        for Arm { taken, amount, .. } in perm_arms(ctx, addend, &pc) {
-            if !amount.is_some_and(|a| settled(ctx, a)) {
-                contributes |= amount.is_some();
-                all_settled = false;
-                continue;
-            }
-            if taken.is_empty() {
-                return None;
-            }
-            let not_taken = negate_cube(ctx, &taken);
-            pc = meet(ctx, &pc, &[not_taken])?;
-        }
-        if all_settled {
-            return None;
-        }
-        if contributes {
-            addends.push(addend.to_id(ctx));
+        let given = self.to_ids();
+        let given = sum_of(ctx, &given);
+        match self.taken {
+            Some(taken) => ctx.add(Symbolic::Binary(BinOp::SubR, [given, taken])),
+            None => given,
         }
     }
-    Some(Unsettled { pc, addends })
-}
 
-/// Prove `ask` of the sum of `addends` by cases on the **first** one that holds
-/// anything: under "the addends before `i` are empty and `i` is not", the sum starts
-/// at `i`. With the case where all are empty that is n + 1 cases of at most two
-/// questions each. No case is split again.
-fn prove_by_first_holder(
-    ctx: &mut VerifyContext<'_>,
-    addends: &[Id],
-    mut pc: Vec<Lit>,
-    ask: &AmountGoal<'_>,
-    effort: Effort,
-) -> bool {
-    let zero = expr!(ctx, 0 / 1);
-    for (i, &addend) in addends.iter().enumerate() {
-        let empty = expr!(ctx, { addend } == { zero });
-        if let Some(pc) = meet(ctx, &pc, &[(empty, Polarity::Negative)]) {
-            // The addend alone first: often it covers the bound, and the sum with the
-            // rest can be too large a term for Z3 to finish.
-            if !ask.prove(ctx, addend, &pc, Effort::QuantifierFree) {
-                let sum = sum_of(ctx, &addends[i..]);
-                if !ask.prove(ctx, sum, &pc, effort) {
-                    return false;
-                }
-            }
-        }
-        match meet(ctx, &pc, &[(empty, Polarity::Positive)]) {
-            Some(rest) => pc = rest,
-            // Never empty here, so the case above was the last.
-            None => return true,
-        }
-    }
-    ask.prove(ctx, zero, &pc, effort)
-}
-
-/// One arm of a permission tree, reached under some pc.
-struct Arm {
-    /// The pc the tree was entered with, and `taken`.
-    pc: Vec<Lit>,
-    /// The branch literals that lead to the arm and that the entry pc does not already
-    /// say. Empty: the arm is taken wherever the tree is.
-    taken: Vec<Lit>,
-    /// What the tree holds there (`None`: nothing).
-    amount: Option<Id>,
-}
-
-/// The arms of a permission tree that `pc` does not refute (same e-class, opposite
-/// polarity, see `cond::meet`).
-fn perm_arms(ctx: &VerifyContext<'_>, perm: &ChunkPerm, pc: &[Lit]) -> Vec<Arm> {
-    fn walk(
+    /// Whether it is positive where `pc` holds, by the terms.
+    pub(in crate::verify::heap) fn known_positive(
+        &self,
         ctx: &VerifyContext<'_>,
-        perm: &ChunkPerm,
-        pc: Vec<Lit>,
-        taken: Vec<Lit>,
-        arms: &mut Vec<Arm>,
-    ) {
-        let amount = match perm.shape() {
-            Shape::Branch { cond, then, els } => {
-                for (arm, pol) in [(then, Polarity::Positive), (els, Polarity::Negative)] {
-                    let lit = (cond, pol);
-                    let Some(arm_pc) = meet(ctx, &pc, &[lit]) else {
-                        continue;
-                    };
-                    let mut taken = taken.clone();
-                    if !contains(ctx, &pc, lit) {
-                        taken.push(lit);
-                    }
-                    walk(ctx, &arm, arm_pc, taken, arms);
-                }
-                return;
-            }
-            Shape::Leaf { id, .. } if !perm.is_zero(ctx) => Some(id),
-            Shape::Zero | Shape::Leaf { .. } => None,
-        };
-        arms.push(Arm { pc, taken, amount });
+        pc: &[Lit],
+    ) -> bool {
+        let given = &self.to_ids()[..];
+        let taken = self.taken;
+        bound::by_terms(&ctx.egraph, Held { given, taken }, Ask::Positive, pc) == Some(true)
     }
-    let mut arms = Vec::new();
-    walk(ctx, perm, pc.to_vec(), Vec::new(), &mut arms);
-    arms
+}
+
+/// The first of these that is positive where `pc` holds, by the terms.
+pub(in crate::verify::heap) fn first_known_positive(
+    ctx: &VerifyContext<'_>,
+    each: &[PermSum],
+    pc: &[Lit],
+) -> Option<usize> {
+    let given: Vec<Vec<Id>> = each.iter().map(PermSum::to_ids).collect();
+    let each = each.iter().zip(&given);
+    let each = each.map(|(PermSum { taken, .. }, given)| Held {
+        given,
+        taken: *taken,
+    });
+    bound::first_positive(&ctx.egraph, each, pc)
 }
 
 /// The sum of `amounts` as one term.
 fn sum_of(ctx: &mut VerifyContext<'_>, amounts: &[Id]) -> Id {
-    amounts
-        .iter()
-        .copied()
-        .reduce(|a, b| ctx.add(Symbolic::Binary(BinOp::AddR, [a, b])))
+    let sum = amounts.iter().copied();
+    sum.reduce(|a, b| ctx.add(Symbolic::Binary(BinOp::AddR, [a, b])))
         .unwrap_or_else(|| expr!(ctx, 0 / 1))
 }
 
-/// The folded rational value of an e-class, if known — used by the per-leaf
-/// fast paths to decide a comparison against a literal WITHOUT a prove_under_pc.
-pub(super) fn known_real(ctx: &VerifyContext<'_>, id: Id) -> Option<num::BigRational> {
-    match ctx.egraph.known(id) {
-        Some(Literal::Real(r)) => Some(r),
+/// The answer to `ask` by the terms of the amounts and what the e-graph knows of the conditions
+/// in them.
+fn bound_holds(
+    ctx: &mut VerifyContext<'_>,
+    held: Held<'_>,
+    ask: Ask,
+    pc: &[Lit],
+    effort: Effort,
+) -> Option<bool> {
+    match bound::by_terms(&ctx.egraph, held, ask, pc) {
+        Some(true) => Some(true),
+        _ => bound::decide(ctx, held, ask, pc, effort == Effort::Obligation),
+    }
+}
+
+/// Prove that what is held covers `needed`, or without one that it is positive.
+fn prove_bound(
+    ctx: &mut VerifyContext<'_>,
+    held: &PermSum,
+    needed: Option<Id>,
+    pc: &[Lit],
+    effort: Effort,
+    obligation: Obligation,
+) -> bool {
+    let given = &held.to_ids()[..];
+    let taken = held.taken;
+    let held = Held { given, taken };
+    let ask = needed.map_or(Ask::Positive, Ask::Covers);
+    match bound_holds(ctx, held, ask, pc, effort) {
+        Some(true) => return true,
+        Some(false) if effort != Effort::Obligation => return false,
+        _ => {}
+    }
+    prove_open(ctx, held, needed, pc, effort, obligation)
+}
+
+/// [`prove_bound`] where the terms of the amounts do not say it.
+fn prove_open(
+    ctx: &mut VerifyContext<'_>,
+    held: Held<'_>,
+    needed: Option<Id>,
+    pc: &[Lit],
+    effort: Effort,
+    obligation: Obligation,
+) -> bool {
+    let sum = sum_of(ctx, held.given);
+    // What was taken is on the side of what is needed, so that no term is a difference.
+    let less: Vec<Id> = needed.into_iter().chain(held.taken).collect();
+    let less = sum_of(ctx, &less);
+    let goal = match needed {
+        Some(_) => {
+            let short = comparison(ctx, BinOp::LtR, sum, less);
+            expr!(ctx, not({ short }))
+        }
+        None => comparison(ctx, BinOp::LtR, less, sum),
+    };
+    ctx.prove_under_pc(goal, pc, effort, obligation)
+}
+
+/// The number that an e-class is, if it is one.
+pub(super) fn known_real(graph: &EGraph, id: Id) -> Option<Number> {
+    match graph.known(id) {
+        Some(Literal::Real(r)) => Some(r.into()),
         _ => None,
     }
 }
 
-/// `held ≥ needed` over a structured `held`, per leaf (no `Select` in the graph).
-pub(in crate::verify::heap) fn prove_sufficient(
+/// `0 ≤ amount`, of an amount that is not known to be held.
+pub(crate) fn prove_not_negative(
     ctx: &mut VerifyContext<'_>,
-    held: &PermSum,
-    needed: Id,
-    pc_lits: &[(Id, Polarity)],
-    effort: Effort,
+    amount: Id,
+    pc: &[Lit],
+    obligation: Obligation,
 ) -> bool {
-    if let [one] = &held.0[..] {
-        return prove_perm_leaves(ctx, one, pc_lits, &|ctx, h, pc| {
-            sufficient_leaf(ctx, h, needed, pc, &mut Vec::new(), effort)
-        });
+    let (held, ask) = (Held::just(&[]), Ask::NotNegative(amount));
+    if bound_holds(ctx, held, ask, pc, Effort::Obligation) == Some(true) {
+        return true;
     }
-    let ask = AmountGoal {
-        settled: &|ctx, h| {
-            matches!(
-                (known_real(ctx, h), known_real(ctx, needed)),
-                (Some(h), Some(n)) if h >= n
-            )
-        },
-        goal: &|ctx, h| expr!(ctx, not({ h } < r { needed })),
-        obligation: crate::verify::origin::Obligation::PermSufficient,
-    };
-    prove_sum(ctx, held, pc_lits, &ask, effort)
+    let zero = expr!(ctx, 0 / 1);
+    let negative = comparison(ctx, BinOp::LtR, amount, zero);
+    let goal = expr!(ctx, not({ negative }));
+    ctx.prove_under_pc(goal, pc, Effort::Obligation, obligation)
 }
 
-/// What a `wildcard` in a demand asks for (see [`prove_sufficient_aligned`]).
+/// Whether the terms of `amount` say that it is not negative where `pc` holds.
+pub(in crate::verify::heap) fn never_negative(
+    ctx: &VerifyContext<'_>,
+    amount: Id,
+    pc: &[Lit],
+) -> bool {
+    bound::by_terms(&ctx.egraph, Held::just(&[]), Ask::NotNegative(amount), pc) == Some(true)
+}
+
+/// `0 < amount`, of an amount that is not known to be held.
+pub(crate) fn prove_positive(
+    ctx: &mut VerifyContext<'_>,
+    amount: Id,
+    pc: &[Lit],
+    obligation: Obligation,
+) -> bool {
+    // Once it is known not to be negative, it can be asked about like what is held.
+    let held = PermSum::of(&ChunkPerm::leaf(amount));
+    prove_not_negative(ctx, amount, pc, obligation)
+        && prove_perm_positive(ctx, &held, pc, Effort::Obligation, obligation)
+}
+
+/// What a `wildcard` in a demand asks for (see [`prove_sufficient`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::verify::heap) enum WildcardAsks {
     /// The amount it stands for, like any other: what a take removes, or what a
@@ -508,248 +197,78 @@ pub(in crate::verify::heap) enum WildcardAsks {
     AnyShare,
 }
 
-/// Whether the demanded `amount` is zero under `pc_lits`: then nothing need be held.
-/// A probe skips an amount that is stated to be positive: that is zero only on a dead
-/// path, which `subtract_location` asks about last.
-pub(in crate::verify::heap) fn demands_nothing(
-    ctx: &mut VerifyContext<'_>,
-    amount: Id,
-    pc_lits: &[(Id, Polarity)],
-    effort: Effort,
-) -> bool {
-    if effort == Effort::Probe && stated_positive(ctx, amount) {
-        return false;
-    }
-    let nothing = expr!(ctx, not((0 / 1) < r { amount }));
-    ctx.prove_under_pc(
-        nothing,
-        pc_lits,
-        effort,
-        crate::verify::origin::Obligation::PermEmpty,
-    )
-}
-
-/// `held ≥ needed` descending the **demand's** branch structure as well as the
-/// held one — the dual of [`prove_perm_leaves`], which splits only what the heap
-/// holds.
-///
-/// A gated `acc` is why this exists. `predicate q(b, x) { b ==> acc(x.f) }` demands
-/// `b ? 1/1 : 0` of a chunk holding a flat `1/1`, and proving
-/// `not (1/1 < ite(b, 1/1, 0))` outright needs `b` decided up front.
-/// [`sufficient_leaf`] has a case-split fallback for exactly that shape, but it
-/// splits the *held* amount, and here the held side is the flat one. Splitting the
-/// demand instead asks `1/1 ≥ 1/1` under `b` and `1/1 ≥ 0` under `¬b`, both trivial.
-/// For an enum predicate — one gated slot per variant — each slot is discharged
-/// under its own discriminant test.
-///
-/// Zero arms cost nothing: a demand leaf that const-folds to `0` is discharged
-/// without a probe, so an N-variant enum pays for the one live arm rather than two
-/// probes per dead one. That is what keeps pushing demand literals onto the pc from
-/// multiplying with the arms it introduces.
-pub(in crate::verify::heap) fn prove_sufficient_aligned(
+/// `held ≥ needed`, or that something is held where a `wildcard` in the demand asks for
+/// [`WildcardAsks::AnyShare`]. Where it is no `wildcard` such a demand is for nothing.
+pub(in crate::verify::heap) fn prove_sufficient(
     ctx: &mut VerifyContext<'_>,
     held: &PermSum,
-    needed: &ChunkPerm,
+    needed: ChunkPerm,
     wildcard: WildcardAsks,
-    pc_lits: &[(Id, Polarity)],
+    pc_lits: &[Lit],
     effort: Effort,
 ) -> bool {
-    match needed.shape() {
-        // Nothing demanded on this arm: every held amount is ≥ 0.
-        Shape::Zero => true,
-        // Also at a `wildcard`: a set `b ==> forall ..` in the precondition of a function
-        // asks for `w * (b ? 1/1 : 0)`, and where `b` is false nothing has to be held.
-        Shape::Leaf { id, .. } if known_real(ctx, id).is_some_and(|n| !n.is_positive()) => true,
-        Shape::Leaf { wild: true, .. } if wildcard == WildcardAsks::AnyShare => {
-            prove_perm_positive(
-                ctx,
-                held,
-                pc_lits,
-                effort,
-                crate::verify::origin::Obligation::PermPositive,
-            )
+    match needed.wild() {
+        Some(wild) if wildcard == WildcardAsks::AnyShare => {
+            let pc = [pc_lits, &[(wild, Polarity::Positive)]].concat();
+            prove_perm_positive(ctx, held, &pc, effort, Obligation::PermPositive)
         }
-        Shape::Leaf { id, .. } => prove_sufficient(ctx, held, id, pc_lits, effort),
-        // The demand's own branch, taken both ways: `held ≥ needed` follows by case
-        // analysis. The literal in the pc decides the held branches on the same
-        // condition class ([`prove_perm_leaves`]).
-        Shape::Branch { cond, then, els } => {
-            [(then, Polarity::Positive), (els, Polarity::Negative)]
-                .iter()
-                .all(|(arm, pol)| {
-                    meet(ctx, pc_lits, &[(cond, *pol)]).is_none_or(|pc| {
-                        prove_sufficient_aligned(ctx, held, arm, wildcard, &pc, effort)
-                    })
-                })
+        _ => {
+            let (needed, obligation) = (needed.to_id(), Obligation::PermSufficient);
+            prove_bound(ctx, held, Some(needed), pc_lits, effort, obligation)
         }
     }
 }
 
-/// `held ≥ needed` for one `ChunkPerm` leaf, falling back to a **case split on an
-/// `ite`-shaped amount** when the flat prove fails.
-///
-/// [`prove_perm_leaves`] already splits the `Select` structure a *join* builds,
-/// but an amount minted by unfolding a **conditional footprint** carries its
-/// branch inside the graph instead: `p_Shape`'s body gives `p_Shape_1_owned`
-/// the amount `ite(discr == cons(1), 1/1, 0)`. Asking `¬(that < 1/1)` outright
-/// needs the condition decided up front. Splitting asks it per arm instead —
-/// `1/1 ≥ 1/1` under the condition, and `0 ≥ 1/1` under its negation, the
-/// second discharged exactly when assuming the negation **refutes itself**.
-///
-/// A branch-splitting verifier gets that step for free by evaluating the ternary per
-/// branch. It is a fallback, not the first move: the
-/// flat prove closes the overwhelming majority of leaves, and only the ones it
-/// cannot are worth two extra probes.
-///
-/// Where a split is available the flat prove is only the first try, so it runs
-/// as an [`Effort::Probe`]; Z3 gets the flat goal last, and only when the split
-/// failed too. Without a split the flat prove is the whole question and runs at
-/// the caller's `effort`.
-///
-/// `seen` is the classes already split on this path — an `ite` arm can be its own
-/// class in a cyclic e-graph, and re-splitting it would not terminate.
-fn sufficient_leaf(
-    ctx: &mut VerifyContext<'_>,
-    h: Id,
-    needed: Id,
-    pc: &[(Id, Polarity)],
-    seen: &mut Vec<Id>,
-    effort: Effort,
-) -> bool {
-    // Fast path: two known literals that already satisfy `h ≥ needed` need
-    // no prove (the give-back `1/1 ≥ 1/1` case — the vast majority of leaves).
-    // A literal that FAILS may still be a dead branch (`0 ≥ 1` on an
-    // infeasible arm), so it falls through to the pc-aware prove.
-    if let (Some(hr), Some(nr)) = (known_real(ctx, h), known_real(ctx, needed)) {
-        if hr >= nr {
-            return true;
-        }
-    }
-    // `held >= needed`, i.e. not (held < needed).
-    let goal = expr!(ctx, not({ h } < r { needed }));
-    let cls = ctx.egraph.find(h);
-    // Only a **gate** is worth splitting: an `ite` whose two arms are constant
-    // amounts, which is the shape a conditional footprint mints (`c ? 1/1 : 0`).
-    // Every other `ite` in an amount's class is give-back residue — a perm tower
-    // over addresses and merge conditions — where the split has nothing to decide
-    // and each arm drags in another two probes. Restricting to the gate is what
-    // keeps this a fallback rather than a search.
-    let ites: Vec<[Id; 3]> = ctx
-        .egraph
-        .ites(cls)
-        .into_iter()
-        .filter(|[_, t, e]| known_real(ctx, *t).is_some() && known_real(ctx, *e).is_some())
-        .collect();
-    if ites.is_empty() || seen.contains(&cls) {
-        return ctx.prove_under_pc(
-            goal,
-            pc,
-            effort,
-            crate::verify::origin::Obligation::PermSufficient,
-        );
-    }
-    if ctx.prove_under_pc(
-        goal,
-        pc,
-        Effort::Probe,
-        crate::verify::origin::Obligation::PermSufficient,
-    ) {
-        return true;
-    }
-    seen.push(cls);
-    // A class routinely holds several `ite` nodes (every join that produced this
-    // amount left one); any of them is a valid split, so try them in turn.
-    let proved = ites.into_iter().any(|[c, t, e]| {
-        let mut pc_t = pc.to_vec();
-        pc_t.push((c, Polarity::Positive));
-        let mut pc_e = pc.to_vec();
-        pc_e.push((c, Polarity::Negative));
-        sufficient_leaf(ctx, t, needed, &pc_t, seen, effort)
-            && sufficient_leaf(ctx, e, needed, &pc_e, seen, effort)
-    });
-    seen.pop();
-    proved
-        || (effort == Effort::Obligation
-            && ctx.prove_under_pc(
-                goal,
-                pc,
-                effort,
-                crate::verify::origin::Obligation::PermSufficient,
-            ))
-}
-
-/// Whether an amount is positive by its value or its structure alone: a wildcard (or
-/// a share with a standing `0 < s`) scaled by a positive literal, a sum with a
-/// positive summand, ... The e-graph has no real-order arithmetic, so `0 < w * 1/2`
-/// is underivable by saturation however long it runs; without this the leaf fell
-/// through to Z3, whose first query in a unit pays for translating the whole graph.
-/// Of the path condition only a stated `0 < s` and the condition of an `Ite` are used.
-pub(in crate::verify::heap) fn known_positive(ctx: &VerifyContext<'_>, h: Id, pc: &[Lit]) -> bool {
-    if let Some(h) = known_real(ctx, h) {
-        return h > num::BigRational::from(num::BigInt::from(0));
-    }
-    let positive = perm_has_sign(ctx, h, true, pc);
-    if positive {
-        crate::verify::stats::bump(|s| s.prove_perm_positive_structural += 1);
-    }
-    positive
-}
-
-/// What decides whether `amount` is positive: `p` for `w * p` with a `w` that is known
-/// to be positive. The e-graph derives neither `0 < p` nor `0 < w * p` from the other.
-pub(in crate::verify::heap) fn deciding_factor(
-    ctx: &mut VerifyContext<'_>,
-    amount: Id,
-    pc: &[Lit],
-) -> Id {
-    let mut decides = ctx.egraph.find(amount);
-    let mut seen = vec![decides];
-    loop {
-        let factors: Vec<[Id; 2]> = (ctx.egraph.members(decides))
-            .filter_map(|n| match n {
-                Node::Bin(BinOp::MulR, factors) => Some(factors),
-                _ => None,
-            })
-            .collect();
-        let other = factors.iter().find_map(|&[x, y]| {
-            [(x, y), (y, x)].into_iter().find_map(|(x, y)| {
-                let y = ctx.egraph.find(y);
-                (!seen.contains(&y) && known_positive(ctx, x, pc)).then_some(y)
-            })
-        });
-        let Some(other) = other else {
-            let positive = expr!(ctx, (0 / 1) < r { decides });
-            // The e-graph does not know the order of the numbers. So that it finds
-            // `0 < p` where `p` is neither negative nor zero:
-            let negative = expr!(ctx, { decides } < r(0 / 1));
-            let zero = expr!(ctx, { decides } == (0 / 1));
-            let not_one = |id| (id, Polarity::Negative);
-            ctx.assume_all_guarded([positive], &[not_one(negative), not_one(zero)]);
-            return decides;
-        };
-        decides = other;
-        seen.push(decides);
-    }
-}
-
-/// `0 < held` over a structured `held`, per leaf. Each leaf's query is
-/// attributed to `obligation` (`verify::origin`).
+/// `0 < held`. Its queries are attributed to `obligation` (`verify::origin`).
 pub(in crate::verify::heap) fn prove_perm_positive(
     ctx: &mut VerifyContext<'_>,
     held: &PermSum,
     pc_lits: &[(Id, Polarity)],
     effort: Effort,
-    obligation: crate::verify::origin::Obligation,
+    obligation: Obligation,
 ) -> bool {
-    let ask = AmountGoal {
-        settled: &|ctx, h| known_positive(ctx, h, pc_lits),
-        goal: &|ctx, h| expr!(ctx, (0 / 1) < r { h }),
-        obligation,
-    };
-    prove_bound(ctx, held, pc_lits, &ask, effort)
+    prove_bound(ctx, held, None, pc_lits, effort, obligation)
 }
 
-/// `¬(held < cap)` (full/write permission) over a structured `held`, per leaf.
+/// One of these that is known to be positive where `pc` holds.
+///
+/// The e-graph is asked about each before Z3 is asked about any, and then only about those that
+/// can have a share by their terms: a location can have many drained holders, positive on no
+/// path, and each would cost a query per read. The newest is asked first, since older ones tend to be the drained
+/// ones, but Z3 is asked about the oldest first: in programs that need it, that is the one it
+/// proves. The program's quantifiers are left out, whose retry runs to `unknown` on a drained
+/// holder.
+pub(in crate::verify::heap) fn one_positive(
+    ctx: &mut VerifyContext<'_>,
+    each: &[PermSum],
+    pc: &[Lit],
+) -> Option<usize> {
+    let obligation = Obligation::PermPositive;
+    let mut open = Vec::new();
+    for (i, held) in each.iter().enumerate().rev() {
+        let given = &held.to_ids()[..];
+        let taken = held.taken;
+        let held = Held { given, taken };
+        match bound_holds(ctx, held, Ask::Positive, pc, Effort::Probe) {
+            Some(true) => return Some(i),
+            None if prove_open(ctx, held, None, pc, Effort::Probe, obligation) => return Some(i),
+            // That the e-graph finds a case without a share does not say that there is one.
+            _ if bound::by_terms(&ctx.egraph, held, Ask::Positive, pc) != Some(false) => {
+                open.push(i)
+            }
+            _ => {}
+        }
+    }
+    let mut proven = |&i: &usize| {
+        let given = &each[i].to_ids()[..];
+        let taken = each[i].taken;
+        let (held, effort) = (Held { given, taken }, Effort::QuantifierFree);
+        prove_open(ctx, held, None, pc, effort, obligation)
+    };
+    open.into_iter().rev().find(|i| proven(i))
+}
+
+/// `¬(held < cap)` (full/write permission).
 /// The threshold is the location's own permission cap, not a hardcoded `1/1`:
 /// writing needs *all* the permission a cell can carry. A field's cap is `1/1`,
 /// so this is the usual obligation; an `Unbounded` location (a predicate) has no
@@ -764,151 +283,280 @@ pub(in crate::verify::heap) fn prove_perm_write(
     let Bound::Bounded(cap) = bound else {
         return false;
     };
-    let ask = AmountGoal {
-        settled: &|ctx, h| known_real(ctx, h).is_some_and(|h| h >= *cap),
-        goal: &|ctx, h| {
-            let write = ctx.add(Symbolic::Lit(Literal::Real(cap.clone())));
-            expr!(ctx, not({ h } < r { write }))
-        },
-        obligation: crate::verify::origin::Obligation::PermWrite,
-    };
-    prove_bound(ctx, held, pc_lits, &ask, effort)
+    let cap = ctx.add(Symbolic::Lit(Literal::Real(cap.clone())));
+    prove_bound(ctx, held, Some(cap), pc_lits, effort, Obligation::PermWrite)
 }
 
-/// `held − needed`, kept structural (leaves get `SubR`, the tree stays a
-/// `Select` via the smart constructor so it never materializes as an `ite`).
+/// `held + added`.
+pub(in crate::verify::heap) fn perm_add(
+    ctx: &mut VerifyContext<'_>,
+    held: ChunkPerm,
+    added: ChunkPerm,
+) -> ChunkPerm {
+    ChunkPerm::leaf(sum_of(ctx, &[held.to_id(), added.to_id()]))
+}
+
+/// `held − needed`.
 pub(in crate::verify::heap) fn perm_sub(
     ctx: &mut VerifyContext<'_>,
-    held: &ChunkPerm,
+    held: ChunkPerm,
     needed: Id,
 ) -> ChunkPerm {
-    match held.shape() {
-        // Taken from nothing: what is left is `0 - needed`, which is `0` exactly
-        // where nothing was needed.
-        Shape::Zero => {
-            let zero = expr!(ctx, 0 / 1);
-            ChunkPerm::leaf(ctx.add(Symbolic::Binary(BinOp::SubR, [zero, needed])))
-        }
-        // The demand is concrete on this path (a wildcard demand goes to
-        // `debit_wildcard`), so the remainder's provenance is the held side's.
-        Shape::Leaf { id, wild } => ChunkPerm::Leaf {
-            id: ctx.add(Symbolic::Binary(BinOp::SubR, [id, needed])),
-            wild,
-        },
-        Shape::Branch { cond, then, els } => {
-            let t = perm_sub(ctx, &then, needed);
-            let e = perm_sub(ctx, &els, needed);
-            ChunkPerm::select(ctx, cond, t, e)
-        }
-    }
+    ChunkPerm::leaf(ctx.add(Symbolic::Binary(BinOp::SubR, [held.to_id(), needed])))
 }
 
-/// [`perm_sub`], but descending the **demand's** branch structure as well as the
-/// held one, so arms that agree on a condition cancel per branch instead of leaving
-/// the whole demand inside every leaf.
-///
-/// A guarded consume is the case that matters. [`perm_sub`] pushes the flat demand
-/// into each held leaf, so exhaling `c ? 1/1 : 0` from `1/1` gives
-/// `1/1 - (c ? 1/1 : 0/1)` — correct, but opaque: nothing const-folds, and
-/// [`perm_all_zero`] cannot see that the chunk is emptied under `c`. Aligning the
-/// arms gives `c ? (1/1 - 1/1) : (1/1 - 0/1)`, whose leaves fold to `c ? 0 : 1/1`.
-///
-/// Alignment is [`ChunkPerm::restrict`]'s job, not ours: it takes the matching arm
-/// when the held perm branches on the same condition and carries the whole term in
-/// when it does not. So a held perm on an *unrelated* condition degrades to exactly
-/// [`perm_sub`]'s behaviour rather than being mishandled — the encoding stays correct
-/// and only the precision varies. This is the dual of [`perm_add`]'s
-/// `Select` arms on the add side.
-pub(in crate::verify::heap) fn perm_sub_aligned(
+/// `0 < amount` ([`comparison`]).
+pub(crate) fn is_positive(ctx: &mut VerifyContext<'_>, amount: Id) -> Id {
+    let zero = expr!(ctx, 0 / 1);
+    comparison(ctx, BinOp::LtR, zero, amount)
+}
+
+/// [`is_positive`] of each side of the choices that `amount` is made of, each part once.
+pub(in crate::verify::heap) fn is_held(ctx: &mut VerifyContext<'_>, amount: Id) -> Id {
+    fn go(ctx: &mut VerifyContext<'_>, amount: Id, done: &mut HashMap<Id, Id>) -> Id {
+        if let Some(&held) = done.get(&amount) {
+            return held;
+        }
+        let held = match ctx.egraph.term(amount) {
+            Symbolic::Ite([cond, then, els]) => {
+                let sides = [then, els].map(|side| go(ctx, side, done));
+                ctx.add(Symbolic::Ite([cond, sides[0], sides[1]]))
+            }
+            _ => {
+                // An inverse axiom asks for this term, and it becomes what is known of it:
+                // `0 < p/2` is `0 < p`.
+                expr!(ctx, (0 / 1) < r { amount });
+                is_positive(ctx, amount)
+            }
+        };
+        done.insert(amount, held);
+        held
+    }
+    go(ctx, amount, &mut HashMap::default())
+}
+
+/// Whether `held`, which is not negative, is positive where `pc` holds, or `0`, if its terms
+/// tell.
+pub(in crate::verify::heap) fn known_sign(
+    ctx: &VerifyContext<'_>,
+    held: Id,
+    pc: &[Lit],
+) -> Option<bool> {
+    bound::by_terms(&ctx.egraph, Held::just(&[held]), Ask::Positive, pc)
+}
+
+/// Whether `held`, which is not negative, is `0` where `pc` holds, by its terms.
+pub(in crate::verify::heap) fn is_nothing(ctx: &VerifyContext<'_>, held: Id, pc: &[Lit]) -> bool {
+    known_sign(ctx, held, pc) == Some(false)
+}
+
+/// `x < y` or `x == y`, with what it says about the conditions in two amounts: the e-graph does
+/// not add up what is taken and given on different paths. Under one condition it is a choice of
+/// two comparisons without it. Of several, it says what each of them and each two have to be.
+pub(crate) fn comparison(ctx: &mut VerifyContext<'_>, op: BinOp, x: Id, y: Id) -> Id {
+    comparisons(ctx, op, vec![[x, y]])[0]
+}
+
+/// [`comparison`] of each pair.
+fn comparisons(ctx: &mut VerifyContext<'_>, op: BinOp, pairs: Vec<[Id; 2]>) -> Vec<Id> {
+    let amounts = |x| match op {
+        BinOp::LtR => true,
+        BinOp::Eq => ctx.class_type(x) == Type::Real,
+        _ => false,
+    };
+    let known = |pair| {
+        let built = ctx.egraph.lookup(&Symbolic::Binary(op, pair));
+        built.is_some_and(|id| ctx.egraph.truth(id).is_some())
+    };
+    let open = pairs.iter().copied();
+    let open: Vec<[Id; 2]> = open
+        .filter(|&pair| amounts(pair[0]) && !known(pair))
+        .collect();
+    let mut says = bound::compare_each(&ctx.egraph, op, &open).into_iter();
+    let mut open = open.into_iter().peekable();
+    let compared = pairs.into_iter().map(|pair| {
+        let term = Symbolic::Binary(op, pair);
+        if open.next_if_eq(&pair).is_none() {
+            return ctx.add(term);
+        }
+        let says = says.next().expect("one for each open pair");
+        let built = ctx.egraph.lookup(&term);
+        let simple = said(ctx, op, pair[0], &pair[1..], says, &[]);
+        if let Some(id) = built {
+            ctx.union(id, simple);
+        }
+        simple
+    });
+    compared.collect()
+}
+
+/// For each of these amounts, that it is more than what is gone of it.
+pub(in crate::verify::heap) fn exceed(
     ctx: &mut VerifyContext<'_>,
-    held: &ChunkPerm,
-    needed: &ChunkPerm,
-) -> ChunkPerm {
-    match needed.shape() {
-        // Nothing demanded on this arm: the held amount is untouched.
-        Shape::Zero => held.clone(),
-        // Demand is flat: nothing to align against, so this is `perm_sub`.
-        Shape::Leaf { id: n, .. } => perm_sub(ctx, held, n),
-        Shape::Branch { cond, then, els } => {
-            let ht = ChunkPerm::restrict(ctx, cond, held.clone(), true);
-            let he = ChunkPerm::restrict(ctx, cond, held.clone(), false);
-            let t = perm_sub_aligned(ctx, &ht, &then);
-            let e = perm_sub_aligned(ctx, &he, &els);
-            ChunkPerm::select(ctx, cond, t, e)
+    each: impl IntoIterator<Item = (ChunkPerm, Option<Id>)>,
+) -> Vec<Id> {
+    let zero = expr!(ctx, 0 / 1);
+    let each = each.into_iter();
+    let each = each.map(|(has, gone)| [gone.unwrap_or(zero), has.to_id()]);
+    comparisons(ctx, BinOp::LtR, each.collect())
+}
+
+/// State that `sum` is no more than `limit` where `pc` holds, with what that says about each
+/// condition in it, and with `two` about each two. The e-graph still finds that the sum is too
+/// much once it knows all conditions. `when` is the same condition as `pc`, as fewer literals.
+pub(in crate::verify::heap) fn assume_within(
+    ctx: &mut VerifyContext<'_>,
+    sum: Vec<Id>,
+    limit: Id,
+    (pc, when): (&[Lit], &[Lit]),
+    two: bool,
+) {
+    let says = bound::compare(&ctx.egraph, BinOp::LtR, limit, &sum, pc, two);
+    let over = said(ctx, BinOp::LtR, limit, &sum, says, when);
+    let fits = expr!(ctx, not({ over }));
+    ctx.assume_all_guarded([fits], when);
+}
+
+/// Each of these cases as a literal, and if one has several conditions, once more with these in
+/// the other order: the e-graph does not reorder a conjunction.
+fn in_both_orders(ctx: &mut VerifyContext<'_>, cases: &[Case]) -> Vec<Vec<Lit>> {
+    let several = cases.iter().any(|(conds, _)| conds.len() > 1);
+    let orders = [false, true].into_iter().take(1 + usize::from(several));
+    let order = |reversed: bool| {
+        let cases = cases.iter().map(|(conds, holds)| {
+            let mut conds = conds.clone();
+            if reversed {
+                conds.reverse();
+            }
+            all_hold(ctx, &(conds, *holds))
+        });
+        cases.collect()
+    };
+    orders.map(order).collect()
+}
+
+/// `x < y` or `x == y`, as what is said about it where `when` holds.
+fn said(ctx: &mut VerifyContext<'_>, op: BinOp, x: Id, y: &[Id], says: Says, when: &[Lit]) -> Id {
+    match says {
+        Says::Side(side) => side_term(ctx, op, side),
+        Says::Choice(conds, sides) => {
+            let [there, elsewhere] = sides.map(|side| side_term(ctx, op, side));
+            let choice = match all_hold(ctx, &(conds, true)) {
+                (all, Polarity::Positive) => [all, there, elsewhere],
+                (all, Polarity::Negative) => [all, elsewhere, there],
+            };
+            ctx.add(Symbolic::Ite(choice))
+        }
+        Says::Any(conds, cases) => {
+            let (yes, no) = (expr!(ctx, true), expr!(ctx, false));
+            let each = cases
+                .iter()
+                .flat_map(|case| in_both_orders(ctx, std::slice::from_ref(case)));
+            let each: Vec<Lit> = each.flatten().collect();
+            let any = each.into_iter().fold(no, |others, (cond, holds)| {
+                let sides = match holds {
+                    Polarity::Positive => [yes, others],
+                    Polarity::Negative => [others, yes],
+                };
+                ctx.add(Symbolic::Ite([cond, sides[0], sides[1]]))
+            });
+            let conds: Vec<Lit> = conds.into_iter().map(|(id, is)| (id, is.into())).collect();
+            gate_bool_by_cube(ctx, any, &conds)
+        }
+        Says::Neither(conds) => {
+            let y = sum_of(ctx, y);
+            let below =
+                [[x, y], [y, x]].map(|sides| comparison(ctx, BinOp::LtR, sides[0], sides[1]));
+            let neither = expr!(ctx, if {below[0]} then false else (not { below[1] }));
+            let conds = conds.into_iter().map(|(id, holds)| (id, holds.into()));
+            let only_there = ctx.implication(neither, conds);
+            let same = ctx.add(Symbolic::Binary(op, [x, y]));
+            ctx.union(same, only_there);
+            same
+        }
+        Says::Never(never) => {
+            let y = sum_of(ctx, y);
+            if never.is_empty() {
+                return plain(ctx, op, [x, y]);
+            }
+            let id = ctx.add(Symbolic::Binary(op, [x, y]));
+            let (no, mut cannot) = (expr!(ctx, false), Vec::new());
+            for (holds, cases) in never {
+                for cases in in_both_orders(ctx, &cases) {
+                    let guards = cases.into_iter().rev().chain([(id, holds.into())]);
+                    cannot.push(ctx.implication(no, guards));
+                }
+            }
+            ctx.assume_all_guarded(cannot, when);
+            id
         }
     }
 }
 
-/// Whether every leaf of `perm` const-folds to `0` (the chunk is emptied on
-/// every branch, so it can be dropped). Const-fold only, no `Select` in the graph.
-pub(in crate::verify::heap) fn perm_all_zero(ctx: &VerifyContext<'_>, perm: &ChunkPerm) -> bool {
-    match perm {
-        ChunkPerm::Zero | ChunkPerm::Leaf { .. } => perm.is_zero(ctx),
-        // A gate is zero off its cube, so it is all zero exactly when its body is.
-        ChunkPerm::Gate { then, .. } => perm_all_zero(ctx, then),
-        ChunkPerm::Select { then, els, .. } => perm_all_zero(ctx, then) && perm_all_zero(ctx, els),
-    }
+/// A side of a [`comparison`] as a term. What counts negatively goes to the left, and an amount
+/// that is alone is compared with a number.
+fn side_term(ctx: &mut VerifyContext<'_>, op: BinOp, side: Side) -> Id {
+    let weight = match side {
+        Side::Known(holds) => return ctx.add(Symbolic::Lit(Literal::Bool(holds))),
+        Side::Open(weight) => weight,
+    };
+    let amounts = weight.iter().filter(|(unit, _)| **unit != Unit::One);
+    let scale = match amounts.collect::<Vec<_>>()[..] {
+        [(_, k)] => k.abs().recip(),
+        _ => Number::one(),
+    };
+    let sides = sides_of(ctx, weight, &scale);
+    plain(ctx, op, sides)
 }
 
-/// A permission held at some address (the caller's summary, see
-/// `perm_total_at` in `declaration.rs`), as a term — what `perm(loc)` evaluates
-/// to.
-///
-/// This is the one place the Σ-ite summary is materialized **eagerly**, because it
-/// is the one place the user asked for the permission *value* rather than for a
-/// consume to succeed. Heap operations reach for the summary only as a fallback
-/// ([`heap_subtract`]), matching Silicon's split between greedy chunk
-/// matching and `--exhaleMode=1`.
-pub(in crate::verify::heap) fn perm_value(ctx: &mut VerifyContext<'_>, total: &PermSum) -> Id {
-    // `perm(loc)` is asked for as a *value*, so the branch structure has to be
-    // materialized here — the one place it is.
-    let id = total.to_id(ctx);
-    // Flattening loses what the tree made obvious. `perm(x.f)` after a gated
-    // wildcard exhale is `ite(c, r, 1/1)`: positive on both arms, but deciding that
-    // from the flat term needs a case split the prover will not make for a `<r`
-    // goal. [`perm_known_positive`] reads it off each arm, so state the fact here,
-    // once, where the value is built. The fact is unconditional, so it may rest on no
-    // path condition: the pass starts from none, and that every addend is non-negative
-    // (which lets one addend settle the sum) is read off the structure too.
-    if perm_has_sign(ctx, id, false, &[])
-        && unsettled(ctx, total, &[], &perm_known_positive).is_none()
-    {
-        let pos = expr!(ctx, (0 / 1) < r { id });
-        let t = expr!(ctx, true);
-        ctx.union(pos, t);
+/// What counts negatively in `scale * weight`, and what counts positively, as two terms.
+fn sides_of(ctx: &mut VerifyContext<'_>, weight: Weight, scale: &Number) -> [Id; 2] {
+    let mut sides = [Vec::new(), Vec::new()];
+    for (unit, k) in weight {
+        let factor = ctx.add(Symbolic::Lit(Literal::Real(k.abs().times(scale).to_big())));
+        let term = match unit {
+            Unit::Amount(id) => ctx.add(Symbolic::Binary(BinOp::MulR, [factor, id])),
+            Unit::One => factor,
+            Unit::Sum(_) => unreachable!("a sum that counts always is counted by its parts"),
+        };
+        sides[usize::from(k.is_positive())].push(term);
+    }
+    sides.map(|side| sum_of(ctx, &side))
+}
+
+/// `perm` as what it adds up to, if that is the same on every path: what was taken under a
+/// condition and came back under it is gone from it then, and no later question reads it.
+pub(in crate::verify::heap) fn settled(
+    ctx: &mut VerifyContext<'_>,
+    perm: ChunkPerm,
+) -> Option<ChunkPerm> {
+    let sum = bound::on_every_path(&ctx.egraph, perm.id)?;
+    let [less, more] = sides_of(ctx, sum, &Number::one());
+    let id = perm_sub(ctx, ChunkPerm::leaf(more), less).id;
+    ctx.union(perm.id, id);
+    Some(ChunkPerm { id, ..perm })
+}
+
+/// `x < y` or `x == y` as it stands. The e-graph has no order, so `0 < y` comes with what its
+/// opposites say: `p >= none && p != none` is `none < p`.
+fn plain(ctx: &mut VerifyContext<'_>, op: BinOp, [x, y]: [Id; 2]) -> Id {
+    let id = ctx.add(Symbolic::Binary(op, [x, y]));
+    let zero = known_real(&ctx.egraph, x).is_some_and(|x| x.is_zero());
+    if op == BinOp::LtR && zero && ctx.egraph.truth(id).is_none() {
+        let opposites = [(BinOp::LtR, [y, x]), (BinOp::Eq, [y, x])];
+        let opposites = opposites.map(|(op, sides)| ctx.add(Symbolic::Binary(op, sides)));
+        ctx.assume_guarded(id, opposites.map(|is| (is, Polarity::Negative)).into_iter());
     }
     id
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::verify::test_support::{fresh_ctx, real};
-    use crate::vmir::Type;
-
-    /// `a = b * 2`, `b = a * 1/2`, and also `a = cond ? 1 : 1/2`: both are positive.
-    /// Deciding `a` asks for `b` while `a` is undecided. The "not proven" that `b` gets
-    /// from this must not be kept.
-    #[test]
-    fn a_cycle_does_not_hide_a_sign() {
-        let interner = lasso::Rodeo::new();
-        let mut ctx = fresh_ctx(&interner);
-        let cond = ctx.fresh_symbolic_value(Type::Bool);
-        let b = ctx.fresh_symbolic_value(Type::Real);
-        let (half, one, two) = (
-            real(&mut ctx, 1, 2),
-            real(&mut ctx, 1, 1),
-            real(&mut ctx, 2, 1),
-        );
-        let a = ctx.add(Symbolic::Binary(BinOp::MulR, [b, two]));
-        let halved = ctx.add(Symbolic::Binary(BinOp::MulR, [a, half]));
-        ctx.union(b, halved);
-        let positive = ctx.add(Symbolic::Ite([cond, one, half]));
-        ctx.union(a, positive);
-        ctx.egraph.rebuild();
-        for [x, y] in [[a, b], [b, a]] {
-            let product = ctx.add(Symbolic::Binary(BinOp::MulR, [x, y]));
-            assert!(perm_known_positive(&ctx, product));
-        }
+/// A case as one literal.
+fn all_hold(ctx: &mut VerifyContext<'_>, (conds, holds): &Case) -> Lit {
+    if let [(id, is)] = conds[..] {
+        return (id, (is == *holds).into());
     }
+    let conds = conds.iter().map(|&(id, holds)| (id, holds.into()));
+    let conds: Vec<Lit> = conds.collect();
+    let yes = expr!(ctx, true);
+    (gate_bool_by_cube(ctx, yes, &conds), (*holds).into())
 }

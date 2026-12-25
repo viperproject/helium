@@ -8,7 +8,7 @@ use crate::verify::eval::{
 };
 use crate::verify::heap::{
     Access, ConsumeMode, HeldRecipe, Loc, Locations, QpCheck, QuantSpec, ReadRecipe, SnapSlot,
-    Value,
+    Value, prove_not_negative, prove_positive,
 };
 use std::rc::Rc;
 
@@ -24,6 +24,7 @@ use crate::{
         error::VerifyError,
         heap::{ChunkPerm, Heap, LocationKind, Scale},
         lang::Symbolic,
+        origin::Obligation,
         stats,
         viz::Snapshotter,
     },
@@ -51,19 +52,7 @@ enum WildcardAs {
 /// **leaf** reached, eagerly — a leaf under a false guard still mints, and the
 /// enclosing `ite` discards it.
 ///
-/// Keeps the **branch structure** as a [`ChunkPerm`] rather than flattening it into
-/// one `Ite` term.
-///
-/// The structure is what lets a consume align the demand's arms against the held
-/// permission's (see `heap_subtract`): `ChunkPerm::restrict` takes the matching arm
-/// when both branch on the same condition and carries the whole term in otherwise, so
-/// precision falls out of the shapes agreeing rather than out of any case analysis
-/// here. Flattened into an `Ite`, that structure survives only inside the e-graph term
-/// and the consume cannot see it.
-///
-/// `ChunkPerm::select` is the smart constructor: it flattens arms branching on the
-/// same condition, collapses `then ≡ els`, and drops an arm whose condition
-/// const-folds — so a wildcard-free program still builds exactly what it did before.
+/// Keeps where it is a `wildcard` apart from the amount ([`ChunkPerm`]).
 fn build_perm(
     ctx: &mut VerifyContext<'_>,
     perm: &PermRecipe,
@@ -84,13 +73,16 @@ fn build_perm(
             // `WildcardAs::One` builds a **presence** indicator, not a share: it is
             // the literal `1`, with no wildcard left in it, so the leaf is concrete.
             vmir::PermVal::Wildcard => match wildcard_as {
-                WildcardAs::Fresh => ChunkPerm::wild_leaf(ctx.fresh_wildcard()),
+                WildcardAs::Fresh => {
+                    let amount = ctx.fresh_wildcard();
+                    ChunkPerm::wild_leaf(ctx, amount)
+                }
                 WildcardAs::One => ChunkPerm::leaf(
                     ctx.add(Symbolic::Lit(Literal::Real(num::BigInt::from(1).into()))),
                 ),
             },
             // A step only names earlier ones, so this is always already built.
-            vmir::PermVal::Temp(i) => built[*i].clone(),
+            vmir::PermVal::Temp(i) => built[*i],
         }
     }
     let mut built: Vec<ChunkPerm> = Vec::with_capacity(perm.steps.len());
@@ -239,7 +231,9 @@ fn eval_heap_inst(
                         "purify: unsupported heap inst in a resource body",
                     ));
                 }
-                return Ok(base_h.consume(ctx, access, ConsumeMode::Take, &pc_lits)?.0);
+                return Ok(base_h
+                    .consume(ctx, access, ConsumeMode::Take { front: None }, &pc_lits)?
+                    .0);
             };
             // The bind selects the value source.
             let mut value = match bind {
@@ -376,7 +370,12 @@ fn eval_heap_inst(
             let region = state.region(ctx);
             let base_h = get_heap(ctx, state, base, &region)?;
             Ok(base_h
-                .consume(ctx, Access::Set(spec), ConsumeMode::Take, &pc_lits)?
+                .consume(
+                    ctx,
+                    Access::Set(spec),
+                    ConsumeMode::Take { front: None },
+                    &pc_lits,
+                )?
                 .0)
         }
         // Resource inhale/exhale need the program + certificates; method-only.
@@ -704,6 +703,8 @@ fn walk_footprint(
     let mut frames: Vec<Option<SlotFrame>> = Vec::with_capacity(def.footprint.len());
     let mut snaps: Vec<SnapSlot> = Vec::with_capacity(def.footprint.len());
     let mut members = Vec::with_capacity(def.footprint.len());
+    let takes = matches!(direction, Direction::Consume) && !frame_only;
+    let front = takes.then(|| ctx.fresh_symbolic_value(Type::Bool));
     let walk = SlotWalk {
         resource,
         args,
@@ -713,6 +714,7 @@ fn walk_footprint(
         scale,
         pc_lits,
         frame_only,
+        front,
     };
     for (i, slot) in def.footprint.iter().enumerate() {
         if !slot.tokens.token_steps.is_empty() {
@@ -788,22 +790,25 @@ fn walk_footprint(
     let resolve = |r: &SeedRef| r.resolve(args, &values, &built);
     let bool_id = def.bool.build(ctx, resolve, pc_lits);
     // The precondition/predicate body must hold over the consumed values.
-    if let Direction::Consume = direction
-        && !ctx.prove_under_pc(
+    if let Direction::Consume = direction {
+        if !ctx.prove_under_pc(
             bool_id,
             pc_lits,
             Effort::Obligation,
             crate::verify::origin::Obligation::ResourceBool,
-        )
-    {
-        if std::env::var_os("HELIUM_TRACE_ASSERT").is_some() {
-            eprintln!(
-                "[assert-fail] resource-bool consume, pc={} lits:\n{}",
-                pc_lits.len(),
-                crate::verify::viz::dump_term(ctx, bool_id, 40),
-            );
+        ) {
+            if std::env::var_os("HELIUM_TRACE_ASSERT").is_some() {
+                eprintln!(
+                    "[assert-fail] resource-bool consume, pc={} lits:\n{}",
+                    pc_lits.len(),
+                    crate::verify::viz::dump_term(ctx, bool_id, 40),
+                );
+            }
+            return Err(VerifyError::AssertionFailed);
         }
-        return Err(VerifyError::AssertionFailed);
+        if let Some(front) = front {
+            ctx.assume_guarded(front, pc_lits.iter().rev().copied());
+        }
     }
     // Two slots that may hold one location need no fact here: the heap ties
     // their values itself, at a read that meets both or at an exhale that
@@ -832,6 +837,9 @@ struct SlotWalk<'a> {
     scale: Option<Scale>,
     pc_lits: &'a [(Id, Polarity)],
     frame_only: bool,
+    /// Whether the resource's boolean holds, for the takes of a consume: it is proven after
+    /// them, and has every condition in front of a slot.
+    front: Option<Id>,
 }
 
 /// What one walked footprint slot contributes: its value (seen by later slots
@@ -1189,8 +1197,12 @@ fn walk_qp_slot(
                 // Not under `guards`: the walk goes on with this heap on every path. If
                 // a branch in front of the set is not taken, nothing was given away, so
                 // a heap without the set would be wrong there.
-                let (out, map) =
-                    heap.consume(ctx, Access::Set(spec), ConsumeMode::Take, w.pc_lits)?;
+                let (out, map) = heap.consume(
+                    ctx,
+                    Access::Set(spec),
+                    ConsumeMode::Take { front: w.front },
+                    w.pc_lits,
+                )?;
                 *heap = out;
                 (None, map, None)
             };
@@ -1399,10 +1411,12 @@ fn apply_slot_perm(
     };
     *heap = match w.direction {
         Direction::Consume => {
-            let (out, taken) = heap.consume(ctx, access, ConsumeMode::Take, w.pc_lits)?;
+            let (out, taken) =
+                heap.consume(ctx, access, ConsumeMode::Take { front: w.front }, w.pc_lits)?;
             // The slot value was read before (from the walk's source heap) and
             // the consume read the same location of the same state: they agree
-            // where something was taken (see [`Heap::consume`]).
+            // where something was taken (see [`Heap::consume`]). Also where `w.front`
+            // fails, since that enough is held was shown without it.
             if ctx.egraph.find(taken.id) != ctx.egraph.find(value.id) {
                 let eq = expr!(ctx, { taken.id } == { value.id });
                 let guards = w.pc_lits.iter().rev().copied();
@@ -1456,10 +1470,10 @@ fn eval_sub_yield(
     // permission it took, and (certificate walks) its provenance.
     let access = Access::Single {
         loc: l,
-        perm: cperm.clone(),
+        perm: cperm,
         held: None,
     };
-    let (out, taken) = base_h.consume(ctx, access, ConsumeMode::Take, &pc_lits)?;
+    let (out, taken) = base_h.consume(ctx, access, ConsumeMode::Take { front: None }, &pc_lits)?;
     if ctx.recipe.is_some() && taken.recipe.is_none() {
         return Err(VerifyError::Unimplemented(
             "purify: consume of an unheld location",
@@ -1469,6 +1483,7 @@ fn eval_sub_yield(
     state.push_heap(out);
 
     // Presence is `0 < perm`, built from the permission the instruction names.
+    // Where it fails, `held` means nothing ([`Heap::consume`]), and the option does not have it.
     // For a literal amount it const-folds to `true` and `option_member` collapses
     // to a bare `Some`, so the paired `inhale`'s unwrap peels with no proof goal.
     let present = cperm.is_held(ctx);
@@ -2676,6 +2691,7 @@ pub(crate) fn verify_method(
             certs,
             eval_method_inst,
         )?;
+        ctx.record_unreachable_block();
         // Dead-arm tagging: if the block's cube is now refuted in the ground
         // graph (an unreachable arm — e.g. after `inhale false` unioned a reach
         // flag with `false`), tag the block so a downstream join merge drops its
@@ -2703,12 +2719,6 @@ pub(crate) fn verify_method(
         }
     }
     ctx.end_block();
-    if let Some(t) = crate::verify::heap::MergeTrace::take() {
-        eprintln!(
-            "[merge-trace] {method_name}: selects_built={} zero_leaves={} max_depth={}",
-            t.selects_built, t.zero_leaves, t.max_depth
-        );
-    }
     Ok(())
 }
 
@@ -3134,12 +3144,8 @@ fn inst_obligations(
             let Some(l) = state.loc(ctx, loc) else {
                 return vec![(expr!(ctx, false), VerifyError::InsufficientPermission)];
             };
-            // A chunk set's body evaluated once already, at its inhale.
-            let framing = heap
-                .framing(ctx, &l, pc_lits)
-                .unwrap_or_else(|e| panic!("quantified chunk body failed to re-evaluate: {e:?}"));
-            // Decided per leaf (a branch-structured held perm is never
-            // materialized); on failure a trivially-false goal carries the error.
+            let framing = heap.framing(ctx, &l, pc_lits);
+            // On failure a trivially-false goal carries the error.
             if !framing.frames(ctx) {
                 return vec![(expr!(ctx, false), VerifyError::InsufficientPermission)];
             }
@@ -3180,11 +3186,11 @@ fn inst_obligations(
                 return vec![];
             }
             let perm = eval_perm(ctx, state, perm);
-            let goal = expr!(ctx, (0 / 1) < r { perm });
-            vec![(
-                goal,
-                VerifyError::SideCondition("permission must be positive"),
-            )]
+            if prove_positive(ctx, perm, pc_lits, Obligation::PermAmount) {
+                return vec![];
+            }
+            let error = VerifyError::SideCondition("permission must be positive");
+            vec![(expr!(ctx, false), error)]
         }
         // Slot ops carry no boolean, so moving zero permission says nothing and
         // is legal — and they carry every gated amount (`b ? 1/1 : 0` is exactly
@@ -3196,13 +3202,17 @@ fn inst_obligations(
                 return vec![];
             }
             let perm = eval_perm(ctx, state, perm);
-            let zero = expr!(ctx, 0 / 1);
-            // Permission must not be negative: not (perm < 0).
-            let goal = expr!(ctx, not({ perm } < r { zero }));
-            vec![(
-                goal,
-                VerifyError::SideCondition("permission may be negative"),
-            )]
+            // The operation adds this to what is held at the address, or takes it from there.
+            // Under a condition that has to be found first: an equality that was assumed
+            // makes two locations one only once the rules have run.
+            if ctx.egraph.known(perm).is_none() {
+                ctx.saturate();
+            }
+            if prove_not_negative(ctx, perm, pc_lits, Obligation::PermAmount) {
+                return vec![];
+            }
+            let error = VerifyError::SideCondition("permission may be negative");
+            vec![(expr!(ctx, false), error)]
         }
         // A pure expression's own side conditions: a divisor, a map key, a
         // sequence index (shared with the quantifier bodies' checked walk).

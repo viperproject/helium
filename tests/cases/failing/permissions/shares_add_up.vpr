@@ -1,0 +1,62 @@
+// suite: no-z3
+// Shares that are held under different conditions do not add up to more than they are.
+
+field f: Int
+
+predicate P(x: Ref) { acc(x.f) }
+
+function read_if(x: Ref, b: Bool): Int
+  requires b ==> acc(x.f, 1/2)
+
+method not_too_much(x: Ref, y: Ref, b: Bool)
+{
+  inhale !b ==> acc(x.f, 1/2)
+  inhale acc(y.f, 1/2)
+  assume x == y
+  assert b //~ ERROR: assertion failed
+}
+
+method not_the_same(x: Ref, y: Ref, b: Bool)
+{
+  if (!b) { inhale acc(x.f) }
+  inhale acc(y.f, 1/2)
+  assert b //~ ERROR: assertion failed
+}
+
+// A function needs some share, so nothing at all has to be held where one of these is called.
+function not_on_every_path(x: Ref, b: Bool, c: Bool): Int
+  requires (b && c ==> acc(x.f)) && (c ? acc(x.f, 1/4) : acc(x.f, none))
+{ read_if(x, b) } //~ ERROR: insufficient permission
+
+function not_under_the_negation(x: Ref, b: Bool, c: Bool): Int
+  requires (b ==> acc(x.f, 1/2)) && (b && c ==> acc(x.f, 1/2))
+{ read_if(x, !b) } //~ ERROR: insufficient permission
+
+function nothing_where_both_are_false(x: Ref, b: Bool, c: Bool): Int
+  requires (b ==> acc(x.f, 1/4)) && (c ==> acc(x.f, 1/4))
+{ x.f } //~ ERROR: insufficient permission
+
+function another_value(x: Ref, b: Bool, c: Bool): Int
+  requires b || c ==> acc(x.f)
+  ensures result == read_if(x, b || c) //~ ERROR: assertion failed
+{ read_if(x, b || c) + 1 }
+
+method unfolded_too_much(x: Ref, a: Bool)
+  requires acc(P(x), 1/4)
+{ unfold acc(P(x), a ? 1/2 : 1/4) } //~ ERROR: insufficient permission
+
+method folded_too_much(x: Ref, a: Bool)
+  requires acc(x.f, 1/4)
+{ fold acc(P(x), a ? 1/2 : 1/4) } //~ ERROR: insufficient permission
+
+method looked_into_too_much(x: Ref, a: Bool)
+  requires acc(P(x), 1/4)
+{ assert unfolding acc(P(x), a ? 1/2 : 1/4) in x.f == x.f } //~ ERROR: insufficient permission
+
+method one_of_three_too_much(r: Ref, x0: Ref, x1: Ref, x2: Ref, b0: Bool, b1: Bool, b2: Bool)
+  requires (b0 ==> acc(x0.f, 1/2)) && (b1 ==> acc(x1.f, 1/2)) && (b2 ==> acc(x2.f, 1/4))
+  requires (b0 && r == x0) || (b1 && r == x1) || (b2 && r == x2)
+{
+  exhale acc(r.f, 1/4)
+  exhale acc(r.f, 1/4) //~ ERROR: insufficient permission
+}

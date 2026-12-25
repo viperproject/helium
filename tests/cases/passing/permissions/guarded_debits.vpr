@@ -1,0 +1,180 @@
+// suite: no-z3
+// What is left after guarded debits is known on every path, without a solver.
+
+field f: Int
+
+method independent(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  exhale b ==> acc(x.f, 1/4)
+  exhale c ==> acc(x.f, 1/4)
+  exhale acc(x.f, 1/2)
+}
+
+// Exactly one of the last two debits applies.
+method exclusive(x: Ref, b: Bool, c: Bool) returns (v: Int)
+  requires b ? acc(x.f) : acc(x.f, 1/2)
+{
+  exhale c ==> acc(x.f, 1/4)
+  exhale !c ==> acc(x.f, 1/4)
+  v := x.f
+}
+
+method overlapping(x: Ref, b: Bool, c: Bool, d: Bool)
+  requires acc(x.f)
+{
+  exhale b && c ==> acc(x.f, 1/2)
+  exhale !c ==> acc(x.f, 1/4)
+  exhale d ==> acc(x.f, 1/4)
+  exhale acc(x.f, 1/4)
+}
+
+method write_where_nothing_was_taken(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  exhale b ==> acc(x.f, 1/4)
+  exhale b && c ==> acc(x.f, 1/4)
+  if (!b) { x.f := 1 }
+}
+
+method symbolic(x: Ref, b: Bool, p: Perm)
+  requires none < p && acc(x.f, p) && acc(x.f, 1/2)
+{
+  exhale b ==> acc(x.f, p)
+  exhale !b ==> acc(x.f, p)
+  exhale acc(x.f, 1/2)
+}
+
+method fractions(x: Ref, a: Ref, b: Ref, p: Perm, q: Perm)
+  requires none < p && none < q && acc(x.f, p) && acc(x.f, q)
+  requires none < p / 3 && none < q / 2
+{
+  exhale acc(x.f, p / 3)
+  exhale a == b ==> acc(x.f, p / 3)
+  exhale a == x ==> acc(x.f, q / 2)
+  exhale acc(x.f, p / 3)
+  var v: Int := x.f
+}
+
+// The second exhale takes from both the set and the single location.
+method split_over_two_holders(xs: Set[Ref], x: Ref, b: Bool)
+  requires forall y: Ref :: {y.f} y in xs ==> acc(y.f, 1/2)
+  requires x in xs && acc(x.f, 1/2)
+{
+  exhale b ==> acc(x.f, 1/4)
+  exhale acc(x.f, 3/4)
+  exhale !b ==> acc(x.f, 1/4)
+}
+
+// Trying every combination of the guards would never end.
+method many(x: Ref, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool,
+            b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool,
+            b17: Bool, b18: Bool, b19: Bool, b20: Bool, b21: Bool, b22: Bool, b23: Bool, b24: Bool)
+  requires acc(x.f)
+{
+  exhale b1 ==> acc(x.f, 1/48)
+  exhale b2 ==> acc(x.f, 1/48)
+  exhale b3 ==> acc(x.f, 1/48)
+  exhale b4 ==> acc(x.f, 1/48)
+  exhale b5 ==> acc(x.f, 1/48)
+  exhale b6 ==> acc(x.f, 1/48)
+  exhale b7 ==> acc(x.f, 1/48)
+  exhale b8 ==> acc(x.f, 1/48)
+  exhale b9 ==> acc(x.f, 1/48)
+  exhale b10 ==> acc(x.f, 1/48)
+  exhale b11 ==> acc(x.f, 1/48)
+  exhale b12 ==> acc(x.f, 1/48)
+  exhale b13 ==> acc(x.f, 1/48)
+  exhale b14 ==> acc(x.f, 1/48)
+  exhale b15 ==> acc(x.f, 1/48)
+  exhale b16 ==> acc(x.f, 1/48)
+  exhale b17 ==> acc(x.f, 1/48)
+  exhale b18 ==> acc(x.f, 1/48)
+  exhale b19 ==> acc(x.f, 1/48)
+  exhale b20 ==> acc(x.f, 1/48)
+  exhale b21 ==> acc(x.f, 1/48)
+  exhale b22 ==> acc(x.f, 1/48)
+  exhale b23 ==> acc(x.f, 1/48)
+  exhale b24 ==> acc(x.f, 1/48)
+  exhale acc(x.f, 1/2)
+}
+
+// The same with amounts that no number is known for, each taken on one of two paths.
+method many_symbolic(x: Ref, p1: Perm, p2: Perm, p3: Perm, p4: Perm, p5: Perm, p6: Perm, p7: Perm, p8: Perm,
+                     p9: Perm, p10: Perm, p11: Perm, p12: Perm, p13: Perm, p14: Perm, p15: Perm, p16: Perm,
+                     b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool,
+                     b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool)
+  requires none < p1 && acc(x.f, p1)
+  requires none < p2 && acc(x.f, p2)
+  requires none < p3 && acc(x.f, p3)
+  requires none < p4 && acc(x.f, p4)
+  requires none < p5 && acc(x.f, p5)
+  requires none < p6 && acc(x.f, p6)
+  requires none < p7 && acc(x.f, p7)
+  requires none < p8 && acc(x.f, p8)
+  requires none < p9 && acc(x.f, p9)
+  requires none < p10 && acc(x.f, p10)
+  requires none < p11 && acc(x.f, p11)
+  requires none < p12 && acc(x.f, p12)
+  requires none < p13 && acc(x.f, p13)
+  requires none < p14 && acc(x.f, p14)
+  requires none < p15 && acc(x.f, p15)
+  requires none < p16 && acc(x.f, p16)
+{
+  exhale b1 ==> acc(x.f, p1)
+  exhale b2 ==> acc(x.f, p2)
+  exhale b3 ==> acc(x.f, p3)
+  exhale b4 ==> acc(x.f, p4)
+  exhale b5 ==> acc(x.f, p5)
+  exhale b6 ==> acc(x.f, p6)
+  exhale b7 ==> acc(x.f, p7)
+  exhale b8 ==> acc(x.f, p8)
+  exhale b9 ==> acc(x.f, p9)
+  exhale b10 ==> acc(x.f, p10)
+  exhale b11 ==> acc(x.f, p11)
+  exhale b12 ==> acc(x.f, p12)
+  exhale b13 ==> acc(x.f, p13)
+  exhale b14 ==> acc(x.f, p14)
+  exhale b15 ==> acc(x.f, p15)
+  exhale b16 ==> acc(x.f, p16)
+  exhale !b1 ==> acc(x.f, p1)
+  exhale !b2 ==> acc(x.f, p2)
+  exhale !b3 ==> acc(x.f, p3)
+  exhale !b4 ==> acc(x.f, p4)
+  exhale !b5 ==> acc(x.f, p5)
+  exhale !b6 ==> acc(x.f, p6)
+  exhale !b7 ==> acc(x.f, p7)
+  exhale !b8 ==> acc(x.f, p8)
+  exhale !b9 ==> acc(x.f, p9)
+  exhale !b10 ==> acc(x.f, p10)
+  exhale !b11 ==> acc(x.f, p11)
+  exhale !b12 ==> acc(x.f, p12)
+  exhale !b13 ==> acc(x.f, p13)
+  exhale !b14 ==> acc(x.f, p14)
+  exhale !b15 ==> acc(x.f, p15)
+  exhale !b16 ==> acc(x.f, p16)
+}
+
+// No two choices leave the same amount, and the last take can be given
+// only where every other guard is false.
+method different_amounts(x: Ref, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool)
+  requires acc(x.f)
+{
+  exhale b1 ==> acc(x.f, 1740/59340)
+  exhale b2 ==> acc(x.f, 1960/59340)
+  exhale b3 ==> acc(x.f, 1984/59340)
+  exhale b4 ==> acc(x.f, 1583/59340)
+  exhale b5 ==> acc(x.f, 1853/59340)
+  exhale b6 ==> acc(x.f, 1464/59340)
+  exhale b7 ==> acc(x.f, 1914/59340)
+  exhale b8 ==> acc(x.f, 1011/59340)
+  exhale b9 ==> acc(x.f, 1838/59340)
+  exhale b10 ==> acc(x.f, 2749/59340)
+  exhale b11 ==> acc(x.f, 2346/59340)
+  exhale b12 ==> acc(x.f, 2456/59340)
+  exhale b13 ==> acc(x.f, 1530/59340)
+  exhale b14 ==> acc(x.f, 1487/59340)
+  exhale b15 ==> acc(x.f, 2300/59340)
+  exhale b16 ==> acc(x.f, 1455/59340)
+  if (!b1 && !b3 && !b5 && !b7 && !b9 && !b11 && !b13 && !b15) { exhale acc(x.f, 45175/59340) }
+}

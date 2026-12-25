@@ -1,0 +1,31 @@
+// Counterpart of passing/permissions/amount_from_a_quantifier.vpr.
+predicate P(x: Ref)
+function q(i: Int): Perm
+function h(i: Int): Bool
+
+method at_the_location(x: Ref, y: Ref, i: Int, j: Int)
+  requires forall k: Int :: { q(k), h(k) } q(k) >= none
+  requires q(i) >= none && 2 * i == 2 * j && h(j)
+  requires acc(P(y), 1/2) && acc(P(x), q(i))
+{
+  exhale acc(P(x), wildcard) //~ ERROR: insufficient permission
+}
+
+method at_an_alias(x: Ref, y: Ref, z: Ref, i: Int, j: Int)
+  requires forall k: Int :: { q(k), h(k) } q(k) > none
+  requires q(i) >= none && 2 * i == 2 * j && h(j)
+  requires acc(P(z), 1/2) && acc(P(x), q(i))
+{
+  if (x == y) {
+    exhale acc(P(y), wildcard)
+    exhale acc(P(z), 3/4) //~ ERROR: insufficient permission
+  }
+}
+
+method in_a_set(s: Set[Ref], x: Ref, z: Ref, i: Int, j: Int)
+  requires forall k: Int :: { q(k), h(k) } q(k) > none
+  requires q(i) >= none && 2 * i == 2 * j && h(j)
+  requires acc(P(z), 1/2) && forall r: Ref :: { r in s } r in s ==> acc(P(r), q(i))
+{
+  exhale acc(P(x), wildcard) //~ ERROR: insufficient permission
+}

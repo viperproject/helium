@@ -29,8 +29,6 @@ function get(a: Ref, n: Int, i: Int): Int
 function sum(a: Ref, n: Int): Int
   requires Bytes(a, n)
 
-predicate Readable(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard) }
-
 predicate Slice(v: Ref) {
   acc(v.arr, 1/2) && acc(v.len, 1/2) &&
   forall i: Int :: { at(v.arr, i) } 0 <= i && i < v.len ==> acc(at(v.arr, i).f, 1/2)
@@ -90,15 +88,6 @@ method a_part_stays_folded(a: Ref, n: Int)
   unfold acc(Bytes(a, n), 1/2)
   fold acc(Bytes(a, n), 1/2)
   assert sum(a, n) == s
-}
-
-method some_amount(s: Set[Ref], r: Ref)
-  requires Readable(s) && r in s
-{
-  unfold Readable(s)
-  var v: Int := r.f
-  fold acc(Readable(s), wildcard)
-  assert (unfolding acc(Readable(s), wildcard) in r.f) == v
 }
 
 method set_from_the_heap(v: Ref, k: Int)

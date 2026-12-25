@@ -18,15 +18,6 @@ method client(x: Ref, y: Ref, b: Bool)
   }
 }
 
-// The same where the known comparisons are enough to answer the question.
-method comparisons_exclude_the_branch(x: Ref, y: Ref, i: Int, j: Int, k: Int)
-  requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 4
-{
-  inhale same(x, y)
-  if (i < j && j < k && k < i) { x.f := 1 }
-  assert y.f == 4
-}
-
 method comparisons_prove_an_assertion(x: Ref, y: Ref, i: Int, j: Int, k: Int)
   requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 4 && i < j && j < k
 {

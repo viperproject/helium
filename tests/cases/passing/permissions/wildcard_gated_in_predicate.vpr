@@ -6,9 +6,9 @@
 //
 //     Perm::Ite(b, Wildcard, Amount(0))
 //
-// so the consume has to treat each arm by itself: the `wildcard` arm asks for some
-// share (`debit_wildcard`), the other for nothing. A slot that is taken as one
-// amount gets the rule for concrete amounts instead (`prove_sufficient`).
+// so the `wildcard` arm asks for some share (`view::Shares::left`) and the other
+// for nothing. A slot whose amount no longer says where it is a `wildcard` gets the
+// rule for fixed amounts instead (`prove_sufficient`).
 //
 // `fold_when_gated_off` holds NO permission and must still verify: with the gate
 // false the slot's amount is `0`, so nothing is demanded. The companion rejection --
