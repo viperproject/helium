@@ -351,7 +351,7 @@ fn mint_and_assume_inverse_axiom(
                 own_tys: vec![],
                 groups: c.groups,
                 insts: c.insts,
-                res,
+                says: vec![res],
                 guard: None,
             };
             let rid = ctx.alloc.add_fresh_recipe(recipe, c.calls);

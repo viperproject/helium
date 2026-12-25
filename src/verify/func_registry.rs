@@ -89,8 +89,8 @@ pub enum FuncPreToken {
     /// `f%pre`, minted on first use.
     PreToken(FuncId),
     /// An uninterpreted function with no contract: no precondition, no
-    /// postcondition and no body. A token would gate nothing (no unfold rule, no
-    /// post fact), so none is minted and none is released at its calls. Decided
+    /// postcondition and no body. A token would gate nothing (no axiom about
+    /// the function), so none is minted and none is released at its calls. Decided
     /// once, for every function, in [`FuncRegistry::new`].
     Unconstrained,
 }
@@ -129,10 +129,6 @@ pub struct FuncRegistry {
     /// The tester `Adt::Ctor?` of each `(head, variant)`: the discriminator
     /// `x.isCtor`, one `Bool` function per variant.
     adt_is: HashMap<(MemberId, usize), FuncId>,
-    /// Limited-function twin id per recursive function (see
-    /// [`FuncRegistry::limited`]): an uninterpreted `f'` with no unfold rule,
-    /// used to break recursive unfolding.
-    limited: HashMap<MemberId, FuncId>,
     /// Precondition-token id keyed on the **function member**, over the
     /// function's own args `fargs`. Minted identically for every function flavour
     /// except an unconstrained one ([`FuncPreToken::Unconstrained`], entered up
@@ -357,7 +353,6 @@ impl FuncRegistry {
             cons: HashMap::default(),
             proj: HashMap::default(),
             adt_is: HashMap::default(),
-            limited: HashMap::default(),
             fn_pre_token: HashMap::default(),
             made_token: HashMap::default(),
             open_token: HashMap::default(),
@@ -394,25 +389,17 @@ impl FuncRegistry {
         adt_function(&self.adt_is, "tester", (adt, variant))
     }
 
-    /// The limited-function twin id `f'` of recursive function `func` (minting it
-    /// on first use). `f'` is **uninterpreted** — no unfold rule is ever
-    /// registered for it — so a recursive call routed through `f'` never unfolds
-    /// further, bounding saturation. A full `f`'s unfold rule additionally frames
-    /// `f(x) == f'(x)` so a materialized `f(x)` value flows to its twin. `name` is
-    /// the function's source name (the registry holds no interner), used only for
-    /// the display label `name#lim`.
-    pub fn limited(&mut self, func: MemberId, name: &str) -> FuncId {
-        if let Some(&id) = self.limited.get(&func) {
-            return id;
-        }
-        let id = self.mint(format!("{name}#lim"), FuncKind::Limited(func));
-        self.limited.insert(func, id);
-        id
+    /// Mint the limited twin `f'` of a function of a recursion cycle
+    /// ([`RecursiveScc::callee`](crate::verify::declaration::RecursiveScc::callee)),
+    /// once per function. `name` is the source name of `f` (the registry holds no
+    /// interner), for the display label `name#lim`.
+    pub(crate) fn mint_limited(&mut self, func: MemberId, name: &str) -> FuncId {
+        self.mint(format!("{name}#lim"), FuncKind::Limited(func))
     }
 
     /// The uniform **function** precondition token `f%pre` (minting it on first
     /// use), keyed on the function member and applied to the function's own args
-    /// `fargs`. Uninterpreted — no unfold rule — it is only ever *added* (present)
+    /// `fargs`. Uninterpreted, it is only ever *added* (present)
     /// at a genuine value-position call line; its presence is the trigger that
     /// lets [`crate::verify::rewrite::function`] unfold `f(fargs)==body` (for an
     /// opaque function `f%open` does that, see [`Self::open_token`]).

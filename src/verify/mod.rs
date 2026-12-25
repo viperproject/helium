@@ -223,14 +223,13 @@ pub fn verify_with_stats(
     // call sites rather than re-walking the body.
     let mut certs: crate::dhash::HashMap<vmir::MemberId, cert::ResourceDefinition> =
         crate::dhash::HashMap::default();
-    // What each function exports (its contract, and its definition if the body
-    // verified), cached in dependency order (callees before callers).
-    // `declaration::grow_base` installs one lazy unfold rule per entry here, in the
-    // graph that every later unit starts from (see `rewrite::install_unfold`). The
-    // rule installs the definitional equality `f(args) == body` (behind the call's
-    // `f%pre(args)` token) once a called `FuncApp(f, ..)` occurrence is seen during
-    // that unit's own saturation.
-    let mut fn_certs: crate::dhash::HashMap<vmir::MemberId, rewrite::PublishedDef> =
+    // What each function exports (the axiom of its contract, and its definition if the
+    // body verified), cached in dependency order (callees before callers).
+    // `declaration::grow_base` installs these axioms in the graph that every later unit
+    // starts from (see `rewrite::function`). A definition `f(args) == body` (behind the
+    // call's `f%pre(args)` token) is instantiated once a call is seen during that unit's
+    // own saturation.
+    let mut fn_certs: crate::dhash::HashMap<vmir::MemberId, declaration::FunctionAxioms> =
         crate::dhash::HashMap::default();
     // Shared function-id registry: one per run so ADT/builtin ids stay
     // consistent across certificate grafts. Threaded `&mut` into each unit.
@@ -281,14 +280,11 @@ pub fn verify_with_stats(
             continue;
         }
         // A recursion cycle (multi-member SCC, or a self-looping singleton) is a
-        // batch of functions verified together: each with its in-SCC calls routed
-        // to limited twins (uninterpreted during the batch), and all their
-        // certificates inserted into `fn_certs` only after the whole batch is
-        // verified — so no member sees another's (or its own) unfold rule while
-        // being verified, which is what makes recursion terminate.
-        let recursive = is_cycle(&group);
-        let scc =
-            recursive.then(|| declaration::RecursiveScc::publish(program, &group, &mut alloc));
+        // batch of functions verified together: their axioms are inserted into
+        // `fn_certs` only after the whole batch is verified, so a member's calls
+        // into the cycle have no definition while it is verified.
+        let scc = is_cycle(&group)
+            .then(|| declaration::RecursiveScc::publish(program, &group, &mut alloc));
         let mut group_certs = Vec::new();
         // The resource or contract of this group that failed, if any.
         let mut failed = None;
@@ -317,16 +313,24 @@ pub fn verify_with_stats(
                         &mut base,
                         &mut alloc,
                     );
-                    let cert = match &verified {
-                        Ok(cert) => *cert,
+                    let (axioms, verdict) = match verified {
+                        Ok(axioms) => (axioms, Ok(())),
                         // Callers still get the contract, but not the definition.
-                        Err(_) => declaration::contract_post_definition(
-                            &mut alloc, program, id, f, recursive,
-                        ),
+                        Err(e) => {
+                            let axioms = declaration::function_axioms(
+                                &mut alloc,
+                                program,
+                                id,
+                                f,
+                                None,
+                                scc.as_ref(),
+                            );
+                            (axioms, Err(e))
+                        }
                     };
-                    group_certs.extend(cert.map(|cert| (id, cert)));
+                    group_certs.extend(axioms.map(|axioms| (id, axioms)));
                     // An abstract function has nothing to verify: no result row.
-                    f.body.is_some().then_some(verified.map(drop))
+                    f.body.is_some().then_some(verdict)
                 }
                 vmir::Declaration::Method(m) => Some(declaration::verify_method(
                     program, config, &name, m, &certs, &fn_certs, &mut base, &mut alloc,

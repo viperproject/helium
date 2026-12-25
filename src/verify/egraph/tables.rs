@@ -32,13 +32,12 @@ pub(crate) enum Table {
     Field,
     /// `(projection, types, x) -> 0`: somebody asks for that field.
     Wanted,
-    /// `(function, its pre-token) -> definition` to unfold.
-    Unfold,
-    /// `(function, its pre-token) -> definition` whose postcondition to state.
-    Post,
-    /// `(function) -> what holds at every application of it`: it equals its limited
-    /// twin, or the closed quantifier that defines it is true.
-    Everywhere,
+    /// `(first, last, axiom) -> 0`: a quantifier about a function, and the
+    /// functions of the first and the last term of its trigger.
+    Axiom,
+    /// `(function) -> a closed quantifier`, which is stated in a graph where the
+    /// function is applied.
+    Definition,
     /// `(function, i, types, x) -> class`: the argument at the `i`-th injective
     /// parameter, of the application of the function that is in the class `x`.
     InjectiveArg,
@@ -55,7 +54,7 @@ pub(crate) enum Table {
 }
 
 /// Every table that is not stated per number of arguments.
-const FIXED: [Table; 12] = [
+const FIXED: [Table; 11] = [
     Table::Bin,
     Table::Ite,
     Table::Cast,
@@ -63,9 +62,8 @@ const FIXED: [Table; 12] = [
     Table::Value,
     Table::Field,
     Table::Wanted,
-    Table::Unfold,
-    Table::Post,
-    Table::Everywhere,
+    Table::Axiom,
+    Table::Definition,
     Table::InjectiveArg,
     Table::MapRead,
 ];
@@ -80,11 +78,10 @@ impl Table {
             Table::Value => 4,
             Table::Field => 5,
             Table::Wanted => 6,
-            Table::Unfold => 7,
-            Table::Post => 8,
-            Table::Everywhere => 9,
-            Table::InjectiveArg => 10,
-            Table::MapRead => 11,
+            Table::Axiom => 7,
+            Table::Definition => 8,
+            Table::InjectiveArg => 9,
+            Table::MapRead => 10,
             Table::App(n) => FIXED.len() + 2 * n,
             Table::Depth(n) => FIXED.len() + 2 * n + 1,
         }
@@ -101,8 +98,8 @@ impl Table {
             Table::Value => vec![true, false],
             Table::Field => vec![false, false, true, true],
             Table::Wanted => vec![false, false, true, false],
-            Table::Unfold | Table::Post => vec![false; 3],
-            Table::Everywhere | Table::MapRead => vec![false; 2],
+            Table::Axiom => vec![false; 4],
+            Table::Definition | Table::MapRead => vec![false; 2],
             Table::InjectiveArg => vec![false, false, false, true, true],
             Table::App(n) => {
                 let mut cols = vec![false; 2];

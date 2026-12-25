@@ -96,9 +96,9 @@ pub struct VerifyStats {
     /// Quantifier instances skipped because the recipe's guard (a collection
     /// axiom's) was not yet true (counted each time one is tried).
     pub inst_guard_skips: u64,
-    /// Complete trigger matches the forall rule found within the generation
-    /// bound (counted each time a match finds one, so a match re-found on every
-    /// iteration counts every time).
+    /// Complete trigger matches of quantifiers found within the generation bound
+    /// (counted each time a match finds one, so a match re-found on every
+    /// iteration counts every time). What a function says is a quantifier, too.
     pub inst_matches: u64,
     /// Of [`VerifyStats::inst_matches`], those whose instance was already built
     /// (a memo hit): pure re-matching work.

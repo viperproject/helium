@@ -64,7 +64,9 @@ pub(crate) struct QuantRecipe {
     /// Alternative trigger groups; each group is a conjunctive multi-pattern.
     pub(crate) groups: Vec<Vec<PreparedTrigger>>,
     pub(crate) insts: Vec<AxiomInst>,
-    pub(crate) res: Val,
+    /// What it says of its binders: all of these. A quantifier of the program says
+    /// one thing, its body's result.
+    pub(crate) says: Vec<Val>,
     /// The condition an instance waits for (see [`Guard`]). Only the built-in
     /// collection axioms (`verify::coll_axioms`) have one, for conjuncts that
     /// are not trigger terms; a program's quantifier waits only through its
@@ -193,6 +195,8 @@ impl RecipeTable {
     ///   instances take a term apart (`(s ++ t)[i]` into `s[i]` and `t[i - |s|]`),
     ///   so a chain is as long as the term is deep, and cutting it would send
     ///   every read through two writes to Z3.
+    /// - The axioms of functions have none: what one builds is as deep as the
+    ///   call (`rewrite::function`), so no chain gets longer.
     pub(crate) fn limits(&self, id: RecipeId) -> &[SetLimit] {
         &self.limits[id]
     }
@@ -235,8 +239,8 @@ impl RecipeTable {
         id
     }
 
-    /// Add the built-in axiom `recipe`, which has no limits.
-    fn push_builtin(&mut self, symbols: &Symbols, recipe: QuantRecipe) -> RecipeId {
+    /// Add the axiom `recipe`, which has no limits and states no calls.
+    fn push_axiom(&mut self, symbols: &Symbols, recipe: QuantRecipe) -> RecipeId {
         let limits = vec![None; recipe.groups.len()].into();
         self.push(symbols, recipe, limits, None, None)
     }
@@ -256,7 +260,7 @@ impl RecipeTable {
         if self.coll_axioms[kind as usize].is_none() {
             let recipes =
                 crate::verify::builtin_axioms::recipes(kind, skolems, antecedent_triggers);
-            let ids = recipes.into_iter().map(|r| self.push_builtin(symbols, r));
+            let ids = recipes.into_iter().map(|r| self.push_axiom(symbols, r));
             self.coll_axioms[kind as usize] = Some(ids.collect());
         }
         self.coll_axioms[kind as usize]
@@ -277,7 +281,7 @@ impl RecipeTable {
         }
         let ids: Vec<_> = crate::verify::builtin_axioms::value_map::recipes(kind, f)
             .into_iter()
-            .map(|(func, r)| (func, self.push_builtin(symbols, r)))
+            .map(|(func, r)| (func, self.push_axiom(symbols, r)))
             .collect();
         self.value_map_axioms.insert(kind.clone(), ids.clone());
         ids
@@ -362,6 +366,12 @@ impl FuncRegistry {
     pub(crate) fn add_fresh_recipe(&mut self, recipe: QuantRecipe, calls: Vec<Call>) -> RecipeId {
         let limits = vec![DEFAULT_SET_LIMIT; recipe.groups.len()].into();
         self.add_recipe(recipe, limits, None, calls)
+    }
+
+    /// Add an axiom about a function (`declaration::function_axioms`).
+    pub(crate) fn add_function_axiom(&mut self, axiom: QuantRecipe) -> RecipeId {
+        let symbols = self.symbols();
+        self.recipes.push_axiom(&symbols, axiom)
     }
 }
 
@@ -494,7 +504,7 @@ pub(crate) fn intern(
                 own_tys,
                 groups,
                 insts,
-                res,
+                says: vec![res],
                 guard: None,
             };
             let id = alloc.add_recipe(recipe, limits, first, calls);

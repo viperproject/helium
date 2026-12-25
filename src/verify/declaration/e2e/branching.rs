@@ -60,8 +60,8 @@ method client(r: Ref, c: Bool)
 
 // ---- `f%pre` token release under the call's path condition -----------------
 //
-// A call site mints the callee's `f%pre(args)` token: its *presence* lets the
-// unfold rule materialize the callee's body here, its *truth* releases the
+// A call site mints the callee's `f%pre(args)` token: its *presence* lets
+// the callee's body be materialized here, its *truth* releases the
 // resulting axioms (`tok ==> f == body`, `tok ==> each exported fact`). The truth
 // is assumed under the call's path condition, so a call under a ternary or an
 // implication must not release the callee's facts onto a sibling intra-block

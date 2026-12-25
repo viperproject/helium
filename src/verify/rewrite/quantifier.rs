@@ -67,7 +67,7 @@ pub(crate) enum TermHead {
 }
 
 impl TermHead {
-    fn parts(&self) -> (Head, &[Type]) {
+    pub(super) fn parts(&self) -> (Head, &[Type]) {
         match self {
             TermHead::Func { func, type_args } => (Head::Func(*func), type_args),
             TermHead::Coll(tys, op) => (Head::Coll(*op), tys),
@@ -116,11 +116,11 @@ impl PreparedTrigger {
 /// interned. The triggers become rules ([`install_quantifier`]).
 pub(crate) struct CompiledRecipe {
     /// Its triggers become the rules, and its arities split the temps of a match.
-    source: Arc<QuantRecipe>,
+    pub(super) source: Arc<QuantRecipe>,
     /// Captures and binders: the leading temps of the body.
     n_seed: usize,
     body: Body,
-    res: Operand,
+    says: Box<[Operand]>,
     calls: Option<CompiledCalls>,
     /// The steps and the conjuncts of the condition an instance waits for.
     guard: Option<(Body, Box<[Operand]>)>,
@@ -140,7 +140,7 @@ impl CompiledRecipe {
             counted_as: table.quantifier(rid),
             n_seed: recipe.n_caps + recipe.bound.len(),
             body: Body::compile(symbols, &recipe.insts),
-            res: operand(symbols, &recipe.res),
+            says: recipe.says.iter().map(|v| operand(symbols, v)).collect(),
             calls: calls.map(|calls| CompiledCalls::compile(symbols, calls)),
             guard: recipe.guard.as_ref().map(|g| {
                 let conds = g.conds.iter().map(|c| operand(symbols, c)).collect();
@@ -485,12 +485,33 @@ impl Match<'_> {
                 recipe.source.n_caps,
             );
         }
-        let res = b.operand(&vals, recipe.res);
-        let fact = b.implies(self.quantifier, res);
-        b.assume(fact);
+        for &says in &recipe.says {
+            let says = b.operand(&vals, says);
+            let fact = b.implies(self.quantifier, says);
+            b.assume(fact);
+        }
         b.host.building = outer;
         Ok(())
     }
+}
+
+/// Build the instance at `seed` of `rid`, a quantifier that is always true and
+/// waits for nothing, with what it builds of generation `generation`.
+pub(super) fn instantiate_axiom<R: Rows>(
+    b: &mut Builder<'_, R>,
+    rid: RecipeId,
+    seed: &[Id],
+    generation: GenerationId,
+) {
+    let m = Match {
+        rid,
+        quantifier: TRUE,
+        payload: TysId::NONE,
+        tys: TysId::NONE,
+        seed,
+    };
+    m.instantiate(b, generation)
+        .expect("an axiom about a function has no guard");
 }
 
 /// What the answer of a guard depends on: it may hold once any of it is

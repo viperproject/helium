@@ -113,7 +113,7 @@ fn axiom(
                 .collect(),
         ],
         insts: steps.insts,
-        res,
+        says: vec![res],
         guard: None,
     }
 }
