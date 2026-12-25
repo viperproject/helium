@@ -131,20 +131,21 @@ impl MergeTrace {
 ///
 /// Recursive operations over the tree should not match on `Gate` themselves:
 /// [`ChunkPerm::shape`] presents it as the branch on its outermost literal.
-/// What a resource body's permissions are multiplied by: the amount the
-/// resource is unfolded, inhaled or exhaled at.
+/// What permissions are multiplied by: the amount that a resource is unfolded, inhaled
+/// or exhaled at, or a quantified permission's own `wildcard`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Scale {
     /// A fixed amount: `1/2`, a symbolic `p`.
     Amount(Id),
-    /// A `wildcard`, evaluated to a fresh positive amount. Every leaf it scales
+    /// A `wildcard`, evaluated to a fresh positive amount, or to `1/1` where only some
+    /// positive share is asked for and nothing is taken. Every leaf it scales
     /// is wildcard-derived, whatever its own amount was, so a later take from
     /// it debits a fresh smaller share rather than a fixed amount.
     Wildcard(Id),
 }
 
 impl Scale {
-    /// The amount's term (the fresh positive amount, for a `wildcard`).
+    /// The amount's term (positive, for a `wildcard`).
     pub(crate) fn amount(self) -> Id {
         match self {
             Scale::Amount(id) | Scale::Wildcard(id) => id,

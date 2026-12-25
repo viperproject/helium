@@ -1,34 +1,46 @@
 use super::*;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Decreases {
     pub kind: Option<DecreasesKind>,
     pub guard: Option<Exp>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum DecreasesKind {
     Star,
     Underscore,
     Exp(Vec<Exp>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum InferenceType {
     Unknown,
     Infer(rusttyc::TcKey),
     Impure,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Exp {
-    pub ty: InferenceType,
-    pub kind: Box<ExpKind>,
     /// The annotations written before it (`@key("value") e`).
     pub annotations: Annotations,
+    pub ty: InferenceType,
+    pub kind: Box<ExpKind>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+impl Exp {
+    /// Put `annotations`, written in front of it, on the expression, before its own. An
+    /// ascription `(e: T)` only says what type `e` has, so they are on `e`, as in Viper.
+    pub fn annotate(&mut self, annotations: Annotations) {
+        let mut on = self;
+        while let ExpKind::Ascribe(e, _) = &mut *on.kind {
+            on = e;
+        }
+        on.annotations.0.splice(0..0, annotations.0);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum ExpKind {
     Const(ConstKind),
     /// x
@@ -105,13 +117,13 @@ pub enum ExpKind {
     Unsupported(&'static str),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum StarOrNames {
     Star,
     Names(Vec<Ident>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum ExpCallKind {
     Function,
     DomainFunction,
@@ -119,7 +131,7 @@ pub enum ExpCallKind {
     AdtConstructor,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Call {
     /// `None` until the names are resolved.
     pub kind: Option<ExpCallKind>,
@@ -127,7 +139,7 @@ pub struct Call {
     pub args: Vec<Exp>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum ConstKind {
     Bool(bool),
     Int(num::BigInt),
@@ -137,13 +149,13 @@ pub enum ConstKind {
     Wildcard,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum QuantifierKind {
     Forall,
     Exists,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct AccExp {
     /// Either a field or a predicate call
     pub loc: Exp,
@@ -151,7 +163,7 @@ pub struct AccExp {
     pub perm: Exp,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Drive, DriveMut)]
 pub enum BinOp {
     Implies,
     Or,
@@ -181,7 +193,7 @@ pub enum BinOp {
     InhaleExhale,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Drive, DriveMut)]
 pub enum UnOp {
     Not,
     Neg,
@@ -191,24 +203,24 @@ pub enum UnOp {
 }
 
 /// One `k := v` of a map literal.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct MapEntry {
     pub key: Exp,
     pub value: Exp,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Trigger {
     pub exp: Vec<Exp>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum ResAccess {
     Loc(Exp),
     Exp(AccExp),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum IndexOp {
     Index(Exp),
     LowerBound(Exp),

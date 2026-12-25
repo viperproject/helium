@@ -1,9 +1,9 @@
 //! Control-flow analysis of a typed Viper method body.
 //!
 //! Builds a basic-block CFG from the structured `If`/`Block` statements and the
-//! `Label`/`Goto` jumps. We analyse Viper here; VMIR is always emitted flat, so
-//! a later linearization pass walks this CFG (topologically, with the back edges
-//! cut) to emit PathCond-gated straight-line VMIR.
+//! `Label`/`Goto` jumps. Translation (`translate::decl::method`) walks it in
+//! topological order, with the back edges cut, and emits the VMIR blocks in that
+//! order.
 //!
 //! Loops are **detected**, not rejected: a `goto` forming a back edge (and a
 //! `while`, which is desugared into that same shape here) makes the block graph

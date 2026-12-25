@@ -15,15 +15,12 @@
 //!   must resolve to a Viper field. (ADT-destructor recognition is
 //!   deferred until the globals collector tracks destructor names.)
 //!
-//! All in-place rewrites happen under `walk_mut_*`; errors are collected
+//! All in-place rewrites happen in one `AstVisitorMut`; errors are collected
 //! and reported in bulk.
 
 use crate::viper::{
-    AssignRhs, Call, Exp, ExpCallKind, ExpKind, Globals, Ident,
-    globals::GlobalKind,
-    interner::Interner,
-    parsed::ast::InferenceType,
-    walk::{AstWalkable, AstWalkerMut},
+    AssignRhs, Call, Exp, ExpCallKind, ExpKind, Globals, Ident, globals::GlobalKind,
+    interner::Interner, parsed::ast::InferenceType, visit::AstVisitorMut,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,15 +82,14 @@ impl<'i, 'g> Disambiguator<'i, 'g> {
     }
 }
 
-impl<'i, 'g> AstWalkerMut<'_> for Disambiguator<'i, 'g> {
-    fn walk_mut_declaration(&mut self, decl: &'_ mut crate::viper::Declaration) {
+impl AstVisitorMut for Disambiguator<'_, '_> {
+    fn enter_declaration(&mut self, decl: &mut crate::viper::Declaration) {
         self.current = crate::viper::units::unit_name_interned(decl, self.interner);
-        decl.walk_mut_children(self);
     }
 
     /// The call of a method becomes one. An annotated call is an expression, as in
     /// Viper.
-    fn walk_mut_assign_rhs(&mut self, rhs: &'_ mut AssignRhs) {
+    fn enter_assign_rhs(&mut self, rhs: &mut AssignRhs) {
         if let AssignRhs::Exp(exp) = rhs
             && exp.annotations.is_empty()
             && let ExpKind::Call(call) = &mut *exp.kind
@@ -102,14 +98,9 @@ impl<'i, 'g> AstWalkerMut<'_> for Disambiguator<'i, 'g> {
         {
             *rhs = AssignRhs::Call(call.name.clone(), std::mem::take(&mut call.args));
         }
-        rhs.walk_mut_children(self);
     }
 
-    fn walk_mut_exp_call(&mut self, call: &'_ mut Call) {
-        for arg in &mut call.args {
-            arg.walk_mut(self);
-        }
-
+    fn exit_call(&mut self, call: &mut Call) {
         let id = call.name.id();
         let call_tgt_name = || self.interner.resolve(&id).to_string();
 
@@ -143,9 +134,7 @@ impl<'i, 'g> AstWalkerMut<'_> for Disambiguator<'i, 'g> {
         }
     }
 
-    fn walk_mut_exp_kind(&mut self, exp: &'_ mut ExpKind) {
-        exp.walk_mut_children(self);
-
+    fn exit_exp_kind(&mut self, exp: &mut ExpKind) {
         // Field-access classification: `e.f` is either a Viper field
         // access, an ADT discriminator (`e.is<Ctor>`), or (later) an ADT
         // destructor. Discriminators are recognised by the `is` prefix +
@@ -205,7 +194,7 @@ pub fn disambiguate_reporting(
     globals: &Globals,
 ) -> Vec<(String, DisambiguationError)> {
     let mut disambiguator = Disambiguator::new(interner, globals);
-    program.walk_mut(&mut disambiguator);
+    disambiguator.visit(program);
     disambiguator.errors
 }
 

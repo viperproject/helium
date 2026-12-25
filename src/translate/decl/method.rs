@@ -1,9 +1,9 @@
 //! Lower a `typed::Method` body into a **block-structured** `vmir::Method`.
 //! The basic-block CFG (`viper::cfg`) is preserved (not linearized): blocks are
 //! emitted in topological order, each with a join phase (phi `ite` nodes
-//! reconciling predecessors) and a body phase (its lowered statements), threaded
-//! by a single linear heap for now. Joins are binary; an n-ary (multi-goto)
-//! merge is normalised into a chain of synthetic binary-join blocks.
+//! reconciling predecessors, and a `Merge` of their heaps) and a body phase (its
+//! lowered statements). Joins are binary; an n-ary (multi-goto) merge is
+//! normalised into a chain of synthetic binary-join blocks.
 
 use crate::dhash::{HashMap, HashSet};
 use std::marker::PhantomData;
@@ -293,9 +293,9 @@ pub(crate) fn lower_method(
     // Inhale this method's own precondition into the linear heap that every
     // block threads. The pre-state handle is **minted here** and bound into the
     // inhale, rather than being read back off it: an inhale takes its values in
-    // through `bind` and yields nothing. Binding to `s` is what makes this heap
-    // and the pre-state the `#ensures` reconstructs from `s` name the *same*
-    // terms (`unwrap(proj_i(s))`), which is how `old(...)` connects.
+    // through `bind`. Binding to `s` is what makes this heap and the pre-state
+    // the `#ensures` reconstructs from `s` name the *same* terms
+    // (`unwrap(proj_i(s))`), which is how `old(...)` connects.
     //
     // `s` is opaque (`fresh`) because a method's caller decides the pre-state:
     // it is deterministic — two reconstructions from the same `s` agree — but
@@ -1287,23 +1287,9 @@ fn lower_fold_unfold(
     let hctx = pure_exp::HeapCtx::same_with_old(current_heap, &old);
     let (call, perm) = pure_exp::lower_pred_call(b, env, sink, hctx, pwp)?;
     if is_fold {
-        Ok(pure_exp::emit_fold_pair(
-            b,
-            sink,
-            current_heap,
-            pwp.pred_call.name.0,
-            call,
-            perm,
-        ))
+        pure_exp::emit_fold_pair(b, sink, current_heap, pwp.pred_call.name.0, call, perm)
     } else {
-        Ok(pure_exp::emit_unfold_pair(
-            b,
-            sink,
-            current_heap,
-            pwp.pred_call.name.0,
-            call,
-            perm,
-        ))
+        pure_exp::emit_unfold_pair(b, sink, current_heap, pwp.pred_call.name.0, call, perm)
     }
 }
 

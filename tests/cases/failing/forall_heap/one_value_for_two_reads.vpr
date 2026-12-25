@@ -1,0 +1,67 @@
+// In each method a quantifier has several reads that are written alike, and the claim is false.
+// If they all had the value of the first one, it would verify. There are true twins of most of
+// them in `known_limitations/forall_heap`.
+field f: Int
+field h: Int
+domain D {
+  function g(x: Ref): Bool
+}
+predicate Cell(s: Ref) { acc(s.f) }
+predicate P(x: Ref, v: Int)
+
+function val(x: Ref): Int
+  requires acc(x.f, wildcard)
+  ensures result == x.f
+{ x.f }
+
+method second_read_in_a_predicate(r: Ref, s: Ref)
+  requires acc(r.f) && Cell(s) && r.f == 1
+{
+  assert unfolding Cell(s) in forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i == s ==> i.f == 1) //~ ERROR: assertion failed
+}
+
+method known_of_a_single_permission(S: Set[Ref], b: Ref, c: Ref)
+  requires b != c && S == Set(b, c)
+  requires forall j: Ref :: { j in S } j in S ==> acc(j.f, 1/2)
+  requires acc(b.f, 1/2) && acc(c.f, 1/2) && b.f == 5 && c.f == 1
+{
+  assert forall i: Ref :: { g(i) } (i == c ==> i.f != 0) && (i in S ==> i.f != 5) //~ ERROR: assertion failed
+}
+
+method location_of_a_permission(S: Set[Ref], a: Ref, b: Ref)
+  requires (forall j: Ref :: { j in S } j in S ==> acc(j.f)) && acc(a.f)
+  requires !(a in S) && b in S && a.f == 1 && b.f == 2
+{
+  inhale forall i: Ref :: (i == a ==> i.f >= 0) && (i in S || i == a) ==> acc(P(i, i.f))
+  exhale P(b, 1) //~ ERROR: insufficient permission
+}
+
+method call_after_another_read(r: Ref, s: Ref)
+  requires acc(r.f) && acc(s.f) && r.f == 1 && s.f == 2
+{
+  assert forall i: Ref :: { g(i) } (i == r ==> i.f == 1) && (i == s && i.f != 1 ==> val(i) == 3) //~ ERROR: assertion failed
+}
+
+method nothing_known_of_the_set(r: Ref, S: Set[Ref])
+  requires (forall j: Ref :: { j in S } j in S ==> acc(j.f)) && acc(r.f)
+{
+  r.f := 3
+  assert forall i: Ref :: { g(i) } (i == r || i in S) ==> (i == r ? i.f : i.f) > 0 //~ ERROR: assertion failed
+}
+
+method stated_again_after_a_change(d: Ref, e: Ref, A: Set[Ref])
+  requires (forall j: Ref :: { j in A } j in A ==> acc(j.f)) && acc(d.f) && acc(e.f)
+  requires forall i: Ref :: { i in A } (i in A ==> i.f != 7) && (i in A || i == d ==> i.f > 0)
+{
+  d.f := 0
+  exhale acc(e.f)
+  assert forall i: Ref :: { i in A } (i in A ==> i.f != 7) && (i in A || i == d ==> i.f > 0) //~ ERROR: assertion failed
+}
+
+method condition_of_a_permission(r: Ref, s: Ref, S: Set[Ref])
+  requires acc(r.f, 1/2) && (forall j: Ref :: { j in S } j in S ==> acc(j.f, 1/2))
+  requires forall j: Ref :: { j.h } j in S && (j == r ==> j.f != 0) && j.f > 0 ==> acc(j.h)
+  requires s in S && s != r && s.f == 0 && r.f == 1
+{
+  exhale acc(s.h) //~ ERROR: insufficient permission
+}

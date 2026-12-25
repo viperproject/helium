@@ -1,6 +1,6 @@
 //! The e-graph and its rules on small graphs built by hand.
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 use num::{BigInt, BigRational};
 
@@ -16,7 +16,8 @@ use crate::verify::rewrite::{
 use crate::vmir::{BinOp, CollKind, MemberId, SeqOp, SetOp, Val};
 
 fn graph_of(roles: HashMap<FuncId, Role>, recipes: RecipeTable) -> EGraph<'static> {
-    let symbols = Symbols::new(roles, Arc::new(RwLock::new(recipes)));
+    let symbols = Symbols::new(roles);
+    (0..recipes.len()).for_each(|i| symbols.add_recipe(&recipes, RecipeId(i)));
     EGraph::new(Arc::new(symbols), &[])
 }
 

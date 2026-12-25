@@ -50,13 +50,12 @@ use crate::verify::heap::algebra::{
 };
 use crate::verify::heap::amount;
 use crate::verify::heap::quantified_permissions::{
-    covered_by_sum, find_covering_qp, lies_within, mint_wildcard, quant_chunk_from_caps,
-    take_from_qp, take_spread,
+    covered_by_sum, find_covering_qp, lies_within, quant_chunk_from_caps, take_from_qp, take_spread,
 };
 use crate::verify::heap::value::{Map, Scalar};
 use crate::verify::heap::view::{HolderAt, Shares};
 use crate::verify::heap::{Chunk, ChunkPerm, Heap, LocationKind, Scale};
-use crate::verify::lang::FuncId;
+use crate::verify::lang::Symbolic;
 use crate::verify::origin::Obligation;
 use crate::verify::quant::Resolved;
 use crate::vmir::{self, Polarity, Type, Val};
@@ -132,16 +131,10 @@ pub(crate) struct Captures {
     /// stated directly in the body being verified: its conditions are in the path
     /// condition.
     pub(crate) guards: Rc<[(Id, Polarity)]>,
-    /// A held set whose amount is a `wildcard`: the fresh function `W` over
-    /// its locations, minted when it is produced. Its amount at location `l`
-    /// is `W(l)`, positive, and the same at every lookup: one unknown amount
-    /// per location, not one shared by all. `None` for a set without a
-    /// wildcard, and for a demand.
-    pub(crate) wildcard: Option<FuncId>,
-    /// A set produced by an `unfold` (or an `unfolding`), or demanded by a
-    /// `fold`, at an amount `s` other than `1` of a predicate whose body holds
-    /// it: its amount at a binding is `s · p(xs)`. `None` is `1`. A demand at
-    /// a `wildcard` scale is a wildcard take ([`Self::wildcard`]).
+    /// What the amounts of the body are multiplied by: at a binding the set has
+    /// `s · p(xs)`, and `None` is `1`. It is the product of the amount of the predicate
+    /// that the set comes out of (`unfold`, `unfolding`) or goes into (`fold`) and the
+    /// set's own `wildcard` ([`QuantSpec::pick_wildcard`]).
     pub(crate) scale: Option<Scale>,
     /// A set that is a slot of a predicate or of a function's precondition: the term that
     /// names its locations (`heap::restrict`), if it names them wherever the captures have
@@ -157,7 +150,6 @@ impl FromIterator<(usize, Id)> for Captures {
             temp_recipes: None,
             reads: Resolved::default(),
             guards: Rc::default(),
-            wildcard: None,
             scale: None,
             locs: None,
         }
@@ -165,6 +157,12 @@ impl FromIterator<(usize, Id)> for Captures {
 }
 
 impl Captures {
+    /// Whether the amounts are multiplied by a `wildcard`, the set's own or that of its
+    /// predicate.
+    pub(crate) fn is_wildcard(&self) -> bool {
+        self.scale.is_some_and(Scale::is_wildcard)
+    }
+
     /// Every captured e-class, in [`crate::verify::quant::Canonical`]'s slot
     /// order: the temps, then the read and call stand-ins.
     pub(crate) fn cap_ids(&self) -> Vec<Id> {
@@ -193,6 +191,16 @@ pub(crate) struct QuantSpec {
 impl QuantSpec {
     pub(crate) fn kind(&self) -> LocationKind {
         LocationKind::from_addr_type(&self.q.loc_ty).expect("QP loc_ty must be Addr")
+    }
+
+    /// Let the set's `wildcard` be `amount`: a factor of every amount. The set must have one.
+    fn pick_wildcard(&mut self, ctx: &mut VerifyContext<'_>, amount: Id) {
+        assert!(self.q.wildcard, "the set has no wildcard");
+        let amount = match self.caps.scale {
+            Some(s) => ctx.add(Symbolic::Binary(vmir::BinOp::MulR, [s.amount(), amount])),
+            None => amount,
+        };
+        self.caps.scale = Some(Scale::Wildcard(amount));
     }
 }
 
@@ -243,7 +251,6 @@ pub(crate) struct SetCover(pub(super) Option<usize>);
 struct SetDemand {
     kind: LocationKind,
     exhaled: super::QuantChunk,
-    wild: bool,
     cover: Option<usize>,
 }
 
@@ -406,8 +413,9 @@ impl Heap {
             }
             Access::Set(mut spec) => {
                 let kind = spec.kind();
-                if spec.q.body.contains_wc_permission() {
-                    spec.caps.wildcard = Some(mint_wildcard(ctx, &spec.q));
+                if spec.q.wildcard {
+                    let w = ctx.fresh_wildcard();
+                    spec.pick_wildcard(ctx, w);
                 }
                 if spec.check == QpCheck::Body && ctx.config.prover.assume_injectivity_on_inhale {
                     spec.check = QpCheck::InhaleAssumingInjectivity;
@@ -521,16 +529,9 @@ impl Heap {
     ) -> Result<(Heap, Value), VerifyError> {
         let SetDemand {
             kind,
-            mut exhaled,
-            wild,
+            exhaled,
             cover,
         } = self.demand(ctx, spec, ConsumeMode::Take, pc)?;
-        if wild {
-            // What leaves: `D(l)`, fresh and positive, bounded by what the
-            // covering set (`qp_perm_at`) or all holders together (`share_at`)
-            // held where it is read.
-            exhaled.caps.wildcard = Some(mint_wildcard(ctx, &exhaled.q));
-        }
         let Some(i) = cover else {
             let value = self.spread_map(ctx, &kind, pc)?;
             // Every set may give: each is tied to the others before the take.
@@ -554,7 +555,7 @@ impl Heap {
     fn demand(
         &self,
         ctx: &mut VerifyContext<'_>,
-        spec: QuantSpec,
+        mut spec: QuantSpec,
         mode: ConsumeMode,
         pc: &[(Id, Polarity)],
     ) -> Result<SetDemand, VerifyError> {
@@ -562,13 +563,17 @@ impl Heap {
             matches!(spec.check, QpCheck::Body | QpCheck::Injectivity),
             "a consumed chunk set must have its injectivity checked"
         );
-        // A wildcard demand asks for a positive share
-        // (`WildcardAsks::AnyShare`); a take then debits a fresh amount below
-        // what the covering set held (`Captures::wildcard`). A body at a
-        // `wildcard` scale (`fold acc(P(..), wildcard)`) is one too: `scaled`
-        // marks its every leaf wild, and the take is bounded the same way.
-        let wild =
-            spec.q.body.contains_wc_permission() || spec.caps.scale.is_some_and(Scale::is_wildcard);
+        // A demand at a `wildcard` asks for a positive share at each location
+        // (`WildcardAsks::AnyShare`). What a take then debits is bounded by what was
+        // held, wherever that is read (`bound_wildcard_take`). A frame takes nothing, so
+        // any amount does.
+        if spec.q.wildcard {
+            let w = match mode {
+                ConsumeMode::Take => ctx.fresh_wildcard(),
+                ConsumeMode::Frame => expr!(ctx, 1 / 1),
+            };
+            spec.pick_wildcard(ctx, w);
+        }
         let kind = spec.kind();
         // The exhaled set's values are the covering set's (an exhale changes
         // no value), known only once one is found below; until then it
@@ -618,7 +623,6 @@ impl Heap {
         Ok(SetDemand {
             kind,
             exhaled,
-            wild,
             cover,
         })
     }

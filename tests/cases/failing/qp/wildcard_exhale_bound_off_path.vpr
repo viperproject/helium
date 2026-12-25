@@ -1,6 +1,6 @@
 // A wildcard take from a set bounds what it took by what the set held, but
 // only on the exhale's path. The exhaled set shares its inverses with `Z`,
-// held on every path, so its debit at `a` is `D(a)` on every path too;
+// held on every path, so it takes something at `a` on every path too;
 // bounding it everywhere by `c ? 1/2 : none` would force `c`.
 //
 // Must FAIL (assertion).

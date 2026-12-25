@@ -5,11 +5,12 @@ use crate::viper::annotations::InstDepth;
 
 use lasso::Spur;
 
+use crate::translate::resource::addr_call;
 use crate::translate::sink::{PcKind, Sink};
 use crate::translate::{TranslationContext, TranslationError};
 use crate::viper::typed::{self, TrigNode};
 use crate::vmir::{
-    self, CollKind, CollOp, FALSE, HeapInst, HeapVal, Literal, MapOp, MultisetOp, Polarity,
+    self, CollKind, CollOp, FALSE, HeapVal, Literal, MapOp, MultisetOp, Opening, Polarity,
     PureInst, ResourceCall, SeqOp, SetOp, TRUE, Val,
 };
 
@@ -61,16 +62,18 @@ impl<'a> HeapCtx<'a> {
 /// back the predicate's snapshot, then the resource-level produce bound to it.
 ///
 /// ```text
-/// h1, e1 : Option<Snap(P)> := h0 - acc(P@loc(args), pe)
-/// h2                       := h1 inhale P(args) pe with e1
+/// h1, e1 : Option<P#body@snap> := h0 - acc(P(args), pe)
+/// h2, e2                       := h1 inhale P#body(args) pe with e1
+/// assume e2
 /// ```
 ///
 /// The order is forced by permission accounting, not by the boolean: the
 /// predicate chunk must be gone before its body's slots are produced, or a
 /// self-referential predicate would briefly hold both. `Sub` and `Add` carry no
-/// boolean at all, so the body's facts land only on the resource op -- assumed
-/// here, asserted on the `fold` side -- which is why neither ordering can
-/// produce a boolean the other instruction was supposed to have justified.
+/// boolean at all, so the body's facts land only on the resource op -- named by the
+/// inhale and assumed right behind it here, asserted by the exhale on the `fold` side --
+/// which is why neither ordering can produce a boolean the other instruction was supposed
+/// to have justified.
 pub(crate) fn emit_unfold_pair(
     b: &TranslationContext<'_>,
     sink: &mut Sink,
@@ -78,31 +81,14 @@ pub(crate) fn emit_unfold_pair(
     name: Spur,
     call: ResourceCall,
     perm: vmir::PermVal,
-) -> HeapVal {
-    // The predicate's address: an ordinary application of its own id, typed
-    // `&[group] Snap(P) @ unbounded` (see `resource::lower_resource_addr`).
-    let group = b.group_tag(name);
-    let addr_ty = vmir::Type::addr(
-        group,
-        vmir::Type::Snap(call.resource),
-        vmir::Bound::Unbounded,
-    );
-    let addr = sink.emit_pure(
-        addr_ty,
-        PureInst::FunctionCall(vmir::FunctionCall {
-            function: call.resource,
-            type_args: Vec::new(),
-            args: call.args.clone().into(),
-            // A predicate `@addr`, not a Viper `function`: nothing to unfold.
-            export: false,
-        }),
-    );
+) -> Result<HeapVal, TranslationError> {
+    let addr = addr_call(b, sink, name, call.args.clone())?;
     let (h_sub, opt) = sink.emit_sub_yielding(base, addr, perm.clone());
-    // The seam, named rather than implicit: `Sub` yields `Option<Snap(P)>`
+    // The seam, named rather than implicit: `Sub` yields `Option<P#body@snap>`
     // because it discovers whether anything was there; the resource produce needs
-    // a plain `Snap(P)`.
+    // a plain `P#body@snap`.
     let snap = sink.emit_pure(vmir::Type::Snap(call.resource), PureInst::OptionUnwrap(opt));
-    sink.emit_resource_inhale(h_sub, call, perm, vmir::Bind::Bound(snap))
+    Ok(sink.emit_resource_inhale(h_sub, call, perm, vmir::Bind::Bound(snap)))
 }
 
 /// Emit a desugared `fold acc(P(args), pe)`: the resource-level consume that
@@ -110,8 +96,8 @@ pub(crate) fn emit_unfold_pair(
 /// bound to it.
 ///
 /// ```text
-/// h1, e1 : Snap(P) := h0 exhale P(args) pe
-/// h2               := h1 + acc(P@loc(args), pe) with e1
+/// h1, e1 : P#body@snap := h0 exhale P#body(args) pe
+/// h2                   := h1 + acc(P(args), pe) with e1
 /// ```
 ///
 /// The mirror of [`emit_unfold_pair`], and the ordering is forced the same way:
@@ -126,30 +112,15 @@ pub(crate) fn emit_fold_pair(
     name: Spur,
     call: ResourceCall,
     perm: vmir::PermVal,
-) -> HeapVal {
-    let group = b.group_tag(name);
-    let addr_ty = vmir::Type::addr(
-        group,
-        vmir::Type::Snap(call.resource),
-        vmir::Bound::Unbounded,
-    );
-    let addr = sink.emit_pure(
-        addr_ty,
-        PureInst::FunctionCall(vmir::FunctionCall {
-            function: call.resource,
-            type_args: Vec::new(),
-            args: call.args.clone().into(),
-            // A predicate `@addr`, not a Viper `function`: nothing to unfold.
-            export: false,
-        }),
-    );
+) -> Result<HeapVal, TranslationError> {
+    let addr = addr_call(b, sink, name, call.args.clone())?;
     let (h_ex, snap) = sink.emit_resource_exhale(base, call, perm.clone());
-    sink.emit_heap_guarded(vmir::HeapInst::Add {
+    Ok(sink.emit_heap_guarded(vmir::HeapInst::Add {
         base: h_ex,
         loc: addr,
         perm,
         bind: vmir::Bind::Bound(snap),
-    })
+    }))
 }
 
 /// Lower a predicate-with-perm (`P(args)` + permission) into a self-framed
@@ -171,9 +142,8 @@ pub(crate) fn lower_pred_call<Ext: PureExt>(
             b.interner.resolve(&name).to_string(),
         ));
     }
-    // Only a *concrete* predicate has a `Resource` id. An abstract one is a
-    // `Function` + `Domain` pair, so the miss here is the whole abstractness
-    // test — there is no `ResourceCall` to build.
+    // Only a predicate with a body has a `Resource`, so the miss here is the whole
+    // abstractness test — there is no `ResourceCall` to build.
     let pred_id = *b.pred_resources.get(&name).ok_or_else(|| {
         TranslationError::AbstractPredicateNotFoldable(b.interner.resolve(&name).to_string())
     })?;
@@ -185,7 +155,7 @@ pub(crate) fn lower_pred_call<Ext: PureExt>(
         vmir::PermVal::Wildcard
     } else {
         let perm_val = lower_perm(b, env, sink, hctx, &pwp.perm)?;
-        sink.perm_amount(perm_val)
+        sink.perm_amount(perm_val, vmir::PermVal::Wildcard)
     };
     let call = ResourceCall {
         resource: pred_id,
@@ -301,6 +271,7 @@ pub(crate) fn lower<Ext: PureExt>(
                     args: args.into(),
                     // A domain function: no body recipe, no precondition token.
                     export: false,
+                    opening: Opening::Closed,
                 }),
             ))
         }
@@ -808,7 +779,7 @@ fn lower_func_app<Ext: PureExt>(
     sink: &mut Sink,
     hctx: HeapCtx<'_>,
     ty: vmir::Type,
-    call: &typed::Call<Ext>,
+    typed::FunctionCall { call, reveal }: &typed::FunctionCall<Ext>,
 ) -> Result<Val, TranslationError> {
     let mut args = Vec::with_capacity(call.args.len());
     for a in &call.args {
@@ -820,6 +791,10 @@ fn lower_func_app<Ext: PureExt>(
     let contracts = b.contracts.get(&call.name.0);
     let requires = contracts.and_then(|c| c.requires);
     let heap_dep = contracts.is_some_and(|c| c.heap_dep);
+    let opening = match contracts.is_some_and(|c| c.opaque) && !reveal {
+        true => Opening::Closed,
+        false => Opening::Open,
+    };
     // Use-side precondition, and the call's actual argument list.
     let mut call_args = args.clone();
     let mut req_args = args;
@@ -871,6 +846,7 @@ fn lower_func_app<Ext: PureExt>(
             type_args: Vec::new(),
             args: call_args.into(),
             export: !sink.in_method_body,
+            opening,
         }),
     );
     Ok(ret)
@@ -894,7 +870,7 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
             Ok(sink.emit_pure_guarded(ty, PureInst::Deref(hctx.value, addr)))
         }
         // A heap-dependent Viper `function` — not generic yet, so no type args.
-        H::FunctionCall(call) => lower_func_app(b, env, sink, hctx, ty, call),
+        H::FunctionCall(f) => lower_func_app(b, env, sink, hctx, ty, f),
         H::Unfolding(_, _) if hctx.in_quantifier => Err(TranslationError::Unsupported(
             "`unfolding` inside a quantifier",
         )),
@@ -903,7 +879,7 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
             // `Unfold`, evaluate `body` against the unfolded heap, then discard it
             // (the surrounding expression keeps reading the original `hctx`).
             let (call, perm) = lower_pred_call(b, env, sink, hctx, pwp)?;
-            let h = emit_unfold_pair(b, sink, hctx.value, pwp.pred_call.name.0, call, perm);
+            let h = emit_unfold_pair(b, sink, hctx.value, pwp.pred_call.name.0, call, perm)?;
             // Opened for value reads only: "what is left, with the predicate opened" would mean
             // nothing once an `exhale` has given the predicate itself away.
             let inner = HeapCtx { value: h, ..hctx };
@@ -953,7 +929,7 @@ impl PureExt for typed::AxiomExt {
         ext: &Self,
     ) -> Result<Val, TranslationError> {
         match ext {
-            typed::AxiomExt::FunctionCall(call) => lower_func_app(b, env, sink, hctx, ty, call),
+            typed::AxiomExt::FunctionCall(f) => lower_func_app(b, env, sink, hctx, ty, f),
             typed::AxiomExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
         }
     }
@@ -1179,7 +1155,7 @@ fn loc_trig_term<Ext: PureExt>(
         .map(|a| lower_trig_term(b, a, env, heap))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(vmir::TrigTerm::App {
-        head: vmir::TrigHead::Loc(function),
+        head: vmir::TrigHead::Func(function),
         type_args: Vec::new(),
         args: args.into(),
     })
@@ -1593,8 +1569,8 @@ impl PureExt for typed::FuncEnsuresExt {
 /// The contract functions to stitch around a function body: `assume
 /// requires(params)` at entry, `assert ensures(params, result)` at exit.
 /// `requires`/`ensures` are `None` when the function omits that clause; for a
-/// heap-dependent function `requires` is `None` (the precondition is assumed
-/// implicitly by the entry bound `inhale`) and `ensures` is `None` too (the
+/// heap-dependent function `requires` is `None` (the precondition is inhaled
+/// at entry, and its Boolean assumed there) and `ensures` is `None` too (the
 /// snapshot-taking exit check is deferred). `params` are the function's
 /// parameter `Val`s (`Temp(0..n_params)`), `is_caller` the flag both contracts
 /// take if the function has a pair `[A, B]` (`MethodContracts::has_pair`).
@@ -1640,6 +1616,7 @@ fn call_contract(sink: &mut Sink, func: vmir::MemberId, args: Vec<Val>) -> Val {
             // needs to re-mint this token when it is replayed at its own call
             // sites. The token minted here, at this occurrence, is unaffected.
             export: false,
+            opening: Opening::Open,
         }),
     )
 }
@@ -1651,7 +1628,7 @@ fn call_contract(sink: &mut Sink, func: vmir::MemberId, args: Vec<Val>) -> Val {
 /// heap-dependent function, occupy the lower temps); `heap` is the context heap
 /// the body reads from (`HeapVal::Empty` for a heap-free body). When `snap_entry` is `Some`, the
 /// body opens with its bound `inhale` — reconstructing the precondition heap from
-/// the snapshot parameter (implicitly assuming the resource bool) — and that
+/// the snapshot parameter, and the `assume` of the resource bool — and that
 /// heap replaces `heap` as the body's value/perm heap. When `contract` is
 /// `Some`, the body **assumes** `requires(params)` at entry and **asserts**
 /// `ensures(params ++ [body_result] ++ [snap])` at exit.
@@ -1673,18 +1650,18 @@ pub(crate) fn lower_function_body(
             resource,
             args,
             snap,
-        }) => sink.emit_heap(HeapInst::Inhale {
-            base: HeapVal::Empty,
-            bind: vmir::Bind::Bound(snap),
-            call: vmir::ResourceCall { resource, args },
+        }) => sink.emit_resource_inhale(
+            HeapVal::Empty,
+            vmir::ResourceCall { resource, args },
             // `1/1`, NOT `wildcard`: at a whole the slots keep their own
             // amounts. A wildcard scale would rewrite every slot to `w * p`.
-            perm: vmir::PermVal::write(),
-        }),
+            vmir::PermVal::write(),
+            vmir::Bind::Bound(snap),
+        ),
         None => heap,
     };
-    // Entry: assume the precondition. (Heap-dependent bodies skip this — the
-    // the bound `inhale` above assumes the requires resource's bool implicitly.)
+    // Entry: assume the precondition. (Heap-dependent bodies skip this: the
+    // requires resource's bool is assumed with the bound `inhale` above.)
     if let Some(FnContract {
         requires: Some(req),
         params,

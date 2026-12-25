@@ -10,18 +10,17 @@ use crate::verify::heap::Loc;
 use crate::verify::cert::PermRecipe;
 use crate::verify::quant::{Resolved, ResolvedRead, Stand};
 
-use crate::verify::func_registry::FuncPreToken;
 use crate::vmir::display::VmirDisplay;
 use crate::{
     verify::{
         context::{Effort, VerifyContext},
         error::VerifyError,
         heap::{ChunkPerm, Heap, LocationKind},
-        lang::Symbolic,
+        lang::{FuncId, Symbolic},
     },
     vmir::{
         self, BinOp, CollOp, Declaration, HeapInst, HeapVal, Inst, InstKind, Literal, MapOp,
-        MemberId, PathConds, Polarity, PureInst, SeqOp, Type, Val,
+        MemberId, Opening, PathConds, Polarity, PureInst, SeqOp, Type, Val,
     },
 };
 
@@ -73,11 +72,6 @@ pub(crate) struct EvalState {
     /// evaluated, set by the body walk from its [`check_forall_wd`] right
     /// before it: what the `Forall` step captures besides its temps.
     pub(crate) forall_reads: Resolved,
-    /// In the quantified-permission instance being evaluated: the held set's
-    /// wildcard function `W` and the body's location temp. A `wildcard` leaf
-    /// is then `W(loc)` (see `heap::Captures::wildcard`). `None` mints a fresh
-    /// wildcard, as everywhere else.
-    pub(crate) wildcard: Option<(crate::verify::lang::FuncId, vmir::Val)>,
     /// The holders the framing obligation of the `Deref` being evaluated
     /// decided (see `inst_obligations`), keyed by its heap and address
     /// operands: its read takes the value from them instead of deciding the
@@ -100,7 +94,6 @@ impl EvalState {
             join_arms_dead: None,
             read_maps: Resolved::default(),
             forall_reads: Resolved::default(),
-            wildcard: None,
             framed_read: std::cell::Cell::new(None),
         }
     }
@@ -121,7 +114,6 @@ impl EvalState {
             join_arms_dead: None,
             read_maps: Resolved::default(),
             forall_reads: Resolved::default(),
-            wildcard: None,
             framed_read: std::cell::Cell::new(None),
         }
     }
@@ -204,7 +196,6 @@ impl EvalState {
             join_arms_dead: None,
             read_maps: Resolved::default(),
             forall_reads: Resolved::default(),
-            wildcard: None,
             framed_read: std::cell::Cell::new(None),
         };
         // The step itself is not evaluated yet, so the table ends exactly at its
@@ -252,7 +243,6 @@ impl EvalState {
             join_arms_dead: None,
             read_maps: Resolved::default(),
             forall_reads: Resolved::default(),
-            wildcard: None,
             framed_read: std::cell::Cell::new(None),
         }
     }
@@ -838,8 +828,8 @@ pub(crate) fn eval_pure_inst(
             (id, recipe)
         }
         // A resolved read of a quantified permission's body: its stand-in.
-        PureInst::Deref(hv, loc)
-            if let Some((_, read)) = ResolvedRead::find(&state.read_maps.reads, hv, loc) =>
+        PureInst::Deref(_, loc)
+            if let Some(read) = ResolvedRead::find(&state.read_maps.reads, state.vals.len()) =>
         {
             let id = match read.stand {
                 Stand::Value(v) => v,
@@ -911,7 +901,9 @@ pub(crate) fn eval_pure_inst(
             // value-position call mints the callee's `f%pre(args)` token node,
             // whose *presence* lets `rewrite::function` materialize the
             // callee's body here, and whose *truth* is what releases the resulting
-            // axioms (`tok ==> f == body`, `tok ==> each exported fact`). The one
+            // axioms (`tok ==> f == body`, `tok ==> each exported fact`). For an
+            // opaque callee the body needs `f%open` as well, which an open call
+            // mints beside it. The one
             // non-value position is a **contract-function body** (a lowered
             // pre/post), handled below.
             //
@@ -940,17 +932,17 @@ pub(crate) fn eval_pure_inst(
                     .is_none_or(|certs| certs.contains_key(&fc.function))
             {
                 let name = ctx.member_name(fc.function);
-                let token = if in_scc {
-                    ctx.alloc.made_token(fc.function)
+                let tokens: Vec<FuncId> = if in_scc {
+                    ctx.alloc.made_token(fc.function).into_iter().collect()
                 } else {
-                    match ctx.alloc.fn_pre_token(fc.function, &name) {
-                        FuncPreToken::PreToken(token) => Some(token),
-                        FuncPreToken::Opaque => None,
-                    }
+                    ctx.alloc
+                        .call_tokens(fc.function, &name, fc.opening)
+                        .collect()
                 };
-                if let Some(tok) = token {
-                    let tok_id = ctx.add_func_app_id(tok, fc.type_args.clone().into(), args.into());
-                    ctx.assume_token_guarded(tok_id, pc_lits.iter().rev().copied());
+                for token in tokens {
+                    let (types, args) = (fc.type_args.clone().into(), args.clone().into());
+                    let token = ctx.add_func_app_id(token, types, args);
+                    ctx.assume_token_guarded(token, pc_lits.iter().rev().copied());
                 }
             }
             let recipe = if ctx.recipe.is_some() {
@@ -981,7 +973,7 @@ pub(crate) fn eval_pure_inst(
                 // Which calls those are is the **translator's** call, carried on the
                 // inst as `FunctionCall::export`: a value-position use of a Viper
                 // function exports, an obligation call / a call inside a contract
-                // definition / an `@addr` or domain application does not.
+                // definition / an application of a location or domain function does not.
                 //
                 // A recursive call propagates too, although it targets the limited
                 // twin `f'`, which has no unfold rule for the token to trigger: the
@@ -989,11 +981,17 @@ pub(crate) fn eval_pure_inst(
                 // (`rewrite::function`), and nothing else may. Except in a
                 // postcondition, which is a verifier fact (SCC membership) rather
                 // than the translator's: see
-                // `RecipeBuilder::propagates_recursive_token`.
+                // `RecipeBuilder::propagates_recursive_token`. The twin has no
+                // definition, so the call is closed whatever it says: an `f%open` would
+                // open a call of `f` with the same arguments that is made elsewhere.
                 let propagate = fc.export && (!recursive || propagates_recursive);
-                let g_pre = propagate.then(|| {
+                let tokens = propagate.then(|| {
                     let name = ctx.member_name(fc.function);
-                    ctx.alloc.fn_pre_token(fc.function, &name)
+                    let opening = match recursive {
+                        true => Opening::Closed,
+                        false => fc.opening,
+                    };
+                    ctx.alloc.call_tokens(fc.function, &name, opening)
                 });
                 let rb = ctx.recipe.as_mut().unwrap();
                 let call = rb.emit(AxiomPure::App {
@@ -1001,13 +999,13 @@ pub(crate) fn eval_pure_inst(
                     type_args: fc.type_args.clone(),
                     args: args.clone(),
                 });
-                if let Some(FuncPreToken::PreToken(g_pre)) = g_pre {
+                for token in tokens.into_iter().flatten() {
                     // The callee-internal pc of *this* call, in recipe space: the
                     // release becomes `f%pre(a) ==> (pc[x:=a] ==> g%pre(gargs))`, so
                     // a conditionally-called callee's axioms do not fire at args the
                     // body never calls it at.
                     let guards = state.recipe_pc(pc_lits.own)?;
-                    rb.emit_token(g_pre, fc.type_args.clone(), args, guards);
+                    rb.emit_token(token, fc.type_args.clone(), args.clone(), guards);
                 }
                 Some(call)
             } else {
@@ -1038,13 +1036,8 @@ pub(crate) fn eval_pure_inst(
             // not borrow `ctx` across the `&mut ctx.alloc`.
             let (interner, decls) = (ctx.interner, ctx.decls);
             let names = move |m| crate::verify::context::member_name_in(interner, decls, m);
-            let (recipe_id, free) = crate::verify::quant::intern_forall(
-                ctx.alloc,
-                &names,
-                q,
-                &reads.shape(),
-                ctx.certs,
-            )?;
+            let (recipe_id, free) =
+                crate::verify::quant::intern(ctx.alloc, &names, q, &reads.shape(), ctx.certs)?;
             let free: Vec<Val> = free.iter().map(|&k| Val::Temp(k)).collect();
             // Children: the captured temps, then the read stand-ins and call
             // snapshots (`Canonical`).
@@ -1052,13 +1045,7 @@ pub(crate) fn eval_pure_inst(
             let caps: Box<[Id]> = temps.chain(reads.cap_ids()).collect();
             // Stated directly (not inside an instantiated quantifier), so every
             // type parameter of a generic axiom's quantifier is still open.
-            let type_args = ctx
-                .alloc
-                .quant_table()
-                .read()
-                .expect("recipe table lock")
-                .get(recipe_id)
-                .open_types();
+            let type_args = ctx.alloc.recipes.get(recipe_id).open_types();
             if !reads.is_empty() {
                 crate::verify::qp_trace::recipe(ctx, "pure forall recipe", recipe_id, &caps);
             }
@@ -1070,7 +1057,9 @@ pub(crate) fn eval_pure_inst(
             ));
             // The recipe is paused while the body of an outer quantifier is checked: the
             // instances of that one state the token ([`Gate::Made`](crate::verify::rewrite::Gate)).
-            let made = (ctx.alloc.quant_table().read().expect("recipe table lock"))
+            let made = ctx
+                .alloc
+                .recipes
                 .calls(recipe_id)
                 .and_then(|calls| calls.made)
                 .filter(|_| ctx.recipe.is_some());
@@ -1119,8 +1108,7 @@ pub(crate) fn eval_pure_inst(
                     id,
                     recipe: recipe.clone(),
                 };
-                let quantifier = (ctx.alloc.quant_table().read().expect("recipe table lock"))
-                    .quantifier(recipe_id);
+                let quantifier = ctx.alloc.recipes.quantifier(recipe_id);
                 let pc_r = pc_r.as_deref();
                 crate::verify::heap::name_by_reads(
                     ctx, quantifier, &forall, temps, reads, pc_lits, pc_r,
@@ -1324,20 +1312,7 @@ pub(crate) fn eval_perm_structural(
 ) -> ChunkPerm {
     match perm {
         vmir::PermVal::Amount(v) => ChunkPerm::leaf(state.get_val(ctx, v)),
-        // `W(loc)`, positive: a fact about a fresh function at one argument,
-        // so assuming it wherever an instance is evaluated is consistent. The
-        // location precedes the amount in the body (`lower_quant_chunks`).
-        vmir::PermVal::Wildcard => match &state.wildcard {
-            Some((w, loc)) => {
-                let addr = state.get_val(ctx, loc);
-                let amount = ctx.add(Symbolic::FuncApp(*w, Box::new([]), Box::new([addr])));
-                let pos = expr!(ctx, (0 / 1) < r { amount });
-                let true_ = expr!(ctx, true);
-                ctx.union(pos, true_);
-                ChunkPerm::wild_leaf(amount)
-            }
-            None => ChunkPerm::wild_leaf(ctx.fresh_wildcard()),
-        },
+        vmir::PermVal::Wildcard => ChunkPerm::wild_leaf(ctx.fresh_wildcard()),
         vmir::PermVal::Temp(i) => state.perms[*i].clone(),
     }
 }

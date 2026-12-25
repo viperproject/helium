@@ -26,7 +26,7 @@ pub(crate) enum TrigNode<'a, Ext> {
 /// [`TriggerExt::trig_node`] of a heap node.
 fn heap_trig_node<Ext>(node: &HeapNode<Ext>) -> TrigNode<'_, Ext> {
     match node {
-        HeapNode::FunctionCall(call) => TrigNode::Call(call),
+        HeapNode::FunctionCall(f) => TrigNode::Call(&f.call),
         HeapNode::Field(base, id) => TrigNode::Read(base, id.0),
         HeapNode::Unfolding(..) => TrigNode::NotMatchable,
     }
@@ -54,7 +54,7 @@ impl TriggerExt for HeapExt {
 impl TriggerExt for AxiomExt {
     fn trig_node(&self) -> TrigNode<'_, Self> {
         match self {
-            AxiomExt::FunctionCall(call) => TrigNode::Call(call),
+            AxiomExt::FunctionCall(f) => TrigNode::Call(&f.call),
             AxiomExt::Forall(_) => TrigNode::NotMatchable,
         }
     }

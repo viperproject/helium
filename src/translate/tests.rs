@@ -3,16 +3,16 @@
 use super::*;
 use crate::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
-    walk::AstWalkable,
+    visit::{AstVisitor, AstVisitorMut},
 };
 
 fn run(input: &str) -> vmir::Program {
     let mut program = viper_parser::vpr_program(input).expect("parse failed");
     let mut ident_collector = IdentCollector::default();
-    program.walk_mut(&mut ident_collector);
+    ident_collector.visit(&mut program);
     let interner = ident_collector.finalize();
     let mut globals_collector = GlobalsCollector::new(&interner);
-    program.walk(&mut globals_collector);
+    globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
@@ -25,10 +25,10 @@ fn run(input: &str) -> vmir::Program {
 fn run_err(input: &str) -> TranslationError {
     let mut program = viper_parser::vpr_program(input).expect("parse failed");
     let mut ident_collector = IdentCollector::default();
-    program.walk_mut(&mut ident_collector);
+    ident_collector.visit(&mut program);
     let interner = ident_collector.finalize();
     let mut globals_collector = GlobalsCollector::new(&interner);
-    program.walk(&mut globals_collector);
+    globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
@@ -52,8 +52,7 @@ method m(x: Ref) requires acc(x.f) ensures acc(x.f)
 
     assert_eq!(
         dump,
-        "function P@addr(e0: Ref) -> &[P] P@snap @ *\n\
-         adt P@snap { #0(Option<Int>) }\n\
+        "adt P#body@snap { #0(Option<Int>) }\n\
          adt g#requires@snap { #0(Option<Int>) }\n\
          adt m#requires@snap { #0(Option<Int>) }\n"
     );
@@ -83,18 +82,13 @@ method add(this: Ref, other: Ref) returns (res: Ref)
 "#;
     let p = run(input);
 
-    // No `@snap`/`@addr` decls are emitted; the snapshot type and address
-    // location are derived from the predicate's own id.
-    assert!(p.id("number@snap").is_none());
-    assert!(p.id("number@addr").is_none());
-
     let pred_id = p.id("number").expect("missing number");
     let snap_id = p.id("number#snap").expect("missing number#snap");
     let group = p.groups.get("number").expect("predicate group tag");
 
-    // An abstract predicate is *not* a resource: it is its location `Function`
+    // A predicate without a body has no resource: it is its location `Function`
     // (under the bare name) plus the opaque `Domain` that is its value sort
-    // (under `{name}#snap`). Nothing about it is derived on demand.
+    // (under `{name}#snap`).
     let vmir::Declaration::Function(loc) = &p.decls[pred_id] else {
         panic!("an abstract predicate's location must be a Function");
     };
@@ -132,7 +126,7 @@ method add(this: Ref, other: Ref) returns (res: Ref)
     );
 
     // The read#requires body must reference the predicate's address
-    // location (`Location(number_id, ..)` — the predicate's own id) and an
+    // location (a call of its location function) and an
     // Acc on its result, NOT a ResourceCall on number.
     let read_req_id = p.id("read#requires").unwrap();
     let vmir::Declaration::Resource(read_req) = &p.decls[read_req_id] else {
@@ -178,18 +172,29 @@ method add(this: Ref, other: Ref) returns (res: Ref)
         .collect();
     use vmir::ExhaleOutputs::{Heap, HeapAndSnapshot};
     assert_eq!(outputs, [HeapAndSnapshot, HeapAndSnapshot, Heap]);
-    assert!(
-        kinds
-            .iter()
-            .any(|k| matches!(k, vmir::InstKind::Heap(vmir::HeapInst::Inhale { .. }))),
-        "add body must contain an inhale (ensures)"
-    );
-    assert!(
-        !kinds
-            .iter()
-            .any(|k| matches!(k, vmir::InstKind::Assert(_) | vmir::InstKind::Assume(_))),
-        "resource bools are now implicit in the combine; no standalone Assert/Assume"
-    );
+    // Each inhale (own precondition, and the `#ensures` of the three calls) yields the
+    // Boolean of its resource, which is assumed right behind it. An exhale asserts it by
+    // itself.
+    let mut assumed = 0;
+    let mut vals = 0;
+    for (i, k) in kinds.iter().enumerate() {
+        match k {
+            vmir::InstKind::Heap(vmir::HeapInst::Inhale { .. }) => {
+                let next = &kinds[i + 1];
+                assert!(
+                    matches!(next, vmir::InstKind::Assume(v) if *v == vmir::Val::Temp(vals)),
+                    "an inhale must be followed by the assumption of its Boolean, not {next:?}"
+                );
+                assumed += 1;
+                vals += 1;
+            }
+            vmir::InstKind::Heap(h) if h.yields_val() => vals += 1,
+            vmir::InstKind::Pure(..) => vals += 1,
+            vmir::InstKind::Assert(_) => panic!("an exhale asserts its Boolean by itself"),
+            _ => {}
+        }
+    }
+    assert_eq!(assumed, 4);
 
     // Display smoke: must not panic.
     let _ = format!("{p}");
@@ -279,10 +284,10 @@ method m(x: Perm, y: Perm)
 "#;
     let mut program = viper_parser::vpr_program(input).expect("parse failed");
     let mut ident_collector = IdentCollector::default();
-    program.walk_mut(&mut ident_collector);
+    ident_collector.visit(&mut program);
     let interner = ident_collector.finalize();
     let mut globals_collector = GlobalsCollector::new(&interner);
-    program.walk(&mut globals_collector);
+    globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
@@ -883,8 +888,8 @@ fn heap_dependent_function_lowers_to_snapshot_passing() {
     // A function whose precondition grants permission (`acc`) is heap-dependent:
     // - `get#requires` is a self-framed Resource (footprint + bool);
     // - `get` gains a trailing snapshot parameter `Snap(get#requires)`; its body
-    //   opens with a bound `inhale` (no boolean entry assume — the resource bool is
-    //   assumed implicitly) and closes with `assert get#ensures(x, result, s)`;
+    //   opens with a bound `inhale`, assumes the resource bool that this yields, and
+    //   closes with `assert get#ensures(x, result, s)`;
     // - `get#ensures` is a boolean Function over (params ++ [result, snap]) whose
     //   body also opens with a bound `inhale`, so it can read the precondition heap.
     let input = r#"
@@ -932,14 +937,14 @@ function get(x: Ref): Int
         ),
         "body must open with a bound inhale of get#requires"
     );
-    // No boolean entry assume — the inhale assumes the resource bool implicitly.
-    assert!(
-        !body
-            .insts
-            .iter()
-            .any(|i| matches!(i.kind, vmir::InstKind::Assume(_))),
-        "heap-dep body has no boolean entry assume"
-    );
+    // The inhale yields the resource bool. It is the only thing that the body assumes,
+    // directly behind the inhale.
+    let assumed = body.insts.iter().filter_map(|i| match &i.kind {
+        vmir::InstKind::Assume(v) => Some(v),
+        _ => None,
+    });
+    assert_eq!(assumed.collect::<Vec<_>>(), [&vmir::Val::Temp(2)]);
+    assert!(matches!(&body.insts[1].kind, vmir::InstKind::Assume(_)));
     // Exit: `assert get#ensures(params, result, s)` — the snapshot rides along,
     // so the postcondition can read the precondition heap.
     let ens_id = p.id("get#ensures").expect("missing get#ensures");
@@ -1126,10 +1131,10 @@ predicate broken(this: Ref) {
 "#;
     let mut program = viper_parser::vpr_program(input).expect("parse failed");
     let mut ident_collector = IdentCollector::default();
-    program.walk_mut(&mut ident_collector);
+    ident_collector.visit(&mut program);
     let interner = ident_collector.finalize();
     let mut globals_collector = GlobalsCollector::new(&interner);
-    program.walk(&mut globals_collector);
+    globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
     inline_macros(&mut program, &interner).expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
@@ -1417,11 +1422,11 @@ method m(s: Set[Ref]) {
     let binder = [vmir::TrigTerm::Var(q.binder_base)];
     assert_eq!(
         only_app(field),
-        (&vmir::TrigHead::Loc(p.id("f").unwrap()), &binder[..])
+        (&vmir::TrigHead::Func(p.id("f").unwrap()), &binder[..])
     );
     assert_eq!(
         only_app(pred),
-        (&vmir::TrigHead::Loc(p.id("P").unwrap()), &binder[..])
+        (&vmir::TrigHead::Func(p.id("P").unwrap()), &binder[..])
     );
 }
 
@@ -1460,7 +1465,7 @@ fn explicit_predicate_trigger_of_qp_is_its_location_trigger() {
     let [group] = &explicit[..] else {
         panic!("expected one trigger group");
     };
-    assert_eq!(only_app(group).0, &vmir::TrigHead::Loc(p_id));
+    assert_eq!(only_app(group).0, &vmir::TrigHead::Func(p_id));
 }
 
 #[test]

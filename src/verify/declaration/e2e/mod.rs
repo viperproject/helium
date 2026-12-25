@@ -22,16 +22,16 @@ use super::*;
 use crate::translate;
 use crate::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
-    walk::AstWalkable,
+    visit::{AstVisitor, AstVisitorMut},
 };
 
 fn lower(input: &str) -> vmir::Program {
     let mut program = viper_parser::vpr_program(input).expect("parse");
     let mut ic = IdentCollector::default();
-    program.walk_mut(&mut ic);
+    ic.visit(&mut program);
     let interner = ic.finalize();
     let mut gc = GlobalsCollector::new(&interner);
-    program.walk(&mut gc);
+    gc.visit(&program);
     let globals = gc.finalize().expect("globals");
     inline_macros(&mut program, &interner).expect("macros");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation");
@@ -821,7 +821,7 @@ predicate Outer(x: Ref) {
 "#;
     let program = lower(input);
     assert!(
-        verify_named_resource(&program, "Outer").is_ok(),
+        verify_named_resource(&program, "Outer#body").is_ok(),
         "Outer well-formedness should verify via nested unfold"
     );
 }
@@ -837,7 +837,7 @@ predicate Bad(x: Ref) { (unfolding acc(Inner(x), write) in x.f) == 0 }
     let program = lower(input);
     assert!(
         matches!(
-            verify_named_resource(&program, "Bad"),
+            verify_named_resource(&program, "Bad#body"),
             Err(ref e) if matches!(e.root_cause(), VerifyError::InsufficientPermission)
         ),
         "unfolding a predicate that is not held should lack permission"
@@ -861,7 +861,7 @@ predicate Head(this: Ref) {
 "#;
     let program = lower(input);
     assert!(
-        verify_named_resource(&program, "Head").is_ok(),
+        verify_named_resource(&program, "Head#body").is_ok(),
         "Head should verify by inlining List one level (cert-free)"
     );
 }
@@ -1053,7 +1053,7 @@ predicate merge(x: Ref, y: Ref) { acc(x.f) && x == y && y.f == 10 }
 "#;
     let program = lower(input);
     assert!(
-        verify_named_resource(&program, "merge").is_ok(),
+        verify_named_resource(&program, "merge#body").is_ok(),
         "pred_merge.vpr: y.f should frame against acc(x.f) under x == y"
     );
 }
@@ -1377,7 +1377,7 @@ predicate number(this: Ref) {
 "#;
     let program = lower(input);
     assert!(
-        verify_named_resource(&program, "number").is_ok(),
+        verify_named_resource(&program, "number#body").is_ok(),
         "concrete predicate should verify well-formed"
     );
 }
@@ -1515,10 +1515,10 @@ method m(x: Ref)
 "#;
     let mut program = viper_parser::vpr_program(input).expect("parse");
     let mut ic = IdentCollector::default();
-    program.walk_mut(&mut ic);
+    ic.visit(&mut program);
     let interner = ic.finalize();
     let mut gc = GlobalsCollector::new(&interner);
-    program.walk(&mut gc);
+    gc.visit(&program);
     let globals = gc.finalize().expect("globals");
     inline_macros(&mut program, &interner).expect("macros");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation");
@@ -1836,8 +1836,8 @@ predicate A(x: Ref) { acc(x.f, write) && acc(x.nxt, write) && (x.nxt != null ==>
 predicate B(x: Ref) { acc(x.f, write) && acc(x.nxt, write) && (x.nxt != null ==> A(x.nxt)) }
 "#;
     let program = lower(input);
-    assert!(verify_named_resource(&program, "A").is_ok());
-    assert!(verify_named_resource(&program, "B").is_ok());
+    assert!(verify_named_resource(&program, "A#body").is_ok());
+    assert!(verify_named_resource(&program, "B#body").is_ok());
 }
 
 #[test]
@@ -2735,9 +2735,7 @@ method quantified() {
     };
     let config = &crate::Config::default();
     let mut alloc = crate::verify::func_registry::FuncRegistry::new(&program);
-    let recipes = |alloc: &crate::verify::func_registry::FuncRegistry| {
-        alloc.quant_table().read().expect("recipe table lock").len()
-    };
+    let recipes = |alloc: &crate::verify::func_registry::FuncRegistry| alloc.recipes.len();
     assert_eq!(
         recipes(&alloc),
         0,
@@ -2886,8 +2884,8 @@ method client() {
 
 #[test]
 fn method_requires_forall_usable_in_body() {
-    // The entry inhale of `m#requires` assumes the resource bool — the
-    // occurrence — so the body can instantiate it.
+    // The `assume` behind the entry inhale of `m#requires` takes the resource
+    // bool, the occurrence, for true, so the body can instantiate it.
     let input = r#"
 domain D { function g(a: Int, i: Int): Bool }
 method m(x: Int)
@@ -2903,7 +2901,7 @@ method m(x: Int)
 
 #[test]
 fn callee_ensures_forall_inhaled_at_call_site() {
-    // The call inhales `producer#ensures`, assuming its occurrence; the caller
+    // The call inhales `producer#ensures` and assumes its occurrence; the caller
     // then instantiates it.
     let input = r#"
 domain D { function foo(i: Int): Bool }
@@ -3169,8 +3167,7 @@ method n(c: Bool, x: Int) {
 
 #[test]
 fn unconditional_inhale_bool_is_still_assumed() {
-    // Guarding must not break the common case: a straight-line inhale (perm
-    // `1/1`, guard `0 < 1` folds to `true`) still assumes its bool.
+    // A call outside any branch: the postcondition's bool is assumed without a guard.
     let input = r#"
 method give(x: Int) ensures x > 0
 method p1(x: Int) { give(x)  assert x > 0 }

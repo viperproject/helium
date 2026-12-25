@@ -1,0 +1,41 @@
+// A `fold` at `wildcard` fails if something may be asked for at a location where nothing
+// may be held.
+field f: Int
+
+predicate Behind(s: Set[Ref], b: Bool) {
+  b ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+}
+
+predicate Amount(s: Set[Ref], p: Perm) {
+  none <= p && forall x: Ref :: { x in s } x in s ==> acc(x.f, p)
+}
+
+method condition_is_open(s: Set[Ref], b: Bool)
+{
+  fold acc(Behind(s, b), wildcard) //~ ERROR: insufficient permission
+}
+
+method amount_is_open(s: Set[Ref], p: Perm)
+  requires none <= p
+{
+  fold acc(Amount(s, p), wildcard) //~ ERROR: insufficient permission
+}
+
+// Something is held where `q` is positive, which says nothing about `p`.
+method another_amount_is_held(s: Set[Ref], p: Perm, q: Perm)
+  requires none <= p && none <= q
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, q)
+{
+  fold acc(Amount(s, p), wildcard) //~ ERROR: insufficient permission
+}
+
+// `y` is asked for as well.
+predicate Within(xs: Set[Ref], ys: Set[Ref]) {
+  forall x: Ref :: { x.f } x in xs ==> acc(x.f, x in ys ? write : none)
+}
+
+method one_of_two_is_held(xs: Set[Ref], x: Ref, y: Ref)
+  requires x in xs && y in xs && x != y && acc(x.f)
+{
+  fold acc(Within(xs, Set(x, y)), wildcard) //~ ERROR: insufficient permission
+}

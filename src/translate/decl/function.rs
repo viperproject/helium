@@ -86,6 +86,7 @@ impl<'a> FunctionTranslator<'a, Declared> {
                 requires,
                 ensures,
                 heap_dep,
+                opaque: f.opaque,
                 has_pair,
                 ..MethodContracts::default()
             },
@@ -143,9 +144,8 @@ impl FunctionTranslator<'_, Metaed> {
     ///   `(params ++ [result, s: Snap(req)]) -> Bool` whose body reconstructs
     ///   the precondition heap from `s` (a bound `inhale`) and reads it.
     /// - the main function → `(params ++ [s: Snap(req)]) -> ret`; its body
-    ///   opens with the same bound `inhale` (which implicitly assumes the
-    ///   resource bool — no entry `assume`) and asserts
-    ///   `#ensures(params, result, s)` at exit. Call sites build `s` with
+    ///   opens with the same bound `inhale`, assumes the Boolean that this yields,
+    ///   and asserts `#ensures(params, result, s)` at exit. Call sites build `s` with
     ///   a frame-only `exhale` of its `#requires` (which implicitly asserts the precondition) — see
     ///   `pure_exp::lower_func_app`.
     ///
@@ -242,6 +242,7 @@ impl FunctionTranslator<'_, Metaed> {
                             requires: None,
                             ensures: None,
                             unique: false,
+                            opaque: false,
                         },
                     );
                 }
@@ -296,7 +297,7 @@ impl FunctionTranslator<'_, Metaed> {
             // WF context (heap-free): the postcondition's side conditions may
             // rely on the precondition (`requires y != 0 ensures result == x/y`),
             // so its body opens with `assume #requires(params)` — mirroring what
-            // the heap-dependent a bound `inhale` entry assumes implicitly.
+            // the entry of a heap-dependent one does with a bound `inhale`.
             let wf_contract = (!heap_dep).then(|| pure_exp::FnContract {
                 requires: meta_requires,
                 ensures: None,
@@ -326,14 +327,15 @@ impl FunctionTranslator<'_, Metaed> {
                     requires: meta_requires,
                     ensures: None,
                     unique: false,
+                    opaque: false,
                 },
             );
         }
 
         // The main function: pure and heap-free at the call boundary. Its body
         // (when present) assumes the precondition at entry — as a pure
-        // `assume #requires(params)` when heap-free, or implicitly via the
-        // a bound `inhale` heap reconstruction when heap-dependent — and asserts
+        // `assume #requires(params)` when heap-free, or as the Boolean of the
+        // bound `inhale` that rebuilds the heap when heap-dependent — and asserts
         // `#ensures(params, result[, s])` at exit.
         let mut fn_params = params;
         let mut val_base = n_params;
@@ -354,8 +356,8 @@ impl FunctionTranslator<'_, Metaed> {
             val_base += 1;
         }
         let contract = pure_exp::FnContract {
-            // Heap-dependent: the precondition is assumed by a bound `inhale`, not
-            // by a boolean entry stitch.
+            // Heap-dependent: the precondition is assumed with the bound `inhale`,
+            // not by a call of a boolean function.
             requires: if heap_dep { None } else { meta_requires },
             // The exit `assert #ensures(params, result[, s])` — the snapshot
             // rides along for a heap-dependent function (`FnContract.snap`).
@@ -407,6 +409,7 @@ impl FunctionTranslator<'_, Metaed> {
                 requires: meta_requires,
                 ensures: ensures_link,
                 unique: false,
+                opaque: f.opaque,
             },
         );
         Ok(())

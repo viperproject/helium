@@ -1,0 +1,73 @@
+// suite: no-z3
+field next: Ref
+field f: Int
+predicate P(x: Ref, y: Int)
+domain D {
+  function q(x: Ref, y: Int): Bool
+  function q2(x: Ref, y: Int, z: Ref): Bool
+  function q3(y: Int, k: Int): Bool
+  function q4(y: Int, k: Int): Bool
+}
+
+// The reads of one location in a body can have different values, by their guards. A read in
+// a trigger is written like some of them, and matches the value of the first of these.
+
+function double(x: Int): Int { x + x }
+
+// The later read has no guard, so it also holds where the first one is read.
+method unguarded_read_after_guarded(x: Ref, y: Ref, b: Bool)
+  requires (b ==> acc(x.f)) && (!b ==> acc(y.f)) && (!b ==> x == y)
+{
+  if (b) { inhale q3(x.f, 5) }
+  inhale forall k: Int :: { q3(x.f, k) } q4(b ? x.f : 0, double(k)) == (x.f == x.f)
+  assert b ==> q4(x.f, 10)
+}
+
+// Only the second guard reads `i.next.f`, and `i.next` is another permission's
+// there. It is still the location that the trigger names at `a`.
+method location_of_first_read(A: Set[Ref], B: Set[Ref], F: Set[Ref], a: Ref)
+  requires forall j: Ref :: { j in A } j in A ==> acc(j.next) && j.next in F
+  requires forall j: Ref :: { j in B } j in B ==> acc(j.next) && j.next in F
+  requires forall j: Ref :: { j in F } j in F ==> acc(j.f)
+  requires a in A
+{
+  inhale q(a, a.next.f)
+  inhale forall i: Ref :: { q(i, i.next.f) }
+    (i in A ==> q2(i.next, 0, i)) && (i in B ==> q(i, i.next.f))
+  assert q2(a.next, 0, a)
+}
+
+// The trigger names the same location whether one permission ("chunk") holds both reads
+// of `i.next` or each has its own.
+
+method one_chunk_spatial(r: Ref)
+  requires acc(r.next) && acc(r.f) && r.next == r
+{
+  inhale forall i: Ref :: { P(i, i.next.f) } i == r ==> (i.next == r ==> P(i, i.next.f))
+  exhale P(r, r.f)
+}
+
+method one_chunk_pure(r: Ref)
+  requires acc(r.next) && acc(r.f) && r.next == r
+{
+  inhale forall i: Ref :: { q(i, i.next.f) } i == r ==> (i.next == r ==> q(i, i.next.f))
+  assert q(r, r.f)
+}
+
+method two_chunks_spatial(r: Ref, s: Ref)
+  requires r != s && acc(r.next) && acc(s.next) && acc(r.f) && acc(s.f)
+  requires r.next == s && s.next == r
+{
+  inhale forall i: Ref :: { P(i, i.next.f) }
+    (i == r ? i.next : s) == s ==> (i == s ==> P(i, i.next.f))
+  exhale P(s, r.f)
+}
+
+method two_chunks_pure(r: Ref, s: Ref)
+  requires r != s && acc(r.next) && acc(s.next) && acc(r.f) && acc(s.f)
+  requires r.next == s && s.next == r
+{
+  inhale forall i: Ref :: { q(i, i.next.f) }
+    (i == r ? i.next : s) == s ==> (i == s ==> q(i, i.next.f))
+  assert q(s, r.f)
+}

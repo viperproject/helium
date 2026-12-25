@@ -58,3 +58,12 @@ method next_to_a_sum(w: Int, z: Int, y: Int, v: Int) {
   assert w < y
   assert z < y
 }
+
+// The equality makes the two sides of the `!=` one number, and no other comparison is known.
+method same_number(x: Int, y: Int, u: Int, v: Int) {
+  if (x + 1 == y + 1) {
+    if (x != y) {
+      assert u < v
+    }
+  }
+}

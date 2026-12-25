@@ -1,0 +1,129 @@
+// suite: no-z3
+// `@reveal()` on a call of an `@opaque()` function shows the body, wherever the call stands.
+// `failing/functions/opaque_places.vpr` has the same places without `@reveal()`.
+
+field f: Int
+
+@opaque()
+function step(x: Int): Int
+  ensures result > x
+{ x + 1 }
+
+@opaque()
+function get(r: Ref): Int
+  requires acc(r.f)
+  ensures result >= r.f
+{ r.f + 1 }
+
+predicate Cell(r: Ref) { acc(r.f) }
+
+predicate Four(r: Ref) { acc(r.f) && r.f == @reveal() step(3) }
+
+// The postcondition is known at every call.
+method postcondition(x: Int, r: Ref)
+  requires acc(r.f)
+{
+  assert step(x) > x
+  assert get(r) >= r.f
+}
+
+method statement(x: Int)
+{
+  assert @reveal() step(x) == x + 1
+  // One value, whoever asks for it.
+  assert step(x) == x + 1
+}
+
+method assignment(x: Int)
+{
+  var y: Int
+  y := @reveal() step(x)
+  assert y == x + 1
+}
+
+method an_argument(x: Int)
+{
+  assert @reveal() step(@reveal() step(x)) == x + 2
+}
+
+method a_let(x: Int)
+{
+  assert let y == (@reveal() step(x)) in y == x + 1
+}
+
+define of_a_macro(x) step(x)
+
+method a_macro(x: Int)
+{
+  assert @reveal() of_a_macro(x) == x + 1
+}
+
+method heap_dependent(r: Ref)
+  requires acc(r.f)
+{
+  assert @reveal() get(r) == r.f + 1
+}
+
+method in_old(r: Ref)
+  requires acc(r.f)
+{
+  r.f := 1
+  label l
+  r.f := 5
+  assert old(@reveal() get(r)) == old(r.f) + 1
+  assert old[l](@reveal() get(r)) == 2
+}
+
+method in_unfolding(r: Ref)
+  requires Cell(r)
+{
+  assert unfolding Cell(r) in @reveal() get(r) == r.f + 1
+}
+
+method in_a_predicate(r: Ref)
+  requires Four(r)
+{
+  assert unfolding Four(r) in r.f == 4
+  unfold Four(r)
+  assert r.f == 4
+  fold Four(r)
+}
+
+method in_contracts(x: Int) returns (y: Int)
+  requires x == @reveal() step(3)
+  ensures y == @reveal() step(4)
+{
+  assert x == 4
+  y := 5
+}
+
+method calls_it()
+{
+  var y: Int
+  y := in_contracts(4)
+  assert y == 5
+}
+
+method in_an_invariant(n: Int)
+{
+  var i: Int := 4
+  while (i < n)
+    invariant i == @reveal() step(3)
+  {}
+}
+
+function in_a_function(x: Int): Int
+  requires x == @reveal() step(3)
+  ensures result == @reveal() step(4)
+{ x + 1 }
+
+function in_a_body(r: Ref): Int
+  requires acc(r.f)
+{ @reveal() get(r) }
+
+method through_a_body(r: Ref)
+  requires acc(r.f)
+{
+  assert in_a_body(r) == r.f + 1
+  assert in_a_function(4) == 5
+}

@@ -17,7 +17,7 @@
 use crate::dhash::{HashMap, HashSet};
 
 use crate::viper::parsed::ast::*;
-use crate::viper::walk::{AstWalkable, AstWalker};
+use crate::viper::visit::AstVisitor;
 
 /// One reportable declaration group, with its dependency data.
 pub struct Unit {
@@ -163,7 +163,7 @@ fn unit_name_with(decl: &Declaration, ident: impl Fn(&Ident) -> String) -> Strin
         Declaration::Define(d) => ident(&d.name.0),
         Declaration::Domain(d) => ident(&d.name.0),
         Declaration::DomainElement(de) => ident(&de.domain),
-        Declaration::Field(f) => ident(&f.0.idn.0),
+        Declaration::Field(f) => ident(&f.decl.idn.0),
         Declaration::Function(f) => ident(&f.signature.name.0),
         Declaration::Predicate(p) => ident(&p.signature.name.0),
         Declaration::Method(m) => ident(&m.signature.name.0),
@@ -210,15 +210,15 @@ fn ident_name(i: &Ident) -> String {
 /// Every identifier mentioned inside one declaration.
 fn idents_of(decl: &Declaration) -> HashSet<String> {
     struct Collect(HashSet<String>);
-    impl<'a> AstWalker<'a> for Collect {
-        fn walk_ident(&mut self, i: &'a Ident) {
+    impl AstVisitor for Collect {
+        fn enter_ident(&mut self, i: &Ident) {
             if let Ident::Raw(s) = i {
                 self.0.insert(s.clone());
             }
         }
     }
     let mut c = Collect(HashSet::default());
-    decl.walk(&mut c);
+    c.visit(decl);
     // In a macro the name of a parameter stands for its argument.
     if let Declaration::Define(define) = decl {
         for parameter in define.args.iter().flatten() {

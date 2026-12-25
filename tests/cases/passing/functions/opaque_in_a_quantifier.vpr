@@ -1,0 +1,38 @@
+// suite: no-z3
+// A call in a quantifier reveals the body of an `@opaque()` function for every instance. A
+// trigger matches a call whether it is revealed or not.
+
+@opaque()
+function step(x: Int): Int
+  ensures result > x
+{ x + 1 }
+
+method instance_of_a_revealing_one(x: Int)
+  requires forall i: Int :: { step(i) } @reveal() step(i) != 7
+{
+  assert step(x) == x + 1
+}
+
+method hidden_call(x: Int)
+  requires forall i: Int :: { step(i) } step(i) != 7
+{
+  assert step(x) != 7
+}
+
+method revealed_call(x: Int)
+  requires forall i: Int :: { step(i) } step(i) != 7
+{
+  assert @reveal() step(x) != 7
+}
+
+method revealed_trigger(x: Int)
+  requires forall i: Int :: { @reveal() step(i) } step(i) != 7
+{
+  assert step(x) != 7
+}
+
+method an_exists()
+{
+  assert @reveal() step(3) == 4
+  assert exists i: Int :: { step(i) } step(i) == 4
+}

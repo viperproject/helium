@@ -24,7 +24,7 @@ use std::{fmt::Debug, hash::Hash, sync::Arc};
 use crate::verify::egraph::symbols::{Role, Symbols};
 use crate::verify::heap::LocationKind;
 use crate::verify::lang::FuncId;
-use crate::vmir::{Declaration, MemberId, Program, Type};
+use crate::vmir::{Declaration, MemberId, Opening, Program, Type};
 
 #[derive(Debug, Clone, Copy)]
 pub enum FuncKind {
@@ -47,6 +47,8 @@ pub enum FuncKind {
     PreToken(MemberId),
     /// `f%made`, over the parameters of `f`.
     MadeToken(MemberId),
+    /// `f%open`, over the parameters of `f`.
+    OpenToken(MemberId),
     /// A quantifier's token, over its captures, at its type arguments
     /// ([`Calls`](crate::verify::rewrite::Calls)).
     ForallToken,
@@ -90,13 +92,13 @@ pub enum FuncPreToken {
     /// postcondition and no body. A token would gate nothing (no unfold rule, no
     /// post fact), so none is minted and none is released at its calls. Decided
     /// once, for every function, in [`FuncRegistry::new`].
-    Opaque,
+    Unconstrained,
 }
 
 impl FuncPreToken {
     /// Whether a function declaration gets no pre-token at all (see
-    /// [`FuncPreToken::Opaque`]).
-    fn is_opaque(f: &crate::vmir::Function) -> bool {
+    /// [`FuncPreToken::Unconstrained`]).
+    fn is_unconstrained(f: &crate::vmir::Function) -> bool {
         f.requires.is_none() && f.ensures.is_none() && f.body.is_none()
     }
 }
@@ -133,14 +135,17 @@ pub struct FuncRegistry {
     limited: HashMap<MemberId, FuncId>,
     /// Precondition-token id keyed on the **function member**, over the
     /// function's own args `fargs`. Minted identically for every function flavour
-    /// except an opaque one ([`FuncPreToken::Opaque`], entered up front by
-    /// [`FuncRegistry::new`]): it is the `forall`-style presence trigger that
-    /// gates the definitional body-unfold (`rewrite::function`), and its
-    /// *truth*, released at the call under that call's pc, is what lets the
-    /// function's facts fire. The one and only precondition token.
+    /// except an unconstrained one ([`FuncPreToken::Unconstrained`], entered up
+    /// front by [`FuncRegistry::new`]): it is the `forall`-style presence trigger
+    /// that gates the definitional body-unfold (`rewrite::function`), unless the
+    /// function has an [`open_token`](FuncRegistry::open_token), and its *truth*,
+    /// released at the call under that call's pc, is what lets the function's
+    /// facts fire. The one and only precondition token.
     fn_pre_token: HashMap<MemberId, FuncPreToken>,
     /// See [`FuncRegistry::made_token`].
     made_token: HashMap<MemberId, FuncId>,
+    /// See [`FuncRegistry::open_token`].
+    open_token: HashMap<MemberId, FuncId>,
     /// The value-map functions of each location kind a quantified permission
     /// uses, minted on first use (see [`Self::value_map`]).
     fn_value_map: HashMap<LocationKind, ValueFunction>,
@@ -155,13 +160,11 @@ pub struct FuncRegistry {
     symbols: std::sync::OnceLock<Arc<Symbols>>,
     /// The ids of every `unique` domain function (`vmir::Function::unique`).
     unique_fns: HashSet<FuncId>,
-    /// The `forall`s **reached so far**, compiled on demand (see
-    /// [`crate::verify::quant::intern_forall`]). It lives here because interning a
-    /// recipe needs the `FuncId` minting this registry owns. Shared with the
-    /// interner ([`Symbols`]), through which a graph compiles the recipe of a
-    /// quantifier that reaches it: a recipe is added on the eval walk, never from
-    /// inside a rule.
-    quant_table: std::sync::Arc<std::sync::RwLock<crate::verify::quant::RecipeTable>>,
+    /// The `forall`s **reached so far** (see [`crate::verify::quant::intern`]), and the
+    /// built-in axioms in use. It lives here because interning a recipe needs the `FuncId`
+    /// minting this registry owns. The graphs do not read it: they use what [`Symbols`]
+    /// compiles of each recipe when it is added.
+    pub(crate) recipes: crate::verify::quant::RecipeTable,
     /// The functions of amounts and spread value maps (`heap::spread`), with their
     /// definitions. For the whole program: what a function or a predicate says of such a map
     /// is about the map that its caller names, too.
@@ -227,9 +230,8 @@ impl FuncRegistry {
             .collect();
         for (id, decl) in program.decls.iter_enumerated() {
             // Declaration-backed ids are never minted: `func_id_for_member` reuses
-            // the member index. Every `Function` (plain, domain, contract) and every
-            // `Resource` (its field/predicate location function) can be applied, so
-            // each gets its `Decl` kind here.
+            // the member index. Every `Function` (plain, domain, contract, location) can
+            // be applied, so each gets its `Decl` kind here.
             let func = func_id_for_member(id);
             match decl {
                 Declaration::Function(f) => {
@@ -246,15 +248,21 @@ impl FuncRegistry {
                     if contracts.contains(&id) {
                         registry.roles.insert(func, Role::Contract);
                     }
-                    // The opaque functions are recorded explicitly now; every other
+                    // The uninterpreted functions are recorded explicitly now; every other
                     // function's `f%pre` is minted lazily by `fn_pre_token`, so the ids
                     // of the tokens actually used keep their first-use order.
-                    if FuncPreToken::is_opaque(f) {
-                        registry.fn_pre_token.insert(id, FuncPreToken::Opaque);
+                    if FuncPreToken::is_unconstrained(f) {
+                        registry
+                            .fn_pre_token
+                            .insert(id, FuncPreToken::Unconstrained);
+                    }
+                    if f.body.is_some() && f.opaque {
+                        let name = format!("{}%open", program.name(id));
+                        let token = registry.mint(name, FuncKind::OpenToken(id));
+                        registry.open_token.insert(id, token);
                     }
                 }
                 Declaration::Resource(r) => {
-                    registry.kind.insert(func, FuncKind::Decl(id));
                     if let Some(snapshot) = r.derive_snapshot() {
                         let label = format!("{}@snap", program.name(id));
                         registry.mint_adt(id, &label, &snapshot, program);
@@ -267,15 +275,6 @@ impl FuncRegistry {
             }
         }
         registry
-    }
-
-    /// The program's compiled `forall`s, filled in **as bodies are walked** —
-    /// a recipe exists only once the quantifier that needs it has been reached.
-    /// Cheap to clone (`Arc`).
-    pub(crate) fn quant_table(
-        &self,
-    ) -> &std::sync::Arc<std::sync::RwLock<crate::verify::quant::RecipeTable>> {
-        &self.quant_table
     }
 
     /// An allocator with no ADT heads: only the builtin `Option` ids, names and
@@ -349,12 +348,13 @@ impl FuncRegistry {
             limited: HashMap::default(),
             fn_pre_token: HashMap::default(),
             made_token: HashMap::default(),
+            open_token: HashMap::default(),
             fn_value_map: Default::default(),
             names,
             roles,
             symbols: Default::default(),
             unique_fns: HashSet::default(),
-            quant_table: Default::default(),
+            recipes: Default::default(),
             spread_fns: Default::default(),
             quantifier_names: Default::default(),
             skolems: Vec::new(),
@@ -401,9 +401,10 @@ impl FuncRegistry {
     /// use), keyed on the function member and applied to the function's own args
     /// `fargs`. Uninterpreted — no unfold rule — it is only ever *added* (present)
     /// at a genuine value-position call line; its presence is the trigger that
-    /// lets [`crate::verify::rewrite::function`] unfold `f(fargs)==body`.
+    /// lets [`crate::verify::rewrite::function`] unfold `f(fargs)==body` (for an
+    /// opaque function `f%open` does that, see [`Self::open_token`]).
     /// Identical for heap-free and heap-dep functions. A function with no
-    /// precondition, no postcondition and no body is [`FuncPreToken::Opaque`]
+    /// precondition, no postcondition and no body is [`FuncPreToken::Unconstrained`]
     /// (recorded by [`FuncRegistry::new`]) and never gets a token.
     pub fn fn_pre_token(&mut self, func: MemberId, name: &str) -> FuncPreToken {
         if let Some(&token) = self.fn_pre_token.get(&func) {
@@ -438,6 +439,43 @@ impl FuncRegistry {
     /// postcondition.
     pub(crate) fn made_token(&self, func: MemberId) -> Option<FuncId> {
         self.made_token.get(&func).copied()
+    }
+
+    /// The token `f%open(args)`: a call `f(args)` that is open ([`Opening::Open`]) was made.
+    /// It takes the place of `f%pre(args)` in the definition of `f`:
+    ///
+    /// ```text
+    /// f%open(args) ==> f(args) == body,    f%pre(args) ==> post(args, f(args))
+    /// ```
+    ///
+    /// That is sound because `f%open(args)` never holds where the precondition of
+    /// `f(args)` was not shown: only [`Self::call_tokens`] hands the token out to be
+    /// stated, and always together with `f%pre`, to one instruction that states both of
+    /// the same arguments and under the same path condition.
+    ///
+    /// `None` if `f` has no body or is not [`opaque`](crate::vmir::Function::opaque). A
+    /// body then stands behind `f%pre`.
+    pub(crate) fn open_token(&self, func: MemberId) -> Option<FuncId> {
+        self.open_token.get(&func).copied()
+    }
+
+    /// The tokens that a call `func(args)` states, each of `args` and under the path
+    /// condition of the call.
+    pub(crate) fn call_tokens(
+        &mut self,
+        func: MemberId,
+        name: &str,
+        opening: Opening,
+    ) -> impl Iterator<Item = FuncId> + use<> {
+        let pre = match self.fn_pre_token(func, name) {
+            FuncPreToken::PreToken(token) => Some(token),
+            FuncPreToken::Unconstrained => None,
+        };
+        let open = match opening {
+            Opening::Open => self.open_token(func),
+            Opening::Closed => None,
+        };
+        pre.into_iter().chain(open)
     }
 
     /// Mint a skolem function `name` of signature `sig` (see [`FuncKind::Skolem`]).
@@ -554,20 +592,6 @@ impl FuncRegistry {
         Some(name)
     }
 
-    /// Mint the fresh wildcard function of a produced quantified permission,
-    /// from its location's address type to a permission (see
-    /// `heap::Captures::wildcard`).
-    pub(crate) fn qp_wildcard(&mut self, loc_ty: Type) -> FuncId {
-        let name = format!("qp_wc#{}", self.skolems.len());
-        self.skolem(
-            &name,
-            SkolemSig {
-                params: vec![loc_ty],
-                ret: Type::Real,
-            },
-        )
-    }
-
     /// The value-map functions of location kind `kind` (minting them on first
     /// use): the values of a quantified chunk set are one map of type
     /// `ValueMap(Addr<kind>)`, read with `lookup` and written with `store`.
@@ -634,10 +658,8 @@ impl FuncRegistry {
         kind: &LocationKind,
     ) -> Vec<(FuncId, crate::verify::lang::RecipeId)> {
         let f = self.value_map(kind);
-        self.quant_table
-            .write()
-            .expect("recipe table lock")
-            .value_map_axioms(kind, f)
+        let symbols = self.symbols();
+        self.recipes.value_map_axioms(&symbols, kind, f)
     }
 
     /// The parameter and return types of the skolem function of kind
@@ -663,11 +685,10 @@ impl FuncRegistry {
             });
             self.coll_skolems[slot] = Some(s);
         }
+        let symbols = self.symbols();
         let skolems = self.coll_skolems[slot].as_ref().expect("just minted");
-        self.quant_table
-            .write()
-            .expect("recipe table lock")
-            .coll_axioms(kind, skolems, antecedent_triggers)
+        self.recipes
+            .coll_axioms(&symbols, kind, skolems, antecedent_triggers)
     }
 
     // ---- Builtin `Option` resolution -------------------------------------
@@ -694,7 +715,7 @@ impl FuncRegistry {
     /// The program's interner, with the role of every function known to the
     /// structural rules.
     pub(crate) fn symbols(&self) -> Arc<Symbols> {
-        let make = || Arc::new(Symbols::new(self.roles.clone(), self.quant_table.clone()));
+        let make = || Arc::new(Symbols::new(self.roles.clone()));
         Arc::clone(self.symbols.get_or_init(make))
     }
 

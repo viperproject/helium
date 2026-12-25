@@ -1,0 +1,34 @@
+// A quantifier shows the body of an `@opaque()` function only if the call in it is revealed,
+// and only for the values for which that call is made.
+
+@opaque()
+function step(x: Int): Int
+  ensures result > x
+{ x + 1 }
+
+method instance(x: Int)
+  requires forall i: Int :: { step(i) } step(i) != 7
+{
+  assert step(x) == x + 1 //~ ERROR: assertion failed
+}
+
+// The trigger is a pattern and no call.
+method revealed_trigger(x: Int)
+  requires forall i: Int :: { @reveal() step(i) } step(i) != 7
+{
+  assert step(x) == x + 1 //~ ERROR: assertion failed
+}
+
+method revealed_for_other_bindings(x: Int)
+  requires forall i: Int :: { step(i) } 0 <= i ==> @reveal() step(i) != 7
+{
+  assert step(x) == x + 1 //~ ERROR: assertion failed
+}
+
+// This one verifies. It is here so that both quantifiers are in one program: `instance` must
+// not learn the body from this one.
+method the_same_quantifier_reveals(x: Int)
+  requires forall i: Int :: { step(i) } @reveal() step(i) != 7
+{
+  assert step(x) == x + 1
+}

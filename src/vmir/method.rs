@@ -36,13 +36,12 @@ pub struct Block {
     pub cube: PathConds,
     pub preds: Preds,
     /// Join phase: the phi (`Ternary`) reconciliations of variables that differ
-    /// across predecessors (a heap `Merge` will join here too, a later stage).
+    /// across predecessors, and the `Merge` of their heaps.
     /// Empty for an entry or a pass-through single-predecessor block.
     pub join: Vec<Inst>,
     /// Body phase: straight-line SSA — the block's lowered statements/terminator.
     pub body: Vec<Inst>,
-    /// The block's exit heap (the linear heap after the body, for now — the
-    /// per-predecessor merge is a later stage).
+    /// The block's exit heap: the heap after the body.
     pub h_out: HeapVal,
 }
 

@@ -1,0 +1,130 @@
+// The body of an `@opaque()` function is hidden at a call without `@reveal()`, wherever the
+// call stands. `passing/functions/opaque_places.vpr` has the same places with `@reveal()`.
+
+field f: Int
+
+@opaque()
+function step(x: Int): Int
+  ensures result > x
+{ x + 1 }
+
+@opaque()
+function get(r: Ref): Int
+  requires acc(r.f)
+  ensures result >= r.f
+{ r.f + 1 }
+
+predicate Cell(r: Ref) { acc(r.f) }
+
+predicate Four(r: Ref) { acc(r.f) && r.f == step(3) }
+
+method statement(x: Int)
+{
+  assert step(x) == x + 1 //~ ERROR: assertion failed
+}
+
+// Revealed for other arguments.
+method another_argument(x: Int)
+{
+  assert @reveal() step(x) == x + 1
+  assert step(x + 1) == x + 2 //~ ERROR: assertion failed
+}
+
+method assignment(x: Int)
+{
+  var y: Int
+  y := step(x)
+  assert y == x + 1 //~ ERROR: assertion failed
+}
+
+method only_the_outer_call(x: Int)
+{
+  assert @reveal() step(step(x)) == x + 2 //~ ERROR: assertion failed
+}
+
+method a_let(x: Int)
+{
+  assert let y == (step(x)) in y == x + 1 //~ ERROR: assertion failed
+}
+
+define of_a_macro(x) step(x)
+
+method a_macro(x: Int)
+{
+  assert of_a_macro(x) == x + 1 //~ ERROR: assertion failed
+}
+
+method heap_dependent(r: Ref)
+  requires acc(r.f)
+{
+  assert get(r) == r.f + 1 //~ ERROR: assertion failed
+}
+
+method in_old(r: Ref)
+  requires acc(r.f)
+{
+  r.f := 5
+  assert old(get(r)) == old(r.f) + 1 //~ ERROR: assertion failed
+}
+
+// Revealed in the state before the assignment only.
+method in_another_state(r: Ref)
+  requires acc(r.f)
+{
+  r.f := 5
+  assert old(@reveal() get(r)) == old(r.f) + 1
+  assert get(r) == 6 //~ ERROR: assertion failed
+}
+
+method in_unfolding(r: Ref)
+  requires Cell(r)
+{
+  assert unfolding Cell(r) in get(r) == r.f + 1 //~ ERROR: assertion failed
+}
+
+method unfolds_a_predicate(r: Ref)
+  requires Four(r)
+{
+  unfold Four(r)
+  assert r.f == 4 //~ ERROR: assertion failed
+}
+
+method folds_a_predicate(r: Ref)
+  requires acc(r.f) && r.f == 4
+{
+  fold Four(r) //~ ERROR: assertion failed
+}
+
+method in_a_precondition(x: Int)
+  requires x == step(3)
+{
+  assert x == 4 //~ ERROR: assertion failed
+}
+
+method in_a_postcondition() returns (y: Int)
+  ensures y == step(4) //~ ERROR: assertion failed
+{
+  y := 5
+}
+
+method in_an_invariant(n: Int)
+{
+  var i: Int := 4
+  while (i < n)
+    invariant i == step(3) //~ ERROR: assertion failed
+  {}
+}
+
+function in_a_function(x: Int): Int
+  ensures result == step(x) //~ ERROR: assertion failed
+{ x + 1 }
+
+function in_a_body(r: Ref): Int
+  requires acc(r.f)
+{ get(r) }
+
+method through_a_body(r: Ref)
+  requires acc(r.f)
+{
+  assert in_a_body(r) == r.f + 1 //~ ERROR: assertion failed
+}

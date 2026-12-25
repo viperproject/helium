@@ -157,14 +157,14 @@ pub(crate) fn lower_spatial_ensures(
              args,
              snap,
          }| {
-            sink.emit_heap(HeapInst::Inhale {
-                base: HeapVal::Empty,
-                bind: vmir::Bind::Bound(snap),
-                call: vmir::ResourceCall { resource, args },
+            sink.emit_resource_inhale(
+                HeapVal::Empty,
+                vmir::ResourceCall { resource, args },
                 // `1/1`, NOT `wildcard`: at a whole the slots keep their own
                 // amounts. A wildcard scale would rewrite every slot to `w * p`.
-                perm: vmir::PermVal::write(),
-            })
+                vmir::PermVal::write(),
+                vmir::Bind::Bound(snap),
+            )
         },
     );
     let labeled: HashMap<Spur, HeapVal> = HashMap::default();
@@ -388,7 +388,7 @@ fn lower_acc<Ext: PureExt>(
         PermVal::Wildcard
     } else {
         let perm_val = pure_exp::lower_perm(b, env, sink, hctx, perm)?;
-        sink.perm_amount(perm_val)
+        sink.perm_amount(perm_val, PermVal::Wildcard)
     };
     let perm = sink.gate_perm(perm);
     let addr = lower_resource_addr(b, env, sink, hctx, res)?;
@@ -412,7 +412,8 @@ fn lower_acc<Ext: PureExt>(
 /// `cond` is folded into the permission: the location and amount are lowered
 /// under it as a branch, so the amount is `cond ? p : 0` and their side
 /// conditions are guarded by it. The chunk set's domain is where that amount is
-/// positive. The enclosing **branch** conditions gate it further, as
+/// positive. A `wildcard` is one amount for the whole set, so it stands in front of the
+/// set and not in the body. The enclosing **branch** conditions gate it further, as
 /// [`Sink::gate_perm`] does for a single `acc`; the `ite`s are emitted into the
 /// body, which captures their (outer) conditions.
 fn lower_quant_chunks<Ext: PureExt>(
@@ -463,10 +464,10 @@ fn lower_quant_chunks<Ext: PureExt>(
     let lower_loc_perm = |inner: &mut Sink| -> Result<(Val, PermVal), TranslationError> {
         let loc = lower_resource_addr(b, &inner_env, inner, hctx, &q.res)?;
         let perm = if is_wildcard(&q.perm) {
-            PermVal::Wildcard
+            PermVal::write()
         } else {
             let v = pure_exp::lower_perm(b, &inner_env, inner, hctx, &q.perm)?;
-            inner.perm_amount(v)
+            inner.perm_amount(v, PermVal::write())
         };
         Ok((loc, inner.gate_perm(perm)))
     };
@@ -487,6 +488,7 @@ fn lower_quant_chunks<Ext: PureExt>(
         binder_base,
         bound: bound.into(),
         triggers: triggers.into(),
+        wildcard: sink.read_only || is_wildcard(&q.perm),
         body: vmir::QuantBody {
             insts: inner.insts,
             loc,

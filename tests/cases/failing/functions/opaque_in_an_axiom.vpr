@@ -1,0 +1,26 @@
+// The body of an `@opaque()` function is hidden at a call in an axiom without `@reveal()`, as
+// at any other call. Carbon agrees. Silicon shows the body at every call in an axiom.
+
+@opaque()
+function step(x: Int): Int
+  ensures result > x
+{ x + 1 }
+
+domain D {
+  function d(): Int
+  function e(i: Int): Int
+  axiom { d() == step(3) }
+  axiom { forall i: Int :: { e(i) } e(i) == step(i) }
+}
+
+method ground()
+{
+  assert d() > 3
+  assert d() == 4 //~ ERROR: assertion failed
+}
+
+method quantified(x: Int)
+{
+  assert e(x) > x
+  assert e(x) == x + 1 //~ ERROR: assertion failed
+}

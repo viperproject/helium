@@ -38,7 +38,6 @@
 
 use crate::verify::egraph::Id;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::verify::eval::{
     BodyReads, EvalState, InstPc, body_call_snapshot, eval_body_checked, eval_perm_inst,
@@ -52,7 +51,7 @@ use crate::verify::heap::interface::{Captures, Value};
 use crate::verify::heap::spread::spread_value;
 use crate::verify::heap::value::Map;
 use crate::verify::heap::view::HolderAt;
-use crate::verify::heap::{Heap, LocationKind, QuantChunk, SetId, Taken, holder::SetBody};
+use crate::verify::heap::{Heap, LocationKind, QuantChunk, Scale, SetId, Taken, holder::SetBody};
 use crate::vmir;
 
 use crate::verify::context::{Effort, VerifyContext};
@@ -271,10 +270,8 @@ fn mint_and_assume_inverse_axiom(
     let shape = caps.reads.shape();
     let (interner, decls) = (ctx.interner, ctx.decls);
     let names = move |m| crate::verify::context::member_name_in(interner, decls, m);
-    let table = Arc::clone(ctx.alloc.quant_table());
     let mut c = Canonical::new(
         ctx.alloc,
-        &table.read().expect("recipe table lock"),
         &names,
         ctx.certs,
         q.binder_base,
@@ -323,12 +320,7 @@ fn mint_and_assume_inverse_axiom(
         loc: loc.clone(),
     };
     let key = (shape, cap_tys);
-    let found = table
-        .read()
-        .expect("recipe table lock")
-        .inverse_axioms
-        .get(&key)
-        .cloned();
+    let found = ctx.alloc.recipes.inverse_axioms.get(&key).cloned();
     let (rid, inv) = match found {
         Some((rid, inv)) => {
             crate::verify::qp_trace::note(|| "inverse axiom: reused".to_string());
@@ -353,8 +345,7 @@ fn mint_and_assume_inverse_axiom(
             }
             let res = c.push(AxiomPure::Ternary(ante, concl, crate::vmir::TRUE));
             // Ground (a QP cannot be generic) and fresh, so pushed without dedup.
-            let mut table = table.write().expect("recipe table lock");
-            let rid = table.push_fresh(QuantRecipe {
+            let recipe = QuantRecipe {
                 n_caps: c.n_caps(),
                 bound: q.bound.clone(),
                 n_tys: 0,
@@ -363,11 +354,9 @@ fn mint_and_assume_inverse_axiom(
                 insts: c.insts,
                 res,
                 guard: None,
-            });
-            table.set_calls(ctx.alloc, rid, c.calls);
-            table
-                .inverse_axioms
-                .insert(key, (rid, inv.iter().copied().collect()));
+            };
+            let rid = ctx.alloc.add_fresh_recipe(recipe, c.calls);
+            (ctx.alloc.recipes.inverse_axioms).insert(key, (rid, inv.iter().copied().collect()));
             (rid, inv)
         }
     };
@@ -380,12 +369,6 @@ fn mint_and_assume_inverse_axiom(
     let node = ctx.add(Symbolic::Forall(rid, Box::new([]), cap_ids.into()));
     ctx.assume_guarded(node, pc.iter().rev().copied());
     Ok(inv)
-}
-
-/// The fresh wildcard function of a produced set of `q`, over its locations
-/// (see [`Captures::wildcard`]).
-pub(super) fn mint_wildcard(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> FuncId {
-    ctx.alloc.qp_wildcard(q.loc_ty.clone())
 }
 
 /// One fresh inverse per binder of `q`, over captures of the types `params`
@@ -427,15 +410,14 @@ pub(super) fn and(c: &mut Canonical, a: Val, b: Val) -> Val {
     c.push(AxiomPure::Ternary(a, b, crate::vmir::FALSE))
 }
 
-/// `0 < p` as a boolean, pushed through the permission's `ite`s; a `wildcard`
-/// is positive by definition.
+/// `0 < p` as a boolean, pushed through the permission's `ite`s.
 pub(super) fn positive(c: &mut Canonical, p: &PermVal, perms: &[&PermInst]) -> Val {
     match p {
         PermVal::Amount(v) => {
             let v = c.rename(v);
             c.push(AxiomPure::Binary(BinOp::LtR, crate::vmir::none(), v))
         }
-        PermVal::Wildcard => crate::vmir::TRUE,
+        PermVal::Wildcard => unreachable!("the wildcard of a set stands in front of it"),
         PermVal::Temp(i) => {
             let PermInst::Ite(cond, t, e) = perms[*i];
             let (t, e) = (positive(c, t, perms), positive(c, e, perms));
@@ -586,8 +568,6 @@ where
         };
         self.covers.push(ResolvedRead {
             temp: state.vals.len(),
-            heap: *heap,
-            addr: addr.clone(),
             kind: loc.kind,
             stand,
             recipe,
@@ -765,7 +745,6 @@ pub(crate) fn resolve_reads(
         temp_recipes,
         reads: Resolved::default(),
         guards: Rc::default(),
-        wildcard: None,
         scale: None,
         locs: None,
     };
@@ -809,7 +788,6 @@ fn instance_frame(caps: &Captures, q: &vmir::QuantChunks, binders: &[Id]) -> Eva
     debug_assert_eq!(binders.len(), q.bound.len());
     let mut state = EvalState::frame_from_caps(q.binder_base, &caps.temps);
     state.read_maps = caps.reads.clone();
-    state.wildcard = caps.wildcard.map(|w| (w, q.body.loc.clone()));
     for (&id, ty) in binders.iter().zip(q.bound.iter()) {
         state.push_val(id, ty.clone(), None);
     }
@@ -899,7 +877,7 @@ pub(super) fn qp_perm_and_takes_at(
                     .as_set()
                     .expect("a whole-set take reads back as a set");
                 let taken = qp_perm_at(ctx, &set, addr)?;
-                if set.caps.wildcard.is_some() {
+                if set.caps.is_wildcard() {
                     let (gone, came_in) = (in_one_sum(ctx, &takes), perm.to_id(ctx));
                     bound_wildcard_take(ctx, &taken, gone, came_in, &set.eval_pc());
                 }
@@ -929,13 +907,15 @@ pub(super) fn qp_perm_and_takes_at(
 /// The bound on a wildcard take at one address: where it took something,
 /// something is left (Silicon's rule for a wildcard), `0 < taken ==> gone +
 /// taken < came_in`. `came_in` is what the set, or all holders, had at first, and
-/// `gone` what was exhaled of it before. `taken` is a fresh `D(addr)`, and the
-/// exhale proved `gone < came_in` wherever it took, so assuming this at each
-/// address read is consistent.
+/// `gone` what was exhaled of it before. `taken` is `w · p(addr)` for the one `w` of
+/// the take, and the exhale proved `gone < came_in` wherever it took. So each of these
+/// bounds can be met by itself. That one `w` meets all of them is an assumption: true for
+/// finitely many addresses, but possibly false for infinitely many
+/// (`passing/qp/wildcard_assumes_one_amount.vpr`).
 ///
 /// Only under `pc`, the exhale's path condition: that was proven only
 /// there. `taken` alone does not confine it, since the exhaled set may share
-/// inverses with a set held on every path, so `D(addr)` is the debit there too
+/// inverses with a set held on every path, so it can be positive there too
 /// (`failing/qp/wildcard_exhale_bound_off_path.vpr`).
 fn bound_wildcard_take(
     ctx: &mut VerifyContext<'_>,
@@ -966,7 +946,7 @@ fn gate_at(ctx: &mut VerifyContext<'_>, perm: ChunkPerm, at: Id, addr: Id) -> Ch
 /// location `sub` names, its amount is at most that ([`check_qp_contained`]).
 /// Proven under `sub`'s own evaluation pc and `extra_pc`. Every containment
 /// question about chunk sets is this one, with a different `held_at`. A *held* set's
-/// wildcard is a real amount (`Captures::wildcard`), so comparing two held sets
+/// wildcard is a real amount (in `Captures::scale`), so comparing two held sets
 /// asks for [`WildcardAsks::ItsAmount`]; a consume's demand, which a frame checks,
 /// for [`WildcardAsks::AnyShare`].
 fn set_within(
@@ -1059,7 +1039,11 @@ pub(super) fn lies_within(
         taken: Rc::from([]),
         ..(**held).clone()
     });
-    let caps = unscaled(caps);
+    let mut caps = unscaled(caps);
+    if q.wildcard {
+        // Any share is enough, whatever the amount.
+        caps.scale = Some(Scale::Wildcard(expr!(ctx, 1 / 1)));
+    }
     ctx.pause_recipe(|ctx| {
         ctx.with_scratch_graph(|ctx| {
             let ys = fresh_binders(ctx, q);
@@ -1128,11 +1112,12 @@ pub(super) fn covered_by_sum(
 /// not name `addr` or `at` does not hold it. Evaluated under `guard`, the
 /// exhale's path condition.
 ///
-/// A wildcard demand's amount is a fresh `D(addr)`: it is bounded here by
+/// The amount of a demand at a `wildcard` is unknown: it is bounded here by
 /// what all holders held together ([`bound_wildcard_take`]), so the greedy
-/// split covers it and the location keeps a positive remainder. Consistent
-/// because [`covered_by_sum`] proved that total positive wherever `D` is
-/// demanded, under the exhale's path condition, which `guard` extends.
+/// split covers it and the location keeps a positive remainder.
+/// [`covered_by_sum`] proved that total positive wherever something is
+/// demanded, under the exhale's path condition, which `guard` extends. The assumption is
+/// that of [`bound_wildcard_take`].
 fn share_at(
     ctx: &mut VerifyContext<'_>,
     demand: &QuantChunk,
@@ -1145,7 +1130,7 @@ fn share_at(
     let d = qp_perm_at(ctx, demand, addr)?;
     let kind = LocationKind::from_addr_type(&demand.q.loc_ty).expect("QP loc_ty must be Addr");
     let shares = before.view(guard).all_shares(ctx, &kind, addr)?;
-    if demand.caps.wildcard.is_some() {
+    if demand.caps.is_wildcard() {
         let total = shares.total().to_id(ctx);
         bound_wildcard_take(ctx, &d, zero, total, guard);
     }

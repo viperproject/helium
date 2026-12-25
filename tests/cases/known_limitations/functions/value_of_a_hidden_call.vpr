@@ -1,0 +1,35 @@
+// KNOWN LIMITATION: both methods should verify, as they do in Silicon and Carbon, and are
+// rejected. Helium does not see that the function reads the same values before and after. If
+// the body is shown, it compares the bodies instead. A function without a body has the same
+// problem.
+field f: Int
+field g: Int
+
+predicate Cell(r: Ref) { acc(r.f) && acc(r.g) }
+
+@opaque()
+function total(r: Ref): Int
+  requires Cell(r)
+{ unfolding Cell(r) in r.f + r.g }
+
+method opened_and_closed(r: Ref)
+  requires Cell(r)
+  ensures Cell(r) && total(r) == old(total(r)) //~ ERROR: assertion failed
+{
+  unfold Cell(r)
+  fold Cell(r)
+}
+
+define cells(s) (forall r: Ref :: { r in s } r in s ==> acc(r.f))
+
+@opaque()
+function all_positive(s: Set[Ref]): Bool
+  requires cells(s)
+{ forall r: Ref :: { r in s } r in s ==> r.f > 0 }
+
+method beside_the_set(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires cells(t) && (s subset t) && y in t && !(y in s)
+  ensures cells(t) && all_positive(s) == old(all_positive(s)) //~ ERROR: assertion failed
+{
+  y.f := 3
+}

@@ -113,12 +113,6 @@ impl Builder {
         }
     }
 
-    /// A clone of the group interner, taken by the coordinator once `declare`
-    /// finishes (fields/predicates register all groups during `declare`).
-    pub(crate) fn clone_groups(&self) -> Rodeo<Spur> {
-        self.groups.clone()
-    }
-
     /// Reserve a `Declaration` slot (filled via `set_decl`), recording its name.
     /// `MemberId` is just the slot index; the interner key is unrelated.
     fn fresh_decl(&mut self, name: &str) -> vmir::MemberId {

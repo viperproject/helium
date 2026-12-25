@@ -1,0 +1,34 @@
+// suite: no-z3
+// One quantifier with a call, stated twice. At first `s.f` frames both reads, then
+// the permission of `S` frames the second one. So what the call is applied to is
+// computed by other steps, and each statement must use its own.
+
+field f: Int
+
+domain D {
+  function g(x: Ref): Bool
+  function next(x: Int): Int
+  function p(x: Int): Bool
+  function q(x: Int): Bool
+}
+
+function holds(x: Int): Bool
+  requires p(x)
+  ensures result ==> q(x)
+
+method other_steps_before_the_call(s: Ref, S: Set[Ref], r: Ref, no: Bool, yes: Bool)
+  requires acc(s.f) && !no && yes
+  requires r in S && !(s in S)
+{
+  var b: Bool
+  b := no
+  inhale forall i: Ref :: { g(i) }
+    (i == s ==> p(i.f)) && ((b ? i in S : i == s) ==> p(next(i.f)) && holds(next(i.f)))
+  assert g(s) ==> q(next(s.f))
+
+  b := yes
+  inhale forall i: Ref :: { i in S } i in S ==> acc(i.f)
+  inhale forall i: Ref :: { g(i) }
+    (i == s ==> p(i.f)) && ((b ? i in S : i == s) ==> p(next(i.f)) && holds(next(i.f)))
+  assert g(r) ==> q(next(r.f))
+}

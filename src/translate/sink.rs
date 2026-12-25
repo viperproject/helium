@@ -318,9 +318,11 @@ impl Sink {
 
     /// Map a lowered permission *value* to a [`PermVal`], applying the read-only
     /// (function) policy when [`Sink::read_only`] is set: an amount `p` becomes
-    /// `p > 0 ? wildcard : 0`, decided here if `p` is a literal. Outside
-    /// read-only context the amount is kept exactly ([`PermVal::Amount`]).
-    pub(crate) fn perm_amount(&mut self, p: Val) -> PermVal {
+    /// `p > 0 ? share : 0`, decided here if `p` is a literal. `share` is a
+    /// `wildcard`, or `write` in a quantified permission, which has its `wildcard`
+    /// in front ([`QuantChunks::wildcard`](crate::vmir::QuantChunks::wildcard)).
+    /// Outside read-only context the amount is kept exactly ([`PermVal::Amount`]).
+    pub(crate) fn perm_amount(&mut self, p: Val, share: PermVal) -> PermVal {
         if !self.read_only {
             return PermVal::Amount(p);
         }
@@ -329,13 +331,13 @@ impl Sink {
                 if *r <= num::BigRational::from(num::BigInt::from(0)) {
                     PermVal::none()
                 } else {
-                    PermVal::Wildcard
+                    share
                 }
             }
             _ => {
                 // p > 0  ==  0 < p
                 let gt = self.emit_pure(Type::Bool, PureInst::Binary(BinOp::LtR, none(), p));
-                self.emit_perm(PermInst::Ite(gt, PermVal::Wildcard, PermVal::none()))
+                self.emit_perm(PermInst::Ite(gt, share, PermVal::none()))
             }
         }
     }
@@ -534,7 +536,11 @@ impl Sink {
         self.push_inst(node);
     }
 
-    /// Inhale takes its values through `bind` and returns only the new heap.
+    /// Add the footprint of a resource, with the values from `bind`, and assume its
+    /// Boolean (`h, e := base inhale ..; assume e`), both under the running pc.
+    ///
+    /// The Boolean needs no `0 < perm` in front of it, since the inhale demands that
+    /// `perm` is positive.
     pub fn emit_resource_inhale(
         &mut self,
         base: HeapVal,
@@ -542,12 +548,15 @@ impl Sink {
         perm: PermVal,
         bind: crate::vmir::Bind,
     ) -> HeapVal {
-        self.emit_heap_guarded(HeapInst::Inhale {
+        let heap = self.emit_heap_guarded(HeapInst::Inhale {
             base,
             bind,
             call,
             perm,
-        })
+        });
+        let holds = self.next_val_temp();
+        self.emit_assume(holds);
+        heap
     }
 
     /// A value-yielding slot consume: `h1, e1 := h0 - <loc> @ <perm>`. Removes

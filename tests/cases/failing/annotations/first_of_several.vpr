@@ -1,0 +1,32 @@
+// A misused annotation of a node is reported before those inside of the node.
+
+@helium.first("function") //~ ERROR: unknown annotation `@helium.first`
+function f(x: Int): Int
+  requires @helium.second("precondition") (x > 0)
+{ @helium.third("body") (x + 1) }
+
+@helium.first("predicate") //~ ERROR: unknown annotation `@helium.first`
+predicate p(x: Int) { @helium.second("body") (x > 0) }
+
+@helium.first("method") //~ ERROR: unknown annotation `@helium.first`
+method on_a_method()
+  ensures @helium.second("postcondition") (1 > 0)
+{ @helium.third("statement") assert true }
+
+method on_a_statement(b: Bool)
+{
+  @helium.first("if") if (@helium.second("condition") (b)) { //~ ERROR: unknown annotation `@helium.first`
+    @helium.third("nested") assert true
+  }
+}
+
+method on_an_expression(x: Int)
+{
+  assert @helium.first("outer") ((@helium.second("inner") (x)) == x) //~ ERROR: unknown annotation `@helium.first`
+}
+
+@helium.first("define") define M(x) (@helium.second("body") (x)) //~ ERROR: unknown annotation `@helium.first`
+
+domain D {
+  @helium.first("axiom") axiom { @helium.second("body") (1 > 0) } //~ ERROR: unknown annotation `@helium.first`
+}

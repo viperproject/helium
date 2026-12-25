@@ -277,6 +277,10 @@ pub struct QuantChunks {
     /// cannot serve as one either (e.g. a constant receiver).
     pub triggers: Box<[QuantTrigger]>,
     pub loc_ty: Type,
+    /// Whether every amount is multiplied by a `wildcard`: one unknown amount above
+    /// zero for the whole set, picked anew each time the hosting instruction is
+    /// reached. `acc(e, wildcard)` has the amount `1/1` in the body.
+    pub wildcard: bool,
     pub body: QuantBody,
 }
 
@@ -290,6 +294,7 @@ pub struct QuantBody {
     pub loc: Val,
     /// The amount, `0` where the binding contributes no chunk; a `Temp` names a
     /// `Perm` instruction of *this body* (body permission temps count from 0).
+    /// Never a `wildcard`: that is [`QuantChunks::wildcard`].
     pub perm: PermVal,
 }
 
@@ -573,8 +578,8 @@ pub enum TrigTerm {
     /// application to fix its types), or the snapshot argument of a
     /// heap-dependent call. Printed `_`.
     Wild,
-    /// The value read from `heap` at the location `loc` (a [`TrigHead::Loc`]
-    /// application): a field read below a trigger's root, `{ f(x.r, i) }`.
+    /// The value read from `heap` at the location `loc` (an application
+    /// of its location function): a field read below a trigger's root, `{ f(x.r, i) }`.
     /// It names the body's own read of that location (a [`HeapRead`] whose
     /// address builds the same term), and matches whatever the verifier
     /// resolved that read to: the read chunk's value, or `lookup(map, loc)`
@@ -595,11 +600,6 @@ pub enum TrigTerm {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TrigHead {
     Func(crate::vmir::MemberId),
-    /// The location term of a field or predicate (the address call
-    /// `f(e)` / `P(args)` every access to it builds). Matched like a `Func` of
-    /// the same member, but no dependency on it (`analyze`): forming an address
-    /// needs no certificate, as for an address-typed `FunctionCall`.
-    Loc(crate::vmir::MemberId),
     AdtCons {
         adt: crate::vmir::MemberId,
         variant: usize,
@@ -653,7 +653,7 @@ impl<'a> Display for VmirDisplay<'a, &'a TrigTerm> {
                 args,
             } => {
                 match head {
-                    TrigHead::Func(id) | TrigHead::Loc(id) => write!(f, "{}", self.member(*id))?,
+                    TrigHead::Func(id) => write!(f, "{}", self.member(*id))?,
                     TrigHead::AdtCons { adt, variant } => {
                         write!(f, "{}", self.adt_variant(*adt, *variant))?
                     }
@@ -753,10 +753,14 @@ impl<'a> Display for VmirDisplay<'a, &'a Forall> {
 /// }
 /// ```
 ///
-/// Triggers are printed only when present (` :: {f(e2)}`).
+/// Triggers are printed only when present (` :: {f(e2)}`), and a set at a `wildcard`
+/// begins with `wildcard * forall`.
 impl<'a> Display for VmirDisplay<'a, &'a QuantChunks> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let q = self.item;
+        if q.wildcard {
+            write!(f, "wildcard * ")?;
+        }
         write!(f, "forall ")?;
         for (k, ty) in q.bound.iter().enumerate() {
             if k > 0 {

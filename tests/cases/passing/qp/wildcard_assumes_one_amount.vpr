@@ -1,0 +1,94 @@
+// WRONG VERDICT, kept on purpose: these methods prove `false`, and `false` is not true
+// here. Silicon and Carbon prove it in all of them, too.
+//
+// One `wildcard` is one unknown amount for all locations. Where it is given away, Helium
+// checks that every location holds something, and assumes that one amount is small enough
+// for all of them. Here the amounts that are held come as close to `none` as one likes,
+// so there is no such amount. With finitely many locations there always is one. The
+// section on `wildcard` in docs/viper-semantics.md explains it.
+//
+// If a method stops verifying, the hole is smaller: move it to `failing/`, mark the line
+// where it now fails, and correct that section.
+predicate Q(p: Perm)
+
+predicate Whole() {
+  forall p: Perm :: { Q(p) } none < p ==> acc(Q(p))
+}
+
+predicate Some() {
+  forall p: Perm :: { Q(p) } none < p ==> acc(Q(p), wildcard)
+}
+
+// `Q(p)` is held with `p`, for every `p > 0`.
+define shrinking forall p: Perm :: { Q(p) } none < p ==> acc(Q(p), p)
+
+// `Q(k / 2)` held `k / 2`, and `k` was taken.
+define contradiction {
+  var k: Perm := write - perm(Q(write))
+  assert perm(Q(k / 2)) < none
+  assert false
+}
+
+method by_fold()
+  requires shrinking
+{
+  fold acc(Whole(), wildcard)
+  contradiction
+}
+
+method by_fold_of_wildcard()
+  requires shrinking
+{
+  fold Some()
+  contradiction
+}
+
+method by_exhale()
+  requires shrinking
+{
+  exhale forall p: Perm :: { Q(p) } none < p ==> acc(Q(p), wildcard)
+  contradiction
+}
+
+method reads()
+  requires forall p: Perm :: { Q(p) } none < p ==> acc(Q(p), wildcard)
+
+method by_call()
+  requires shrinking
+{
+  reads()
+  contradiction
+}
+
+// The same with fields. No contract asks for the impossible: a method without a body
+// hands out the cells, and an `exhale` leaves `part(i)` of each.
+field f: Int
+
+domain D {
+  function loc(i: Int): Ref
+  function index(r: Ref): Int
+  axiom { forall i: Int :: { loc(i) } index(loc(i)) == i }
+
+  // For example 1 / (2 + |i|), and a number `i` for which that is less than `p`.
+  function part(i: Int): Perm
+  axiom { forall i: Int :: { part(i) } none < part(i) && part(i) < write }
+  function small(p: Perm): Int
+  axiom { forall p: Perm :: { small(p) } none < p ==> part(small(p)) < p }
+}
+
+predicate Cells() {
+  forall i: Int :: { loc(i) } acc(loc(i).f)
+}
+
+method all_cells()
+  ensures forall i: Int :: { loc(i) } acc(loc(i).f)
+
+method of_fields()
+{
+  all_cells()
+  exhale forall i: Int :: { loc(i) } acc(loc(i).f, write - part(i))
+  fold acc(Cells(), wildcard)
+  var k: Perm := part(0) - perm(loc(0).f)
+  assert perm(loc(small(k)).f) < none
+  assert false
+}

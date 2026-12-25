@@ -287,7 +287,7 @@ impl<'a> VerifyContext<'a> {
     }
 
     /// Parameter and return types of function declaration `func` at
-    /// instantiation `tys`: ordinary, domain, and field/predicate address
+    /// instantiation `tys`: ordinary, domain, and location
     /// functions alike.
     pub(crate) fn function_signature(&self, func: MemberId, tys: &[Type]) -> (Vec<Type>, Type) {
         match &self.decls[func] {
@@ -295,13 +295,8 @@ impl<'a> VerifyContext<'a> {
                 let params = fun.params.iter().map(|t| t.subst_generics(tys)).collect();
                 (params, fun.ret.subst_generics(tys))
             }
-            Declaration::Resource(r) => {
-                let params = r.params.iter().map(|t| t.subst_generics(tys)).collect();
-                let group = self
-                    .groups
-                    .get(self.interner.resolve(&r.name))
-                    .expect("predicate group tag");
-                (params, r.derive_location(func, group).ret)
+            Declaration::Resource(_) => {
+                unreachable!("a resource is inhaled and exhaled, never called")
             }
             Declaration::Domain(_) => {
                 unreachable!("a domain declaration only holds a name, never a function")
@@ -317,7 +312,7 @@ impl<'a> VerifyContext<'a> {
     }
 
     /// The return type of `f[tys]`, from `f`'s signature alone: a declared
-    /// function's (or a predicate's address function's) `ret`, an ADT
+    /// function's `ret`, an ADT
     /// constructor's head type, a projection's field type, a skolem's
     /// signature, each instantiated at `tys`. Static, so a `FuncApp` has its
     /// type however it entered the e-graph (evaluation, certificate graft,
@@ -329,6 +324,7 @@ impl<'a> VerifyContext<'a> {
             FuncKind::Decl(m) | FuncKind::Limited(m) => self.function_signature(m, tys).1,
             FuncKind::PreToken(_)
             | FuncKind::MadeToken(_)
+            | FuncKind::OpenToken(_)
             | FuncKind::ForallToken
             | FuncKind::IsVariant { .. } => Type::Bool,
             FuncKind::Cons { head, .. } => self.adt_type(head, tys),
@@ -654,8 +650,7 @@ impl<'a> VerifyContext<'a> {
         caps: &[Id],
         pc: &[(Id, Polarity)],
     ) -> Option<FuncId> {
-        let table = self.alloc.quant_table().read();
-        let checked = table.expect("recipe table lock").calls(rid)?.checked;
+        let checked = self.alloc.recipes.calls(rid)?.checked;
         let token = self.add(Symbolic::FuncApp(checked, type_args.into(), caps.into()));
         self.assume_token_guarded(token, pc.iter().rev().copied());
         Some(checked)

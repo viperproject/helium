@@ -1,0 +1,37 @@
+// The false twin of the case with this name in `passing`: one quantifier with a
+// call, stated twice. At first the permission of `S` frames the second read, then
+// `s.f` does, and the steps that follow it have other numbers. The second statement
+// calls `holds(next(s.f))`. With the numbers of the first it would be
+// `holds(other(s.f))`.
+
+field f: Int
+
+domain D {
+  function g(x: Ref): Bool
+  function w(b: Bool): Bool
+  function next(x: Int): Int
+  function other(x: Int): Int
+  function q(x: Int): Bool
+}
+
+function holds(x: Int): Bool
+  ensures q(x)
+
+method not_the_other_argument(s: Ref, S: Set[Ref], no: Bool, yes: Bool, maybe: Bool)
+  requires acc(s.f) && !no && yes && g(s) && !(s in S)
+  requires forall i: Ref :: { i in S } i in S ==> acc(i.f)
+{
+  var b: Bool
+  var x: Bool
+  b := yes
+  x := forall i: Ref :: { g(i) }
+    (i == s ==> i.f == i.f) && ((b ? i in S : i == s) ==>
+      (let n == (next(i.f)) in let o == (other(i.f)) in w(holds(n))))
+  b := no
+  x := forall i: Ref :: { g(i) }
+    (i == s ==> i.f == i.f) && ((b ? i in S : i == s) ==>
+      (let n == (next(i.f)) in let o == (other(i.f)) in w(holds(n))))
+  // Its result is not known to be used, so neither is its postcondition.
+  x := maybe ==> w(holds(other(s.f)))
+  assert q(other(s.f)) //~ ERROR: assertion failed
+}

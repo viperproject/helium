@@ -1,0 +1,29 @@
+// An ascription only says what type an expression has. So `@reveal()` in front of one is on the
+// call in it, also if a macro writes the ascription.
+
+@opaque()
+function step(x: Int): Int
+{ x + 1 }
+
+@opaque()
+function next(r: Ref): Ref
+{ r }
+
+field f: Int
+
+define ascribed(x) (step(x): Int)
+
+method before_an_ascription(x: Int)
+{
+  assert @reveal() (step(x): Int) == x + 1
+}
+
+method before_a_macro(x: Int)
+{
+  assert @reveal() ascribed(x) == x + 1
+}
+
+method in_a_location(r: Ref)
+  requires acc(@reveal() (next(r): Ref).f)
+  ensures acc(r.f)
+{}

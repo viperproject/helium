@@ -451,7 +451,7 @@ impl PureExt for typed::AxiomExt {
     }
     fn lower_heap(node: typed::HeapNode<Self>) -> Result<Self, TypeError> {
         match node {
-            typed::HeapNode::FunctionCall(call) => Ok(typed::AxiomExt::FunctionCall(call)),
+            typed::HeapNode::FunctionCall(f) => Ok(typed::AxiomExt::FunctionCall(f)),
             typed::HeapNode::Field(..) => Err(TypeError::FieldAccessInAxiom),
             typed::HeapNode::Unfolding(..) => Err(TypeError::UnfoldingInAxiom),
         }
@@ -1623,7 +1623,9 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 exp: self.lower_pure::<Ext>(body)?,
             }),
 
-            ExpKind::Call(call) => self.lower_call::<Ext>(call),
+            ExpKind::Call(call) => {
+                self.lower_call::<Ext>(call, exp.annotations.has(annotations::REVEAL))
+            }
 
             ExpKind::Field(base, field_name) => {
                 let base_exp = self.lower_pure::<Ext>(base)?;
@@ -1789,7 +1791,13 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         }
     }
 
-    fn lower_call<Ext: PureExt>(&self, call: &viper::Call) -> Result<PureExpKind<Ext>, TypeError> {
+    /// `reveal`: the call is written with `@reveal()`. It means something for a Viper
+    /// `function` only.
+    fn lower_call<Ext: PureExt>(
+        &self,
+        call: &viper::Call,
+        reveal: bool,
+    ) -> Result<PureExpKind<Ext>, TypeError> {
         use viper::ExpCallKind;
         let call_name = call.name.id();
         match call.kind.as_ref().expect("call kind must be resolved") {
@@ -1815,7 +1823,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                     // A Viper `function` call is heap-dependent — supplied via the
                     // context's `Ext`.
                     _ => Ok(PureExpKind::Ext(Ext::lower_heap(
-                        typed::HeapNode::FunctionCall(call),
+                        typed::HeapNode::FunctionCall(typed::FunctionCall { call, reveal }),
                     )?)),
                 }
             }
@@ -2476,8 +2484,8 @@ fn typecheck_field(
     interner: &Interner,
 ) -> Result<typed::Declaration, TypeError> {
     Ok(typed::Declaration::Field(typed::Field(TypedIdent {
-        name: Ident(field.0.idn.0.id()),
-        ty: lower_type(&field.0.ty, globals, interner, &[])?,
+        name: Ident(field.decl.idn.0.id()),
+        ty: lower_type(&field.decl.ty, globals, interner, &[])?,
     })))
 }
 
@@ -2652,6 +2660,7 @@ fn typecheck_function(
         requires,
         ensures,
         body,
+        opaque: func.annotations.has(annotations::OPAQUE),
     }))
 }
 
@@ -2952,7 +2961,7 @@ fn check_axiom_function_calls(
         P::MapDomain(m) | P::MapRange(m) => {
             check_axiom_function_calls(m, fns_with_precond, interner)
         }
-        P::Ext(typed::AxiomExt::FunctionCall(call)) => {
+        P::Ext(typed::AxiomExt::FunctionCall(typed::FunctionCall { call, .. })) => {
             if fns_with_precond.contains(&call.name.0) {
                 return Err(TypeError::PreconditionedFunctionInAxiom(
                     interner.resolve(&call.name.0).to_string(),
@@ -3132,16 +3141,16 @@ mod tests {
     use super::*;
     use crate::viper::{
         GlobalsCollector, IdentCollector, disambiguate, inline_macros, viper_parser,
-        walk::AstWalkable,
+        visit::{AstVisitor, AstVisitorMut},
     };
 
     fn run_pipeline(input: &str) -> Result<typed::Program, Vec<TypeError>> {
         let mut program = viper_parser::vpr_program(input).expect("parse failed");
         let mut ident_collector = IdentCollector::default();
-        program.walk_mut(&mut ident_collector);
+        ident_collector.visit(&mut program);
         let interner = ident_collector.finalize();
         let mut globals_collector = GlobalsCollector::new(&interner);
-        program.walk(&mut globals_collector);
+        globals_collector.visit(&program);
         let globals = globals_collector.finalize().expect("globals error");
         inline_macros(&mut program, &interner).expect("macro inline failed");
         disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");

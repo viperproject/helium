@@ -44,7 +44,7 @@ pub(crate) fn lower_resource_addr<Ext: PureExt>(
 /// one shape shared by every location — a field's `f(base)` and a predicate's
 /// `P(args)` differ only in arity and in the permission cap carried by that
 /// published type.
-fn addr_call(
+pub(crate) fn addr_call(
     b: &TranslationContext<'_>,
     sink: &mut Sink,
     name: Spur,
@@ -61,6 +61,7 @@ fn addr_call(
             args: args.into(),
             // An address function, not a Viper `function`.
             export: false,
+            opening: vmir::Opening::Closed,
         }),
     ))
 }

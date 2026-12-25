@@ -56,8 +56,8 @@ pub(crate) enum AxiomInst {
     },
 }
 
-/// A token that a quantifier's body needs: the `f%pre` or `f%made` of a call, or a
-/// token of a nested quantifier that makes calls ([`Calls`]). `guards` is the path
+/// A token that a quantifier's body needs: the `f%pre`, `f%open` or `f%made` of a
+/// call, or a token of a nested quantifier that makes calls ([`Calls`]). `guards` is the path
 /// condition inside the body, outermost first.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Call {

@@ -2,10 +2,10 @@
 //!
 //! ## What a failure costs
 //!
-//! Only a *parse* failure is fatal to the whole file: with no AST there is
-//! nothing to attribute an error to. Everything after that is reported per
-//! **unit** — one method, function, predicate, field, `domain`, `adt`, macro or
-//! `import`, as split by [`viper::units`].
+//! A failure is reported per **unit** — one method, function, predicate, field,
+//! `domain`, `adt`, macro or `import`, as split by [`viper::units`] — where it can
+//! be attributed to one. Any other rejects the whole file ([`PipelineError`]), for
+//! example a parse error or a global name declared twice.
 //!
 //! A unit is rejected when it mentions a construct this verifier does not
 //! implement ([`viper::unsupported::scan_declaration`]), when it misuses an
@@ -31,7 +31,7 @@ use crate::viper::{
     typecheck_program_reporting,
     units::Units,
     unsupported::scan_declaration,
-    walk::AstWalkable,
+    visit::{AstVisitor, AstVisitorMut},
     warnings::{Warning, warnings},
 };
 use crate::vmir::AnalysisError;
@@ -202,13 +202,13 @@ pub fn run_file(path: &Path, config: &Config) -> Result<Outcome, PipelineError> 
 
         let interner = phase!("idents", {
             let mut ident_collector = IdentCollector::default();
-            program.walk_mut(&mut ident_collector);
+            ident_collector.visit(&mut program);
             ident_collector.finalize()
         });
 
         let globals = phase!("globals", {
             let mut globals_collector = GlobalsCollector::new(&interner);
-            program.walk(&mut globals_collector);
+            globals_collector.visit(&program);
             globals_collector
                 .finalize()
                 .map_err(|e| PipelineError::Typecheck(format!("{e:?}")))?

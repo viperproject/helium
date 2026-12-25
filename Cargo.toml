@@ -12,6 +12,7 @@ num = "0.4.3"
 indexmap = "2.13.0"
 typed-index-collections = "3.5.0"
 derive_more = "0.99"
+derive_generic_visitor = "2.0.0"
 hashbrown = "0.16"
 smallvec = { version = "1", features = ["union"] }
 nonmax = "0.5.5"

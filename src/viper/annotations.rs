@@ -10,6 +10,9 @@
 //! own, so one Helium does not know is a mistake in the file, not something
 //! meant for another tool. The ones it knows are listed here, each with where
 //! it may be written and what its values must be.
+//!
+//! Of Viper's own keys, Helium gives a meaning to [`OPAQUE`] and [`REVEAL`]. One of
+//! them where it means nothing is ignored, as in Silicon.
 
 use std::fmt;
 
@@ -17,7 +20,7 @@ use nonmax::NonMaxU32;
 
 use crate::viper::parsed::ast::*;
 use crate::viper::unsupported::mentions_acc;
-use crate::viper::walk::{AstWalkable, AstWalker};
+use crate::viper::visit::AstVisitor;
 
 /// The prefix of the keys that are Helium's own.
 pub const NAMESPACE: &str = "helium.";
@@ -42,6 +45,14 @@ pub const NAMESPACE: &str = "helium.";
 /// and over `m2`) count as one, and an instance of either is on the way for
 /// both. The depth is still that of the quantifier whose trigger set matches.
 pub const DEPTH: &str = "helium.depth";
+
+/// `@opaque()` on a function: a call sees its postcondition but not its body, except a
+/// call with [`REVEAL`]. Viper's own key.
+pub const OPAQUE: &str = "opaque";
+
+/// `@reveal()` on a call of an [`OPAQUE`] function, wherever the call stands: this call
+/// sees the body. Viper's own key.
+pub const REVEAL: &str = "reveal";
 
 /// What [`DEPTH`] states for one trigger set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -127,7 +138,7 @@ pub fn inst_depths(
 /// known later ([`check_depths`]).
 pub fn check_declaration(decl: &Declaration) -> Result<(), AnnotationError> {
     let mut check = Written(Ok(()));
-    decl.walk(&mut check);
+    check.visit(decl);
     check.0
 }
 
@@ -137,11 +148,11 @@ pub fn check_declaration(decl: &Declaration) -> Result<(), AnnotationError> {
 /// predicate is a quantified permission.
 pub fn check_depths(decl: &Declaration) -> Result<(), AnnotationError> {
     let mut check = Expanded(Ok(()));
-    decl.walk(&mut check);
+    check.visit(decl);
     check.0
 }
 
-/// [`check_declaration`]. First error wins: the walker has no early exit.
+/// [`check_declaration`]. First error wins: a visitor has no early exit.
 struct Written(Result<(), AnnotationError>);
 
 impl Written {
@@ -161,23 +172,23 @@ impl Written {
     }
 }
 
-impl<'a> AstWalker<'a> for Written {
-    fn walk_exp(&mut self, exp: &'a Exp) {
+impl AstVisitor for Written {
+    fn visit_exp(&mut self, exp: &Exp) {
         self.node(&exp.annotations, true);
-        exp.kind.walk(self);
+        self.visit(&exp.kind);
     }
 
     /// Those of everything that is not an expression.
-    fn walk_annotations(&mut self, annotations: &'a Annotations) {
+    fn visit_annotations(&mut self, annotations: &Annotations) {
         self.node(annotations, false);
     }
 }
 
-/// [`check_depths`]. First error wins: the walker has no early exit.
+/// [`check_depths`]. First error wins: a visitor has no early exit.
 struct Expanded(Result<(), AnnotationError>);
 
-impl<'a> AstWalker<'a> for Expanded {
-    fn walk_exp(&mut self, exp: &'a Exp) {
+impl AstVisitor for Expanded {
+    fn visit_exp(&mut self, exp: &Exp) {
         if self.0.is_ok() && exp.annotations.has(DEPTH) {
             self.0 = match &*exp.kind {
                 // Unsupported on a quantified permission: lowering reports
@@ -191,11 +202,11 @@ impl<'a> AstWalker<'a> for Expanded {
                 _ => Err(AnnotationError::Misused(DEPTH, "is for a quantifier")),
             };
         }
-        exp.kind.walk(self);
+        self.visit(&exp.kind);
     }
 
     /// Those of everything that is not an expression.
-    fn walk_annotations(&mut self, annotations: &'a Annotations) {
+    fn visit_annotations(&mut self, annotations: &Annotations) {
         if self.0.is_ok() && annotations.has(DEPTH) {
             self.0 = Err(AnnotationError::Misused(DEPTH, "is for a quantifier"));
         }

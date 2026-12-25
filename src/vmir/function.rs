@@ -49,6 +49,9 @@ pub struct Function {
     /// arguments. Nothing beyond that: it may equal a literal or any non-unique
     /// term. Only the domain translator sets this.
     pub unique: bool,
+    /// Whether calls may leave the function closed ([`Opening::Closed`]) although it has a
+    /// body. Every call of a function with a body that is not opaque is open.
+    pub opaque: bool,
 }
 
 /// An argument of a postcondition link: a value over the owning function's params,
@@ -131,7 +134,7 @@ pub struct FunctionCall {
     /// - an **obligation** call — `g#requires(gargs)` before a call, the entry
     ///   `assume f#requires(..)`, the exit `assert f#ensures(..)` — which feeds no
     ///   result, so no enclosing body has to re-mint it when replayed;
-    /// - a field or predicate `@addr` application and a domain function, which are
+    /// - an application of a location function or a domain function, which are
     ///   not Viper `function`s at all: no body recipe, no unfold rule, nothing a
     ///   token could activate;
     /// - every call in a **method body**, which nothing ever replays — there is no
@@ -143,6 +146,30 @@ pub struct FunctionCall {
     /// itself; that is a different role of the same token (presence here vs.
     /// re-release there) and this flag does not govern it.
     pub export: bool,
+    /// Whether the call sees the definition of its callee.
+    pub opening: Opening,
+}
+
+/// Whether a call `f(args)` sees the definition of `f`. The postcondition of `f` holds
+/// at every call.
+///
+/// It is a property of the call and not of `f`: a call that is [`Closed`](Self::Closed)
+/// knows `f(args) == body` all the same where an open call with the same arguments has
+/// stated it, since both are one value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Opening {
+    /// The call knows only the postcondition of `f`. If `f` has a body, it must be
+    /// [`opaque`](Function::opaque). The translator writes it for a call of an `@opaque()`
+    /// function without `@reveal()`, for a domain function, and for the address of a
+    /// field or a predicate.
+    Closed,
+    /// The call also knows `f(args) == body`, if `f` has a body. Rendered as a leading
+    /// `open`.
+    ///
+    /// A recursive call in a body is closed whatever this says, unless it stands in a
+    /// quantifier, so that one call unfolds one step: it goes to a limited copy of `f`,
+    /// which has no definition.
+    Open,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -185,6 +212,9 @@ impl VmirDisplay<'_, &Function> {
         let ret = &self.item.ret;
         if self.item.unique {
             write!(f, "unique ")?;
+        }
+        if self.item.opaque {
+            write!(f, "opaque ")?;
         }
         write!(
             f,
@@ -257,6 +287,9 @@ impl Display for VmirDisplay<'_, &'_ FunctionCall> {
         let args = &self.item.args;
         if self.item.export {
             write!(f, "export ")?;
+        }
+        if self.item.opening == Opening::Open {
+            write!(f, "open ")?;
         }
         write!(f, "{function}")?;
         // A generic call shows its full type-argument instantiation in angle

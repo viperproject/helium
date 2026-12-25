@@ -9,16 +9,16 @@
 //! stated at two program points one entry — and what turns the derived capture
 //! list into the node's children.
 //!
-//! The table is built **before any verification unit runs** (`verify::verify`) and
-//! frozen thereafter: instantiation can materialize new forall *nodes* mid-run
-//! (an outer instance builds its inner quantifier with the outer σ as capture
-//! children) but never a new *recipe* — a nested body is interned innermost-first
-//! along with its encloser. That is what lets a quantifier be compiled to its
-//! rules once, when its first node appears, with no staleness risk
-//! (`rewrite::install_quantifier`).
+//! A recipe is added when the walk through a body reaches its quantifier ([`intern`]),
+//! and never changes. Instantiation can materialize new forall *nodes* (an outer
+//! instance builds its inner quantifier with the outer σ as capture children) but never
+//! a new *recipe*: a nested body is interned innermost-first along with its encloser.
+//! That is what lets a quantifier be compiled to its rules once, when its first
+//! node appears (`rewrite::install_quantifier`).
 
 use crate::dhash::HashMap;
 use crate::verify::egraph::Id;
+use crate::verify::egraph::symbols::Symbols;
 use nonmax::NonMaxU32;
 use std::sync::Arc;
 
@@ -142,7 +142,8 @@ pub(crate) type SetLimit = Option<NonMaxU32>;
 
 #[derive(Default)]
 pub(crate) struct RecipeTable {
-    recipes: TiVec<RecipeId, QuantRecipe>,
+    /// Shared with their compiled form ([`Symbols::recipe`]), which the rules use.
+    recipes: TiVec<RecipeId, Arc<QuantRecipe>>,
     /// [`Self::limits`], for every recipe.
     limits: TiVec<RecipeId, Box<[SetLimit]>>,
     /// [`Self::quantifier`], for every recipe.
@@ -168,7 +169,7 @@ pub(crate) struct RecipeTable {
 }
 
 impl RecipeTable {
-    pub(crate) fn get(&self, id: RecipeId) -> &QuantRecipe {
+    pub(crate) fn get(&self, id: RecipeId) -> &Arc<QuantRecipe> {
         &self.recipes[id]
     }
 
@@ -186,7 +187,7 @@ impl RecipeTable {
     /// - A quantifier of the program has what it states (`@helium.depth`),
     ///   else [`DEFAULT_SET_LIMIT`].
     /// - A quantifier the heap states for one of the program's
-    ///   ([`Self::push_fresh`]) has the default too: it follows a quantifier
+    ///   ([`FuncRegistry::add_fresh_recipe`]) has the default too: it follows a quantifier
     ///   of the program, and multiplies as it does.
     /// - The built-in axioms of collections and of value maps have none. Their
     ///   instances take a term apart (`(s ++ t)[i]` into `s[i]` and `t[i - |s|]`),
@@ -208,53 +209,36 @@ impl RecipeTable {
     }
 
     /// The calls of the quantifier `id`, `None` if it makes none. A recipe
-    /// built from a body with calls states nothing about them unless
-    /// [`Self::set_calls`] says so.
+    /// built from a body with calls states nothing about them unless they were
+    /// given to [`FuncRegistry::add_recipe`].
     pub(crate) fn calls(&self, id: RecipeId) -> Option<&Calls> {
         self.calls.get(&self.quantifier(id))
     }
 
-    /// State `calls` wherever the quantifier `id` is instantiated, behind a
-    /// token of its own. Every recipe of a quantifier makes the same calls, so
-    /// only the first sets them.
-    pub(crate) fn set_calls(&mut self, alloc: &mut FuncRegistry, id: RecipeId, calls: Vec<Call>) {
-        let id = self.quantifier(id);
-        if !calls.is_empty() && !self.calls.contains_key(&id) {
-            let checked = alloc.forall_token("forall%checked");
-            let made = |call: &Call| matches!(call.gate, Gate::Made | Gate::MadeAndTrue);
-            let made = calls.iter().any(made);
-            let made = made.then(|| alloc.forall_token("forall%made"));
-            let calls = Calls {
-                checked,
-                made,
-                calls,
-            };
-            self.calls.insert(id, calls);
-        }
-    }
-
-    /// Add `recipe`, the only one of its quantifier, every trigger group of
-    /// it with `limit`.
-    fn push(&mut self, recipe: QuantRecipe, limit: SetLimit) -> RecipeId {
-        let limits = vec![limit; recipe.groups.len()].into();
-        self.push_limited(recipe, limits, None)
-    }
-
-    /// Add `recipe`, a recipe of the quantifier that `quantifier` is the
-    /// first recipe of (of its own, if `None`).
-    fn push_limited(
+    /// See [`FuncRegistry::add_recipe`]. `calls` only for the first recipe of a quantifier.
+    fn push(
         &mut self,
+        symbols: &Symbols,
         recipe: QuantRecipe,
         limits: Box<[SetLimit]>,
         quantifier: Option<RecipeId>,
+        calls: Option<Calls>,
     ) -> RecipeId {
         debug_assert_eq!(recipe.groups.len(), limits.len());
-        let id = self.recipes.push_and_get_key(recipe);
+        let id = self.recipes.push_and_get_key(Arc::new(recipe));
         let pushed = self.limits.push_and_get_key(limits);
         debug_assert_eq!(id, pushed);
         let pushed = self.quantifier.push_and_get_key(quantifier.unwrap_or(id));
         debug_assert_eq!(id, pushed);
+        self.calls.extend(calls.map(|calls| (id, calls)));
+        symbols.add_recipe(self, id);
         id
+    }
+
+    /// Add the built-in axiom `recipe`, which has no limits.
+    fn push_builtin(&mut self, symbols: &Symbols, recipe: QuantRecipe) -> RecipeId {
+        let limits = vec![None; recipe.groups.len()].into();
+        self.push(symbols, recipe, limits, None, None)
     }
 
     /// The recipes of the built-in axioms of the collection `kind`, compiled
@@ -264,6 +248,7 @@ impl RecipeTable {
     /// value type), or `Int` for an axiom only about ranges.
     pub(crate) fn coll_axioms(
         &mut self,
+        symbols: &Symbols,
         kind: crate::vmir::CollKind,
         skolems: &crate::verify::builtin_axioms::Skolems,
         antecedent_triggers: bool,
@@ -271,8 +256,8 @@ impl RecipeTable {
         if self.coll_axioms[kind as usize].is_none() {
             let recipes =
                 crate::verify::builtin_axioms::recipes(kind, skolems, antecedent_triggers);
-            let ids = recipes.into_iter().map(|r| self.push(r, None)).collect();
-            self.coll_axioms[kind as usize] = Some(ids);
+            let ids = recipes.into_iter().map(|r| self.push_builtin(symbols, r));
+            self.coll_axioms[kind as usize] = Some(ids.collect());
         }
         self.coll_axioms[kind as usize]
             .clone()
@@ -283,6 +268,7 @@ impl RecipeTable {
     /// stated, compiled into the table on the first call.
     pub(crate) fn value_map_axioms(
         &mut self,
+        symbols: &Symbols,
         kind: &crate::verify::heap::LocationKind,
         f: crate::verify::func_registry::ValueFunction,
     ) -> Vec<(FuncId, RecipeId)> {
@@ -291,20 +277,10 @@ impl RecipeTable {
         }
         let ids: Vec<_> = crate::verify::builtin_axioms::value_map::recipes(kind, f)
             .into_iter()
-            .map(|(func, r)| (func, self.push(r, None)))
+            .map(|(func, r)| (func, self.push_builtin(symbols, r)))
             .collect();
         self.value_map_axioms.insert(kind.clone(), ids.clone());
         ids
-    }
-
-    /// Add a recipe built outside [`intern`], bypassing dedup: an axiom or a
-    /// definition that the heap states for a quantified permission, which names
-    /// freshly minted functions and so can never equal an existing recipe.
-    ///
-    /// The calls in its body stay unstated unless [`Self::set_calls`] adds them.
-    /// A definition, assumed on every path, must not: they were checked on one.
-    pub(crate) fn push_fresh(&mut self, recipe: QuantRecipe) -> RecipeId {
-        self.push(recipe, DEFAULT_SET_LIMIT)
     }
 
     /// Whether `id` is one of the built-in collection axioms' recipes.
@@ -332,12 +308,13 @@ impl RecipeTable {
     #[cfg(test)]
     pub(crate) fn of_limited(recipe: QuantRecipe, limit: SetLimit) -> (Self, RecipeId) {
         let mut table = Self::default();
-        let id = table.push(recipe, limit);
+        let limits = vec![limit; recipe.groups.len()].into();
+        let id = table.push(&Symbols::default(), recipe, limits, None, None);
         (table, id)
     }
 
     /// The recipe of an already-interned `forall`, with its capture list. A miss is
-    /// a bug: every read is either preceded by [`intern_forall`] on the same
+    /// a bug: every read is either preceded by [`intern`] on the same
     /// quantifier, or reads a nested one that its encloser's innermost-first
     /// interning has already compiled.
     pub(crate) fn entry_of(
@@ -350,45 +327,51 @@ impl RecipeTable {
     }
 }
 
-/// Compile `q` if it has not been compiled yet, and hand back its recipe id and
-/// derived capture list. This is the *only* way a recipe enters the table, and it
-/// runs on the eval walk — so a quantifier a unit never reaches costs that unit
-/// nothing, and a quantifier stated later in a body cannot be scanned for before
-/// the walk gets there.
-///
-/// The write lock is taken once for the whole (recursive, innermost-first)
-/// operation: `std::sync::RwLock` is not reentrant, and nothing under here touches
-/// the e-graph, so no rule can be running.
-pub(crate) fn intern_forall(
-    alloc: &mut FuncRegistry,
-    names: &dyn Fn(vmir::MemberId) -> String,
-    q: &vmir::Forall,
-    shape: &Shape,
-    certs: Certs<'_>,
-) -> Result<(RecipeId, Arc<[usize]>), VerifyError> {
-    let table = Arc::clone(alloc.quant_table());
-    let mut table = table.write().expect("recipe table lock");
-    intern(alloc, &mut table, names, q, shape, certs)
-}
+impl FuncRegistry {
+    /// Add `recipe` with the `limits` of its trigger groups. `quantifier` is the first recipe
+    /// of the same quantifier, `None` if this is the first. `calls` are stated wherever the
+    /// quantifier is instantiated, behind a token of its own. All its recipes make the same
+    /// calls, so those of a later one are ignored.
+    fn add_recipe(
+        &mut self,
+        recipe: QuantRecipe,
+        limits: Box<[SetLimit]>,
+        quantifier: Option<RecipeId>,
+        calls: Vec<Call>,
+    ) -> RecipeId {
+        let calls = (quantifier.is_none() && !calls.is_empty()).then(|| {
+            let checked = self.forall_token("forall%checked");
+            let made = |call: &Call| matches!(call.gate, Gate::Made | Gate::MadeAndTrue);
+            let made = calls.iter().any(made);
+            Calls {
+                checked,
+                made: made.then(|| self.forall_token("forall%made")),
+                calls,
+            }
+        });
+        let symbols = self.symbols();
+        (self.recipes).push(&symbols, recipe, limits, quantifier, calls)
+    }
 
-/// Compile the quantifiers in the body `insts`, which [`Canonical::new`] looks up.
-pub(crate) fn intern_nested(
-    alloc: &mut FuncRegistry,
-    names: &dyn Fn(vmir::MemberId) -> String,
-    insts: &[vmir::Inst],
-) -> Result<(), VerifyError> {
-    let table = Arc::clone(alloc.quant_table());
-    let mut table = table.write().expect("recipe table lock");
-    intern_insts(alloc, &mut table, names, insts)
+    /// Add a recipe built outside [`intern`], bypassing dedup: an axiom or a
+    /// definition that the heap states for a quantified permission, which names
+    /// freshly minted functions and so can never equal an existing recipe.
+    ///
+    /// A definition, assumed on every path, must not state the `calls` in its body: they
+    /// were checked on one.
+    pub(crate) fn add_fresh_recipe(&mut self, recipe: QuantRecipe, calls: Vec<Call>) -> RecipeId {
+        let limits = vec![DEFAULT_SET_LIMIT; recipe.groups.len()].into();
+        self.add_recipe(recipe, limits, None, calls)
+    }
 }
 
 /// The resource certificates a call's snapshot is rebuilt from
 /// ([`Canonical::new`]); `None` where no call is compiled per binding.
 pub(crate) type Certs<'a> = Option<&'a HashMap<vmir::MemberId, ResourceDefinition>>;
 
-fn intern_insts(
+/// Compile the quantifiers in the body `insts`, which [`Canonical::new`] looks up.
+pub(crate) fn intern_nested(
     alloc: &mut FuncRegistry,
-    table: &mut RecipeTable,
     names: &dyn Fn(vmir::MemberId) -> String,
     insts: &[vmir::Inst],
 ) -> Result<(), VerifyError> {
@@ -401,7 +384,7 @@ fn intern_insts(
                 q.heap_reads().is_empty() && q.heap_calls().is_empty(),
                 "a nested quantifier reads the heap: translation rejects it"
             );
-            intern(alloc, table, names, q, &Shape::default(), None)?;
+            intern(alloc, names, q, &Shape::default(), None)?;
         }
     }
     Ok(())
@@ -410,6 +393,10 @@ fn intern_insts(
 /// Compile one `forall` and intern it, **innermost-first**: its nested `forall`s
 /// are interned first, so this body can name each of them by id (and read back its
 /// capture list) while compiling. Idempotent.
+///
+/// It runs on the eval walk, so a quantifier a unit never reaches costs that unit
+/// nothing, and a quantifier stated later in a body cannot be scanned for before
+/// the walk gets there.
 ///
 /// The VMIR body lives in the *enclosing* temp space (capture is implicit); the
 /// recipe lives in the canonical `caps ++ binders ++ steps` space the applier
@@ -424,23 +411,21 @@ fn intern_insts(
 /// A body that reads the heap compiles by how its reads and calls were
 /// resolved (its [`Shape`]), which can differ between uses: it is not cached
 /// by occurrence, and its recipe is found again by [`RecipeKey`].
-fn intern(
+pub(crate) fn intern(
     alloc: &mut FuncRegistry,
-    table: &mut RecipeTable,
     names: &dyn Fn(vmir::MemberId) -> String,
     q: &vmir::Forall,
     shape: &Shape,
     certs: Certs<'_>,
 ) -> Result<(RecipeId, Arc<[usize]>), VerifyError> {
-    intern_insts(alloc, table, names, &q.body.insts)?;
-    if let Some(entry) = table.by_forall.get(q) {
+    intern_nested(alloc, names, &q.body.insts)?;
+    if let Some(entry) = alloc.recipes.by_forall.get(q) {
         return Ok(entry.clone());
     }
 
     let free = q.free_temps();
     let c = Canonical::new(
         alloc,
-        table,
         names,
         certs,
         q.binder_base,
@@ -470,6 +455,7 @@ fn intern(
     let mut own_tys: Vec<usize> = own.into_iter().collect();
     own_tys.sort_unstable();
 
+    let table = &alloc.recipes;
     let keyed = |inst: &AxiomInst| match inst {
         AxiomInst::Forall {
             recipe,
@@ -511,15 +497,14 @@ fn intern(
                 res,
                 guard: None,
             };
-            let id = table.push_limited(recipe, limits, first);
-            table.set_calls(alloc, id, calls);
-            table.by_key.entry(key).or_default().push(id);
+            let id = alloc.add_recipe(recipe, limits, first, calls);
+            alloc.recipes.by_key.entry(key).or_default().push(id);
             id
         }
     };
     let entry = (id, Arc::from(free));
     if shape.fixed() {
-        table.by_forall.insert(q.clone(), entry.clone());
+        (alloc.recipes.by_forall).insert(q.clone(), entry.clone());
     }
     Ok(entry)
 }
@@ -531,11 +516,9 @@ fn intern(
 /// ([`Canonical`], after the captured temps) alike.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedRead {
-    /// The body temp of the read's value.
+    /// The body temp the `Deref` yields: which read this resolves. Two reads of one
+    /// heap and address can have different guards, and then different holders.
     pub(crate) temp: usize,
-    /// The `Deref`'s heap and address operand: which read this resolves.
-    pub(crate) heap: vmir::HeapVal,
-    pub(crate) addr: Val,
     pub(crate) kind: crate::verify::heap::LocationKind,
     pub(crate) stand: Stand,
     /// The stand-in's recipe in a certificate walk (a footprint slot's seed),
@@ -733,16 +716,9 @@ pub(crate) enum ReadStep {
 }
 
 impl ResolvedRead {
-    /// The resolved read `Deref(heap, addr)` among `reads`, with its index.
-    pub(crate) fn find<'a>(
-        reads: &'a [ResolvedRead],
-        heap: &vmir::HeapVal,
-        addr: &Val,
-    ) -> Option<(usize, &'a ResolvedRead)> {
-        reads
-            .iter()
-            .enumerate()
-            .find(|(_, r)| r.heap == *heap && r.addr == *addr)
+    /// The resolved read among `reads` that yields body temp `temp`.
+    pub(crate) fn find(reads: &[ResolvedRead], temp: usize) -> Option<&ResolvedRead> {
+        reads.iter().find(|r| r.temp == temp)
     }
 }
 
@@ -776,7 +752,7 @@ pub(crate) struct Canonical {
     /// The next free temp: one past the binders and every value step so far.
     next: usize,
     pub(crate) insts: Vec<AxiomInst>,
-    /// The calls the body makes. For [`RecipeTable::set_calls`], but only if the
+    /// The calls the body makes. For [`FuncRegistry::add_recipe`], but only if the
     /// quantifier is stated where its body was checked, not for a definition.
     pub(crate) calls: Vec<Call>,
     pub(crate) groups: Vec<Vec<PreparedTrigger>>,
@@ -794,7 +770,6 @@ impl Canonical {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         alloc: &mut FuncRegistry,
-        table: &RecipeTable,
         names: &dyn Fn(vmir::MemberId) -> String,
         certs: Certs<'_>,
         binder_base: usize,
@@ -807,7 +782,6 @@ impl Canonical {
     ) -> Result<Self, VerifyError> {
         Self::build(
             alloc,
-            table,
             names,
             certs,
             binder_base,
@@ -830,7 +804,6 @@ impl Canonical {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn at_binding(
         alloc: &mut FuncRegistry,
-        table: &RecipeTable,
         names: &dyn Fn(vmir::MemberId) -> String,
         certs: Certs<'_>,
         binder_base: usize,
@@ -843,7 +816,6 @@ impl Canonical {
     ) -> Result<Self, VerifyError> {
         Self::build(
             alloc,
-            table,
             names,
             certs,
             binder_base,
@@ -868,7 +840,6 @@ impl Canonical {
     #[allow(clippy::too_many_arguments)]
     fn build(
         alloc: &mut FuncRegistry,
-        table: &RecipeTable,
         names: &dyn Fn(vmir::MemberId) -> String,
         certs: Certs<'_>,
         binder_base: usize,
@@ -882,12 +853,7 @@ impl Canonical {
     ) -> Result<Self, VerifyError> {
         let by_value = &shape.by_value;
         // Read `j`'s stand-in is the capture after the temps': slot `free.len() + j`.
-        let read_of = |heap: &vmir::HeapVal, addr: &Val| {
-            let j = reads
-                .iter()
-                .position(|r| r.heap == *heap && r.addr == *addr)?;
-            Some((j, free.len() + j))
-        };
+        let mut read_temps = Vec::with_capacity(reads.len());
         let mut c = Self {
             binder_base,
             lead,
@@ -919,12 +885,12 @@ impl Canonical {
         for (t, inst) in (binder_base + n_bound..).zip(steps) {
             n_vals += 1;
             match &inst.kind {
-                InstKind::Pure(_, PureInst::Deref(heap, addr))
-                    if let Some((j, slot)) = read_of(heap, addr)
-                        && by_value[j] =>
-                {
-                    c.alias.insert(t, slot);
-                    c.dropped.push(t);
+                InstKind::Pure(_, PureInst::Deref(..)) => {
+                    if by_value[read_temps.len()] {
+                        c.alias.insert(t, free.len() + read_temps.len());
+                        c.dropped.push(t);
+                    }
+                    read_temps.push(t);
                 }
                 InstKind::Heap(hi) => {
                     let (_, call) = hi.frame_exhale().expect("filtered above");
@@ -950,59 +916,39 @@ impl Canonical {
         }
         let extra: usize = c.extra.iter().map(|&(_, n)| n).sum();
         c.next = c.n_caps() + lead + n_bound + n_vals - c.dropped.len() + extra;
-        let read = |heap: &vmir::HeapVal, addr: &Val| {
-            let (j, slot) = read_of(heap, addr)?;
-            if by_value[j] {
+        let read = |j: usize| {
+            if *by_value.get(j)? {
                 return Some(ReadStep::Captured);
             }
             let kind = crate::verify::heap::LocationKind::from_addr_type(&reads[j].addr_ty)
                 .expect("a heap read's address is an address");
-            Some(ReadStep::Lookup(Box::new(kind), Val::Temp(slot)))
+            Some(ReadStep::Lookup(Box::new(kind), Val::Temp(free.len() + j)))
         };
-        (c.insts, c.calls) = prepare_body(
-            alloc,
-            table,
-            names,
-            insts,
-            &|v| c.rename(v),
-            &read,
-            &spliced,
-        )?;
+        (c.insts, c.calls) = prepare_body(alloc, names, insts, &|v| c.rename(v), &read, &spliced)?;
         // A trigger's field read names the body's read of the same heap and
         // location, and matches what that read compiled to: its captured
-        // value, or `lookup(map, loc)` of its captured map. Every read's
-        // address, and the `lookup` of the map it reads (`None` for a read
-        // captured by value).
-        let addrs: Vec<Val> = reads.iter().map(|r| c.rename(&r.addr)).collect();
-        let lookups: Vec<Option<crate::verify::lang::FuncId>> = reads
-            .iter()
-            .zip(by_value)
-            .map(|(r, &by_value)| {
-                (!by_value).then(|| {
-                    let kind = crate::verify::heap::LocationKind::from_addr_type(&r.addr_ty)
-                        .expect("a heap read's address is an address");
-                    alloc.value_map(&kind).lookup
-                })
-            })
-            .collect();
-        let read_trig = |heap: &vmir::HeapVal, loc: PreparedTerm| {
+        // value, or `lookup(map, loc)` of its captured map. If different
+        // holders frame two reads that are written alike, it names the first,
+        // also below another location.
+        let values = read_temps.iter().map(|&t| c.rename(&Val::Temp(t)));
+        let reads: Vec<_> = reads.iter().zip(values).collect();
+        let read_trig = |term: &vmir::TrigTerm, loc| {
             let j = reads
                 .iter()
-                .zip(&addrs)
-                .position(|(r, addr)| r.heap == *heap && c.is_built_as(addr, &loc, n_bound))
-                .ok_or(VerifyError::Unimplemented(
-                    "a trigger reads a location its quantifier's body does not read",
-                ))?;
+                .position(|(_, v)| c.is_written_as(alloc, &reads, v, term));
+            let j = j.ok_or(VerifyError::Unimplemented(
+                "a trigger reads a location its quantifier's body does not read",
+            ))?;
             let stand = PreparedTerm::Capture(free.len() + j);
-            Ok(match lookups[j] {
-                None => stand,
-                Some(lookup) => PreparedTerm::App {
+            Ok(match c.app(&reads[j].1) {
+                Some((func, type_args, _)) => PreparedTerm::App {
                     head: crate::verify::rewrite::TermHead::Func {
-                        func: lookup,
-                        type_args: Box::new([]),
+                        func,
+                        type_args: type_args.iter().cloned().collect(),
                     },
                     args: vec![stand, loc],
                 },
+                None => stand,
             })
         };
         let mut groups = Vec::with_capacity(triggers.len());
@@ -1065,6 +1011,54 @@ impl Canonical {
         }
     }
 
+    /// The application that the canonical value `v` is a step of.
+    fn app(&self, v: &Val) -> Option<(crate::verify::lang::FuncId, &[Type], &[Val])> {
+        let Val::Temp(k) = v else { return None };
+        let first = self.next - self.insts.len();
+        match self.insts.get(k.checked_sub(first)?)? {
+            AxiomInst::Val(AxiomPure::App {
+                func,
+                type_args,
+                args,
+            }) => Some((*func, type_args, args)),
+            _ => None,
+        }
+    }
+
+    /// Whether the canonical value `v` is written like the trigger term `t`, whichever
+    /// holders frame the reads in it. `reads` are the body's, with their values. Each part of
+    /// `t` is compared once, so a value that the body uses many times is not written out.
+    fn is_written_as(
+        &self,
+        alloc: &FuncRegistry,
+        reads: &[(&vmir::HeapRead, Val)],
+        v: &Val,
+        t: &vmir::TrigTerm,
+    ) -> bool {
+        match t {
+            vmir::TrigTerm::Read { heap, loc } => reads
+                .iter()
+                .find(|(_, value)| value == v)
+                .is_some_and(|(read, _)| {
+                    read.heap == *heap
+                        && self.is_written_as(alloc, reads, &self.rename(&read.addr), loc)
+                }),
+            vmir::TrigTerm::App {
+                head,
+                type_args,
+                args,
+            } => self.app(v).is_some_and(|(func, tys, vals)| {
+                let head = crate::verify::declaration::trig_head(alloc, head, type_args);
+                matches!(head, crate::verify::rewrite::TermHead::Func { func: f, type_args } if f == func && *type_args == *tys)
+                    && vals.len() == args.len()
+                    && vals.iter().zip(args).all(|(v, t)| self.is_written_as(alloc, reads, v, t))
+            }),
+            vmir::TrigTerm::Var(k) => self.rename(&Val::Temp(*k)) == *v,
+            vmir::TrigTerm::Lit(lit) => Val::Literal(lit.clone()) == *v,
+            vmir::TrigTerm::Wild => false,
+        }
+    }
+
     /// The trigger pattern the canonical value `v` is built as, if it mentions
     /// every one of the `n_bound` binders: captures and binders become
     /// variables, a function application step an application. `None` if some
@@ -1121,37 +1115,6 @@ impl Canonical {
         let mut built = vec![false; self.insts.len()];
         let pattern = build(self, v, n_bound, &mut seen, &mut built)?;
         seen.iter().all(|&b| b).then_some(pattern)
-    }
-
-    /// Whether the canonical value `v` is the term `written`. It takes as many steps as
-    /// `written` has terms, however often `v` uses one of its steps.
-    fn is_built_as(&self, v: &Val, written: &PreparedTerm, n_bound: usize) -> bool {
-        let n_caps = self.n_caps();
-        match (written, v) {
-            (PreparedTerm::Lit(a), Val::Literal(b)) => a == b,
-            (PreparedTerm::Capture(i), Val::Temp(k)) => *k < n_caps && i == k,
-            (PreparedTerm::Bound(j), Val::Temp(k)) => *j < n_bound && *k == n_caps + j,
-            (PreparedTerm::App { head, args }, Val::Temp(k)) => {
-                let step = k.checked_sub(n_caps + n_bound).map(|k| &self.insts[k]);
-                let Some(AxiomInst::Val(AxiomPure::App {
-                    func,
-                    type_args,
-                    args: of,
-                })) = step
-                else {
-                    return false;
-                };
-                let same_head = matches!(head, crate::verify::rewrite::TermHead::Func { func: f, type_args: tys }
-                    if f == func && tys[..] == type_args[..]);
-                same_head
-                    && args.len() == of.len()
-                    && args
-                        .iter()
-                        .zip(of)
-                        .all(|(a, v)| self.is_built_as(v, a, n_bound))
-            }
-            _ => false,
-        }
     }
 
     /// Append a step (operands already canonical) and return its temp.

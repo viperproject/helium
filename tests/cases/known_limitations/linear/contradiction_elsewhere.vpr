@@ -1,23 +1,11 @@
 // suite: no-z3
-// In the branch, `x < y <= z <= x` is a contradiction. The `linear` tier searches from
-// the goal, and no known comparison leads from `a` or `b` to `x`, `y` or `z`. The goal
-// `false` is searched for everywhere, so `assert false` verifies. Z3 proves this.
+// In the branch, `x < y <= z <= x` is a contradiction, but it takes all three: no two are
+// between the same numbers. The `linear` tier searches from the goal, and no known comparison
+// leads from `a` or `b` to `x`, `y` or `z`. The goal `false` is searched for everywhere, so
+// `assert false` verifies. Z3 proves this.
 method unrelated_goal(x: Int, y: Int, z: Int, a: Int, b: Int) {
   inhale x < y && y <= z
   if (z <= x) {
     assert a <= b //~ ERROR: assertion failed
   }
-}
-
-// The same for a goal that cannot hold. The rules find out that `w` is `z + 1`, so the goal is
-// `1 <= 0`. The search for it starts at zero, and no known comparison leads from there to `z`
-// or `y`, which contradict each other.
-domain D {
-  function next(a: Int, b: Int): Bool
-  axiom { forall a: Int, b: Int :: { next(a, b) } next(a, b) ==> b == a + 1 }
-}
-method goal_that_cannot_hold(w: Int, z: Int, y: Int) {
-  inhale next(z, w)
-  inhale w <= y && y <= z
-  assert w <= z //~ ERROR: assertion failed
 }

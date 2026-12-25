@@ -1,3 +1,4 @@
+use derive_generic_visitor::{Drive, DriveMut};
 use lasso::Spur;
 
 mod exp;
@@ -6,12 +7,12 @@ mod stmt;
 pub use exp::*;
 pub use stmt::*;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Program(pub Vec<Declaration>);
 
 /// One annotation, `@key("value", ..)`: Viper's syntax. The key is an identifier
 /// that may contain `.`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Annotation {
     pub key: String,
     /// The values, without their quotes or the whitespace after the opening
@@ -27,9 +28,13 @@ pub struct Annotation {
 /// - a statement ([`Statement::annotations`]);
 /// - an expression atom: `@a("x") f(y) && g` annotates `f(y)`.
 ///
+/// A node declares them first: a visitor goes through the fields in the order in which they are
+/// declared, so it sees them before those inside of the node. The first misused one that it
+/// sees is reported.
+///
 /// The parser keeps them all and gives none a meaning; see
 /// [`crate::viper::annotations`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Drive, DriveMut)]
 pub struct Annotations(pub Vec<Annotation>);
 
 impl Annotations {
@@ -42,16 +47,16 @@ impl Annotations {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Drive, DriveMut)]
 pub enum Ident {
     Raw(String),
     Interned(Spur),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Drive, DriveMut)]
 pub struct IdnDecl(pub Ident);
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum Declaration {
     Import(Import),
     Define(Define),
@@ -65,54 +70,54 @@ pub enum Declaration {
     AdtConstructor(AdtConstructor),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct DomainElement {
     pub domain: Ident,
     pub kind: DomainElementKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum DomainElementKind {
     Function(DomainFunction),
     Axiom(Axiom),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Axiom {
+    pub annotations: Annotations,
     pub name: Option<IdnDecl>,
     pub exp: ExpBlock,
-    pub annotations: Annotations,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Import {
+    pub annotations: Annotations,
     pub path: String,
     pub local: bool,
-    pub annotations: Annotations,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Define {
+    pub annotations: Annotations,
     pub name: IdnDecl,
     /// `None` if the macro is declared without parentheses. That is not the same as `()`.
     pub args: Option<Vec<IdnDecl>>,
     pub body: ExpOrBlock,
-    pub annotations: Annotations,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum ExpOrBlock {
     Exp(Exp),
     Block(StmtBlock),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct IdnDeclTyped {
     pub idn: IdnDecl,
     pub ty: Type,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum ArgOrType {
     Arg(IdnDeclTyped),
     Type(Type),
@@ -134,54 +139,57 @@ impl ArgOrType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Block<T>(pub T);
 
 pub type ExpBlock = Block<Exp>;
 pub type StmtBlock = Block<Vec<Statement>>;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Field(pub IdnDeclTyped, pub Annotations);
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
+pub struct Field {
+    pub annotations: Annotations,
+    pub decl: IdnDeclTyped,
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Domain {
+    pub annotations: Annotations,
     pub name: IdnDecl,
     pub params: Vec<IdnDecl>,
     pub interpretation: Vec<(Ident, String)>,
-    pub annotations: Annotations,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Function {
+    pub annotations: Annotations,
     pub signature: Signature,
     pub contract: Contract,
     pub body: Option<ExpBlock>,
-    pub annotations: Annotations,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Contract {
     pub precondition: Vec<Exp>,
     pub postcondition: Vec<Exp>,
     pub decreases: Vec<Decreases>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct DomainFunction {
+    pub annotations: Annotations,
     pub unique: bool,
     pub signature: Signature,
     pub interpretation: Option<String>,
-    pub annotations: Annotations,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Signature {
     pub name: IdnDecl,
     pub args: Vec<ArgOrType>,
     pub ret: Vec<ArgOrType>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum Type {
     Bool,
     Int,
@@ -195,39 +203,39 @@ pub enum Type {
     Multiset(Box<Type>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Predicate {
+    pub annotations: Annotations,
     pub signature: Signature,
     pub body: Option<ExpBlock>,
-    pub annotations: Annotations,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Method {
+    pub annotations: Annotations,
     pub signature: Signature,
     pub contract: Contract,
     pub body: Option<StmtBlock>,
-    pub annotations: Annotations,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Adt {
+    pub annotations: Annotations,
     pub name: IdnDecl,
     pub params: Vec<IdnDecl>,
     pub variants: Vec<Variant>,
     pub derives: Vec<String>,
-    pub annotations: Annotations,
 }
 
 /// Duplicated data with `AdtConstructor`
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Variant {
     pub name: IdnDecl,
     pub fields: Vec<ArgOrType>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct AdtConstructor {
-    pub signature: Signature,
     pub annotations: Annotations,
+    pub signature: Signature,
 }
