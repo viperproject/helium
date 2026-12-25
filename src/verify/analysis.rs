@@ -1,5 +1,5 @@
-//! What is known about the value of an e-class: a lattice, whose meet is the
-//! merge function of the e-graph's value table.
+//! What is known about the value of an e-class: a lattice, whose meet is
+//! what is known once two classes are merged.
 
 use std::collections::BTreeSet;
 

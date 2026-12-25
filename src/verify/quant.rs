@@ -13,7 +13,7 @@
 //! and never changes. Instantiation can materialize new forall *nodes* (an outer
 //! instance builds its inner quantifier with the outer σ as capture children) but never
 //! a new *recipe*: a nested body is interned innermost-first along with its encloser.
-//! That is what lets a quantifier be compiled to its egglog rules once, when its first
+//! That is what lets a quantifier be compiled to its rules once, when its first
 //! node appears (`rewrite::install_quantifier`).
 
 use crate::dhash::HashMap;

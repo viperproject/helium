@@ -22,15 +22,14 @@
 //! Semi-naive evaluation finds each call once, whichever of the three rows comes
 //! last.
 
-use egglog_bridge::EGraph as Db;
-use egglog_core_relations::ExternalFunctionId;
-
 use super::recipe::{Body, Guards, Operand, guards, operand};
 use super::{applied, as_deep_as};
 use crate::verify::cert::FunctionDefinition;
 use crate::verify::egraph::generation::GenerationId;
 use crate::verify::egraph::symbols::{Head, HeadId, Symbols, TysId};
-use crate::verify::egraph::{Builder, EGraph, Id, Phase, Rows, Rule, Table, Term, action};
+use crate::verify::egraph::{
+    ActionId, Builder, EGraph, Id, Phase, Relations, Rows, Rule, Table, Term,
+};
 use crate::verify::lang::{FuncId, RecipeId};
 use crate::vmir::{BinOp, Val};
 
@@ -141,11 +140,11 @@ impl PublishedDef {
 
 pub(crate) struct Actions {
     /// `(definition, head, types, call, token, generation, args..)`, where
-    /// `generation` is the call's own (its `Table::Depth` row).
-    unfold: ExternalFunctionId,
-    post: ExternalFunctionId,
+    /// `generation` is the call's own (its `Table::App` row).
+    unfold: ActionId,
+    post: ActionId,
     /// `(twin or quantifier, types, call, generation, args..)`.
-    everywhere: ExternalFunctionId,
+    everywhere: ActionId,
 }
 
 /// Keys of one-time actions start with a tag no interned head has.
@@ -175,14 +174,14 @@ fn takes<R: Rows>(
 }
 
 impl Actions {
-    pub(crate) fn register(db: &mut Db) -> Self {
+    pub(crate) fn register(rows: &mut Relations) -> Self {
         let definition = |symbols: &Symbols, def: Id, args: &[Id]| {
             let def = symbols.def(def.0);
             assert_eq!(args.len(), def.n_params, "function unfold arity");
             def
         };
         Self {
-            unfold: action(db, move |act, args| {
+            unfold: rows.add_action(move |act, args| {
                 let [def, head, tys, call, token, generation, args @ ..] = args else {
                     unreachable!()
                 };
@@ -196,7 +195,7 @@ impl Actions {
                     });
                 }
             }),
-            post: action(db, move |act, args| {
+            post: rows.add_action(move |act, args| {
                 let [def, head, tys, _call, token, generation, args @ ..] = args else {
                     unreachable!()
                 };
@@ -209,7 +208,7 @@ impl Actions {
                     });
                 }
             }),
-            everywhere: action(db, |act, args| {
+            everywhere: rows.add_action(|act, args| {
                 let [head, tys, call, generation, args @ ..] = args else {
                     unreachable!()
                 };
@@ -235,16 +234,16 @@ impl Actions {
 pub(super) fn install_arity(g: &mut EGraph, n: usize) {
     let prims = g.prims();
     let p = &prims.function;
-    let app = |r: &mut Rule<'_>, head: &Term, tys: &Term, args: &[Term], x: &Term| {
-        let mut row = vec![head.clone(), tys.clone()];
+    let app = |r: &mut Rule, head: &Term, tys: &Term, args: &[Term], x: &Term| {
+        let mut row = vec![*head, *tys];
         row.extend_from_slice(args);
-        row.push(x.clone());
+        row.push(*x);
         r.row(Table::App(n), &row);
     };
     // The call `head[tys](args)` of class `x`. Its own generation: a rule is
     // found again when the call becomes shallower.
-    let call = |r: &mut Rule<'_>, head: &Term, tys: &Term, args: &[Term], x: &Term| {
-        let mut key = vec![head.clone(), tys.clone()];
+    let call = |r: &mut Rule, head: &Term, tys: &Term, args: &[Term], x: &Term| {
+        let mut key = vec![*head, *tys];
         key.extend_from_slice(args);
         applied(r, key, Some(x))
     };
@@ -256,7 +255,7 @@ pub(super) fn install_arity(g: &mut EGraph, n: usize) {
             let [f, pre, def, tys] = r.symbols();
             let [x, token] = r.classes();
             let args: Vec<Term> = (0..n).map(|_| r.class()).collect();
-            r.row(table, &[f.clone(), pre.clone(), def.clone()]);
+            r.row(table, &[f, pre, def]);
             let generation = call(r, &f, &tys, &args, &x);
             let no_tys = r.sym(TysId::NONE.0);
             app(r, &pre, &no_tys, &args, &token);
@@ -276,7 +275,7 @@ pub(super) fn install_arity(g: &mut EGraph, n: usize) {
         let [f, head, tys] = r.symbols();
         let x = r.class();
         let args: Vec<Term> = (0..n).map(|_| r.class()).collect();
-        r.row(Table::Everywhere, &[f.clone(), head.clone()]);
+        r.row(Table::Everywhere, &[f, head]);
         let generation = call(r, &f, &tys, &args, &x);
         let mut row = vec![head, tys, x, generation];
         row.extend(args);

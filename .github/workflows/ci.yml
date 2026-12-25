@@ -38,8 +38,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - run: rustup toolchain install && rustc -V
       - uses: Swatinem/rust-cache@v2
         with:
@@ -51,8 +49,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - run: rustup toolchain install && rustc -V
       - uses: Swatinem/rust-cache@v2
         with:
@@ -86,8 +82,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - run: rustup toolchain install && rustc -V
       - uses: Swatinem/rust-cache@v2
         with:

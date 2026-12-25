@@ -13,13 +13,6 @@ indexmap = "2.13.0"
 typed-index-collections = "3.5.0"
 derive_more = "0.99"
 derive_generic_visitor = "2.0.0"
-# egglog's backend, from our fork of it in `vendor/egglog`: the published `egglog`
-# crate puts a language in front of it that hides the union-find, the rebuild
-# and the external context of a run, which `verify::egraph` is built on.
-egglog-bridge = { path = "vendor/egglog/egglog-bridge" }
-egglog-core-relations = { path = "vendor/egglog/core-relations" }
-egglog-numeric-id = { path = "vendor/egglog/numeric-id" }
-egglog-reports = { path = "vendor/egglog/egglog-reports" }
 hashbrown = "0.16"
 smallvec = { version = "1", features = ["union"] }
 nonmax = "0.5.5"

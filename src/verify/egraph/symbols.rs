@@ -1,14 +1,14 @@
-//! The program-wide interner behind the e-graph's base columns.
+//! The program-wide interner behind the columns of the rows that hold no class.
 //!
-//! An egglog table stores 32-bit values. Ids of e-classes are such values
+//! A row stores 32-bit words. Ids of e-classes are such words
 //! already; everything else a [`Symbolic`](crate::verify::lang::Symbolic) node
 //! carries (its operator, its type arguments, a literal) and everything a rule
 //! reads about a class ([`ClassValue`]) is interned here, once per program, and
 //! shared by every e-graph of the run through an [`Arc`].
 //!
 //! Interning is append-only, so an index means the same thing in every graph and
-//! every clone of one. That is what lets a merge function or a rule primitive,
-//! which egglog shares between a graph and its clones, hold on to this table.
+//! every clone of one. That is what lets a rule's test, which a graph
+//! shares with its clones, hold on to this table.
 
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 
@@ -131,8 +131,7 @@ struct Inner {
 /// See the module docs.
 ///
 /// All graphs share it while it grows, so its tables have locks, although Helium runs on
-/// one thread. For `inner` and `generations` there is no other way: egglog's merge functions
-/// read them, must be `Send + Sync`, and get no context of ours.
+/// one thread: the closures of the rules hold on to it, and are declared `Send + Sync`.
 pub(crate) struct Symbols {
     roles: HashMap<FuncId, Role>,
     inner: RwLock<Inner>,
@@ -357,8 +356,8 @@ impl Symbols {
         value != ValueId::UNKNOWN && self.read().values[value.0 as usize].known().is_some()
     }
 
-    /// What is known about a class both `a` and `b` describe: the merge function
-    /// of the value table.
+    /// What is known about a class both `a` and `b` describe: the meet of
+    /// the two values.
     pub(crate) fn merge(&self, a: ValueId, b: ValueId) -> ValueId {
         if a == b || b == ValueId::UNKNOWN {
             return a;
