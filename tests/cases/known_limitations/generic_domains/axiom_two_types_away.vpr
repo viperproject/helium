@@ -1,0 +1,46 @@
+// KNOWN LIMITATION: "assertion failed".
+//
+// The last axiom of `Chain` is needed at `L[L[Int]]`. The solver is told a generic axiom only at types
+// that are at most one type constructor around types that the program writes, here `Int`. It
+// is enough that the type stands in anything that is verified, also in another method
+// (`passing/generic_domains/types_near_those_of_the_program.vpr`). Silicon does not verify it
+// either, Carbon does.
+domain L[T] { function l(x: T): L[T] }
+
+domain D {
+  function k(i: Int): Int
+  function goal(i: Int): Bool
+  axiom { forall i: Int :: { goal(k(i)) } goal(k(i)) == f0(i) }
+}
+
+domain Chain[T] {
+  function f0(t: T): Bool
+  function f1(t: T): Bool
+  function f2(t: T): Bool
+  axiom { forall t: T :: { f0(t) } f0(t) == f1(l(t)) }
+  axiom { forall t: T :: { f1(t) } f1(t) == f2(l(t)) }
+  axiom { forall t: T :: { f2(t) } f2(t) }
+}
+
+// All type parameters count: the first one is `Int` here, the second one is too far away.
+domain InBoth[T] {
+  function r0(t: T, i: Int): Bool
+  axiom { forall t: T :: { r0(t, 0) } r0(t, 0) == r1(t, l(l(t))) }
+}
+
+domain Both[A, B] {
+  function r1(a: A, b: B): Bool
+  axiom { forall a: A, b: B :: { r1(a, b) } r1(a, b) }
+}
+
+method one_of_two_type_parameters(n: Int)
+  requires 5 * n == 0
+{
+  assert r0(5, n) //~ ERROR: assertion failed
+}
+
+method m(x: Int)
+  requires x == k(1) || x == k(2)
+{
+  assert goal(x) //~ ERROR: assertion failed
+}

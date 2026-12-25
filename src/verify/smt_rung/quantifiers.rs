@@ -11,6 +11,7 @@ use crate::verify::egraph::Id;
 use crate::verify::lang::RecipeId;
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
 use crate::verify::smt::{Binder, Quantifier, Sort, Symbol, Term};
+use crate::vmir::visit::VmirVisitable;
 use crate::vmir::{BinOp, Polarity, Type, Val};
 
 /// The weight of a collection axiom's Z3 quantifier: an instance costs this

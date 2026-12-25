@@ -10,6 +10,7 @@ use crate::dhash::HashMap;
 
 use crate::verify::egraph::{EGraph, Id, Level};
 use crate::verify::smt_rung::SmtTranslation;
+use crate::vmir::visit::VmirVisitable;
 use crate::{
     verify::{
         func_registry::FuncRegistry,
@@ -86,6 +87,9 @@ pub(crate) struct VerifyContext<'a> {
     /// use the induction hypothesis
     /// ([`FuncRegistry::made_token`](crate::verify::func_registry::FuncRegistry::made_token)).
     pub(crate) cycle: Option<&'a crate::verify::declaration::RecursiveScc>,
+    /// [`vmir::Program::written_types`]. `None` in isolated contexts, and while the base is
+    /// built, which asks the solver nothing.
+    pub(crate) written_types: Option<&'a crate::dhash::HashSet<Type>>,
     /// The certificate recipe under construction, mirrored step-by-step by the
     /// eval walk of a **function or resource** body (single walk — see
     /// `cert::RecipeBuilder`). `None` for methods — they produce no
@@ -151,15 +155,18 @@ pub(crate) struct ProgramBase {
     pub(crate) functions: crate::dhash::HashSet<MemberId>,
     /// The resources of which it defines the slots' locations (`heap::restrict`).
     pub(crate) resources: crate::dhash::HashSet<MemberId>,
+    /// [`vmir::Program::written_types`]: the same set for every unit, however the base grows.
+    pub(crate) types: crate::dhash::HashSet<Type>,
 }
 
 impl ProgramBase {
-    /// A base of the program's axioms alone.
-    pub(crate) fn new(axioms: AxiomBase<'static>) -> Self {
+    /// A base of the program's axioms alone, with the types that the program writes.
+    pub(crate) fn new(axioms: AxiomBase<'static>, types: crate::dhash::HashSet<Type>) -> Self {
         Self {
             axioms,
             functions: Default::default(),
             resources: Default::default(),
+            types,
         }
     }
 }
@@ -217,6 +224,7 @@ impl<'a> VerifyContext<'a> {
             fn_certs: None,
             certs: None,
             cycle: None,
+            written_types: None,
             recipe: None,
             amounts,
             current_cube: Vec::new(),

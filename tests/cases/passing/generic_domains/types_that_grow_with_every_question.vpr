@@ -1,0 +1,48 @@
+// Each `assert` would tell the solver the axiom at the type that the one before brought in,
+// and `Pair[T, T]` is twice as long as `T`. Only the cost shows it, the claims are proved
+// without the bound, too.
+adt Pair[A, B] { pair(l: A, r: B) }
+
+domain Tower[T] {
+  function size(t: Tower[T]): Int
+  function marked(t: Tower[T], n: Int): Bool
+  function up(t: Tower[T]): Tower[Pair[T, T]]
+  axiom { forall t: Tower[T] :: { marked(t, 0) } size(t) == 1 + size(up(t)) }
+}
+
+method many_questions(x: Int, y: Int, t0: Tower[Int], n0: Int, t1: Tower[Int], n1: Int, t2: Tower[Int], n2: Int, t3: Tower[Int], n3: Int, t4: Tower[Int], n4: Int, t5: Tower[Int], n5: Int, t6: Tower[Int], n6: Int, t7: Tower[Int], n7: Int, t8: Tower[Int], n8: Int, t9: Tower[Int], n9: Int, t10: Tower[Int], n10: Int, t11: Tower[Int], n11: Int, t12: Tower[Int], n12: Int, t13: Tower[Int], n13: Int, t14: Tower[Int], n14: Int, t15: Tower[Int], n15: Int)
+  requires x * y > 3
+{
+  assume size(t0) == x * y + 0 && marked(t0, n0) && 5 * n0 == 0
+  assert size(up(t0)) > 1
+  assume size(t1) == x * y + 1 && marked(t1, n1) && 5 * n1 == 0
+  assert size(up(t1)) > 2
+  assume size(t2) == x * y + 2 && marked(t2, n2) && 5 * n2 == 0
+  assert size(up(t2)) > 3
+  assume size(t3) == x * y + 3 && marked(t3, n3) && 5 * n3 == 0
+  assert size(up(t3)) > 4
+  assume size(t4) == x * y + 4 && marked(t4, n4) && 5 * n4 == 0
+  assert size(up(t4)) > 5
+  assume size(t5) == x * y + 5 && marked(t5, n5) && 5 * n5 == 0
+  assert size(up(t5)) > 6
+  assume size(t6) == x * y + 6 && marked(t6, n6) && 5 * n6 == 0
+  assert size(up(t6)) > 7
+  assume size(t7) == x * y + 7 && marked(t7, n7) && 5 * n7 == 0
+  assert size(up(t7)) > 8
+  assume size(t8) == x * y + 8 && marked(t8, n8) && 5 * n8 == 0
+  assert size(up(t8)) > 9
+  assume size(t9) == x * y + 9 && marked(t9, n9) && 5 * n9 == 0
+  assert size(up(t9)) > 10
+  assume size(t10) == x * y + 10 && marked(t10, n10) && 5 * n10 == 0
+  assert size(up(t10)) > 11
+  assume size(t11) == x * y + 11 && marked(t11, n11) && 5 * n11 == 0
+  assert size(up(t11)) > 12
+  assume size(t12) == x * y + 12 && marked(t12, n12) && 5 * n12 == 0
+  assert size(up(t12)) > 13
+  assume size(t13) == x * y + 13 && marked(t13, n13) && 5 * n13 == 0
+  assert size(up(t13)) > 14
+  assume size(t14) == x * y + 14 && marked(t14, n14) && 5 * n14 == 0
+  assert size(up(t14)) > 15
+  assume size(t15) == x * y + 15 && marked(t15, n15) && 5 * n15 == 0
+  assert size(up(t15)) > 16
+}

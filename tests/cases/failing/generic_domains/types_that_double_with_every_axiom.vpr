@@ -1,0 +1,53 @@
+// Each axiom applies the function of the next one at two new types, `L[T]` and `R[T]`. Told
+// at every type that comes up, the solver would get 2^16 facts for this false claim. Only
+// the cost shows it.
+domain L[T] { function l(x: T): L[T] }
+domain R[T] { function r(x: T): R[T] }
+
+domain D {
+  function k(i: Int): Int
+  function n(i: Int): Int
+  axiom { forall i: Int :: { n(k(i)) } n(k(i)) == f0(i) }
+}
+
+domain Chain[T] {
+  function f0(x: T): Int
+  function f1(x: T): Int
+  function f2(x: T): Int
+  function f3(x: T): Int
+  function f4(x: T): Int
+  function f5(x: T): Int
+  function f6(x: T): Int
+  function f7(x: T): Int
+  function f8(x: T): Int
+  function f9(x: T): Int
+  function f10(x: T): Int
+  function f11(x: T): Int
+  function f12(x: T): Int
+  function f13(x: T): Int
+  function f14(x: T): Int
+  function f15(x: T): Int
+  function f16(x: T): Int
+  axiom { forall x: T :: { f0(x) } f0(x) == f1(l(x)) + f1(r(x)) }
+  axiom { forall x: T :: { f1(x) } f1(x) == f2(l(x)) + f2(r(x)) }
+  axiom { forall x: T :: { f2(x) } f2(x) == f3(l(x)) + f3(r(x)) }
+  axiom { forall x: T :: { f3(x) } f3(x) == f4(l(x)) + f4(r(x)) }
+  axiom { forall x: T :: { f4(x) } f4(x) == f5(l(x)) + f5(r(x)) }
+  axiom { forall x: T :: { f5(x) } f5(x) == f6(l(x)) + f6(r(x)) }
+  axiom { forall x: T :: { f6(x) } f6(x) == f7(l(x)) + f7(r(x)) }
+  axiom { forall x: T :: { f7(x) } f7(x) == f8(l(x)) + f8(r(x)) }
+  axiom { forall x: T :: { f8(x) } f8(x) == f9(l(x)) + f9(r(x)) }
+  axiom { forall x: T :: { f9(x) } f9(x) == f10(l(x)) + f10(r(x)) }
+  axiom { forall x: T :: { f10(x) } f10(x) == f11(l(x)) + f11(r(x)) }
+  axiom { forall x: T :: { f11(x) } f11(x) == f12(l(x)) + f12(r(x)) }
+  axiom { forall x: T :: { f12(x) } f12(x) == f13(l(x)) + f13(r(x)) }
+  axiom { forall x: T :: { f13(x) } f13(x) == f14(l(x)) + f14(r(x)) }
+  axiom { forall x: T :: { f14(x) } f14(x) == f15(l(x)) + f15(r(x)) }
+  axiom { forall x: T :: { f15(x) } f15(x) == f16(l(x)) + f16(r(x)) }
+}
+
+method wrong(x: Int)
+  requires x == k(1) || x == k(2)
+{
+  assert n(x) == 7  //~ ERROR: assertion failed
+}

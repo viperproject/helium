@@ -19,6 +19,7 @@
 use crate::dhash::HashMap;
 use crate::verify::egraph::Id;
 use crate::verify::egraph::symbols::Symbols;
+use derive_generic_visitor::Visitor;
 use nonmax::NonMaxU32;
 use std::sync::Arc;
 
@@ -33,6 +34,7 @@ use crate::verify::lang::{FuncId, RecipeId};
 use crate::verify::rewrite::{
     AxiomInst, AxiomPure, Call, Calls, Gate, PreparedTerm, PreparedTrigger,
 };
+use crate::vmir::visit::{VmirVisitable, VmirVisitor};
 use crate::vmir::{self, InstKind, Polarity, PureInst, Type, Val};
 
 /// A compiled `forall` body: the pure steps, the boolean result, the binder arity,
@@ -458,11 +460,11 @@ pub(crate) fn intern(
         .collect();
     let (n_caps, insts, calls, groups) = (c.n_caps(), c.insts, c.calls, c.groups);
     let mut generics = crate::dhash::HashSet::default();
-    forall_generics(q, true, &mut generics);
+    q.collect_generics(&mut generics);
     let n_tys = generics.iter().max().map_or(0, |m| m + 1);
-    let mut own = crate::dhash::HashSet::default();
-    forall_generics(q, false, &mut own);
-    let mut own_tys: Vec<usize> = own.into_iter().collect();
+    let mut own = OwnGenerics::default();
+    own.visit_inner(q);
+    let mut own_tys: Vec<usize> = own.0.into_iter().collect();
     own_tys.sort_unstable();
 
     let table = &alloc.recipes;
@@ -1414,34 +1416,16 @@ pub(crate) fn presence(
     })
 }
 
-/// Every `Generic(i)` index `q` mentions: its binder types, its triggers' type
-/// arguments, and every type of its body — nested quantifiers included when
-/// `deep`.
-fn forall_generics(q: &vmir::Forall, deep: bool, out: &mut crate::dhash::HashSet<usize>) {
-    fn trig(t: &vmir::TrigTerm, out: &mut crate::dhash::HashSet<usize>) {
-        t.collect_generics(out);
-    }
-    q.bound.iter().for_each(|ty| ty.collect_generics(out));
-    q.triggers
-        .iter()
-        .flat_map(vmir::QuantTrigger::patterns)
-        .for_each(|t| trig(t, out));
-    for inst in &q.body.insts {
-        let InstKind::Pure(ty, pi) = &inst.kind else {
-            continue;
-        };
-        ty.collect_generics(out);
-        match pi {
-            PureInst::FunctionCall(fc) => fc.type_args.iter().for_each(|t| t.collect_generics(out)),
-            PureInst::AdtCons { type_args, .. }
-            | PureInst::AdtProj { type_args, .. }
-            | PureInst::AdtIs { type_args, .. } => {
-                type_args.iter().for_each(|t| t.collect_generics(out))
-            }
-            PureInst::Coll { tys, .. } => tys.iter().for_each(|t| t.collect_generics(out)),
-            PureInst::CollLit { elem_ty, .. } => elem_ty.collect_generics(out),
-            PureInst::Forall(inner) if deep => forall_generics(inner, deep, out),
-            _ => {}
+/// The `i` of every `Generic(i)` in a quantifier (visited by `visit_inner`), without those in
+/// the quantifiers nested in it.
+#[derive(Default, Visitor)]
+struct OwnGenerics(crate::dhash::HashSet<usize>);
+
+impl VmirVisitor for OwnGenerics {
+    fn visit_forall(&mut self, _: &vmir::Forall) {}
+    fn enter_type(&mut self, ty: &Type) {
+        if let Type::Generic(i) = ty {
+            self.0.insert(*i);
         }
     }
 }

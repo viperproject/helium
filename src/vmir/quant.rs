@@ -1,5 +1,7 @@
 use crate::vmir::display::VmirDisplay;
+use crate::vmir::visit::VmirVisitable;
 use crate::vmir::{FunctionBody, HeapVal, InstKind, PermVal, PureInst, TyParams, Type, Val};
+use derive_generic_visitor::{Drive, DriveMut};
 use nonmax::NonMaxU32;
 use std::fmt::{self, Display, Formatter};
 
@@ -32,7 +34,7 @@ use std::fmt::{self, Display, Formatter};
 /// encodes a `forall` as a single e-node (payload = the compiled body, children =
 /// the e-classes of [`Forall::free_temps`]), so an outer instantiation materializes
 /// the inner quantifier with the outer σ baked into the children.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Forall {
     /// The first temp this quantifier owns — the `forall` step's own temp, which
     /// the first binder therefore shadows. Redundant with that step's position in
@@ -72,15 +74,10 @@ impl Forall {
     /// get the e-node's children.
     ///
     /// A nested `forall` contributes whatever *its* subtree mentions below **our**
-    /// `binder_base` — the two levels are filtered by the same rule, so an inner
-    /// reference to an outer binder stops here rather than escaping further out.
+    /// `binder_base`. Its own binders and steps are numbered above that, as ours are, so
+    /// neither they nor an inner reference to one of ours are in the list.
     pub fn free_temps(&self) -> Vec<usize> {
-        free_temps_of(
-            self.binder_base,
-            &self.triggers,
-            &self.body.insts,
-            std::slice::from_ref(&self.body.res),
-        )
+        temps_below(self.binder_base, self)
     }
 
     /// The heap reads of this quantifier's own body, in instruction order (see
@@ -94,61 +91,18 @@ impl Forall {
     pub fn heap_calls(&self) -> Vec<HeapCall> {
         heap_calls_of(self.step_base(), &self.body.insts)
     }
-
-    /// Visit every type this quantifier mentions: its binder types, its
-    /// triggers' type arguments, and every type of its body, nested quantifiers
-    /// included.
-    pub fn for_each_type(&self, f: &mut impl FnMut(&Type)) {
-        self.bound.iter().for_each(&mut *f);
-        for term in self.triggers.iter().flat_map(QuantTrigger::patterns) {
-            term.for_each_type(f);
-        }
-        self.body.for_each_type(f);
-    }
-
-    fn for_each_type_mut(&mut self, f: &mut impl FnMut(&mut Type)) {
-        self.bound.iter_mut().for_each(&mut *f);
-        for term in self
-            .triggers
-            .iter_mut()
-            .flat_map(QuantTrigger::patterns_mut)
-        {
-            term.for_each_type_mut(f);
-        }
-        self.body.for_each_type_mut(f);
-    }
 }
 
-/// The enclosing temps (`< binder_base`) a quantified scope mentions, in
-/// first-appearance order: triggers first, then the body's instructions, then
-/// `extra` (operands the scope's result carries outside its instruction
-/// stream). Shared by [`Forall`] and [`QuantChunks`], so the two capture rules
-/// cannot drift apart.
-fn free_temps_of(
-    binder_base: usize,
-    triggers: &[QuantTrigger],
-    insts: &[crate::vmir::Inst],
-    extra: &[Val],
-) -> Vec<usize> {
+/// The temps below `binder_base` that a quantified scope names, each once, in the order in
+/// which the scope names them.
+fn temps_below(binder_base: usize, scope: &impl VmirVisitable) -> Vec<usize> {
     let mut out = Vec::new();
     let mut seen = crate::dhash::HashSet::default();
-    let mut visit = |v: &Val| {
-        if let Val::Temp(k) = v
-            && *k < binder_base
-            && seen.insert(*k)
-        {
-            out.push(*k);
+    scope.for_each_temp(|k| {
+        if k < binder_base && seen.insert(k) {
+            out.push(k);
         }
-    };
-    for group in triggers {
-        for term in group.patterns() {
-            term.for_each_var(&mut visit);
-        }
-    }
-    for inst in insts {
-        inst.for_each_operand(&mut visit);
-    }
-    extra.iter().for_each(&mut visit);
+    });
     out
 }
 
@@ -266,7 +220,7 @@ fn heap_calls_of(step_base: usize, insts: &[crate::vmir::Inst]) -> Vec<HeapCall>
 /// conditions, so a binding contributes a chunk exactly where its amount is
 /// positive. The body steps whose side conditions only hold under `cond` carry
 /// it in their `pc`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct QuantChunks {
     /// The first temp this scope owns; binder `i` is `Val::Temp(binder_base + i)`.
     pub binder_base: usize,
@@ -287,7 +241,7 @@ pub struct QuantChunks {
 /// The body of a [`QuantChunks`]: `Pure` and `Perm` instructions, plus the
 /// `Assert` of a call to a function with a precondition, then the per-binding
 /// location and permission.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct QuantBody {
     pub insts: Vec<crate::vmir::Inst>,
     /// `Addr<T>`: every instance has the same location kind.
@@ -330,148 +284,7 @@ impl QuantChunks {
     /// The enclosing temps this scope mentions (its capture list), triggers
     /// first, then the body, then `loc` and the permission amount.
     pub fn free_temps(&self) -> Vec<usize> {
-        let mut extra = vec![self.body.loc.clone()];
-        if let PermVal::Amount(a) = &self.body.perm {
-            extra.push(a.clone());
-        }
-        free_temps_of(self.binder_base, &self.triggers, &self.body.insts, &extra)
-    }
-}
-
-impl FunctionBody {
-    /// Visit every type of this **pure** body: each step's result type and the
-    /// type arguments it carries, nested quantifiers included. Panics on a heap
-    /// or permission step: only quantifier and axiom bodies are walked, and those
-    /// are pure.
-    pub fn for_each_type(&self, f: &mut impl FnMut(&Type)) {
-        for inst in &self.insts {
-            match &inst.kind {
-                InstKind::Pure(ty, pi) => {
-                    f(ty);
-                    match pi {
-                        PureInst::FunctionCall(fc) => fc.type_args.iter().for_each(&mut *f),
-                        PureInst::AdtCons { type_args, .. }
-                        | PureInst::AdtProj { type_args, .. }
-                        | PureInst::AdtIs { type_args, .. } => type_args.iter().for_each(&mut *f),
-                        PureInst::Coll { tys, .. } => tys.iter().for_each(&mut *f),
-                        PureInst::CollLit { elem_ty, .. } => f(elem_ty),
-                        PureInst::Forall(q) => q.for_each_type(f),
-                        _ => {}
-                    }
-                }
-                InstKind::Assume { .. } | InstKind::Assert(_) | InstKind::Refute(_) => {}
-                // A heap-dependent call's snapshot: `Snap(..)` has no type
-                // arguments.
-                InstKind::Heap(hi) if hi.frame_exhale().is_some() => {}
-                InstKind::Heap(_) | InstKind::Perm(_) => {
-                    panic!(
-                        "a quantifier or axiom body is pure, but has {:?}",
-                        inst.kind
-                    )
-                }
-            }
-        }
-    }
-
-    fn for_each_type_mut(&mut self, f: &mut impl FnMut(&mut Type)) {
-        for inst in &mut self.insts {
-            match &mut inst.kind {
-                InstKind::Pure(ty, pi) => {
-                    f(ty);
-                    match pi {
-                        PureInst::FunctionCall(fc) => fc.type_args.iter_mut().for_each(&mut *f),
-                        PureInst::AdtCons { type_args, .. }
-                        | PureInst::AdtProj { type_args, .. }
-                        | PureInst::AdtIs { type_args, .. } => {
-                            type_args.iter_mut().for_each(&mut *f)
-                        }
-                        PureInst::Coll { tys, .. } => tys.iter_mut().for_each(&mut *f),
-                        PureInst::CollLit { elem_ty, .. } => f(elem_ty),
-                        PureInst::Forall(q) => q.for_each_type_mut(f),
-                        _ => {}
-                    }
-                }
-                InstKind::Assume { .. } | InstKind::Assert(_) | InstKind::Refute(_) => {}
-                // A heap-dependent call's snapshot: `Snap(..)` has no type
-                // arguments.
-                InstKind::Heap(hi) if hi.frame_exhale().is_some() => {}
-                InstKind::Heap(_) | InstKind::Perm(_) => {
-                    panic!(
-                        "a quantifier or axiom body is pure, but has {:?}",
-                        inst.kind
-                    )
-                }
-            }
-        }
-    }
-
-    /// This pure body with every `Generic(i)` replaced by `tys[i]`, nested
-    /// quantifiers included. Panics on a quantifier that binds types: its
-    /// `Generic`s are its own, not the ones being substituted.
-    pub fn subst_generics(&self, tys: &[Type]) -> FunctionBody {
-        self.assert_no_type_binders();
-        let mut out = self.clone();
-        out.for_each_type_mut(&mut |t| *t = t.subst_generics(tys));
-        out
-    }
-
-    fn assert_no_type_binders(&self) {
-        for inst in &self.insts {
-            if let InstKind::Pure(_, PureInst::Forall(q)) = &inst.kind {
-                assert_eq!(
-                    q.ty_binders.count(),
-                    0,
-                    "only a generic axiom's root quantifier binds types"
-                );
-                q.body.assert_no_type_binders();
-            }
-        }
-    }
-}
-
-impl TrigTerm {
-    /// Visit every variable position of the pattern, outermost-first, as the
-    /// `Val::Temp` it names.
-    pub fn for_each_var(&self, f: &mut impl FnMut(&Val)) {
-        match self {
-            TrigTerm::Var(k) => f(&Val::Temp(*k)),
-            TrigTerm::Lit(_) | TrigTerm::Wild => {}
-            TrigTerm::App { args, .. } => args.iter().for_each(|a| a.for_each_var(f)),
-            TrigTerm::Read { loc, .. } => loc.for_each_var(f),
-        }
-    }
-
-    /// Visit the type arguments of every application in the pattern.
-    pub fn for_each_type(&self, f: &mut impl FnMut(&Type)) {
-        match self {
-            TrigTerm::App {
-                type_args, args, ..
-            } => {
-                type_args.iter().for_each(&mut *f);
-                args.iter().for_each(|a| a.for_each_type(f));
-            }
-            TrigTerm::Read { loc, .. } => loc.for_each_type(f),
-            TrigTerm::Var(_) | TrigTerm::Lit(_) | TrigTerm::Wild => {}
-        }
-    }
-
-    fn for_each_type_mut(&mut self, f: &mut impl FnMut(&mut Type)) {
-        match self {
-            TrigTerm::App {
-                type_args, args, ..
-            } => {
-                type_args.iter_mut().for_each(&mut *f);
-                args.iter_mut().for_each(|a| a.for_each_type_mut(f));
-            }
-            TrigTerm::Read { loc, .. } => loc.for_each_type_mut(f),
-            TrigTerm::Var(_) | TrigTerm::Lit(_) | TrigTerm::Wild => {}
-        }
-    }
-
-    /// Every `Generic(i)` the type arguments of the pattern's applications
-    /// mention: the type parameters a match of it fixes.
-    pub fn collect_generics(&self, out: &mut crate::dhash::HashSet<usize>) {
-        self.for_each_type(&mut |t| t.collect_generics(out));
+        temps_below(self.binder_base, self)
     }
 }
 
@@ -479,7 +292,7 @@ impl TrigTerm {
 /// quantifier instantiates at a σ only when **every** term matches. Each term's
 /// root is an application ([`TrigTerm::App`]), and the group's `Bound` positions
 /// jointly cover all binders (typecheck-enforced; repeats allowed).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct QuantTrigger {
     pub terms: Box<[TriggerTerm]>,
     /// What the program states about the instances a match of this group makes.
@@ -535,10 +348,6 @@ impl QuantTrigger {
     pub fn patterns(&self) -> impl Iterator<Item = &TrigTerm> {
         self.terms.iter().map(|t| &t.term)
     }
-
-    fn patterns_mut(&mut self) -> impl Iterator<Item = &mut TrigTerm> {
-        self.terms.iter_mut().map(|t| &mut t.term)
-    }
 }
 
 /// One top-level term of a trigger group.
@@ -546,7 +355,7 @@ impl QuantTrigger {
 /// A **true-trigger** (`must_be` is `Some(true)`) matches only an application
 /// the e-graph knows to be `true`, a **false-trigger** (`Some(false)`) only one
 /// it knows to be `false`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct TriggerTerm {
     pub term: TrigTerm,
     pub must_be: Option<bool>,
@@ -569,7 +378,7 @@ impl TriggerTerm {
 /// requires the literal, and an `App` requires an application of that head whose
 /// arguments recursively match, so a trigger may nest arbitrarily
 /// (`{f(g(x), c)}`). A `Wild` matches anything and binds nothing.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum TrigTerm {
     Var(usize),
     Lit(crate::vmir::Literal),
@@ -597,7 +406,7 @@ pub enum TrigTerm {
 
 /// The head of a trigger application — the same heads a body's `PureInst` can
 /// produce, so a trigger matches exactly what the program can build.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum TrigHead {
     Func(crate::vmir::MemberId),
     AdtCons {

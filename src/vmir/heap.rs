@@ -1,5 +1,6 @@
 use crate::vmir::display::VmirDisplay;
 use crate::vmir::{MemberId, QuantChunks, ResourceCall, Val};
+use derive_generic_visitor::{Drive, DriveMut};
 use std::fmt::{self, Display, Formatter};
 
 /// Heap-typed value.
@@ -31,7 +32,7 @@ pub enum HeapVal {
 ///
 /// The point of the parameter is that [`PermInst::try_map`] is then **one**
 /// function serving both spaces.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum PermVal<A = Val> {
     /// A concrete permission amount (`1/1`, `1/2`, a symbolic real, …). This is
     /// the only variant a non-wildcard, unbranched program ever produces, and it
@@ -55,7 +56,7 @@ pub enum PermVal<A = Val> {
 ///
 /// Deliberately **not** a [`PureInst`](crate::vmir::PureInst): its result is a
 /// `PermVal`, not a `Val`, so nothing can route a permission into a pure term.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum PermInst<A = Val> {
     /// `cond ? then : else` over permissions. `cond` is a boolean operand of the
     /// *value* space; the arms are permissions.
@@ -141,7 +142,7 @@ pub enum ExhaleOutputs {
 }
 
 /// Every heap instruction produces a heap temporary except a frame check.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum HeapInst {
     /// `h := base + <loc> @ <perm> with <bind>`. Adds the single location
     /// chunk at `loc` with permission `perm` to `base`. Pure heap accounting —
@@ -300,7 +301,7 @@ impl HeapInst {
 /// Where a produced chunk's value comes from — the IR half of the verifier's
 /// `ValueSource`. Deliberately *not* the same type: `ValueSource` names e-class
 /// ids and recipe terms, which the IR does not have.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum Bind {
     /// Havoc — surface `with fresh`. An unconstrained fresh value per slot.
     /// Legal only at an instruction in a **method** body: a resource body that
@@ -327,7 +328,7 @@ impl Display for Bind {
 }
 
 /// Assign a value to a heap location.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Assign {
     pub loc: Val,
     pub val: Val,

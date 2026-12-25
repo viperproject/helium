@@ -1,0 +1,143 @@
+// The solver is told a generic axiom at types that are at most one type constructor around
+// types that the program writes. The last axiom of `Chain` is needed at `L[L[L[X]]]` for a
+// type `X` of each method, and that type stands somewhere in the program, for each in another
+// place. The last two methods need no such place.
+domain X1 { } domain X2 { } domain X3 { } domain X4 { } domain X5 { } domain X6 { } domain X7 { } domain X8 { }
+domain X9 { } domain X10 { } domain X11 { } domain X12 { }
+
+domain L[T] { function l(x: T): L[T] }
+
+domain D[T] {
+  function k(t: T): T
+  function goal(t: T): Bool
+  axiom { forall t: T :: { goal(k(t)) } goal(k(t)) == f0(t) }
+}
+
+domain Chain[T] {
+  function f0(t: T): Bool
+  function f1(t: T): Bool
+  axiom { forall t: T :: { f0(t) } f0(t) == f1(l(l(l(t)))) }
+  axiom { forall t: T :: { f1(t) } f1(t) }
+}
+
+adt Holder { holder(held: L[L[L[X2]]]) }
+field f: L[L[L[X3]]]
+predicate P(unused: L[L[L[X10]]])
+
+domain Pair[A1, B1] { }
+domain Closed[T] { function part(t: T): Pair[T, L[L[L[X4]]]] }
+
+method type_of_a_parameter(x: X1, y: X1, z: X1, unused: L[L[L[X1]]])
+  requires x == k(y) || x == k(z)
+{
+  assert goal(x)
+}
+
+method type_of_a_field_of_a_datatype(x: X2, y: X2, z: X2)
+  requires x == k(y) || x == k(z)
+{
+  assert goal(x)
+}
+
+method type_of_a_field(x: X3, y: X3, z: X3)
+  requires x == k(y) || x == k(z)
+{
+  assert goal(x)
+}
+
+method type_of_a_parameter_of_a_predicate(x: X10, y: X10, z: X10)
+  requires x == k(y) || x == k(z)
+{
+  assert goal(x)
+}
+
+method closed_part_of_a_type_in_a_generic_domain(x: X4, y: X4, z: X4)
+  requires x == k(y) || x == k(z)
+{
+  assert goal(x)
+}
+
+method type_in_the_other_branch(x: X5, y: X5, z: X5, b: Bool)
+  requires x == k(y) || x == k(z)
+{
+  if (b) {
+    assert goal(x)
+  } else {
+    var unused: L[L[L[X5]]]
+  }
+}
+
+method type_behind_the_question(x: X6, y: X6, z: X6)
+  requires x == k(y) || x == k(z)
+{
+  assert goal(x)
+  var unused: L[L[L[X6]]]
+}
+
+method type_in_another_method(x: X7, y: X7, z: X7)
+  requires x == k(y) || x == k(z)
+{
+  assert goal(x)
+}
+
+method another(unused: L[L[L[X7]]]) { }
+
+domain Terms[T] {
+  function deep(t: T): L[L[L[T]]]
+  function other(t: T): Bool
+}
+
+method type_of_a_term_in_a_quantifier(x: X11, y: X11, z: X11)
+  requires forall t: X11 :: { other(t) } other(t) && deep(t) == deep(t)
+  requires x == k(y) || x == k(z)
+{
+  assert goal(x)
+}
+
+// `other` is applied at the type here.
+method type_argument_in_a_trigger(x: X12, y: X12, z: X12)
+  requires forall t: X12 :: { other(deep(t)) } other(t)
+  requires x == k(y) || x == k(z)
+{
+  assert goal(x)
+}
+
+// The precondition is checked on its own, and the type stands in the body.
+method contract(x: X8, y: X8, z: X8)
+  requires x == k(y) || x == k(z)
+  requires 10 \ (goal(x) ? 1 : 0) == 10
+{
+  var unused: L[L[L[X8]]]
+}
+
+domain One[T] {
+  function h0(t: T): Bool
+  function h1(t: T): Bool
+  axiom { forall t: T :: { h1(k(t)) } h1(k(t)) == h0(t) }
+  axiom { forall t: T :: { h0(t) } h0(t) == e0(l(t)) }
+  function e0(t: T): Bool
+  axiom { forall t: T :: { e0(t) } e0(t) }
+}
+
+// Needed at `L[X9]`, one type constructor around `X9`.
+method one_type_constructor_away(x: X9, y: X9, z: X9)
+  requires x == k(y) || x == k(z)
+{
+  assert h1(x)
+}
+
+domain Same[T] {
+  function g0(t: T): Bool
+  function g1(t: T): Bool
+  function g2(t: T): Bool
+  axiom { forall t: T :: { g2(k(t)) } g2(k(t)) == g0(t) }
+  axiom { forall t: T :: { g0(t) } g0(t) == g1(t == t) }
+  axiom { forall t: T :: { g1(t) } g1(t) }
+}
+
+// A type without type arguments counts as written, here `Bool`.
+method type_without_arguments(x: Int, y: Int, z: Int)
+  requires x == k(y) || x == k(z)
+{
+  assert g2(x)
+}

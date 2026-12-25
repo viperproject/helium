@@ -1,0 +1,51 @@
+// Each axiom about `Box[T]` mentions `Box[L[T]]` and `Box[R[T]]`. Told at every type that comes
+// up, each axiom would double the number of types for the next one, and the solver would give
+// up on this claim.
+domain L[T] { }
+domain R[T] { }
+domain Box[T] {
+  function good(b: Box[T]): Bool
+  function l(b: Box[T]): Box[L[T]]
+  function r(b: Box[T]): Box[R[T]]
+}
+
+// This domain comes first, so that `Box[Int]` is known when the axioms below are told.
+domain D {
+  function start(i: Int): Box[Int]
+  function k(i: Int): Int
+  function n(i: Int): Int
+  axiom { forall i: Int :: { n(k(i)) } n(k(i)) == (good(start(i)) ? i : i + 1) }
+}
+
+domain Wrap[T] {
+  function f0(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f0(b) } f0(b) == (good(l(b)) && good(r(b))) }
+  function f1(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f1(b) } f1(b) == (good(l(b)) && good(r(b))) }
+  function f2(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f2(b) } f2(b) == (good(l(b)) && good(r(b))) }
+  function f3(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f3(b) } f3(b) == (good(l(b)) && good(r(b))) }
+  function f4(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f4(b) } f4(b) == (good(l(b)) && good(r(b))) }
+  function f5(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f5(b) } f5(b) == (good(l(b)) && good(r(b))) }
+  function f6(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f6(b) } f6(b) == (good(l(b)) && good(r(b))) }
+  function f7(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f7(b) } f7(b) == (good(l(b)) && good(r(b))) }
+  function f8(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f8(b) } f8(b) == (good(l(b)) && good(r(b))) }
+  function f9(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f9(b) } f9(b) == (good(l(b)) && good(r(b))) }
+  function f10(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f10(b) } f10(b) == (good(l(b)) && good(r(b))) }
+  function f11(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { f11(b) } f11(b) == (good(l(b)) && good(r(b))) }
+}
+
+method twelve_axioms(x: Int)
+  requires x == k(1) || x == k(2)
+{
+  assert n(x) >= 0
+}

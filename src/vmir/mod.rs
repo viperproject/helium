@@ -12,6 +12,7 @@ mod resource;
 mod ty;
 
 pub mod display;
+pub mod visit;
 
 pub use ty::Type;
 
@@ -38,6 +39,9 @@ pub use quant::{
 pub use resource::{Amounts, Precond, Resource, ResourceBody, ResourceCall};
 pub use ty::Bound;
 
+use crate::dhash::HashSet;
+use crate::vmir::visit::VmirVisitable;
+use derive_generic_visitor::{Drive, DriveMut};
 use derive_more::{From, Into};
 use lasso::{Rodeo, Spur};
 use typed_index_collections::TiVec;
@@ -89,9 +93,28 @@ impl Program {
             _ => Amounts::Exact,
         }
     }
+
+    /// The closed types with type arguments that the program writes: the types of all steps
+    /// and declarations, all type arguments, and the parts of these types. Of a term in a
+    /// trigger only the type arguments count, not the type that it has. What the translation
+    /// leaves out, such as code that no path reaches or a method without body and contract,
+    /// does not count.
+    ///
+    /// An open type, such as `L[T]` in a generic axiom or datatype, does not count, only its
+    /// closed parts do. That the axiom is used at `Int` does not put `L[Int]` in the set:
+    /// such types can grow without end.
+    pub fn written_types(&self) -> HashSet<Type> {
+        let mut types = HashSet::default();
+        self.decls.for_each_type(|ty| {
+            if !ty.args().is_empty() && !types.contains(ty) && !ty.is_open() {
+                types.insert(ty.clone());
+            }
+        });
+        types
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum Declaration {
     Domain(Domain),
     Axiom(Axiom),

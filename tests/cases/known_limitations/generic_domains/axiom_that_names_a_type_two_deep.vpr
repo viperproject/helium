@@ -1,0 +1,103 @@
+// KNOWN LIMITATION: "assertion failed".
+//
+// As `axiom_two_types_away`, but one generic axiom names `L[L[T]]` itself: how the
+// axioms come to a type makes no difference. A generic datatype that names the type is no
+// different. Silicon does not verify it either, Carbon does.
+//
+// The type in `no_body` does not count: a method without body and contract has no part in
+// what is verified. With `{ }` it would, and `m` would verify.
+domain L[T] { function l(x: T): L[T] }
+
+domain D {
+  function k(i: Int): Int
+  function goal(i: Int): Bool
+  axiom { forall i: Int :: { goal(k(i)) } goal(k(i)) == f0(i) }
+}
+
+domain Chain[T] {
+  function f0(t: T): Bool
+  function f1(t: T): Bool
+  axiom { forall t: T :: { f0(t) } f0(t) == f1(l(l(t))) }
+  axiom { forall t: T :: { f1(t) } f1(t) }
+}
+
+method no_body(unused: L[L[Int]])
+
+method m(x: Int)
+  requires x == k(1) || x == k(2)
+{
+  assert goal(x) //~ ERROR: assertion failed
+}
+
+domain Deep[T] {
+  function deep(t: T): L[L[T]]
+  function other(t: T): Bool
+  function s0(t: T, i: Int): Bool
+  function s1(t: T): Bool
+  axiom { forall t: T :: { s0(t, 0) } s0(t, 0) == s1(l(l(t))) }
+  axiom { forall t: T :: { s1(t) } s1(t) }
+}
+
+// Only the term `deep(c)` has the type `L[L[Bool]]`, and it stands only in a trigger. That does
+// not count. It would if the body of the quantifier had the term, too.
+method in_a_trigger(b: Bool, n: Int)
+  requires forall c: Bool :: { deep(c) } other(c)
+  requires 5 * n == 0
+{
+  assert s0(b, n) //~ ERROR: assertion failed
+}
+
+// Here Helium itself applies the first two axioms, and the solver would need the inner
+// quantifier at `L[L[Int]]`.
+domain Nested[T] {
+  function h0(t: T): Bool
+  function h1(t: T): Bool
+  function q0(t: T, i: Int): Bool
+  function q1(t: T, i: Int): Bool
+  axiom { forall t: T :: { h0(t) } h0(t) == h1(l(l(t))) }
+  axiom { forall t: T :: { h1(t) } h1(t) == (forall i: Int :: { q1(t, k(i)) } q1(t, k(i))) }
+  axiom { forall t: T, i: Int :: { q0(t, i) } q0(t, i) == q1(l(l(t)), i) }
+}
+
+method in_an_inner_quantifier(x: Int, y: Int)
+  requires h0(x)
+  requires y == k(1) || y == k(2)
+{
+  assert q0(x, y) //~ ERROR: assertion failed
+}
+
+// The depth of a type is that of its deepest argument, so `P[L[Int], Int]` is as far away as
+// `L[L[Int]]`. Silicon and Carbon verify this one; Silicon does not with `p(t, l(t))`.
+domain P[A, B] { function p(a: A, b: B): P[A, B] }
+
+domain InPair[T] {
+  function p0(t: T, i: Int): Bool
+  function p1(t: T): Bool
+  axiom { forall t: T :: { p0(t, 0) } p0(t, 0) == p1(p(l(t), t)) }
+  axiom { forall t: T :: { p1(t) } p1(t) }
+}
+
+method in_a_type_with_two_arguments(n: Int)
+  requires 5 * n == 0
+{
+  assert p0(5, n) //~ ERROR: assertion failed
+}
+
+adt Box[T] { box(content: L[L[T]]) }
+
+domain Boxes {
+  function k2(i: Int): Int
+  function goal2(i: Int, b: Box[Int]): Bool
+  axiom { forall i: Int, b: Box[Int] :: { goal2(k2(i), b) } goal2(k2(i), b) == g0(b) }
+}
+
+domain InBox[T] {
+  function g0(b: Box[T]): Bool
+  axiom { forall b: Box[T] :: { g0(b) } g0(b) == f1(b.content) }
+}
+
+method in_a_datatype(x: Int, b: Box[Int])
+  requires x == k2(1) || x == k2(2)
+{
+  assert goal2(x, b) //~ ERROR: assertion failed
+}
