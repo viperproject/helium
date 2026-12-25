@@ -1,0 +1,95 @@
+// The negative half of `passing/contracts/tells_what_it_opens.vpr`: what a predicate says is
+// known only where the contract opens it, and only about the values that it had there.
+
+field f: Int
+field g: Ref
+
+predicate Cell(x: Ref, i: Int) { acc(x.f) && 0 <= i && 0 < x.f }
+predicate Never(x: Ref) { false }
+
+method nothing_in_front(x: Ref, i: Int, b: Bool)
+  requires b ==> acc(Cell(x, i)) && (unfolding acc(Cell(x, i)) in true)
+{
+  assert 0 <= i //~ ERROR: assertion failed
+}
+
+method the_other_arm(x: Ref, i: Int, j: Int, b: Bool)
+  requires b
+    ? acc(Cell(x, i)) && (unfolding acc(Cell(x, i)) in true)
+    : acc(Cell(x, j)) && (unfolding acc(Cell(x, j)) in true)
+{
+  assert 0 <= i //~ ERROR: assertion failed
+}
+
+method maybe_nothing_held(x: Ref, i: Int, p: Perm)
+  requires none <= p && acc(Cell(x, i), p)
+  requires none < p ==> (unfolding acc(Cell(x, i), p) in true)
+{
+  assert 0 <= i //~ ERROR: assertion failed
+}
+
+// The condition in front is about the value of another predicate.
+method an_opened_value_in_front(x: Ref, y: Ref, i: Int)
+  requires acc(Cell(x, 0)) && acc(Cell(y, i))
+  requires (unfolding acc(Cell(x, 0)) in x.f == 1) ==> (unfolding acc(Cell(y, i)) in true)
+{
+  assert 0 <= i //~ ERROR: assertion failed
+}
+
+method never(x: Ref, b: Bool)
+  requires b ==> acc(Never(x)) && (unfolding acc(Never(x)) in true)
+{
+  assert false //~ ERROR: assertion failed
+}
+
+method opens_and_changes(x: Ref)
+  requires acc(Cell(x, 0)) && (unfolding acc(Cell(x, 0)) in true)
+  ensures acc(x.f)
+
+method the_value_of_before(x: Ref)
+  requires acc(Cell(x, 0))
+{
+  opens_and_changes(x)
+  assert 0 < x.f //~ ERROR: assertion failed
+}
+
+// Whoever gives a contract has to show that the predicate is held, and all that stands in
+// front of it, before the predicate says anything.
+method takes(x: Ref, b: Bool)
+  requires (b ==> acc(Never(x))) && b && (unfolding acc(Never(x)) in true)
+
+method gives_nothing(x: Ref)
+{
+  takes(x, false) //~ ERROR: assertion failed
+}
+
+method gives_what_is_not_held(x: Ref)
+{
+  takes(x, true) //~ ERROR: insufficient permission
+}
+
+method takes_a_share(x: Ref, p: Perm)
+  requires none <= p && acc(Never(x), p) && none < p && (unfolding acc(Never(x), p) in true)
+
+method gives_none(x: Ref)
+{
+  takes_a_share(x, none) //~ ERROR: assertion failed
+}
+
+predicate Outer(x: Ref, i: Int, b: Bool) {
+  acc(x.g) && (b ==> acc(Cell(x.g, i)) && (unfolding acc(Cell(x.g, i)) in true))
+}
+
+method unfolds(x: Ref, i: Int, b: Bool)
+  requires acc(Outer(x, i, b))
+{
+  unfold Outer(x, i, b)
+  assert 0 <= i //~ ERROR: assertion failed
+}
+
+method folds(x: Ref, i: Int)
+  requires acc(x.g)
+{
+  fold Outer(x, i, false)
+  assert 0 <= i //~ ERROR: assertion failed
+}

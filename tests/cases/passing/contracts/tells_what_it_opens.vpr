@@ -1,0 +1,109 @@
+// suite: no-z3
+// Whoever uses a contract or a predicate knows what the predicates that it opens say.
+
+field f: Int
+
+predicate Cell(x: Ref, i: Int) { acc(x.f) && 0 <= i && 0 < x.f }
+
+function twice(i: Int): Int
+  requires 0 <= i
+{ i + i }
+
+method body(x: Ref, i: Int)
+  requires acc(Cell(x, i)) && (unfolding acc(Cell(x, i)) in true)
+{
+  assert 0 <= i
+}
+
+// The form of VerifiedSCION: the postcondition calls a function that needs it.
+method postcondition(x: Ref, i: Int, p: Perm)
+  requires none < p
+  requires acc(Cell(x, i), p)
+  requires unfolding acc(Cell(x, i), p) in true
+  ensures twice(i) == i + i
+{ }
+
+method some_share(x: Ref, i: Int)
+  requires acc(Cell(x, i), wildcard) && (unfolding acc(Cell(x, i), wildcard) in true)
+{
+  assert 0 <= i
+}
+
+method about_a_value(x: Ref, i: Int)
+  requires acc(Cell(x, i)) && (unfolding acc(Cell(x, i)) in x.f != 7)
+  ensures old(unfolding acc(Cell(x, i)) in twice(x.f)) == old(unfolding acc(Cell(x, i)) in twice(x.f))
+{ }
+
+method on_one_arm(x: Ref, i: Int, b: Bool)
+  requires b ==> acc(Cell(x, i)) && (unfolding acc(Cell(x, i)) in true)
+{
+  if (b) {
+    assert 0 <= i
+  }
+}
+
+method gives() returns (x: Ref, i: Int)
+  ensures acc(Cell(x, i)) && (unfolding acc(Cell(x, i)) in true)
+
+method caller()
+{
+  var x: Ref
+  var i: Int
+  x, i := gives()
+  assert 0 <= i
+}
+
+method takes(x: Ref, i: Int)
+  requires acc(Cell(x, i)) && (unfolding acc(Cell(x, i)) in true)
+
+method caller_that_gives(x: Ref, i: Int)
+  requires acc(Cell(x, i))
+{
+  takes(x, i)
+  assert 0 <= i
+}
+
+function in_a_function(x: Ref, i: Int): Int
+  requires acc(Cell(x, i)) && (unfolding acc(Cell(x, i)) in true)
+{ twice(i) }
+
+method caller_of_the_function(x: Ref, i: Int)
+  requires acc(Cell(x, i))
+{
+  assert in_a_function(x, i) == i + i
+}
+
+predicate Outer(x: Ref, i: Int) { acc(Cell(x, i)) && (unfolding acc(Cell(x, i)) in true) }
+
+method unfolds(x: Ref, i: Int)
+  requires acc(Outer(x, i))
+{
+  unfold Outer(x, i)
+  assert 0 <= i
+}
+
+method folds(x: Ref, i: Int)
+  requires acc(Cell(x, i))
+{
+  fold Outer(x, i)
+  assert 0 <= i
+}
+
+// The body says `false`, so the predicate cannot be held.
+predicate Never(x: Ref) { false }
+
+method never(x: Ref, b: Bool)
+  requires b ==> acc(Never(x)) && (unfolding acc(Never(x)) in true)
+{
+  assert !b
+}
+
+// The caller holds the predicate closed. It has to prove `0 <= i`, and it is told so before.
+method takes_and_asks(x: Ref, i: Int)
+  requires acc(Cell(x, i)) && (unfolding acc(Cell(x, i)) in 0 <= i)
+
+method gives_it_closed(x: Ref, i: Int)
+  requires acc(Cell(x, i))
+{
+  takes_and_asks(x, i)
+}

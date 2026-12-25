@@ -172,7 +172,7 @@ method writes(x: Ref)
         for block in method.blocks.iter_mut() {
             block
                 .body
-                .retain(|inst| !matches!(inst.kind, InstKind::Assume(_)));
+                .retain(|inst| !matches!(inst.kind, InstKind::Assume { .. }));
         }
     }
     let without_assumes = vmir::analyze(without_assumes).expect("no cycle").program;
@@ -181,4 +181,117 @@ method writes(x: Ref)
         verify_named_method(&without_assumes, "opens"),
         Err(e) if matches!(e.root_cause(), VerifyError::AssertionFailed)
     ));
+}
+
+/// Whoever uses a body is told what it assumes with `export`, whatever Boolean that is, and
+/// nothing of its other assumptions.
+#[test]
+fn only_an_exported_assumption_is_told() {
+    let source = r#"
+field f: Int
+predicate cell(x: Ref, i: Int) { acc(x.f) && 0 <= i }
+
+method opens(x: Ref, i: Int)
+  requires acc(cell(x, i)) && (unfolding acc(cell(x, i)) in true)
+{
+  assert 0 <= i
+}
+"#;
+    // `opens#requires` with its assumption not exported, and with `named` instead of it.
+    let changed = |named: bool| {
+        let mut program = lower(source);
+        let id = program.id("opens#requires").expect("it has a precondition");
+        let vmir::Declaration::Resource(requires) = &mut program.decls[id] else {
+            panic!("the precondition of a method is a resource");
+        };
+        let insts = &mut requires.body.insts;
+        let Some(InstKind::Assume { fact, export }) = insts.last_mut().map(|i| &mut i.kind) else {
+            panic!("the body ends with the assumption of the `unfolding`");
+        };
+        assert!(std::mem::take(export), "it is told");
+        let Val::Temp(last) = *fact else {
+            panic!("the inhale names its Boolean");
+        };
+        if named {
+            let same = vmir::PureInst::Ternary(fact.clone(), vmir::TRUE, vmir::FALSE);
+            let assumed = InstKind::Assume {
+                fact: Val::Temp(last + 1),
+                export: true,
+            };
+            for kind in [InstKind::Pure(Type::Bool, same), assumed] {
+                insts.push(Inst::new(Default::default(), kind));
+            }
+        }
+        vmir::analyze(program).expect("no cycle").program
+    };
+    verify_named_method(&lower(source), "opens").unwrap();
+    verify_named_method(&changed(true), "opens").unwrap();
+    assert!(matches!(
+        verify_named_method(&changed(false), "opens"),
+        Err(e) if matches!(e.root_cause(), VerifyError::AssertionFailed)
+    ));
+}
+
+/// A function tells its callers what its body assumes with `export`.
+#[test]
+fn a_function_tells_an_exported_assumption() {
+    let source = r#"
+field f: Int
+predicate cell(x: Ref, i: Int) { acc(x.f) && 0 <= i }
+
+function opens(x: Ref, i: Int): Int
+  requires acc(cell(x, i))
+{ unfolding acc(cell(x, i)) in 1 }
+
+method calls(x: Ref, i: Int)
+  requires acc(cell(x, i))
+{
+  assert opens(x, i) == 1
+  assert 0 <= i
+}
+"#;
+    let mut program = lower(source);
+    assert!(verify_named_method(&program, "calls").is_err());
+    let id = program.id("opens").expect("declared above");
+    let vmir::Declaration::Function(function) = &mut program.decls[id] else {
+        panic!("`opens` is a function");
+    };
+    let body = function.body.as_mut().expect("it has a body");
+    for inst in &mut body.insts {
+        if let InstKind::Assume { export, .. } = &mut inst.kind {
+            *export = true;
+        }
+    }
+    let program = vmir::analyze(program).expect("no cycle").program;
+    verify_named_method(&program, "calls").unwrap();
+}
+
+/// Each `P` holds two of the `P` below, and its condition calls the function below for both.
+/// Each function opens its `P`. A caller of the last one unfolds as many functions whatever
+/// the number of levels: the calls inside an opened condition do not unfold for its user.
+#[test]
+fn the_calls_of_an_opened_condition_do_not_unfold() {
+    let unfoldings = |levels: usize| {
+        let mut program = String::from(
+            "field f: Int\nfield l: Ref\nfield r: Ref
+predicate P0(x: Ref) { acc(x.f) && 0 <= x.f }
+function g0(x: Ref): Int requires P0(x) { unfolding P0(x) in 1 }\n",
+        );
+        for n in 1..=levels {
+            let below = n - 1;
+            program += &format!(
+                "predicate P{n}(x: Ref) {{ acc(x.l) && acc(x.r) && P{below}(x.l) && P{below}(x.r)
+  && g{below}(x.l) <= g{below}(x.r) }}
+function g{n}(x: Ref): Int requires P{n}(x) {{ unfolding P{n}(x) in 1 }}\n"
+            );
+        }
+        program +=
+            &format!("method calls(x: Ref) requires P{levels}(x) {{ assert g{levels}(x) == 1 }}\n");
+        let analyzed = vmir::analyze(lower(&program)).expect("no cycle");
+        let (results, _, stats) =
+            crate::verify::verify_with_stats(&analyzed, &crate::Config::default());
+        assert!(results.iter().all(|(_, r)| r.is_ok()), "{results:?}");
+        stats.per_rule["function-unfold"]
+    };
+    assert_eq!(unfoldings(2), unfoldings(6));
 }

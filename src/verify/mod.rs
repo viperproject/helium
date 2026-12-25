@@ -71,13 +71,24 @@
 //!
 //! **What a unit leaves for later ones has to hold on all their paths.** What is kept
 //! of a body is its *recipe* ([`cert`]), the steps that build its terms again for
-//! other arguments: for a function at its calls, for a resource at each use. A recipe
-//! never carries what the body assumed. Besides terms it has
-//! - the tokens of its calls, and what the check of a call has shown about the
-//!   locations that the call reads (`heap::restrict`). Both are stated only under the
-//!   condition of the use, for a function behind the token of its call;
+//! other arguments: for a function at its calls, for a resource at each use. Of what
+//! the body assumed, a recipe carries only what an `assume export`
+//! ([`InstKind::Assume`](crate::vmir::InstKind::Assume)) names. Besides terms it has
+//! - the tokens of its calls, what the check of a call has shown about the locations
+//!   that the call reads (`heap::restrict`), and what the body exports. All of them are
+//!   stated only under the condition of the use, for a function behind the token of its
+//!   call, and under the path condition that they have in the body;
 //! - definitions of helper functions that the verifier made up (`heap::spread`,
 //!   `heap::restrict`), which hold for all arguments.
+//!
+//! Nobody proves an exported fact, neither the unit nor its users, so it has to be true
+//! at every use. Translation exports one kind of fact, and only in a contract or a
+//! predicate: the condition of a resource that the body brings in by an `inhale`. That is
+//! a predicate that an `unfolding` opens, or, in a postcondition, the precondition of its
+//! method. Such a condition was proven before, by a `fold` or by the caller, or the
+//! program itself assumed it with an `inhale`. A use states it without the tokens of the
+//! calls in it. With them, those calls would unfold as well, and the work could double
+//! with each level of predicates or functions.
 //!
 //! The postcondition of a function is not taken from its body either. It is built from
 //! the declaration and stated behind the token of the call.

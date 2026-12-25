@@ -47,9 +47,11 @@ pub(crate) struct FunctionDefinition {
     /// only *adds* the node, which makes `g` materializable here; the unfold rule
     /// additionally releases each of these under the enclosing `f%pre` truth, so a
     /// nested callee's axioms activate exactly when this body's own do, and onlyg
-    /// under the body-internal condition guarding the nested call.
+    /// under the body-internal condition guarding the nested call. A fact that the body
+    /// exports is one of these steps, too ([`RecipeBuilder::record_fact`]).
     pub(crate) token_steps: Vec<TokenStep>,
-    /// The **only** thing this function publishes to a caller:
+    /// What this function says about its result to every caller, also to one that
+    /// does not see its body:
     /// `f#ensures(params, f(params))` (`f'` when recursive), built from the
     /// declaration's `ensures` link — never from the body. `None` when the
     /// function declares no `ensures`.
@@ -96,7 +98,8 @@ pub(crate) struct PostRecipe {
 
 /// One propagated token: a nested callee's `g%pre(gargs)`, or the token of a
 /// quantifier that makes calls ([`Calls`](crate::verify::rewrite::Calls)), plus
-/// the **callee-internal** path condition guarding what produced it.
+/// the **callee-internal** path condition guarding what produced it. A fact that a resource
+/// tells is handed on in the same way ([`RecipeBuilder::record_fact`]).
 /// Released as `guards ==> token` (and, in a function definition, additionally
 /// under the enclosing `f%pre` — see `rewrite::function`), giving
 /// `f_pre(a) ==> (b[x:=a] ==> g_pre(gargs[x:=a]))` for a body
@@ -151,8 +154,8 @@ pub(crate) struct BodyRecipe {
     pub(crate) seed_refs: Vec<SeedRef>,
     pub(crate) steps: Vec<AxiomInst>,
     pub(crate) res: Val,
-    /// Temps holding the token of a call or a quantifier, kept by
-    /// [`RecipeBuilder::slice_with_tokens`] (their values are never read, so the
+    /// Temps holding the token of a call or a quantifier, or a fact that the resource tells,
+    /// kept by [`RecipeBuilder::slice_with_tokens`] (their values are never read, so the
     /// backward closure would otherwise prune them). Rebuilding a step only *adds*
     /// the node; [`Self::build`] additionally releases each token's truth, which is
     /// what lets a contract-introduced function application unfold at a client.
@@ -318,6 +321,10 @@ pub(crate) struct ResourceDefinition {
     /// The body boolean over the params and every footprint slot value, with the tokens
     /// of the calls behind the last slot.
     pub(crate) bool: BodyRecipe,
+    /// The same boolean by itself: what an inhale of this resource names. It has no token,
+    /// so that what a body tells or computes does not grow with each level of resources
+    /// that open others. By the tokens, functions unfold whose bodies have calls again.
+    pub(crate) condition: BodyRecipe,
 }
 
 impl ResourceDefinition {
@@ -385,7 +392,7 @@ pub(crate) struct RecipeBuilder {
     /// end of the walk).
     pending_slots: Vec<PendingSlot>,
     /// Steps that no result is computed from: the tokens of the calls and
-    /// quantifiers. [`Self::slice_with_tokens`] keeps them. Without them a resource
+    /// quantifiers, and facts. [`Self::slice_with_tokens`] keeps them. Without them a resource
     /// recipe replayed at a client mints the callee application without its token,
     /// leaving the callee's body permanently un-unfolded at that occurrence
     /// (function bodies are unaffected: they keep every step via
@@ -438,9 +445,14 @@ impl RecipeBuilder {
     /// temp of `Bool`), to be released wherever the recipe is instantiated: an
     /// orphan step like a `g%pre` token, with no guard.
     pub(crate) fn record_definition(&mut self, fact: Val) {
+        self.record_fact(fact, Vec::new());
+    }
+
+    /// Tell whoever uses the walked body that `fact` holds behind `guards`.
+    pub(crate) fn record_fact(&mut self, fact: Val, guards: Vec<(Val, Polarity)>) {
         self.token_steps.push(TokenStep {
             token: fact,
-            guards: Vec::new(),
+            guards,
         });
     }
 
@@ -658,6 +670,7 @@ impl RecipeBuilder {
         Ok(ResourceDefinition {
             footprint,
             bool: self.slice_with_tokens(bool, &self.token_steps[stated..], &mut built)?,
+            condition: self.slice(bool)?,
         })
     }
 
@@ -749,21 +762,19 @@ impl RecipeBuilder {
         // dropped — that would strengthen the release, which is the unsound
         // direction — so it is an error instead, since the root seeding above is what
         // makes it impossible.
+        let sliced = |v: &Val| match v {
+            Val::Temp(i) => (new_val.get(i).cloned()).ok_or(VerifyError::Unimplemented(
+                "purify: token or guard pruned by slice",
+            )),
+            Val::Literal(_) => Ok(v.clone()),
+        };
         let mut token_steps: Vec<TokenStep> = Vec::with_capacity(tokens.len());
         for t in tokens {
-            let Val::Temp(i) = t.token else { continue };
-            let token = new_val[&i].clone();
-            let guards =
-                t.guards
-                    .iter()
-                    .map(|(g, pol)| match g {
-                        Val::Temp(j) => new_val.get(j).map(|v| (v.clone(), *pol)).ok_or(
-                            VerifyError::Unimplemented("purify: token guard pruned by slice"),
-                        ),
-                        Val::Literal(l) => Ok((Val::Literal(l.clone()), *pol)),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-            token_steps.push(TokenStep { token, guards });
+            let guards = t.guards.iter().map(|(g, pol)| Ok((sliced(g)?, *pol)));
+            token_steps.push(TokenStep {
+                token: sliced(&t.token)?,
+                guards: guards.collect::<Result<_, VerifyError>>()?,
+            });
         }
         Ok(BodyRecipe {
             seed_refs,

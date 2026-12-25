@@ -528,9 +528,12 @@ impl Sink {
         h
     }
 
-    pub fn emit_assume(&mut self, v: Val) {
+    /// `assume fact`, in the body of a resource `assume export fact`: whoever uses a contract
+    /// or a predicate is told what it assumes.
+    pub fn emit_assume(&mut self, fact: Val) {
         let pc = self.guard();
-        self.push_inst(Inst::new(pc, InstKind::Assume(v)));
+        let export = self.in_resource_body;
+        self.push_inst(Inst::new(pc, InstKind::Assume { fact, export }));
     }
 
     pub fn emit_assert(&mut self, v: Val) {
