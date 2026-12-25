@@ -1,17 +1,18 @@
 // Inside a function, a positive amount counts as `wildcard`. A negative constant
-// is not one, so it gives no access.
+// is rejected, as any amount that may be negative. The first two bodies need no
+// permission, so nothing else can fail there.
 field f: Int
 
-function read(x: Ref): Int
-  requires acc(x.f, -1/2)
+function read(x: Ref): Int //~ NOTE: depends on `read#requires`, which was not verified
+  requires acc(x.f, -1/2) //~ ERROR: side condition may not hold: permission may be negative
 {
-  x.f //~ ERROR: insufficient permission
+  0
 }
 
-function read_whole(x: Ref): Int
-  requires acc(x.f, -write)
+function read_whole(x: Ref): Int //~ NOTE: depends on `read_whole#requires`, which was not verified
+  requires acc(x.f, -write) //~ ERROR: side condition may not hold: permission may be negative
 {
-  x.f //~ ERROR: insufficient permission
+  0
 }
 
 predicate P(x: Ref) { acc(x.f) }
@@ -19,5 +20,5 @@ predicate P(x: Ref) { acc(x.f) }
 function unfolded(x: Ref): Int
   requires P(x)
 {
-  unfolding acc(P(x), -1/2) in x.f //~ ERROR: permission must be positive
+  unfolding acc(P(x), -1/2) in x.f //~ ERROR: side condition may not hold: permission may be negative
 }

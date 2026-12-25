@@ -624,7 +624,7 @@ pub(crate) fn eval_body_checked(
                     Effort::Obligation,
                     crate::verify::origin::Obligation::Assert,
                 ) {
-                    return Err(VerifyError::AssertionFailed);
+                    return Err(VerifyError::of_assertion(inst));
                 }
             }
             InstKind::Assume(_) | InstKind::Refute(_) | InstKind::Heap(_) => {

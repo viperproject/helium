@@ -318,23 +318,32 @@ impl Sink {
 
     /// Map a lowered permission *value* to a [`PermVal`], applying the read-only
     /// (function) policy when [`Sink::read_only`] is set: an amount `p` becomes
-    /// `p > 0 ? share : 0`, decided here if `p` is a literal. `share` is a
-    /// `wildcard`, or `write` in a quantified permission, which has its `wildcard`
-    /// in front ([`QuantChunks::wildcard`](crate::vmir::QuantChunks::wildcard)).
+    /// `p > 0 ? share : 0`, decided here if `p` is a literal that is not negative.
+    /// `share` is a `wildcard`, or `write` in a quantified permission, which has its
+    /// `wildcard` in front ([`QuantChunks::wildcard`](crate::vmir::QuantChunks::wildcard)).
     /// Outside read-only context the amount is kept exactly ([`PermVal::Amount`]).
+    ///
+    /// The result no longer says whether `p` was negative, so that it is not is asserted
+    /// here. An exact amount is checked by the heap instruction that uses it.
     pub(crate) fn perm_amount(&mut self, p: Val, share: PermVal) -> PermVal {
         if !self.read_only {
             return PermVal::Amount(p);
         }
         match &p {
-            Val::Literal(Literal::Real(r)) => {
-                if *r <= num::BigRational::from(num::BigInt::from(0)) {
+            Val::Literal(Literal::Real(r)) if !num::Signed::is_negative(r) => {
+                if num::Zero::is_zero(r) {
                     PermVal::none()
                 } else {
                     share
                 }
             }
             _ => {
+                // p >= 0  ==  !(p < 0)
+                let negative = PureInst::Binary(BinOp::LtR, p.clone(), none());
+                let negative = self.emit_pure(Type::Bool, negative);
+                let holds = PureInst::Ternary(negative, vmir::FALSE, vmir::TRUE);
+                let holds = self.emit_pure(Type::Bool, holds);
+                self.with_origin(vmir::Origin::Amount, |sink| sink.emit_assert(holds));
                 // p > 0  ==  0 < p
                 let gt = self.emit_pure(Type::Bool, PureInst::Binary(BinOp::LtR, none(), p));
                 self.emit_perm(PermInst::Ite(gt, share, PermVal::none()))

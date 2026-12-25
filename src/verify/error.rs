@@ -60,6 +60,14 @@ impl std::fmt::Display for VerifyError {
 }
 
 impl VerifyError {
+    /// The error of the assertion `inst` that is not proven.
+    pub(crate) fn of_assertion(inst: &crate::vmir::Inst) -> Self {
+        match inst.origin {
+            crate::vmir::Origin::Amount => Self::SideCondition("permission may be negative"),
+            _ => Self::AssertionFailed,
+        }
+    }
+
     /// Wrap this error with the instruction text it occurred at, plus the
     /// instruction's index and the body's total (idempotent — an
     /// already-wrapped error keeps its innermost source).

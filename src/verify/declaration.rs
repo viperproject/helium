@@ -459,7 +459,7 @@ fn eval_resource_body_inst(
                         crate::verify::viz::dump_term(ctx, id, 40),
                     );
                 }
-                return Err(VerifyError::AssertionFailed);
+                return Err(VerifyError::of_assertion(inst));
             }
         }
         InstKind::Assume(val) => eval_assume(ctx, state, inst, val),
@@ -535,7 +535,7 @@ fn eval_method_inst(
                         crate::verify::viz::dump_term(ctx, id, 40),
                     );
                 }
-                return Err(VerifyError::AssertionFailed);
+                return Err(VerifyError::of_assertion(inst));
             }
             // An assert in a body **publishes nothing**. `ensures` is a
             // function's single export mechanism (`post_fact`, built from the

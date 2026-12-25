@@ -91,6 +91,8 @@ pub enum Origin {
     Exhale,
     /// `label L`.
     Label,
+    /// The check that a permission amount in a function is not negative.
+    Amount,
 }
 
 impl Origin {
@@ -118,6 +120,7 @@ impl Origin {
             Origin::Inhale => "inhale",
             Origin::Exhale => "exhale",
             Origin::Label => "label",
+            Origin::Amount => "amount",
         }
     }
 }
