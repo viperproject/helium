@@ -2,7 +2,7 @@
 //
 // Instantiating the quantifier at i := y materializes `double(y)` — a node the
 // method body never wrote. Concluding `y + y` from it needs `double`'s body,
-// which the unfold rule only grants where the callee's `double%pre(y)` presence
+// which the unfold rule only grants where the callee's `double%open(y)` presence
 // token is present. The body-preparation path (`declaration::prepare_body`) must
 // therefore mint that token alongside the application, exactly as the eval walk
 // does at an ordinary call site.

@@ -1,8 +1,8 @@
-// The propagated precondition token must stay behind the enclosing `f%pre`.
+// The propagated precondition token must stay behind the enclosing `f%open`.
 //
 // `f`'s body calls `g`, so `f`'s definition carries a propagated token step for
-// `g%pre(x)`. That step is released as `f%pre(a) ==> g%pre(a)`. Strip the
-// `f%pre(a) ==>` and `g`'s vacuously-false postcondition escapes onto the `!b`
+// `g%pre(x)`. That step is released as `f%open(a) ==> g%pre(a)`. Strip the
+// `f%open(a) ==>` and `g`'s vacuously-false postcondition escapes onto the `!b`
 // arm, where `f` is never called — and `assert false` verifies.
 //
 // README fact 2 of `design/function-facts/`. Must keep being rejected.

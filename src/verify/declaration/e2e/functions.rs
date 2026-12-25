@@ -68,26 +68,29 @@ method m(y: Ref)
     );
 }
 
-/// Only an `@opaque()` function with a body gets a token `f%open`, whether or not a call
-/// reveals it.
+/// A function has the token `f%pre` for its postcondition and `f%open` for its body, so none
+/// for what it does not have.
 #[test]
-fn only_an_opaque_function_has_an_open_token() {
+fn a_function_has_a_token_for_what_it_states() {
     let program = lower(
         r#"
-@opaque() function hidden(i: Int): Int ensures result > i { i + 1 }
-@opaque() function revealed(i: Int): Int { i + 1 }
-function plain(i: Int): Int { i + 1 }
-
-method m()
-{
-    assert hidden(3) > plain(3) && @reveal() revealed(3) == 4
-}
+function both(i: Int): Int ensures result > i { i + 1 }
+function a_body(i: Int): Int requires i > 0 { i + 1 }
+function a_postcondition(i: Int): Int ensures result > i
+function neither(i: Int): Int requires i > 0
 "#,
     );
     let registry = crate::verify::func_registry::FuncRegistry::new(&program);
-    let has_token = |name| registry.open_token(program.id(name).unwrap()).is_some();
-    assert!(has_token("hidden"));
-    assert!(has_token("revealed"));
-    assert!(!has_token("plain"));
-    assert!(!has_token("hidden#ensures"));
+    let tokens = |name| {
+        let f = program.id(name).unwrap();
+        (
+            registry.pre_token(f).is_some(),
+            registry.open_token(f).is_some(),
+        )
+    };
+    assert_eq!(tokens("both"), (true, true));
+    assert_eq!(tokens("a_body"), (false, true));
+    assert_eq!(tokens("a_postcondition"), (true, false));
+    assert_eq!(tokens("neither"), (false, false));
+    assert_eq!(tokens("both#ensures"), (false, true));
 }

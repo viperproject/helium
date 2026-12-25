@@ -3,7 +3,7 @@
 // propagates inherits it in turn.
 //
 // `g`'s postcondition is `false`. It reaches the client only through `f`'s
-// post, on the `b` arm. Release `f#ensures%pre` ungated and `g%pre(1)` follows,
+// post, on the `b` arm. Release `f#ensures%open` ungated and `g%pre(1)` follows,
 // putting `false` on the `!b` arm too.
 function g(a: Int): Bool
   ensures false

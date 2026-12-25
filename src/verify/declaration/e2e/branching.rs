@@ -58,11 +58,11 @@ method client(r: Ref, c: Bool)
     );
 }
 
-// ---- `f%pre` token release under the call's path condition -----------------
+// ---- token release under the call's path condition -------------------------
 //
-// A call site mints the callee's `f%pre(args)` token: its *presence* lets the
-// unfold rule materialize the callee's body here, its *truth* releases the
-// resulting axioms (`tok ==> f == body`, `tok ==> each exported fact`). The truth
+// A call site mints the callee's tokens `f%open(args)` and `f%pre(args)`: their
+// *presence* lets the rules materialize the callee's body and postcondition here,
+// their *truth* releases the resulting axioms (`tok ==> f == body`, `tok ==> post`). The truth
 // is assumed under the call's path condition, so a call under a ternary or an
 // implication must not release the callee's facts onto a sibling intra-block
 // path. CFG-level branches are separately isolated by the fork/block model; these
@@ -184,9 +184,9 @@ method client(v: Int, b: Bool)
 
 #[test]
 fn nested_call_definition_reaches_client() {
-    // `six`'s body propagates `five%pre` as an ordinary step whose value is never
+    // `six`'s body propagates `five%open` as an ordinary step whose value is never
     // read (`bodyPreconditionPropagation`). Adding that node only makes `five`
-    // *materializable*; releasing its truth under `six%pre` is what activates
+    // *materializable*; releasing its truth under `six%open` is what activates
     // `five`'s own definition, so this is the guard for that plumbing.
     let input = r#"
 function five(): Int { 5 }
@@ -228,11 +228,11 @@ method client(v: Int)
 
 // ---- callee-internal pc on a propagated token ------------------------------
 //
-// A body that calls `g` under a condition propagates `g%pre(gargs)` so `g` can
+// A body that calls `g` under a condition propagates `g%open(gargs)` so `g` can
 // unfold at a client. That token's release carries two guards: the enclosing
-// gate (the call's own `f%pre`, or the quantifier's own token) and the
+// gate (the call's own `f%open`, or the quantifier's own token) and the
 // body-internal condition guarding the nested call —
-// `f_pre(a) ==> (b[x:=a] ==> g_pre(..))`. Without the inner guard, `g`'s own
+// `f_open(a) ==> (b[x:=a] ==> g_open(..))`. Without the inner guard, `g`'s own
 // axioms fire at args the body never calls it at.
 
 #[test]
@@ -339,7 +339,7 @@ method client()
 fn resource_body_conditional_call_does_not_release_callee_off_its_branch() {
     // The third release path: a predicate body's boolean is grafted via
     // `slice_with_tokens`, which releases the propagated token with no *outer*
-    // gate (a graft has no enclosing `f%pre`). The body-internal condition is
+    // gate (a graft has no enclosing `f%open`). The body-internal condition is
     // therefore the only guard, and at `r.f == -1` the body does not call `g`.
     let input = r#"
 field f: Int

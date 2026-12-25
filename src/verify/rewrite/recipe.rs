@@ -381,7 +381,7 @@ impl Body {
 }
 
 /// Build a body at the arguments `seed` and return the classes of its steps and of its
-/// result `res`, assuming the orphan `g%pre(gargs)` tokens in `token_steps` that a
+/// result `res`, assuming the orphan tokens of the calls in `token_steps` that a
 /// resource recipe carries (see
 /// [`BodyRecipe::token_steps`](crate::verify::cert::BodyRecipe::token_steps)).
 /// Building a token makes `g` unfold here; assuming it is what activates `g`'s

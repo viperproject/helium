@@ -87,7 +87,6 @@ impl FieldTranslator<'_, Metaed> {
                 requires: None,
                 ensures: None,
                 unique: false,
-                opaque: false,
             },
         );
         Ok(())

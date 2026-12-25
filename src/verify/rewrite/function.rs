@@ -1,14 +1,13 @@
 //! Functions: unfolding a verified definition at a call, and stating its
 //! postcondition there.
 //!
-//! A call `f(args)` is made together with its **precondition token**
-//! `f%pre(args)`, assumed under the path condition of the call. The token plays
-//! two roles. Its *presence* asks for the definition: an occurrence no call
-//! produced (a term in a dead branch of another unfolding) has none and is not
-//! unfolded. Its *truth* is what the definition is stated under:
-//! `f%pre(args) ==> f(args) == body`. If `f` is
-//! [`opaque`](crate::vmir::Function::opaque), a token of the open calls, `f%open(args)`, takes
-//! both roles for the body, and `f%pre(args)` keeps them for the postcondition.
+//! A call `f(args)` is made together with its **tokens**, assumed under the path
+//! condition of the call: `f%pre(args)`, and `f%open(args)` if the call is
+//! [open](crate::vmir::Opening::Open). The postcondition stands behind the first, the
+//! definition behind the second. A token plays two roles. Its *presence* asks for what
+//! stands behind it: an occurrence no call produced (a term in a dead branch of another
+//! unfolding) has none and is not unfolded. Its *truth* is what that is stated under:
+//! `f%open(args) ==> f(args) == body`.
 //! While a recursion cycle is verified, its calls have the token `f%made` instead, and
 //! only their postconditions are stated.
 //!
@@ -16,7 +15,7 @@
 //! `Post`, joined with the application and its token:
 //!
 //! ```text
-//! unfold(f, f_pre) = def, app(f, tys, args) = x, app(f_pre, args) = token
+//! unfold(f, f_open) = def, app(f, tys, args) = x, app(f_open, args) = token
 //! ```
 //!
 //! Semi-naive evaluation finds each call once, whichever of the three rows comes
@@ -38,7 +37,7 @@ use crate::vmir::{BinOp, Val};
 pub(crate) struct CompiledDef {
     n_params: usize,
     body: Body,
-    /// The body's value. `None` for an abstract function.
+    /// The body's value. `None` if the function has no body or its body failed.
     res: Option<Operand>,
     /// The tokens of the calls in the body, each with the conditions it is under
     /// there.
@@ -125,7 +124,6 @@ pub(crate) struct PublishedDef {
     n_params: usize,
     /// See [`FunctionDefinition::limited`].
     limited: Option<FuncId>,
-    has_post: bool,
 }
 
 impl PublishedDef {
@@ -133,7 +131,6 @@ impl PublishedDef {
         Self {
             n_params: def.n_params,
             limited: def.limited,
-            has_post: def.post.is_some(),
             compiled: symbols.add_def(CompiledDef::compile(symbols, def)),
         }
     }
@@ -192,7 +189,6 @@ impl Actions {
                     let def = definition(b.host.symbols(), *def, args);
                     as_deep_as(&mut b, generation, |b| {
                         def.unfold(b, *call, *token, args);
-                        def.state_post(b, *token, args);
                     });
                 }
             }),
@@ -253,13 +249,13 @@ pub(super) fn install_arity(g: &mut EGraph, n: usize) {
         ("function-post", Table::Post, p.post),
     ] {
         g.rule(Phase::Instantiate, name, |r| {
-            let [f, pre, def, tys] = r.symbols();
+            let [f, gate, def, tys] = r.symbols();
             let [x, token] = r.classes();
             let args: Vec<Term> = (0..n).map(|_| r.class()).collect();
-            r.row(table, &[f.clone(), pre.clone(), def.clone()]);
+            r.row(table, &[f.clone(), gate.clone(), def.clone()]);
             let generation = call(r, &f, &tys, &args, &x);
             let no_tys = r.sym(TysId::NONE.0);
-            app(r, &pre, &no_tys, &args, &token);
+            app(r, &gate, &no_tys, &args, &token);
             let mut row = vec![def, f, tys, x, token, generation];
             row.extend(args);
             r.run(act, &row);
@@ -290,27 +286,27 @@ fn define(g: &mut EGraph, table: Table, f: FuncId, token: FuncId, def: Published
     g.insert(table, &[f, token, Id(def.compiled)]);
 }
 
-/// Let calls of `f` unfold to `def` behind the token `open` if `f` has one
-/// ([`FuncRegistry::open_token`](crate::verify::func_registry::FuncRegistry::open_token)),
-/// otherwise behind `pre`. The postcondition is behind `pre` in any case. For a recursive
-/// function, also connect `f` with its limited twin, and state the postcondition
-/// at the twin's occurrences, which unfolding a recursive body produces.
+/// Let calls of `f` unfold to `def` behind the token `open`, and state its postcondition behind
+/// `pre` ([`FuncRegistry::pre_token`](crate::verify::func_registry::FuncRegistry::pre_token)).
+/// For a recursive function, also connect `f` with its limited twin, and state the
+/// postcondition at the twin's occurrences, which unfolding a recursive body produces.
 pub(crate) fn install_unfold(
     g: &mut EGraph,
     f: FuncId,
-    pre: FuncId,
+    pre: Option<FuncId>,
     open: Option<FuncId>,
     def: PublishedDef,
 ) {
-    define(g, Table::Unfold, f, open.unwrap_or(pre), def);
-    if open.is_some() && def.has_post {
-        install_post(g, f, pre, def);
+    if let Some(open) = open {
+        define(g, Table::Unfold, f, open, def);
     }
     if let Some(twin) = def.limited {
         let row = [f, twin].map(|f| Id(g.symbols().func(f).0));
         g.insert(Table::Everywhere, &row);
-        if def.has_post {
-            install_post(g, twin, pre, def);
+    }
+    if let Some(pre) = pre {
+        for f in std::iter::once(f).chain(def.limited) {
+            install_post(g, f, pre, def);
         }
     }
 }

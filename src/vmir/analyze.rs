@@ -12,8 +12,8 @@ use petgraph::algo::tarjan_scc;
 use petgraph::prelude::DiGraphMap;
 
 use crate::vmir::{
-    Amounts, Declaration, HeapInst, Inst, InstKind, MemberId, Method, Opening, Precond, Program,
-    PureInst, ResourceBody, Type,
+    Amounts, Declaration, HeapInst, Inst, InstKind, MemberId, Method, Precond, Program, PureInst,
+    ResourceBody, Type,
 };
 
 /// Dependency graph: node = schedulable `MemberId`, edge dependency ->
@@ -103,9 +103,6 @@ pub enum AnalysisError {
     /// `member` uses `resource`, whose amounts are [`Amounts::Exact`], at a share of
     /// it. Carries both names.
     ShareOfExactResource { member: String, resource: String },
-    /// `member` leaves a call of `callee` closed ([`Opening::Closed`]), which has a body and
-    /// is not [`opaque`](crate::vmir::Function::opaque). Carries both names.
-    ClosedCall { member: String, callee: String },
     /// An amount in the body of a chunk set is a `wildcard`. It stands in front of the
     /// set ([`QuantChunks::wildcard`](crate::vmir::QuantChunks::wildcard)), since it is
     /// one amount for all locations. Carries the member name.
@@ -129,10 +126,6 @@ impl std::fmt::Display for AnalysisError {
             Self::ShareOfExactResource { member, resource } => write!(
                 f,
                 "{member}: uses a share of `{resource}`, whose amounts are exact"
-            ),
-            Self::ClosedCall { member, callee } => write!(
-                f,
-                "{member}: closed call of `{callee}`, which has a body and is not opaque"
             ),
             Self::WildcardInSet(member) => write!(
                 f,
@@ -182,9 +175,8 @@ pub fn analyze(program: Program) -> Result<AnalyzedProgram, AnalysisError> {
 }
 
 /// Check that exhale binders agree with their resource, that each permission temporary
-/// is defined earlier in its own block, that only a resource whose amounts are per
-/// share is inhaled or exhaled at a share ([`Amounts`]), and that only a call of an opaque
-/// function hides a body ([`Opening::Closed`]).
+/// is defined earlier in its own block, and that only a resource whose amounts are per
+/// share is inhaled or exhaled at a share ([`Amounts`]).
 fn check_instructions(program: &Program, member: MemberId) -> Result<(), AnalysisError> {
     use crate::vmir::{HeapInst, PermInst, PermVal};
 
@@ -236,16 +228,6 @@ fn check_instructions(program: &Program, member: MemberId) -> Result<(), Analysi
                     {
                         return Err(AnalysisError::InvalidExhaleOutputs(call.resource, *outputs));
                     }
-                }
-                InstKind::Pure(_, PureInst::FunctionCall(call))
-                    if call.opening == Opening::Closed
-                        && matches!(program.decls.get(call.function),
-                            Some(Declaration::Function(f)) if f.body.is_some() && !f.opaque) =>
-                {
-                    return Err(AnalysisError::ClosedCall {
-                        member: program.name(member).to_string(),
-                        callee: program.name(call.function).to_string(),
-                    });
                 }
                 // Each quantifier has its own instruction stream and temporary numbering.
                 InstKind::Pure(_, PureInst::Forall(q)) => {
@@ -482,7 +464,7 @@ mod tests {
     use crate::dhash::HashSet;
     use crate::vmir::{
         Block, BlockId, Function, FunctionBody, FunctionCall, HeapInst, HeapVal, Inst, InstKind,
-        PathConds, PermVal, Precond, Preds, Resource, ResourceCall, Val,
+        Opening, PathConds, PermVal, Precond, Preds, Resource, ResourceCall, Val,
     };
     use lasso::{Key, Rodeo};
     use typed_index_collections::TiVec;
@@ -516,7 +498,6 @@ mod tests {
             requires: None,
             ensures: None,
             unique: false,
-            opaque: false,
         })
     }
 
@@ -772,37 +753,6 @@ mod tests {
         assert!(analyzed.dep_graph.contains_edge(a, m));
         // None of these are recursive.
         assert!(analyzed.recursive_scc(a).is_none());
-    }
-
-    /// A call may hide the body of an opaque function only.
-    #[test]
-    fn closed_call_needs_an_opaque_callee() {
-        for (opaque, opening, accepted) in [
-            (false, Opening::Open, true),
-            (false, Opening::Closed, false),
-            (true, Opening::Open, true),
-            (true, Opening::Closed, true),
-        ] {
-            let mut decls = vec![function_calling(MemberId(0)), function_calling(MemberId(0))];
-            let [Declaration::Function(callee), Declaration::Function(caller)] = &mut decls[..]
-            else {
-                unreachable!()
-            };
-            callee.opaque = opaque;
-            let body = caller.body.as_mut().unwrap();
-            let InstKind::Pure(_, PureInst::FunctionCall(call)) = &mut body.insts[0].kind else {
-                unreachable!()
-            };
-            call.opening = opening;
-            match analyze(program(&["callee", "caller"], decls)) {
-                Ok(_) => assert!(accepted, "{opening:?} call, opaque: {opaque}"),
-                Err(AnalysisError::ClosedCall { member, callee }) => {
-                    assert!(!accepted, "{opening:?} call, opaque: {opaque}");
-                    assert_eq!((&*member, &*callee), ("caller", "callee"));
-                }
-                Err(e) => panic!("{e}"),
-            }
-        }
     }
 
     #[test]

@@ -12,7 +12,6 @@ use crate::verify::heap::{
 use std::rc::Rc;
 
 use crate::verify::cert::{BodyRecipe, PermRecipe, SeedRef, SlotShape};
-use crate::verify::func_registry::FuncPreToken;
 use crate::verify::lang::FuncId;
 use crate::verify::rewrite::PublishedDef;
 use crate::vmir::CollKind;
@@ -1966,10 +1965,10 @@ fn ground_timed<T>(f: impl FnOnce() -> T) -> T {
 /// which address functions are injective. Nothing here depends on which units were
 /// verified before, so [`unit_context`] assumes it once.
 ///
-/// An axiom's ground call states its callee's `f%pre` token, under the conditions
+/// An axiom's ground call states its callee's tokens, under the conditions
 /// in front of the call, whether or not the callee is verified yet (no `fn_certs`
 /// here, see the `FunctionCall` arm of `eval_pure_inst`), as a call in a
-/// quantified axiom's body always does (`prepare_body`). The token has an effect
+/// quantified axiom's body always does (`prepare_body`). The tokens have an effect
 /// only in the units that install the callee's rules.
 fn assume_program_axioms(
     ctx: &mut VerifyContext<'_>,
@@ -2121,11 +2120,9 @@ fn grow_base<'a>(
     // when a `FuncApp(f, ..)` occurrence is seen during saturation (see
     // `rewrite::function`).
     for (id, def) in new_functions {
-        let name = ctx.member_name(id);
         let func = crate::verify::func_registry::func_id_for_member(id);
         // A body unfolds only where its token was minted (a value-position call,
-        // or a propagation step in an unfolded body): `f%open` for an opaque
-        // function, `f%pre` for any other.
+        // or a propagation step in an unfolded body).
         //
         // A **contract** function (`#requires` / `#ensures`) is no different —
         // what distinguishes it is only *where it occurs*. A `#requires` occurs
@@ -2135,18 +2132,13 @@ fn grow_base<'a>(
         // [`post_fact`] and never through a call — so its token is released by
         // the export instead ([`PostRecipe::tokens`]).
         //
-        // A cert exists only for a function with a body or a contract
-        // (`verify_function`, `contract_post_definition`), so none is uninterpreted.
-        let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(id, &name) else {
-            unreachable!("function `{name}` has a cert, so it is not uninterpreted")
-        };
         // A recursive function's post fact also triggers on its limited
         // twin `f'` — that is what delivers the postcondition at a
         // recursive unroll (the twin has no unfold rule by design). Behind
         // the same `f%pre` token, which the unrolled body propagates for its
         // recursive call.
-        let open_token = ctx.alloc.open_token(id);
-        crate::verify::rewrite::install_unfold(&mut ctx.egraph, func, pre_token, open_token, def);
+        let (pre, open) = (ctx.alloc.pre_token(id), ctx.alloc.open_token(id));
+        crate::verify::rewrite::install_unfold(&mut ctx.egraph, func, pre, open, def);
     }
     ProgramBase {
         axioms: ctx.into_axiom_base(),
@@ -2235,9 +2227,7 @@ pub(crate) fn trig_head(
 
 /// Lower an axiom/quantifier body's inst stream into registry-resolved pure
 /// steps (every callee down to its verifier `FuncId`), ready for the applier —
-/// which has no registry access at rule-application time. `names` resolves a
-/// member to its source name, needed for the display label of a minted `f%pre`
-/// token (the registry holds no interner). Every operand is passed through
+/// which has no registry access at rule-application time. Every operand is passed through
 /// `rename` (into the recipe's temp space). The `j`th `Deref`, if `read` resolves it,
 /// compiles as its [`ReadStep`](crate::verify::quant::ReadStep) says; any other
 /// `Deref` is refused.
@@ -2246,7 +2236,6 @@ pub(crate) fn trig_head(
 /// ([`Call`](crate::verify::rewrite::Call)).
 pub(crate) fn prepare_body(
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-    names: &dyn Fn(MemberId) -> String,
     insts: &[vmir::Inst],
     rename: &dyn Fn(&Val) -> Val,
     read: &dyn Fn(usize) -> Option<crate::verify::quant::ReadStep>,
@@ -2343,7 +2332,7 @@ pub(crate) fn prepare_body(
                     args: fc.args.iter().cloned().collect(),
                 }),
             );
-            let checked = alloc.call_tokens(fc.function, &names(fc.function), fc.opening);
+            let checked = alloc.call_tokens(fc.function, fc.opening);
             let made = alloc.made_token(fc.function);
             for (gate, token) in checked
                 .map(|token| (Gate::Checked, token))
@@ -2847,7 +2836,7 @@ pub(crate) fn verify_function(
     // limited-twin substitution set is fixed up front. The exported post is not
     // recognized out of the walk at all -- it is built from the declaration's
     // `ensures` link once the walk is done (`post_fact`). No precondition guard
-    // is prepared: a function's facts are gated by its `f%pre` token, released
+    // is prepared: a function's facts are gated by its tokens, released
     // at the call.
     let recipe = crate::verify::cert::RecipeBuilder::new(
         function.params.len(),
@@ -3046,7 +3035,7 @@ fn post_fact(
     // export carries it alongside the truth (`PostRecipe::tokens`). The link opens
     // the member: its definition is what the postcondition says.
     let tokens = alloc
-        .call_tokens(en.member, program.name(en.member), Opening::Open)
+        .call_tokens(en.member, Opening::Open)
         .map(|func| {
             emit(
                 &mut steps,

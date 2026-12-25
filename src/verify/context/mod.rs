@@ -21,21 +21,6 @@ use crate::{
 use lasso::{Rodeo, Spur};
 use typed_index_collections::TiVec;
 
-/// Display name for a member id, off a bare `(interner, decls)` pair — the same
-/// resolution [`VerifyContext::member_name`] does, callable where only the two
-/// shared refs are at hand (e.g. under a `&mut ctx.alloc` borrow).
-pub(crate) fn member_name_in(
-    interner: &Rodeo,
-    decls: &TiVec<MemberId, Declaration>,
-    m: MemberId,
-) -> String {
-    if usize::from(m) < decls.len() {
-        interner.resolve(&decls[m].name()).to_string()
-    } else {
-        format!("d{}", m.0)
-    }
-}
-
 pub(crate) struct VerifyContext<'a> {
     /// The terms and facts of the unit, with the rules over them: the structural
     /// rules, those of every quantifier that reached it, and those of every
@@ -270,7 +255,11 @@ impl<'a> VerifyContext<'a> {
     /// Display name for a member id. Registry-minted ids (outside the interner)
     /// resolve via the registry's name table.
     pub(crate) fn member_name(&self, m: MemberId) -> String {
-        member_name_in(self.interner, self.decls, m)
+        if usize::from(m) < self.decls.len() {
+            self.interner.resolve(&self.decls[m].name()).to_string()
+        } else {
+            format!("d{}", m.0)
+        }
     }
 
     /// Run `f` with the certificate recipe (if one is being built) switched
@@ -611,7 +600,7 @@ impl<'a> VerifyContext<'a> {
     }
 
     /// [`Self::assume_guarded`] for a **release key** rather than a fact about
-    /// program state: a callee's `f%pre` or `f%made` token, minted at a call site
+    /// program state: a callee's `f%pre`, `f%open` or `f%made` token, minted at a call site
     /// under that call's path condition. Records the guarded implication exactly like
     /// [`Self::assume_guarded`]; it is a separate entry point only to name the
     /// token's role.

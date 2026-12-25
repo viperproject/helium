@@ -372,7 +372,6 @@ pub(crate) type Certs<'a> = Option<&'a HashMap<vmir::MemberId, ResourceDefinitio
 /// Compile the quantifiers in the body `insts`, which [`Canonical::new`] looks up.
 pub(crate) fn intern_nested(
     alloc: &mut FuncRegistry,
-    names: &dyn Fn(vmir::MemberId) -> String,
     insts: &[vmir::Inst],
 ) -> Result<(), VerifyError> {
     for inst in insts {
@@ -384,7 +383,7 @@ pub(crate) fn intern_nested(
                 q.heap_reads().is_empty() && q.heap_calls().is_empty(),
                 "a nested quantifier reads the heap: translation rejects it"
             );
-            intern(alloc, names, q, &Shape::default(), None)?;
+            intern(alloc, q, &Shape::default(), None)?;
         }
     }
     Ok(())
@@ -413,12 +412,11 @@ pub(crate) fn intern_nested(
 /// by occurrence, and its recipe is found again by [`RecipeKey`].
 pub(crate) fn intern(
     alloc: &mut FuncRegistry,
-    names: &dyn Fn(vmir::MemberId) -> String,
     q: &vmir::Forall,
     shape: &Shape,
     certs: Certs<'_>,
 ) -> Result<(RecipeId, Arc<[usize]>), VerifyError> {
-    intern_nested(alloc, names, &q.body.insts)?;
+    intern_nested(alloc, &q.body.insts)?;
     if let Some(entry) = alloc.recipes.by_forall.get(q) {
         return Ok(entry.clone());
     }
@@ -426,7 +424,6 @@ pub(crate) fn intern(
     let free = q.free_temps();
     let c = Canonical::new(
         alloc,
-        names,
         certs,
         q.binder_base,
         q.bound.len(),
@@ -770,7 +767,6 @@ impl Canonical {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         alloc: &mut FuncRegistry,
-        names: &dyn Fn(vmir::MemberId) -> String,
         certs: Certs<'_>,
         binder_base: usize,
         n_bound: usize,
@@ -782,7 +778,6 @@ impl Canonical {
     ) -> Result<Self, VerifyError> {
         Self::build(
             alloc,
-            names,
             certs,
             binder_base,
             n_bound,
@@ -804,7 +799,6 @@ impl Canonical {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn at_binding(
         alloc: &mut FuncRegistry,
-        names: &dyn Fn(vmir::MemberId) -> String,
         certs: Certs<'_>,
         binder_base: usize,
         n_bound: usize,
@@ -816,7 +810,6 @@ impl Canonical {
     ) -> Result<Self, VerifyError> {
         Self::build(
             alloc,
-            names,
             certs,
             binder_base,
             n_bound,
@@ -840,7 +833,6 @@ impl Canonical {
     #[allow(clippy::too_many_arguments)]
     fn build(
         alloc: &mut FuncRegistry,
-        names: &dyn Fn(vmir::MemberId) -> String,
         certs: Certs<'_>,
         binder_base: usize,
         n_bound: usize,
@@ -924,7 +916,7 @@ impl Canonical {
                 .expect("a heap read's address is an address");
             Some(ReadStep::Lookup(Box::new(kind), Val::Temp(free.len() + j)))
         };
-        (c.insts, c.calls) = prepare_body(alloc, names, insts, &|v| c.rename(v), &read, &spliced)?;
+        (c.insts, c.calls) = prepare_body(alloc, insts, &|v| c.rename(v), &read, &spliced)?;
         // A trigger's field read names the body's read of the same heap and
         // location, and matches what that read compiled to: its captured
         // value, or `lookup(map, loc)` of its captured map. If different

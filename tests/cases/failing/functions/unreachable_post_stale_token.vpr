@@ -3,7 +3,7 @@
 // `*_unreachable() ensures false` arm, which made Helium accept methods Silicon
 // rejects (chrono, once_cell, regex-automata in cratesTop100Split2000).
 //
-// Unfolding `f` creates `unreachable(a(s))` and, behind `f%pre ==> (!b ==> ..)`,
+// Unfolding `f` creates `unreachable(a(s))` and, behind `f%open ==> (!b ==> ..)`,
 // its token `unreachable%pre(a(s))` — vacuous here, since `b` is `true`. In the
 // next iteration the `a(t) == cty()` axiom merges `a(s)` into `cty()`'s class
 // before `unreachable`'s rule applies. Looked up from the applier, the token then

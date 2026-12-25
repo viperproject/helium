@@ -87,7 +87,7 @@ Every program here that calls a helper taking `&mut` — most of them — failed
 4. **Re-reading a field after a call.** Prusti wraps every `&mut` field access in
    `make_concrete_T` / `unfold` / read / `fold` / `make_generic_T`, and that pair relates
    the before/after predicate snapshots only through the snap *function* `p_T_snap`. The
-   `f%pre` token that gates unfolding `p_T_snap`'s body is emitted as an orphan recipe
+   `f%open` token that gates unfolding `p_T_snap`'s body is emitted as an orphan recipe
    step, and `RecipeBuilder::slice` -- backward closure from the result -- pruned it as
    unreachable, so an occurrence introduced by a method contract had no token and stayed
    opaque. Two reads of one *unchanged* field were therefore provably unrelated. Fixed by
