@@ -179,7 +179,7 @@ method writes(x: Ref)
     verify_named_method(&without_assumes, "writes").unwrap();
     assert!(matches!(
         verify_named_method(&without_assumes, "opens"),
-        Err(e) if matches!(e.root_cause(), VerifyError::AssertionFailed)
+        Err(e) if matches!(e.root_cause(), VerifyError::ClauseFailed(_))
     ));
 }
 

@@ -19,8 +19,8 @@
 //! and reported in bulk.
 
 use crate::viper::{
-    AssignRhs, Call, Exp, ExpCallKind, ExpKind, Globals, Ident, globals::GlobalKind,
-    interner::Interner, parsed::ast::InferenceType, visit::AstVisitorMut,
+    AssignRhs, Call, Exp, ExpCallKind, ExpKind, Globals, Ident, Name, globals::GlobalKind,
+    interner::Interner, visit::AstVisitorMut,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,21 +156,17 @@ impl AstVisitorMut for Disambiguator<'_, '_> {
             })
         {
             // `e.is<Ctor>` → discriminator on `Ctor`.
-            let placeholder = Exp {
-                ty: InferenceType::Unknown,
-                kind: Box::new(ExpKind::Result),
-                annotations: Default::default(),
+            let ctor = Ident {
+                pos: field_name.pos,
+                name: Name::Interned(ctor),
             };
+            let placeholder = Exp::new(base.pos, ExpKind::Result);
             let base = std::mem::replace(base, placeholder);
-            *exp = ExpKind::AdtDiscriminator(base, Ident::Interned(ctor));
+            *exp = ExpKind::AdtDiscriminator(base, ctor);
         } else if self.globals.dtor_by_name.contains_key(&id) {
             // `e.f` where `f` is an ADT destructor (constructor field).
             let field_name = field_name.clone();
-            let placeholder = Exp {
-                ty: InferenceType::Unknown,
-                kind: Box::new(ExpKind::Result),
-                annotations: Default::default(),
-            };
+            let placeholder = Exp::new(base.pos, ExpKind::Result);
             let base = std::mem::replace(base, placeholder);
             *exp = ExpKind::AdtDestructor(base, field_name);
         } else {

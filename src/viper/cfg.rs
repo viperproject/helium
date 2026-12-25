@@ -25,7 +25,9 @@ use lasso::Spur;
 use petgraph::prelude::DiGraphMap;
 use typed_index_collections::TiVec;
 
-use crate::viper::typed::{PureMethodExp, SpatialMethodExp, Statement, StmtBlock, TypedIdent};
+use crate::viper::typed::{
+    PureMethodExp, SpatialMethodExp, Statement, StatementKind, StmtBlock, TypedIdent,
+};
 
 /// The loop structure of a method body, over its block ids.
 pub type Loops = crate::viper::loops::Loops<BlockId>;
@@ -140,8 +142,8 @@ impl Cfg {
             .iter_enumerated()
             .filter(move |(id, _)| !live.contains(id));
         let stmts = dead.flat_map(|(_, block)| &block.stmts);
-        stmts.flat_map(|stmt| match stmt {
-            Statement::Var(vars, _) => vars.as_slice(),
+        stmts.flat_map(|stmt| match &stmt.kind {
+            StatementKind::Var(vars, _) => vars.as_slice(),
             _ => &[],
         })
     }
@@ -153,7 +155,7 @@ pub fn build_cfg(body: &StmtBlock) -> Result<Cfg, CfgError> {
     let mut builder = Builder::default();
     let entry = builder.new_block();
     // Control reaching the end of the body (any still-open block) returns.
-    if let Some(tail) = builder.process(&body.0, Some(entry)) {
+    if let Some(tail) = builder.process(&body.stmts, Some(entry)) {
         builder.open_seal(tail, Terminator::Return);
     }
     builder.finish(entry)
@@ -223,8 +225,8 @@ impl Builder {
     /// the sequence, or `None` if it ends unreachable (e.g. after a `goto`).
     fn process(&mut self, stmts: &[Statement], mut cur: Option<BlockId>) -> Option<BlockId> {
         for s in stmts {
-            match s {
-                Statement::If(cond, then, els) => {
+            match &s.kind {
+                StatementKind::If(cond, then, els) => {
                     let b = self.ensure(&mut cur);
                     let then_e = self.new_block();
                     let else_e = self.new_block();
@@ -236,8 +238,8 @@ impl Builder {
                             else_: else_e,
                         },
                     );
-                    let then_x = self.process(&then.0, Some(then_e));
-                    let else_stmts = els.as_ref().map(|b| b.0.as_slice()).unwrap_or(&[]);
+                    let then_x = self.process(&then.stmts, Some(then_e));
+                    let else_stmts = els.as_ref().map(|b| b.stmts.as_slice()).unwrap_or(&[]);
                     let else_x = self.process(else_stmts, Some(else_e));
                     // Arms that fall through merge; arms ending in goto/return
                     // (returned `None`) do not.
@@ -250,10 +252,10 @@ impl Builder {
                     }
                     cur = Some(merge);
                 }
-                Statement::Block(inner) => {
-                    cur = self.process(&inner.0, cur);
+                StatementKind::Block(inner) => {
+                    cur = self.process(&inner.stmts, cur);
                 }
-                Statement::Label(l, invariant) => {
+                StatementKind::Label(l, invariant) => {
                     self.defined.insert(*l);
                     let lb = self.label_block(*l);
                     // The block may already exist (a `goto` referenced the label
@@ -266,7 +268,7 @@ impl Builder {
                     }
                     cur = Some(lb);
                 }
-                Statement::Goto(l) => {
+                StatementKind::Goto(l) => {
                     let lb = self.label_block(*l);
                     let b = self.ensure(&mut cur);
                     self.open_seal(b, Terminator::Goto(lb));
@@ -283,7 +285,7 @@ impl Builder {
                 // name: the CFG identifies blocks by `BlockId` and invariants ride
                 // on the block, so a `label`+`goto` rewrite would mint a synthetic
                 // identifier for nothing.
-                Statement::While(cond, invariant, body) => {
+                StatementKind::While(cond, invariant, body) => {
                     let b = self.ensure(&mut cur);
                     let head = self.new_block();
                     self.blocks[head].invariant = invariant.clone();
@@ -304,7 +306,7 @@ impl Builder {
                     // that ends unreachable (`goto`/`return`) has none, exactly
                     // as with an `if` arm.
                     let outer = self.in_while.replace(head);
-                    if let Some(bx) = self.process(&body.0, Some(body_e)) {
+                    if let Some(bx) = self.process(&body.stmts, Some(body_e)) {
                         self.open_seal(bx, Terminator::Goto(head));
                     }
                     self.in_while = outer;
@@ -537,12 +539,15 @@ fn block_graph(blocks: &TiVec<BlockId, BasicBlock>, entry: BlockId) -> DiGraphMa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::viper::typed::{Literal, PureExpKind, Statement, StmtBlock, Type, TypedPureExp};
+    use crate::position::Position;
+    use crate::viper::typed::{
+        Literal, PureExpKind, StatementKind as S, StmtBlock, Type, TypedPureExp,
+    };
     use lasso::Rodeo;
 
     /// A trivial straight-line statement (contents irrelevant to the CFG).
-    fn nop() -> Statement {
-        Statement::Var(vec![], None)
+    fn nop() -> S {
+        S::Var(vec![], None)
     }
 
     /// A trivial pure condition for `if`s.
@@ -550,11 +555,17 @@ mod tests {
         TypedPureExp {
             ty: Type::Bool,
             exp: Box::new(PureExpKind::Const(Literal::Bool(true))),
+            pos: Position::NOWHERE,
         }
     }
 
-    fn block(stmts: Vec<Statement>) -> StmtBlock {
-        StmtBlock(stmts)
+    fn block(stmts: Vec<S>) -> StmtBlock {
+        let pos = Position::NOWHERE;
+        let stmts = stmts.into_iter().map(|kind| Statement { kind, pos });
+        StmtBlock {
+            stmts: stmts.collect(),
+            pos,
+        }
     }
 
     #[test]
@@ -568,7 +579,7 @@ mod tests {
 
     #[test]
     fn if_else_branches_and_merges() {
-        let body = block(vec![Statement::If(
+        let body = block(vec![S::If(
             cond(),
             block(vec![nop()]),
             Some(block(vec![nop()])),
@@ -592,7 +603,7 @@ mod tests {
 
     #[test]
     fn if_without_else_routes_else_to_merge() {
-        let body = block(vec![Statement::If(cond(), block(vec![nop()]), None)]);
+        let body = block(vec![S::If(cond(), block(vec![nop()]), None)]);
         let cfg = build_cfg(&body).unwrap();
         assert_eq!(cfg.blocks.len(), 4);
         let Terminator::Branch { then_, else_, .. } = cfg.blocks[cfg.entry].term else {
@@ -612,12 +623,7 @@ mod tests {
     fn forward_goto_is_acyclic() {
         let mut r = Rodeo::default();
         let l = r.get_or_intern("L");
-        let body = block(vec![
-            Statement::Goto(l),
-            nop(),
-            Statement::Label(l, None),
-            nop(),
-        ]);
+        let body = block(vec![S::Goto(l), nop(), S::Label(l, None), nop()]);
         let cfg = build_cfg(&body).unwrap();
         assert_eq!(cfg.labels.get(&l).copied(), Some(BlockId(1)));
         assert!(matches!(cfg.blocks[cfg.entry].term, Terminator::Goto(b) if b == BlockId(1)));
@@ -627,7 +633,7 @@ mod tests {
     fn backward_goto_is_detected_as_a_loop() {
         let mut r = Rodeo::default();
         let l = r.get_or_intern("L");
-        let body = block(vec![Statement::Label(l, None), nop(), Statement::Goto(l)]);
+        let body = block(vec![S::Label(l, None), nop(), S::Goto(l)]);
         let cfg = build_cfg(&body).expect("a back edge is a loop, not an error");
         assert_eq!(cfg.loops.loops.len(), 1);
         let head = cfg.loops.loops[0].head;
@@ -639,7 +645,7 @@ mod tests {
     fn order_is_total_over_a_loop() {
         let mut r = Rodeo::default();
         let l = r.get_or_intern("L");
-        let body = block(vec![Statement::Label(l, None), nop(), Statement::Goto(l)]);
+        let body = block(vec![S::Label(l, None), nop(), S::Goto(l)]);
         let cfg = build_cfg(&body).unwrap();
         assert_eq!(cfg.loops.order.len(), cfg.blocks.len());
     }
@@ -650,7 +656,7 @@ mod tests {
     fn back_edge_is_not_a_predecessor() {
         let mut r = Rodeo::default();
         let l = r.get_or_intern("L");
-        let body = block(vec![Statement::Label(l, None), nop(), Statement::Goto(l)]);
+        let body = block(vec![S::Label(l, None), nop(), S::Goto(l)]);
         let cfg = build_cfg(&body).unwrap();
         let head = cfg.loops.loops[0].head;
         let preds = cfg.predecessors();
@@ -665,7 +671,7 @@ mod tests {
     /// head and no label minted for it.
     #[test]
     fn while_lowers_to_a_loop_head_without_a_label() {
-        let body = block(vec![Statement::While(cond(), None, block(vec![nop()]))]);
+        let body = block(vec![S::While(cond(), None, block(vec![nop()]))]);
         let cfg = build_cfg(&body).unwrap();
         assert_eq!(cfg.loops.loops.len(), 1);
         let head = cfg.loops.loops[0].head;
@@ -685,10 +691,10 @@ mod tests {
         let l = r.get_or_intern("L");
         // if (c) { goto L } ; label L ; nop ; goto L
         let body = block(vec![
-            Statement::If(cond(), block(vec![Statement::Goto(l)]), None),
-            Statement::Label(l, None),
+            S::If(cond(), block(vec![S::Goto(l)]), None),
+            S::Label(l, None),
             nop(),
-            Statement::Goto(l),
+            S::Goto(l),
         ]);
         let cfg = build_cfg(&body).unwrap();
         let head = cfg.loops.loops[0].head;
@@ -706,15 +712,15 @@ mod tests {
         let (a, b) = (r.get_or_intern("A"), r.get_or_intern("B"));
         // if (c) { goto A } else { goto B } ; label A ; goto B ; label B ; goto A
         let body = block(vec![
-            Statement::If(
+            S::If(
                 cond(),
-                block(vec![Statement::Goto(a)]),
-                Some(block(vec![Statement::Goto(b)])),
+                block(vec![S::Goto(a)]),
+                Some(block(vec![S::Goto(b)])),
             ),
-            Statement::Label(a, None),
-            Statement::Goto(b),
-            Statement::Label(b, None),
-            Statement::Goto(a),
+            S::Label(a, None),
+            S::Goto(b),
+            S::Label(b, None),
+            S::Goto(a),
         ]);
         assert!(matches!(build_cfg(&body), Err(CfgError::JumpIntoLoop(_))));
     }
@@ -738,17 +744,17 @@ mod tests {
         // The block after the `if` is unreachable and falls through into `X`,
         // which is inside the `H` loop.
         let body = block(vec![
-            Statement::Label(h, None),
-            Statement::If(
+            S::Label(h, None),
+            S::If(
                 cond(),
-                block(vec![Statement::Goto(e)]),
-                Some(block(vec![Statement::Goto(x)])),
+                block(vec![S::Goto(e)]),
+                Some(block(vec![S::Goto(x)])),
             ),
-            Statement::Label(x, None),
-            Statement::Goto(y),
-            Statement::Label(y, None),
-            Statement::Goto(h),
-            Statement::Label(e, None),
+            S::Label(x, None),
+            S::Goto(y),
+            S::Label(y, None),
+            S::Goto(h),
+            S::Label(e, None),
         ]);
         let cfg = build_cfg(&body).expect("a dead in-edge does not make the loop irreducible");
         assert_eq!(cfg.loops.loops.len(), 1);
@@ -760,7 +766,7 @@ mod tests {
     fn goto_undefined_label_rejected() {
         let mut r = Rodeo::default();
         let l = r.get_or_intern("L");
-        let body = block(vec![Statement::Goto(l)]);
+        let body = block(vec![S::Goto(l)]);
         assert!(matches!(build_cfg(&body), Err(CfgError::UndefinedLabel(ll)) if ll == l));
     }
 
@@ -770,8 +776,8 @@ mod tests {
         let l = r.get_or_intern("L");
         // if (c) { goto L } ; label L ; nop
         let body = block(vec![
-            Statement::If(cond(), block(vec![Statement::Goto(l)]), None),
-            Statement::Label(l, None),
+            S::If(cond(), block(vec![S::Goto(l)]), None),
+            S::Label(l, None),
             nop(),
         ]);
         let cfg = build_cfg(&body).unwrap();

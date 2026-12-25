@@ -12,7 +12,7 @@ const SCHEMA_4: &[(&str, &str)] = &[
         "schema commit dirty file config ok error results phases total member_times stats \
          peak_rss_mb",
     ),
-    ("/results/0", "name status detail"),
+    ("/results/0", "name status detail position"),
     (
         "/stats",
         "saturations reduces probe_saturations probe_iterations probe_early_stops \
@@ -116,7 +116,16 @@ fn command_line_overrides_environment_then_file() {
     assert!(run(&["--suite"]).status.success());
     assert!(!run(&["--suite", "-Hsmt.enabled=true"]).status.success());
     let disabled = run(&["--config", "config.toml"]);
-    assert!(String::from_utf8_lossy(&disabled.stdout).contains("assertion failed"));
+    let disabled = report(&disabled);
+    let mut results = disabled["results"].as_array().unwrap().iter();
+    let failure = results.find(|r| r["name"] == "m").unwrap();
+    assert!(
+        failure["detail"]
+            .as_str()
+            .unwrap()
+            .contains("assertion failed")
+    );
+    assert_eq!(failure["position"], "13:10");
     let enabled = run(&[
         "--config",
         "config.toml",

@@ -24,7 +24,7 @@ pub(crate) fn lower_resource_addr<Ext: PureExt>(
     res: &typed::ResourceExp<Ext>,
 ) -> Result<Val, TranslationError> {
     use typed::ResourceExpKind as R;
-    match &*res.0 {
+    match &*res.exp {
         R::Field(base, fname) => {
             let base_val = pure_exp::lower(b, env, sink, hctx, base)?;
             field_addr(b, sink, base_val, fname.0)
@@ -73,7 +73,7 @@ pub(crate) fn resource_addr_type<Ext>(
     res: &typed::ResourceExp<Ext>,
 ) -> Result<vmir::Type, TranslationError> {
     use typed::ResourceExpKind as R;
-    let name = match &*res.0 {
+    let name = match &*res.exp {
         R::Field(_, f) => f.0,
         R::PredicateCall(call) => call.name.0,
     };

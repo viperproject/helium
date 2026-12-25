@@ -1,4 +1,4 @@
-use crate::viper::{Ident, visit::AstVisitorMut};
+use crate::viper::{Ident, Name, visit::AstVisitorMut};
 
 pub type Interner = lasso::Rodeo;
 
@@ -18,9 +18,9 @@ impl IdentCollector {
 
 impl AstVisitorMut for IdentCollector {
     fn enter_ident(&mut self, ident: &mut Ident) {
-        if let Ident::Raw(raw) = ident {
-            let interned = self.interner.get_or_intern(&raw);
-            *ident = Ident::Interned(interned);
+        if let Name::Raw(raw) = &ident.name {
+            let interned = self.interner.get_or_intern(raw);
+            ident.name = Name::Interned(interned);
         }
     }
 }

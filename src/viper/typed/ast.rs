@@ -1,5 +1,6 @@
 use lasso::Spur;
 
+use crate::position::Position;
 use crate::viper::Interner;
 
 #[derive(Debug, PartialEq)]
@@ -16,6 +17,8 @@ pub struct Ident(pub Spur);
 /// An identifier bundled with its explicit type (e.g., `x: Int`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedIdent {
+    /// That of the name.
+    pub pos: Position,
     pub name: Ident,
     pub ty: Type,
 }
@@ -44,10 +47,10 @@ impl Type {
     /// a type parameter in scope (`type_params`) arrives as `Domain(T, [])` and
     /// becomes `Generic(T)` here.
     pub fn lower(ty: &crate::viper::parsed::ast::Type, type_params: &[Spur]) -> Self {
-        use crate::viper::parsed::ast::Type as A;
+        use crate::viper::parsed::ast::TypeKind as A;
         let lower = |ty| Self::lower(ty, type_params);
         let boxed = |ty| Box::new(lower(ty));
-        match ty {
+        match &ty.kind {
             A::Bool => Type::Bool,
             A::Int => Type::Int,
             A::Real => Type::Real,
@@ -115,6 +118,7 @@ pub enum Literal {
 pub struct TypedPureExp<Ext> {
     pub ty: Type,
     pub exp: Box<PureExpKind<Ext>>,
+    pub pos: Position,
 }
 
 /// A generic function or predicate call.
@@ -215,7 +219,11 @@ pub enum HeapNode<Ext> {
 
 /// An expression that asserts or transfers heap resources.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SpatialExp<PureExt>(pub Box<SpatialExpKind<PureExt>>);
+pub struct SpatialExp<PureExt> {
+    pub exp: Box<SpatialExpKind<PureExt>>,
+    /// That of the member or the loop if several clauses of it are joined to one assertion.
+    pub pos: Position,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpatialExpKind<PureExt> {
@@ -257,7 +265,10 @@ pub struct QuantPerm<Ext> {
 
 /// The valid targets for acc or perm queries.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ResourceExp<PureExt>(pub Box<ResourceExpKind<PureExt>>);
+pub struct ResourceExp<PureExt> {
+    pub exp: Box<ResourceExpKind<PureExt>>,
+    pub pos: Position,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResourceExpKind<PureExt> {
@@ -270,6 +281,7 @@ pub enum ResourceExpKind<PureExt> {
 /// A predicate call bundled with an explicit permission amount.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PredicateWithPerm<PureExt> {
+    pub pos: Position,
     pub pred_call: Call<PureExt>,
     pub perm: TypedPureExp<PureExt>,
 }
@@ -363,10 +375,19 @@ pub type PureMethodExp = TypedPureExp<MethodBodyExt>;
 pub type SpatialMethodExp = SpatialExp<MethodBodyExt>;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct StmtBlock(pub Vec<Statement>);
+pub struct StmtBlock {
+    pub stmts: Vec<Statement>,
+    pub pos: Position,
+}
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Statement {
+pub struct Statement {
+    pub kind: StatementKind,
+    pub pos: Position,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StatementKind {
     Assume(SpatialMethodExp),
     Assert(SpatialMethodExp),
     /// `refute A`: succeeds iff `A` is **not** provable in this state. It
@@ -435,6 +456,7 @@ pub enum Declaration {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Domain {
+    pub pos: Position,
     pub name: Ident,
     pub type_params: Vec<Ident>,
     pub functions: Vec<DomainFunction>,
@@ -448,12 +470,14 @@ pub struct Domain {
 /// mirroring Silver's `ground()` rule).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Axiom {
+    pub pos: Position,
     pub name: Option<Ident>,
     pub exp: TypedPureExp<AxiomExt>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Adt {
+    pub pos: Position,
     pub name: Ident,
     pub type_params: Vec<Ident>,
     pub variants: Vec<AdtVariant>,
@@ -461,6 +485,7 @@ pub struct Adt {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdtVariant {
+    pub pos: Position,
     pub name: Ident,
     pub params: Vec<TypedIdent>,
 }
@@ -470,6 +495,7 @@ pub struct Field(pub TypedIdent);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DomainFunction {
+    pub pos: Position,
     /// Declared `unique`: a nullary constant distinct from every other unique
     /// constant of the same type, program-wide.
     pub unique: bool,
@@ -482,6 +508,7 @@ pub struct DomainFunction {
 /// A purely mathematical function that cannot mutate state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
+    pub pos: Position,
     pub name: Ident,
     pub params: Vec<TypedIdent>,
     pub ret: Type,
@@ -497,6 +524,7 @@ pub struct Function {
 /// An imperative sub-routine that can mutate the heap.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Method {
+    pub pos: Position,
     pub name: Ident,
     pub params: Vec<TypedIdent>,
     pub rets: Vec<TypedIdent>,
@@ -508,6 +536,7 @@ pub struct Method {
 /// A spatial macro representing a fraction of the heap.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Predicate {
+    pub pos: Position,
     pub name: Ident,
     pub params: Vec<TypedIdent>,
     pub body: Option<SpatialExp<HeapExt>>,

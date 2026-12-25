@@ -172,6 +172,8 @@ struct MemberRow<'a> {
     name: &'a str,
     status: &'static str,
     detail: Option<String>,
+    /// `line:column` of the problem, if the proof of an obligation failed.
+    position: Option<String>,
 }
 
 /// Named times as an object of seconds.
@@ -197,6 +199,7 @@ fn report_json(
                 name,
                 status: status.tag(),
                 detail: Some(status.to_string()).filter(|d| !d.is_empty()),
+                position: status.position().map(|at| at.to_string()),
             })
             .collect(),
         warnings: &outcome.warnings,
@@ -250,11 +253,13 @@ fn report_text(outcome: &Result<Outcome, PipelineError>, breakdown: bool) -> Exi
     }
     for (name, status) in results {
         let tag = status.tag();
+        let at = status.position().map(|at| format!("{at}: "));
+        let at = at.unwrap_or_default();
         let detail = status.to_string();
         if detail.is_empty() {
             println!("  [{tag}] {name}");
         } else {
-            println!("  [{tag}] {name}: {detail}");
+            println!("  [{tag}] {name}: {at}{detail}");
         }
     }
     for warning in warnings {

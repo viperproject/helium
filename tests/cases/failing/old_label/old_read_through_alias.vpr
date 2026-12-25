@@ -2,35 +2,35 @@
 // otherwise. It is the value of `y.f` before, not after.
 field f: Int
 
-method unchanged(x: Ref, y: Ref)
+method unchanged(x: Ref, y: Ref) //~ ERROR: assertion failed: a postcondition may not hold
   requires acc(x.f)
   requires x != y ==> acc(y.f)
   ensures acc(x.f)
   ensures x != y ==> acc(y.f)
-  ensures x.f == old(x.f) //~ ERROR: assertion failed
+  ensures x.f == old(x.f) // This does not hold.
 {
   var t: Int := x.f
   x.f := y.f
   y.f := t
 }
 
-method onlyIfTheyDiffer(x: Ref, y: Ref)
+method onlyIfTheyDiffer(x: Ref, y: Ref) //~ ERROR: assertion failed: a postcondition may not hold
   requires acc(x.f)
   requires x != y ==> acc(y.f)
   ensures acc(x.f)
   ensures x != y ==> acc(y.f)
-  ensures x.f == old(y.f) //~ ERROR: assertion failed
+  ensures x.f == old(y.f) // This does not hold.
 {
   if (x != y) { x.f := 0 }
 }
 
-method consistent(x: Ref, y: Ref)
+method consistent(x: Ref, y: Ref) //~ ERROR: assertion failed: a postcondition may not hold
   requires acc(x.f)
   requires x != y ==> acc(y.f)
   ensures acc(x.f)
   ensures x != y ==> acc(y.f)
   ensures x.f == old(y.f)
-  ensures false //~ ERROR: assertion failed
+  ensures false // This does not hold.
 {
   var t: Int := x.f
   x.f := y.f

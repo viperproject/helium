@@ -7,6 +7,7 @@
 //! whatever it needs itself. See the plan's Findings B/C.
 
 use crate::dhash::HashMap;
+use crate::position::Position;
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::error::VerifyError;
@@ -283,6 +284,8 @@ pub(crate) struct SlotRecipe {
     /// this slot included. A walk states them before it builds the slot, so it states
     /// each token of the resource once.
     pub(crate) tokens: BodyRecipe,
+    /// Where the permission is stated.
+    pub(crate) pos: Option<Position>,
 }
 
 /// What distinguishes a single `acc(e.f, p)` from a quantified
@@ -363,6 +366,7 @@ struct PendingSlot {
     elem: Type,
     shape: SlotShape<Val, PermRecipe<Val>>,
     tokens_before: usize,
+    pos: Option<Position>,
 }
 
 /// The recipe under construction during a function's or resource's **single**
@@ -605,6 +609,7 @@ impl RecipeBuilder {
         kind: LocationKind,
         elem: Type,
         shape: SlotShape<Val, PermRecipe<Val>>,
+        pos: Option<Position>,
     ) -> Val {
         let value = self.emit_seed(SeedRef::SlotValue(self.pending_slots.len()));
         self.pending_slots.push(PendingSlot {
@@ -612,6 +617,7 @@ impl RecipeBuilder {
             elem,
             shape,
             tokens_before: self.token_steps.len(),
+            pos,
         });
         value
     }
@@ -665,6 +671,7 @@ impl RecipeBuilder {
                 elem: slot.elem.clone(),
                 shape,
                 tokens: self.slice_with_tokens(&vmir::TRUE, tokens, &mut built)?,
+                pos: slot.pos,
             });
         }
         Ok(ResourceDefinition {

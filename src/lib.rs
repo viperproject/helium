@@ -1,6 +1,7 @@
 pub mod config;
 pub mod peak_memory;
 pub mod pipeline;
+pub mod position;
 /// Deterministic hash maps and sets for the whole crate. `std`'s default hasher
 /// is seeded per process, so iterating a map (candidate chunks, rule matches,
 /// disjuncts) visited entries in a different order on every run, and a few

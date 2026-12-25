@@ -8,9 +8,9 @@ method squares(n: Int) returns (r: Map[Int, Int])
 {
   r := Map[Int, Int]()
   var k: Int := 0
-  while (k < n)
+  while (k < n) //~ ERROR: assertion failed: an invariant may not hold
     invariant 0 <= k && k <= n
-    invariant forall i: Int :: { r[i] } 0 <= i && i < k ==> i in r && r[i] == i * i //~ ERROR: assertion failed
+    invariant forall i: Int :: { r[i] } 0 <= i && i < k ==> i in r && r[i] == i * i // This is not proven.
   {
     r := r[k := k * k]
     k := k + 1

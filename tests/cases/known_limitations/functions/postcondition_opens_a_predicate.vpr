@@ -8,9 +8,9 @@ field f: Int
 
 predicate Cell(x: Ref, i: Int) { acc(x.f) && 0 <= i }
 
-function opens(x: Ref, i: Int): Int //~ ERROR: assertion failed
+function opens(x: Ref, i: Int): Int
   requires Cell(x, i)
-  ensures unfolding Cell(x, i) in 0 <= i
+  ensures unfolding Cell(x, i) in 0 <= i //~ ERROR: assertion failed
 { 1 }
 
 // The same of a method verifies.

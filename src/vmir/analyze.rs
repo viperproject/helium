@@ -345,6 +345,7 @@ mod tests {
             heap: None,
             origin: crate::vmir::Origin::Body,
             kind: InstKind::Pure(Type::Int, PureInst::FunctionCall(call)),
+            pos: None,
         };
         Declaration::Function(Function {
             ty_params: 0.into(),

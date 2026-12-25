@@ -1,12 +1,17 @@
 use derive_generic_visitor::{Drive, DriveMut};
 use lasso::Spur;
 
+use crate::position::Position;
+
 mod exp;
 mod stmt;
 
 pub use exp::*;
 pub use stmt::*;
 
+/// Every node says where it stands: it has a `pos`, or else each of its parts has one, as
+/// the two alternatives of an [`ArgOrType`]. What a pass makes takes the position of what it
+/// is made from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Program(pub Vec<Declaration>);
 
@@ -14,6 +19,7 @@ pub struct Program(pub Vec<Declaration>);
 /// that may contain `.`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Annotation {
+    pub pos: Position,
     pub key: String,
     /// The values, without their quotes or the whitespace after the opening
     /// quote.
@@ -47,13 +53,20 @@ impl Annotations {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Drive, DriveMut)]
-pub enum Ident {
+/// A name, where it is declared or used.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
+pub struct Ident {
+    pub pos: Position,
+    pub name: Name,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
+pub enum Name {
     Raw(String),
     Interned(Spur),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Drive, DriveMut)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct IdnDecl(pub Ident);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
@@ -85,6 +98,7 @@ pub enum DomainElementKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Axiom {
     pub annotations: Annotations,
+    pub pos: Position,
     pub name: Option<IdnDecl>,
     pub exp: ExpBlock,
 }
@@ -92,6 +106,7 @@ pub struct Axiom {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Import {
     pub annotations: Annotations,
+    pub pos: Position,
     pub path: String,
     pub local: bool,
 }
@@ -99,6 +114,7 @@ pub struct Import {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Define {
     pub annotations: Annotations,
+    pub pos: Position,
     pub name: IdnDecl,
     /// `None` if the macro is declared without parentheses. That is not the same as `()`.
     pub args: Option<Vec<IdnDecl>>,
@@ -113,6 +129,7 @@ pub enum ExpOrBlock {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct IdnDeclTyped {
+    pub pos: Position,
     pub idn: IdnDecl,
     pub ty: Type,
 }
@@ -140,7 +157,10 @@ impl ArgOrType {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
-pub struct Block<T>(pub T);
+pub struct Block<T> {
+    pub pos: Position,
+    pub body: T,
+}
 
 pub type ExpBlock = Block<Exp>;
 pub type StmtBlock = Block<Vec<Statement>>;
@@ -154,6 +174,7 @@ pub struct Field {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Domain {
     pub annotations: Annotations,
+    pub pos: Position,
     pub name: IdnDecl,
     pub params: Vec<IdnDecl>,
     pub interpretation: Vec<(Ident, String)>,
@@ -162,6 +183,7 @@ pub struct Domain {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Function {
     pub annotations: Annotations,
+    pub pos: Position,
     pub signature: Signature,
     pub contract: Contract,
     pub body: Option<ExpBlock>,
@@ -169,14 +191,22 @@ pub struct Function {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Contract {
-    pub precondition: Vec<Exp>,
-    pub postcondition: Vec<Exp>,
+    pub precondition: Vec<Clause>,
+    pub postcondition: Vec<Clause>,
     pub decreases: Vec<Decreases>,
+}
+
+/// `requires exp`, `ensures exp` or `invariant exp`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
+pub struct Clause {
+    pub pos: Position,
+    pub exp: Exp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct DomainFunction {
     pub annotations: Annotations,
+    pub pos: Position,
     pub unique: bool,
     pub signature: Signature,
     pub interpretation: Option<String>,
@@ -190,7 +220,13 @@ pub struct Signature {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
-pub enum Type {
+pub struct Type {
+    pub pos: Position,
+    pub kind: TypeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
+pub enum TypeKind {
     Bool,
     Int,
     Real,
@@ -206,6 +242,7 @@ pub enum Type {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Predicate {
     pub annotations: Annotations,
+    pub pos: Position,
     pub signature: Signature,
     pub body: Option<ExpBlock>,
 }
@@ -213,6 +250,7 @@ pub struct Predicate {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Method {
     pub annotations: Annotations,
+    pub pos: Position,
     pub signature: Signature,
     pub contract: Contract,
     pub body: Option<StmtBlock>,
@@ -221,6 +259,7 @@ pub struct Method {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Adt {
     pub annotations: Annotations,
+    pub pos: Position,
     pub name: IdnDecl,
     pub params: Vec<IdnDecl>,
     pub variants: Vec<Variant>,
@@ -237,5 +276,6 @@ pub struct Variant {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct AdtConstructor {
     pub annotations: Annotations,
+    pub pos: Position,
     pub signature: Signature,
 }

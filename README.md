@@ -88,9 +88,9 @@ Useful option:
 cargo run --bin verify -- --breakdown tests/cases/passing/field.vpr
 ```
 
-This prints the verification status of each member and, with `--breakdown`, the slowest verification steps, rule timings, and the time the SMT rung spent building and solving its problems. The SMT rung is on by default; turn it off in the [configuration](#configuration) to see what the e-graph tiers prove on their own.
+This prints the verification status of each member, with the line and column of what could not be proven, and, with `--breakdown`, the slowest verification steps, rule timings, and the time the SMT rung spent building and solving its problems. The SMT rung is on by default; turn it off in the [configuration](#configuration) to see what the e-graph tiers prove on their own.
 
-For tools, `--json` prints one JSON object instead (statuses, phase timings, per-member times, all verifier counters, peak memory, the build's git commit):
+For tools, `--json` prints one JSON object instead (statuses, positions of failures, phase timings, per-member times, all verifier counters, peak memory, the build's git commit):
 
 ```bash
 cargo run --release --bin verify -- --json tests/cases/passing/field.vpr

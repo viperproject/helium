@@ -3464,8 +3464,8 @@ function bad(x: Ref): Int
     let program = lower(input);
     let result = verify_named_function(&program, "bad");
     assert!(
-        matches!(result, Err(ref e) if matches!(e.root_cause(), VerifyError::AssertionFailed)),
-        "expected AssertionFailed on the exit post check, got {result:?}"
+        matches!(result, Err(ref e) if matches!(e.root_cause(), VerifyError::ClauseFailed(_))),
+        "expected ClauseFailed on the exit post check, got {result:?}"
     );
 }
 

@@ -199,11 +199,11 @@ fn provided_names(decl: &Declaration) -> Vec<String> {
 }
 
 fn ident_name(i: &Ident) -> String {
-    match i {
-        Ident::Raw(s) => s.clone(),
+    match &i.name {
+        Name::Raw(s) => s.clone(),
         // Units are built before interning, so this is unreachable in the
         // pipeline; a stable placeholder keeps it total.
-        Ident::Interned(spur) => format!("{spur:?}"),
+        Name::Interned(spur) => format!("{spur:?}"),
     }
 }
 
@@ -212,7 +212,7 @@ fn idents_of(decl: &Declaration) -> HashSet<String> {
     struct Collect(HashSet<String>);
     impl AstVisitor for Collect {
         fn enter_ident(&mut self, i: &Ident) {
-            if let Ident::Raw(s) = i {
+            if let Name::Raw(s) = &i.name {
                 self.0.insert(s.clone());
             }
         }

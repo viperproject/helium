@@ -1,0 +1,213 @@
+// A failure has the line of the innermost expression that it comes from, or else of
+// the statement. Code from the body of a macro has the position of its use.
+//
+// An assertion that is not proven has the line where it starts, without parentheses
+// around it, also if the part that does not hold stands further down. If a contract or
+// a loop has several clauses, the line is that of the member or the loop. A missing
+// permission has a line of its own.
+
+field f: Int
+
+method second_operand_of_a_clause(x: Ref)
+  requires acc(x.f)
+  requires x.f > 0 &&
+    x.f \ (x.f - 1) > 0 //~ ERROR: divisor may be zero
+
+method second_operand_of_a_sum(a: Int, b: Int) {
+  var c: Int := a +
+    a \ b + //~ ERROR: divisor may be zero
+    1
+}
+
+method second_statement(a: Int) {
+  assert a == a
+  assert a > //~ ERROR: assertion failed
+    0
+}
+
+method read_after_a_call(x: Ref)
+  requires acc(x.f)
+{
+  read_after_a_call(x)
+  assert 0 ==
+    x.f //~ ERROR: insufficient permission
+}
+
+method quantified_permission(s: Seq[Ref], n: Int)
+  requires forall i: Int :: { s[i] } 0 <= i && i < |s| ==>
+    acc(s[i].f, n / 2) //~ ERROR: permission may be negative
+
+method guard_of_a_quantified_permission(s: Seq[Ref], n: Int)
+  requires forall i: Int :: { s[i] }
+    0 <= i && i < |s| &&
+    i \ n >= 0 ==> //~ ERROR: divisor may be zero
+    acc(s[i].f)
+
+method body_of_a_quantifier(s: Seq[Ref]) {
+  assert forall i: Int :: { s[i] }
+    0 <= i && i < |s| ==>
+      s[i].f > 0 //~ ERROR: insufficient permission
+}
+
+function id(i: Int): Int
+
+method body_of_an_inner_quantifier(n: Int) {
+  assert forall i: Int :: { id(i) }
+    id(i) == 0 ==>
+      (forall j: Int :: { id(j) }
+        id(j) == 0 ==>
+          i \ n == j) //~ ERROR: divisor may be zero
+}
+
+method negated_clause(a: Int) returns (r: Int)
+  ensures !( //~ ERROR: assertion failed
+    r == a)
+{
+  r := a
+}
+
+method operand_in_parentheses(a: Int, b: Int) {
+  var c: Int := ( //~ ERROR: divisor may be zero
+    a + 1) \ b
+}
+
+function own_postcondition(a: Int): Int
+  ensures result > a //~ ERROR: a postcondition may not hold
+{
+  a
+}
+
+method exhaled_postcondition(a: Int) returns (b: Int)
+  requires a > 0
+  ensures b > a //~ ERROR: a postcondition may not hold
+{
+  b := a
+}
+
+method several_postconditions(a: Int) returns (r: Int) //~ ERROR: a postcondition may not hold
+  requires a > 0
+  ensures r == a
+  ensures r > 1 // This does not hold.
+{
+  r := a
+}
+
+method permission_in_a_later_clause(x: Ref, y: Ref)
+  requires acc(x.f) && acc(y.f, 1/2)
+  ensures acc(x.f)
+  ensures acc(y.f) //~ ERROR: insufficient permission
+{ }
+
+function several_postconditions_of_a_function(a: Int): Int //~ ERROR: a postcondition may not hold
+  requires a > 0
+  ensures result > 0
+  ensures result > 1 // This does not hold.
+{
+  a
+}
+
+// A permission that is missing is found before a condition that is not proven.
+method clause_and_permission(x: Ref, a: Int)
+  requires a > 0
+  ensures a > 1
+  ensures acc(x.f) //~ ERROR: insufficient permission
+{ }
+
+method second_part_of_an_assertion(a: Int)
+  requires a > 0
+{
+  assert a > 0 && //~ ERROR: assertion failed
+    a > 1 // This does not hold.
+}
+
+method several_invariants(a: Int)
+  requires a > 0
+{
+  var i: Int := a
+  while (i > 1) //~ ERROR: an invariant may not hold
+    invariant i > 0
+    invariant i > 1 || i == a // This does not hold.
+  {
+    i := i - 1
+  }
+}
+
+method needs_two(a: Int)
+  requires a > 0
+  requires a > 1
+
+method with_a_pair(a: Int)
+  requires [true, a > 0]
+
+// What the contract of another member asks for is named at the call.
+method call(a: Int)
+  requires a > 0
+{
+  needs_two(a) //~ ERROR: assertion failed
+}
+
+method call_with_a_pair(a: Int) {
+  with_a_pair(a) //~ ERROR: assertion failed
+}
+
+method invariant_on_entry(a: Int) {
+  var i: Int := a
+  while (i > 0)
+    invariant i >= 0 //~ ERROR: an invariant may not hold
+  {
+    i := i - 1
+  }
+}
+
+method invariant_after_an_iteration(x: Ref)
+  requires acc(x.f)
+{
+  while (true)
+    invariant acc(x.f) //~ ERROR: insufficient permission
+  {
+    exhale acc(x.f)
+  }
+}
+
+method condition_of_elseif(a: Int, b: Int) {
+  if (a > 0) {
+  } elseif (a \ b > 0) { //~ ERROR: divisor may be zero
+  }
+}
+
+function get(x: Ref): Int
+  requires acc(x.f) && x.f > 0
+{
+  x.f
+}
+
+// A contract with a pair is lowered where it is used. What fails is the precondition of `get`,
+// and the call of it in this contract is named.
+method call_in_a_contract_with_a_pair(x: Ref)
+  requires acc(x.f) && x.f > 0
+  ensures [true, acc(x.f) &&
+    get(x) > 0] //~ ERROR: assertion failed
+{
+  x.f := 0
+}
+
+define positive(a) a >= a &&
+  a > 0
+
+define check(a) {
+  assert a == a
+  assert positive(a)
+}
+
+method macro_for_an_expression(a: Int) {
+  assert positive(a) //~ ERROR: assertion failed
+}
+
+method macro_for_statements(a: Int) {
+  check(a) //~ ERROR: assertion failed
+}
+
+method argument_of_a_macro(a: Int, b: Int) {
+  check(
+    a \ b) //~ ERROR: divisor may be zero
+}
