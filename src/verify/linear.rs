@@ -35,9 +35,9 @@
 //! - Only a goal is ever proved. From `i < j` and `j < n`, nobody learns `i < n` where it
 //!   is the condition of a quantifier, of a quantified permission or of a `? :`.
 //! - Known comparisons that contradict each other prove a goal only if the search from it
-//!   reaches the contradiction, or if the goal is `false`. A known comparison that cannot
-//!   hold on its own, as `x < x`, or two between the same places that exclude each other, as
-//!   `x < y` and `y < x`, prove every goal that has a comparison.
+//!   or for a `!=` reaches the contradiction, or if the goal is `false`. A known comparison
+//!   that cannot hold on its own, as `x < x`, or two between the same places that exclude each
+//!   other, as `x < y` and `y < x`, prove every goal that has a comparison.
 //!
 //! Rules that derive every comparison in the e-graph would find both, but derive all pairs
 //! of a chain, which few goals need.
@@ -116,7 +116,8 @@ pub(crate) fn prove(
         let goals = goals.flat_map(|c| lines.steps_of(c));
         let goals = goals.map(|step| same.step(&step));
         let unequal = steps.useful(lines.unequal(&same), goals);
-        if steps.tighten(unequal) && proven(&steps) {
+        let unequal = unequal.into_iter().map(|(_, c)| lines.both_steps(&same, c));
+        if steps.tighten(unequal.collect()) && proven(&steps) {
             return Some(proof);
         }
     }
@@ -651,24 +652,38 @@ impl<'g> Lines<'g> {
         (steps, same)
     }
 
-    /// Each known `a != b` as `a <= b` and `a < b`, and the same the other way round.
-    fn unequal(&self, same: &Same) -> Vec<[Step; 2]> {
+    /// Each known `a != b`, and the same the other way round, with the places of the steps for
+    /// `a <= b`. Without the steps: there can be very many, and few are used.
+    fn unequal(&self, same: &Same) -> Vec<([Place; 2], Below)> {
         let both = self.unequal.iter().flat_map(|[a, b]| [(*a, *b), (*b, *a)]);
-        let steps = both.flat_map(|(a, b)| {
-            let steps = |strict| {
-                self.steps_of(&Comparison {
-                    a,
-                    b,
-                    strict,
-                    int: false,
-                    equal: false,
-                })
-            };
-            steps(false).into_iter().zip(steps(true))
+        let all = both.flat_map(|(a, b)| {
+            let below = |as_is| Below { a, b, as_is };
+            let step = self
+                .unknowns(a, b)
+                .map(|(_, x)| (x.map(alone), below(false)));
+            let as_is = self.places_as_is(a, b).map(|places| (places, below(true)));
+            step.into_iter().chain(as_is)
         });
-        steps
-            .map(|(weak, strict)| [same.step(&weak), same.step(&strict)])
+        all.map(|(places, below)| (places.map(|x| same.place(x)), below))
             .collect()
+    }
+
+    /// The steps for `a <= b` and for `a < b`.
+    fn both_steps(&self, same: &Same, Below { a, b, as_is }: Below) -> [Step; 2] {
+        [false, true].map(|strict| {
+            let c = Comparison {
+                a,
+                b,
+                strict,
+                int: false,
+                equal: false,
+            };
+            let step = match as_is {
+                true => self.step_as_is(&c),
+                false => self.step(&c),
+            };
+            same.step(&step.expect("a step with places"))
+        })
     }
 
     /// All steps that say what `c` does. There is at least one: where the factors differ, as in
@@ -681,16 +696,8 @@ impl<'g> Lines<'g> {
     /// added to them. `None` if both factors are 1 or both places are the same:
     /// [`Self::step`] then says all there is.
     fn step_as_is(&self, c: &Comparison) -> Option<Step> {
+        let [low, high] = self.places_as_is(c.a, c.b)?;
         let (a, b) = (self.line(c.a), self.line(c.b));
-        let place = |line: &Line| {
-            let (k, x) = line.x.as_ref()?;
-            let factor = if k.is_one() { 0 } else { self.factors[k] };
-            Some((x.class, factor))
-        };
-        let (low, high) = (place(a), place(b));
-        if low == high || [low, high].iter().flatten().all(|(_, factor)| *factor == 0) {
-            return None;
-        }
         let whole = |line: &Line| match &line.x {
             Some((k, x)) => x.int && k.is_integer(),
             None => true,
@@ -704,36 +711,64 @@ impl<'g> Lines<'g> {
         Some(Step { low, high, by })
     }
 
+    fn places_as_is(&self, a: Id, b: Id) -> Option<[Place; 2]> {
+        let places = [a, b].map(|x| {
+            let (k, x) = self.line(x).x.as_ref()?;
+            let factor = if k.is_one() { 0 } else { self.factors[k] };
+            Some((x.class, factor))
+        });
+        let alone = places.iter().flatten().all(|(_, factor)| *factor == 0);
+        (places[0] != places[1] && !alone).then_some(places)
+    }
+
     /// `c` as a step between its unknowns, or between one and zero. `None` if they are two
     /// with different factors.
     fn step(&self, c: &Comparison) -> Option<Step> {
-        let (a, b) = (self.line(c.a), self.line(c.b));
-        // `b - a` is `k * (x - y) + rest`, where no unknown stands for zero.
-        let (k, x, y) = match (&b.x, &a.x) {
-            (Some((k, x)), Some((l, y))) if x == y => (k - l, Some(*x), None),
-            (Some((k, x)), Some((l, y))) if k == l => (k.clone(), Some(*x), Some(*y)),
-            (Some(_), Some(_)) => return None,
-            (Some((k, x)), None) => (k.clone(), Some(*x), None),
-            (None, Some((l, y))) => (-l, Some(*y), None),
-            (None, None) => (BigRational::zero(), None, None),
-        };
-        let rest = &b.c - &a.c;
-        let (k, x) = if k.is_zero() {
-            (BigRational::one(), None)
-        } else {
-            (k, x)
-        };
-        let whole = [x, y].iter().flatten().all(|x| x.int);
-        let by = Height::new(-rest / k.abs(), c.strict, whole);
-        let [x, y] = [x, y].map(|x| x.map(|x| (x.class, 0)));
-        let (low, high) = if k.is_positive() { (y, x) } else { (x, y) };
+        let (k, unknowns) = self.unknowns(c.a, c.b)?;
+        let above = &self.line(c.a).c - &self.line(c.b).c;
+        let whole = unknowns.iter().flatten().all(|x| x.int);
+        let by = Height::new(above / k, c.strict, whole);
+        let [low, high] = unknowns.map(alone);
         Some(Step { low, high, by })
     }
+
+    /// `b - a` is `k * (high - low)` and a number, for the returned `(k, [low, high])`. `k` is
+    /// positive, and no unknown stands for zero.
+    fn unknowns(&self, a: Id, b: Id) -> Option<(BigRational, [Option<Unknown>; 2])> {
+        let (a, b) = (self.line(a), self.line(b));
+        let (k, low, high) = match (&a.x, &b.x) {
+            (Some((l, y)), Some((k, x))) if x == y => (k - l, None, Some(*x)),
+            (Some((l, y)), Some((k, x))) if k == l => (k.clone(), Some(*y), Some(*x)),
+            (Some(_), Some(_)) => return None,
+            (None, Some((k, x))) => (k.clone(), None, Some(*x)),
+            (Some((l, y)), None) => (l.clone(), Some(*y), None),
+            (None, None) => (BigRational::zero(), None, None),
+        };
+        Some(if k.is_zero() {
+            (BigRational::one(), [None, None])
+        } else if k.is_negative() {
+            (-k, [high, low])
+        } else {
+            (k, [low, high])
+        })
+    }
+}
+
+/// That `a <= b`, by [`Lines::step_as_is`] if `as_is`, and by [`Lines::step`] if not.
+struct Below {
+    a: Id,
+    b: Id,
+    as_is: bool,
 }
 
 /// `Some((x, i))` is the unknown `x` times the factor with index `i` in [`Lines::factors`],
 /// where 0 is the factor 1. `None` is zero.
 type Place = Option<(Id, u32)>;
+
+/// The place of `x` without a factor.
+fn alone(x: Option<Unknown>) -> Place {
+    x.map(|x| (x.class, 0))
+}
 
 /// `high >= low + by`.
 #[derive(Clone)]
@@ -823,10 +858,14 @@ impl Same {
     /// `step` between those that stand for its two.
     fn step(&self, step: &Step) -> Step {
         Step {
-            low: step.low.map(|(x, factor)| (self.find(x), factor)),
-            high: step.high.map(|(x, factor)| (self.find(x), factor)),
+            low: self.place(step.low),
+            high: self.place(step.high),
             by: step.by.clone(),
         }
+    }
+
+    fn place(&self, place: Place) -> Place {
+        place.map(|(x, factor)| (self.find(x), factor))
     }
 }
 
@@ -857,12 +896,15 @@ impl Steps {
     /// Whether `goal` follows.
     fn give(&self, goal: &Step) -> bool {
         self.impossible
-            || self.climb([goal.low], |place, height| {
-                place == goal.high && *height >= goal.by
-            })
+            || self
+                .climb([goal.low], |place, height| {
+                    place == goal.high && *height >= goal.by
+                })
+                .1
+                != End::Top
     }
 
-    /// Drops most of the `unequal`, given as `a <= b` and `a < b`, that cannot help to prove
+    /// Drops most of the `unequal`, given as the places of `a` and `b`, that cannot help to prove
     /// one of the `goals` or `false`. [`Self::tighten`] asks all it is given again and again.
     ///
     /// `a < b` is kept if there is a step from or to both, and
@@ -875,15 +917,15 @@ impl Steps {
     /// `b` already. The exception is an `a` that leads to a circle that climbs. There all that
     /// starts at `a` follows without `a < b`, too. Leaving it out can only miss that it and a
     /// step from `b` to `a` exclude each other ([`Self::add`]).
-    fn useful(
+    fn useful<T>(
         &self,
-        mut unequal: Vec<[Step; 2]>,
+        mut unequal: Vec<([Place; 2], T)>,
         goals: impl Iterator<Item = Step>,
-    ) -> Vec<[Step; 2]> {
+    ) -> Vec<([Place; 2], T)> {
         // Mostly this leaves none. Nothing leads to or from a place without steps, but a known
         // equality can have made the two sides one place: then `a < a` is a contradiction.
         let known = |place: &Place| self.from.contains_key(place);
-        unequal.retain(|[Step { low, high, .. }, _]| low == high || known(low) && known(high));
+        unequal.retain(|([low, high], _)| low == high || known(low) && known(high));
         if unequal.is_empty() {
             return unequal;
         }
@@ -894,44 +936,87 @@ impl Steps {
         with_goals.extend(goals.map(|goal| (goal.high, goal.low)));
         // One place twice is always kept. It has no group if it has no steps.
         let group = groups(&with_goals);
-        unequal.retain(|[Step { low, high, .. }, _]| group.get(low) == group.get(high));
+        unequal.retain(|([low, high], _)| group.get(low) == group.get(high));
         if unequal.is_empty() {
             return unequal;
         }
         // A group has a higher number than those it leads to.
         let group = groups(&chains);
-        unequal.retain(|[Step { low, high, .. }, _]| group.get(low) >= group.get(high));
+        unequal.retain(|([low, high], _)| group.get(low) >= group.get(high));
         unequal
     }
 
     /// Adds `a < b` for each of the `unequal`, given as `a <= b` and `a < b`, whose
     /// `a <= b` follows. One can bring out another: `0 <= x`, `x != 0` and `x != 1` give
-    /// `2 <= x`. Whether any was added.
+    /// `2 <= x`. Whether more follows than before.
+    ///
+    /// They are asked in turn until a round brings nothing new. A search stops where it has
+    /// the answer. How far up it got, there and on the way, stays true when steps are added, so
+    /// it answers for others with the same start too. Those that also end at the same place are
+    /// taken from the lowest up: `0 <= x` and `x != 0`, `x != 1`, .. need one search, in
+    /// whatever order they are known. No round searches more often than once for each.
     fn tighten(&mut self, mut unequal: Vec<[Step; 2]>) -> bool {
-        let mut added = false;
+        // The open ones between two places, the lowest last.
+        let mut between: HashMap<[Place; 2], Vec<[Height; 2]>> = HashMap::default();
+        for [weak, strict] in &unequal {
+            let open = between.entry([weak.low, weak.high]).or_default();
+            open.push([weak.by.clone(), strict.by.clone()]);
+        }
+        for open in between.values_mut() {
+            open.sort_unstable_by(|a, b| b.cmp(a));
+        }
+        let mut added = 0;
+        // The last search from each place, and what `added` was then if it found all there is.
+        let mut searches: HashMap<Place, (Heights, Option<usize>)> = HashMap::default();
         loop {
-            let before = unequal.len();
-            unequal.retain(|[weak, strict]| {
-                let follows = self.give(weak);
-                if follows {
-                    self.add(strict.clone());
+            let before = added;
+            unequal.retain(|[Step { low, high, by }, _]| {
+                let is_open =
+                    |open: &[[Height; 2]]| open.last().is_some_and(|[weak, _]| weak <= by);
+                if self.impossible || !is_open(&between[&[*low, *high]]) {
+                    return false;
                 }
-                !follows
+                let (heights, all) = searches.entry(*low).or_default();
+                let enough = |place, height: &Height| place == *high && height >= by;
+                if !heights.get(high).is_some_and(|(at, _)| at >= by) && *all != Some(added) {
+                    let (found, end) = self.climb([*low], enough);
+                    *all = (end == End::Top).then_some(added);
+                    self.impossible |= end == End::Circle;
+                    // Only what is asked for, as there can be as many starts as places.
+                    let asked = |place| between.contains_key(&[*low, place]);
+                    *heights = found.into_iter().filter(|(x, _)| asked(*x)).collect();
+                }
+                let Some((at, _)) = heights.get_mut(high) else {
+                    return true;
+                };
+                let open = between.get_mut(&[*low, *high]).expect("each is in it");
+                let found = at.clone();
+                let waiting = open.len();
+                while let Some([_, strict]) = open.pop_if(|[weak, _]| weak <= at) {
+                    *at = strict.max(at.clone());
+                }
+                if open.len() < waiting {
+                    // Also where the search got as high without it: a step back can exclude it.
+                    let [low, high] = [*low, *high];
+                    let by = at.clone();
+                    self.add(Step { low, high, by });
+                    added += usize::from(*at > found);
+                }
+                is_open(open)
             });
-            if unequal.len() == before {
-                return added;
+            if self.impossible || added == before {
+                return self.impossible || added > 0;
             }
-            added = true;
         }
     }
 
     /// Whether no numbers satisfy all steps.
     fn contradictory(&self) -> bool {
-        self.impossible || self.climb(self.from.keys().copied(), |_, _| false)
+        self.impossible || self.climb(self.from.keys().copied(), |_, _| false).1 == End::Circle
     }
 
-    /// Climbs from `starts` as high as the steps lead. Whether that reaches a place and
-    /// height that are `enough`, or shows that the steps contradict each other.
+    /// Climbs from `starts` as high as the steps lead, until that reaches a place and height
+    /// that are `enough`, or shows that the steps contradict each other.
     ///
     /// This is the Bellman-Ford algorithm with a queue. A place is left again only after
     /// it was reached at a greater height. So a chain that comes back to a place has
@@ -942,16 +1027,15 @@ impl Steps {
         &self,
         starts: impl IntoIterator<Item = Place>,
         enough: impl Fn(Place, &Height) -> bool,
-    ) -> bool {
-        // The greatest height of each place, and the length of the chain that gave it.
-        let mut best: HashMap<Place, (Height, usize)> = HashMap::default();
+    ) -> (Heights, End) {
+        let mut best = Heights::default();
         let mut open = VecDeque::new();
         let mut is_open = HashSet::default();
         for start in starts {
-            if enough(start, &Height::zero()) {
-                return true;
-            }
             best.insert(start, (Height::zero(), 0));
+            if enough(start, &Height::zero()) {
+                return (best, End::Enough);
+            }
             is_open.insert(start);
             open.push_back(start);
         }
@@ -964,17 +1048,36 @@ impl Steps {
                     continue;
                 }
                 let length = length + 1;
-                if length >= self.from.len() || enough(*high, &height) {
-                    return true;
+                if length >= self.from.len() {
+                    return (best, End::Circle);
                 }
+                let end = enough(*high, &height);
                 best.insert(*high, (height, length));
+                if end {
+                    return (best, End::Enough);
+                }
                 if is_open.insert(*high) {
                     open.push_back(*high);
                 }
             }
         }
-        false
+        (best, End::Top)
     }
+}
+
+/// The greatest height of each place that a climb has found, and the length of the chain that
+/// gave it.
+type Heights = HashMap<Place, (Height, usize)>;
+
+/// Why a climb ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// The steps lead no higher.
+    Top,
+    /// It got as high as was asked for.
+    Enough,
+    /// It came back to a place above itself, so no numbers satisfy all steps.
+    Circle,
 }
 
 /// A number for each place in `steps`. Two have the same if each leads to the other. If only
@@ -1304,6 +1407,10 @@ mod tests {
         }
     }
 
+    fn with_places(steps: [Step; 2]) -> ([Place; 2], [Step; 2]) {
+        ([steps[0].low, steps[0].high], steps)
+    }
+
     /// The `!=` that [`Steps::useful`] leaves out change no answer: three numbers, between each
     /// two no step, `a <= b` or `a - 1 <= b`, any `!=`, and the goal that the first is below the
     /// second.
@@ -1331,13 +1438,13 @@ mod tests {
                 let all = all.filter(|(i, _)| unequal >> i & 1 == 1);
                 let all = all.flat_map(|(_, (a, b))| [(*a, *b), (*b, *a)]);
                 let all = all.map(|(a, b)| [step(a, b, 0, false), step(a, b, 0, true)]);
-                let all: Vec<_> = all.collect();
+                let all: Vec<_> = all.map(with_places).collect();
                 let useful = steps.useful(all.clone(), std::iter::once(goal.clone()));
                 left_out += all.len() - useful.len();
                 let for_false = steps.useful(all.clone(), std::iter::empty());
-                let answer = |unequal| {
+                let answer = |unequal: Vec<(_, [Step; 2])>| {
                     let mut steps = steps.clone();
-                    steps.tighten(unequal);
+                    steps.tighten(unequal.into_iter().map(|(_, steps)| steps).collect());
                     (steps.give(&goal), steps.contradictory())
                 };
                 let with_all = answer(all);
@@ -1362,12 +1469,88 @@ mod tests {
         steps.add(step(0, 1, false));
         steps.add(step(1, 2, false));
         let unequal = [(0, 1), (1, 0), (1, 2), (2, 1), (0, 2), (2, 0)];
-        let unequal = unequal.map(|(a, b)| [step(a, b, false), step(a, b, true)]);
+        let unequal = unequal.map(|(a, b)| with_places([step(a, b, false), step(a, b, true)]));
         let useful = steps.useful(unequal.to_vec(), std::iter::once(step(0, 1, true)));
-        let [[weak, _]] = &useful[..] else {
+        let [(places, _)] = &useful[..] else {
             panic!("{} are left", useful.len());
         };
-        assert_eq!((weak.low, weak.high), (Some((Id(0), 0)), Some((Id(1), 0))));
+        assert_eq!(*places, [Some((Id(0), 0)), Some((Id(1), 0))]);
+    }
+
+    /// [`Steps::tighten`] adds what searching for each `!=` again and again does: two numbers and
+    /// zero, between each two some steps, and any of `x != k`, `y != k` and `x != y + k`.
+    #[test]
+    fn chains_at_once() {
+        /// Each `!=` by a search of its own, until none adds anything.
+        fn one_by_one(steps: &mut Steps, mut unequal: Vec<[Step; 2]>) {
+            loop {
+                let before = unequal.len();
+                unequal.retain(|[weak, strict]| {
+                    let follows = steps.give(weak);
+                    if follows {
+                        steps.add(strict.clone());
+                    }
+                    !follows
+                });
+                if unequal.len() == before {
+                    return;
+                }
+            }
+        }
+        let place = |i: usize| (i > 0).then(|| (Id::from(i), 0));
+        let pairs = [(0, 1), (1, 0), (0, 2), (2, 0), (1, 2), (2, 1)];
+        let (mut chains, mut contradictions) = (0, 0);
+        for whole in [true, false] {
+            let height =
+                |by: i64, strict| Height::new(BigRational::from_integer(by.into()), strict, whole);
+            // For each pair no step, or one by -2 or 1, as a number to the base three.
+            for known in (0..3_u32.pow(6)).step_by(5) {
+                let mut steps = Steps::default();
+                for (i, (a, b)) in (0..).zip(pairs) {
+                    let by = i64::from(known / 3_u32.pow(i) % 3);
+                    if by > 0 {
+                        let [low, high] = [a, b].map(place);
+                        let by = height(3 * by - 5, false);
+                        steps.add(Step { low, high, by });
+                    }
+                }
+                // Whether `b != a + k`, for three pairs and `k` from 0 to 2. All 2^9 of them, and
+                // each `known`, would take minutes.
+                for unequal in (known % 31..1 << 9).step_by(31) {
+                    let all = (0..9).filter(|i| unequal >> i & 1 == 1);
+                    let all = all.flat_map(|i| {
+                        let ((a, b), k) = (pairs[i / 3 * 2], (i % 3) as i64);
+                        let [a, b] = [a, b].map(place);
+                        [(a, b, k), (b, a, -k)].map(|(low, high, by)| {
+                            [false, true].map(|strict| {
+                                let by = height(by, strict);
+                                Step { low, high, by }
+                            })
+                        })
+                    });
+                    let all: Vec<_> = all.collect();
+                    let [mut slow, mut fast] = [(); 2].map(|()| steps.clone());
+                    one_by_one(&mut slow, all.clone());
+                    fast.tighten(all);
+                    assert_eq!(slow.contradictory(), fast.contradictory());
+                    if slow.contradictory() {
+                        assert!(fast.impossible || !slow.impossible);
+                        contradictions += 1;
+                        continue;
+                    }
+                    for (low, high) in pairs {
+                        let far = |steps: &Steps| {
+                            let (heights, _) = steps.climb([place(low)], |_, _| false);
+                            Some(heights.get(&place(high))?.0.clone())
+                        };
+                        assert_eq!(far(&slow), far(&fast));
+                        let two_more = far(&steps).map(|at| &at + &height(2, false));
+                        chains += usize::from(two_more.is_some_and(|two| far(&fast) >= Some(two)));
+                    }
+                }
+            }
+        }
+        assert!(chains > 0 && contradictions > 0);
     }
 
     /// `x == 5` as a fact: for terms of `x`, against another number, and not as something

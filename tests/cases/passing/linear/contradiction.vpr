@@ -35,3 +35,11 @@ method chain_too_long(a: Int, b: Int, c: Int, d: Int, u: Int, v: Int) {
     assert u < v
   }
 }
+
+// `y` is below `x` by two at least, so `x != y` says nothing new. Used all the same, it
+// gives `y < x`, which excludes `x + 1 < y`.
+method nothing_new(x: Int, y: Int, u: Int, v: Int) {
+  inhale 1 <= x && x + 1 < y && y <= -1
+  inhale x != y
+  assert u < v
+}
