@@ -828,6 +828,30 @@ pub(super) fn qp_perm_at(ctx: &mut VerifyContext<'_>, chunk: &QuantChunk, addr: 
     chunk.gate(ctx, bare)
 }
 
+/// Whether the two sets are one, stated twice: at the same binders they have the same address and
+/// the same amount, as one term each. Then these are the same at every location, on every path, and
+/// nothing has to be shown for that. Their values are not compared. `false` says nothing.
+pub(super) fn same_set(
+    ctx: &mut VerifyContext<'_>,
+    x: &QuantChunk,
+    y: &QuantChunk,
+) -> Result<bool, VerifyError> {
+    if x.q.bound != y.q.bound || x.q.loc_ty != y.q.loc_ty {
+        return Ok(false);
+    }
+    ctx.pause_recipe(|ctx| {
+        ctx.with_scratch_graph(|ctx| {
+            let any = fresh_binders(ctx, &x.q);
+            let mut at = |set: &QuantChunk| {
+                let at = eval_qp_instance(ctx, &set.caps, &set.q, &any, &set.eval_pc())?;
+                let held = set.gate(ctx, at.perm).to_id();
+                Ok([at.addr, held].map(|id| ctx.egraph.find(id)))
+            };
+            Ok(at(x)? == at(y)?)
+        })
+    })
+}
+
 /// Whether the amount of `set` says by its terms that it is not negative at any location,
 /// where `region` holds.
 pub(super) fn never_negative(
@@ -1004,7 +1028,8 @@ pub(super) fn covered_by_sum(
 }
 
 /// `heap` after `exhaled` was taken from it, which it is known to have ([`covered_by_sum`]).
-/// `cover`: the chunk set that has it by itself, if one is known to.
+/// `cover`: the chunk set that has it by itself, if one is known to. `whole`: the one that it is,
+/// stated again ([`same_set`]).
 ///
 /// When the exhale takes everything that a set was given, and no more (the usual hand-off of a
 /// whole set to a loop or a callee), that set is dropped instead ([`handed_over`]).
@@ -1013,6 +1038,7 @@ pub(super) fn take_quantified(
     heap: &Heap,
     kind: &LocationKind,
     cover: Option<usize>,
+    whole: Option<usize>,
     exhaled: QuantChunk,
 ) -> Result<Heap, VerifyError> {
     let sets = match cover {
@@ -1020,7 +1046,8 @@ pub(super) fn take_quantified(
         None => 0..heap.qp_chunks_of(kind).len(),
     };
     for i in sets {
-        if handed_over(ctx, heap, kind, i, cover.is_some(), &exhaled)? {
+        let known = (cover.is_some(), whole == Some(i));
+        if handed_over(ctx, heap, kind, i, known, &exhaled)? {
             return Ok(heap.with_qp_chunk_removed(kind, i));
         }
     }
@@ -1044,9 +1071,10 @@ pub(super) fn take_quantified(
 /// since the set came the others had enough. If the set has enough `alone`, with these takes
 /// counted against it, then they took nothing at its locations.
 ///
-/// "Equal" is two questions, each about the locations of which the one has something: that the
-/// other has as much there. So one that has nothing where the other has something is found. If the
-/// set has enough `alone`, one of the two is answered.
+/// If they are the `same` set, stated twice, they are equal. Otherwise "equal" is two questions,
+/// each about the locations of which the one has something: that the other has as much there. So
+/// one that has nothing where the other has something is found. If the set has enough `alone`, one
+/// of the two is answered.
 ///
 /// Each question is a probe: on `false` the set stays, and the take is recorded.
 fn handed_over(
@@ -1054,7 +1082,7 @@ fn handed_over(
     heap: &Heap,
     kind: &LocationKind,
     i: usize,
-    alone: bool,
+    (alone, same): (bool, bool),
     exhaled: &QuantChunk,
 ) -> Result<bool, VerifyError> {
     let set = &heap.qp_chunks_of(kind)[i];
@@ -1063,13 +1091,13 @@ fn handed_over(
         let set = set.clone();
         move |ctx: &mut VerifyContext<'_>, addr| PermSum::of(&qp_perm_at(ctx, &set, addr))
     };
-    if !set_within(ctx, set, &heap.region, &mut of(exhaled), asks, effort)? {
+    if !same && !set_within(ctx, set, &heap.region, &mut of(exhaled), asks, effort)? {
         return Ok(false);
     }
     if alone {
         return Ok(true);
     }
-    if !set_within(ctx, exhaled, &heap.region, &mut of(set), asks, effort)? {
+    if !same && !set_within(ctx, exhaled, &heap.region, &mut of(set), asks, effort)? {
         return Ok(false);
     }
     for take in heap.takes_of(kind).iter().filter(|t| t.after(set.since())) {

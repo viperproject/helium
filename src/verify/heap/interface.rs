@@ -51,7 +51,7 @@ use crate::verify::heap::algebra::{
 use crate::verify::heap::amount;
 use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::quantified_permissions::{
-    covered_by_sum, find_covering_qp, lies_within, never_negative, quant_chunk_from_caps,
+    covered_by_sum, find_covering_qp, lies_within, never_negative, quant_chunk_from_caps, same_set,
     take_quantified,
 };
 use crate::verify::heap::value::{Map, assert_no_recipe_walk};
@@ -578,21 +578,41 @@ impl Heap {
                 (self.spread_map(ctx, &kind, pc)?, 0..sets)
             }
         };
-        self.hand_over(ctx, &kind, givers, pc)?;
+        self.hand_over(ctx, &kind, givers.clone(), pc)?;
         // As for one location ([`Heap::taken_of`]). A `wildcard` counts everywhere: it is no
         // more than what was held only where `pc` holds (`view::bound_wildcard_take`).
+        // The amounts of a set that is held are not negative.
         let front = self.in_front(ctx, pc, front);
-        if !exhaled.caps.is_wildcard()
+        let mut whole = self.stated_again(ctx, &kind, &givers, &exhaled)?;
+        if whole.is_none()
+            && !exhaled.caps.is_wildcard()
             && !front.is_empty()
             && !never_negative(ctx, &exhaled, &self.region)?
         {
             let front = front.iter();
             exhaled = front.fold(exhaled, |taken, &lit| taken.under(ctx, lit));
+            whole = self.stated_again(ctx, &kind, &givers, &exhaled)?;
         }
         // Recorded as taken it is never read by a recipe.
         exhaled.value_map = Value::plain(value.id);
-        let heap = take_quantified(ctx, self, &kind, cover, exhaled)?;
+        let heap = take_quantified(ctx, self, &kind, cover, whole, exhaled)?;
         Ok((heap, value))
+    }
+
+    /// The first of these sets that `set` is, stated again ([`same_set`]).
+    fn stated_again(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        kind: &LocationKind,
+        of: &std::ops::Range<usize>,
+        set: &super::QuantChunk,
+    ) -> Result<Option<usize>, VerifyError> {
+        for i in of.clone() {
+            if same_set(ctx, &self.qp_chunks_of(kind)[i], set)? {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
     }
 
     /// The demanded set `spec` under the effective `pc`, and which holders

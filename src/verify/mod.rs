@@ -112,6 +112,10 @@
 //! it. An `exhale` asserts these conditions right after it has taken the permissions
 //! (`declaration::walk_footprint`). An `inhale` only names them, as one Boolean, and
 //! `vmir::check` rejects one without an `assume` of it right behind.
+//! Until an `exhale` has asserted them, what it took counts only where they hold
+//! (`heap::Heap::taken_of`, `heap::Heap::take_set`). The exception is an amount that is known not
+//! to be negative: by its terms, or because the same set is held. So code that reads a heap may
+//! rely on every amount in it, given or taken, not being negative, without a check.
 //!
 //! **The solver does not double-check the e-graph.** It gets the terms of the unit's
 //! e-graph and which of them are equal as facts, so a wrong rule or union is wrong in

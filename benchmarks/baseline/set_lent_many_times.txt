@@ -1,0 +1,16 @@
+saturations=50
+reduces=2
+sat_iterations=533
+egraph_nodes_peak=188
+egraph_classes_peak=99
+rule_applications=2077
+prove_calls=94
+prove_probe=4
+rule.accessor=653
+rule.compare-arguments=54
+rule.eq-mirror=34
+rule.forall-instantiate=70
+rule.is=0
+rule.lt-asymmetry=38
+rule.proj=579
+rule.proj-ite-demand=649
