@@ -634,7 +634,7 @@ impl<'b> EGraph<'b> {
     }
 
     /// Run the rules of `phase` once. Whether anything changed. Costs nothing if no row
-    /// that they read has changed and no instance is waiting.
+    /// has changed since it last ran and no instance is waiting.
     fn step(&mut self, phase: Phase, log: &mut Saturation) -> bool {
         let start = Instant::now();
         let before = (self.rows.now(), self.host.absorbed().len());

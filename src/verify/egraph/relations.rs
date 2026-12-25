@@ -6,7 +6,7 @@
 //! the [`Host`] alone to say: there is one union-find, and its log of absorbed ids is
 //! all that this side needs to follow it.
 //!
-//! What makes it fast is that nothing is ever searched for in vain:
+//! What makes it fast is that it hardly ever searches in vain:
 //!
 //! - For every class there is a list of the places it occurs at, by table and column.
 //!   So a union visits the rows that mention the class that went away, and a join goes
@@ -19,7 +19,7 @@
 //! rule states them, that matches a row changed since the rule last ran. An atom sees a
 //! change of a row only if it reads the column that changed.
 //!
-//! All of it is flat vectors, so copying a graph copies a few blocks of memory.
+//! Nearly all of it is flat vectors, so copying a graph copies a few blocks of memory.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -538,7 +538,7 @@ impl Relations {
     fn link(&mut self, cell: u32, place: u32, column: Column) {
         let word = self.cells[cell as usize].word;
         let Some(at) = self.bucket(place, column, word) else {
-            let new = self.buckets.len() as u32;
+            let new = u32::try_from(self.buckets.len()).expect("fewer than 2^32 buckets");
             let next = if column == Column::Class {
                 let class = word as usize;
                 if self.of_class.len() <= class {
@@ -1036,7 +1036,7 @@ impl Join<'_> {
 
     fn extend(&mut self, steps: &[Step]) {
         let Some((step, rest)) = steps.split_first() else {
-            let start = self.found.words.len() as u32;
+            let start = u32::try_from(self.found.words.len()).expect("fewer than 2^32 words");
             self.found.words.extend_from_slice(&self.bound);
             self.found.found.push((self.id, start));
             return;
