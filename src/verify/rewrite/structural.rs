@@ -55,6 +55,7 @@ pub(crate) fn static_rule_names() -> Vec<String> {
     names
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Prims {
     /// Whether two values exclude each other.
     differ: ExternalFunctionId,

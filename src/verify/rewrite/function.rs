@@ -37,6 +37,7 @@ use crate::verify::egraph::{EGraph, Id, Phase, Table, Term, action};
 use crate::verify::lang::{FuncId, RecipeId};
 use crate::verify::rewrite::{PreparedTerm, PreparedTrigger};
 
+#[derive(Clone, Copy)]
 pub(crate) struct Actions {
     /// `(axiom, generation, args..)`, where `generation` is the call's own (its
     /// `Table::Depth` row): what an instance builds is as deep as the call.

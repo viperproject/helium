@@ -489,7 +489,7 @@ fn eval_body_at(
                 state.push_val(id, vmir::Type::Snap(call.resource), None);
             }
             InstKind::Pure(ty, pi) => {
-                let (id, _) = eval_pure_inst(ctx, &state, ty, pi, &pc_lits)?;
+                let (id, _) = eval_pure_inst(ctx, &state, ty, pi, &pc_lits, None)?;
                 state.push_val(id, ty.clone(), None);
             }
             InstKind::Perm(pi) => {

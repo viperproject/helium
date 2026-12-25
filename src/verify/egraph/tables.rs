@@ -146,6 +146,14 @@ impl Tables {
         tables
     }
 
+    /// These tables, leaving none behind.
+    pub(super) fn take(&mut self) -> Self {
+        Self {
+            slots: std::mem::take(&mut self.slots),
+            ..*self
+        }
+    }
+
     pub(super) fn has(&self, table: Table) -> bool {
         self.get(table).is_some()
     }

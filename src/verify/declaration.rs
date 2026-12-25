@@ -7,8 +7,8 @@ use crate::verify::eval::{
     get_heap_unrehomed, pc_lits_raw, perm_recipe, pure_obligations,
 };
 use crate::verify::heap::{
-    Access, ConsumeMode, HeldRecipe, Loc, Locations, QpCheck, QuantSpec, ReadRecipe, SnapSlot,
-    Value, prove_not_negative, prove_positive,
+    Access, ConsumeMode, Framing, HeldRecipe, Loc, Locations, QpCheck, QuantSpec, ReadRecipe,
+    SnapSlot, Value, prove_not_negative, prove_positive,
 };
 use std::rc::Rc;
 
@@ -403,12 +403,13 @@ fn eval_resource_body_inst(
     ctx: &mut VerifyContext<'_>,
     state: &mut EvalState,
     inst: &Inst,
+    framed: Option<Framing>,
     certs: &HashMap<MemberId, ResourceDefinition>,
 ) -> Result<(), VerifyError> {
     match &inst.kind {
         InstKind::Pure(ty, pi) => {
             let pc_lits = collect_pc_lits(ctx, state, inst);
-            let (id, recipe) = eval_pure_inst(ctx, state, ty, pi, &pc_lits)?;
+            let (id, recipe) = eval_pure_inst(ctx, state, ty, pi, &pc_lits, framed)?;
             state.push_val(id, ty.clone(), recipe);
         }
         // The consume half of a desugared `unfold`: yields what it removed.
@@ -501,12 +502,13 @@ fn eval_method_inst(
     ctx: &mut VerifyContext<'_>,
     state: &mut EvalState,
     inst: &Inst,
+    framed: Option<Framing>,
     certs: &HashMap<MemberId, ResourceDefinition>,
 ) -> Result<(), VerifyError> {
     match &inst.kind {
         InstKind::Pure(ty, pi) => {
             let pc_lits = collect_pc_lits(ctx, state, inst);
-            let (id, recipe) = eval_pure_inst(ctx, state, ty, pi, &pc_lits)?;
+            let (id, recipe) = eval_pure_inst(ctx, state, ty, pi, &pc_lits, framed)?;
             state.push_val(id, ty.clone(), recipe);
         }
         // The consume half of a desugared `unfold`: yields what it removed.
@@ -2015,7 +2017,7 @@ fn assume_program_axioms(
             match &inst.kind {
                 InstKind::Pure(ty, pi) => {
                     let pc_lits = InstPc::new(ctx, &state, &[], inst);
-                    let (id, _) = eval_pure_inst(ctx, &state, ty, pi, &pc_lits)?;
+                    let (id, _) = eval_pure_inst(ctx, &state, ty, pi, &pc_lits, None)?;
                     state.push_val(id, ty.clone(), None);
                 }
                 // An axiom body is never verified — a stray obligation
@@ -2480,6 +2482,7 @@ type EvalFn = fn(
     &mut VerifyContext<'_>,
     &mut EvalState,
     &Inst,
+    Option<Framing>,
     &HashMap<MemberId, ResourceDefinition>,
 ) -> Result<(), VerifyError>;
 
@@ -2518,7 +2521,8 @@ fn walk_body(
         crate::verify::qp_trace::at_inst(inst_idx, insts.len(), || inst_text(program));
         crate::verify::origin::at_inst(inst.origin, inst_idx, || inst_text(program));
         let pc_lits = collect_pc_lits(ctx, state, inst);
-        for (goal, err) in inst_obligations(ctx, state, &inst.kind, &pc_lits) {
+        let (obligations, framed) = inst_obligations(ctx, state, &inst.kind, &pc_lits);
+        for (goal, err) in obligations {
             if !ctx.prove_under_pc(
                 goal,
                 &pc_lits,
@@ -2563,10 +2567,8 @@ fn walk_body(
                 }
             }
         }
-        let evaluated = eval(ctx, state, inst, certs);
+        let evaluated = eval(ctx, state, inst, framed, certs);
         crate::verify::qp_trace::flush_instances(ctx);
-        // A framing decided for this instruction never serves a later one.
-        state.framed_read.take();
         if let Err(mut err) = evaluated {
             if let (VerifyError::AssertionFailed, Some(what)) = (&err, checked_contract(inst)) {
                 err = VerifyError::ClauseFailed(what);
@@ -3123,13 +3125,16 @@ fn side_condition_kind(kind: &InstKind) -> crate::verify::origin::Obligation {
 /// This is the **single** source of per-instruction obligations: every body
 /// driver (`verify_method`, `verify_resource`, `verify_function`) discharges
 /// exactly this list, so an obligation added here is checked everywhere.
+///
+/// The second result is for a `Deref` that is framed: the holders that frame it. Its read
+/// takes the value from them.
 fn inst_obligations(
     ctx: &mut VerifyContext<'_>,
     state: &EvalState,
     kind: &InstKind,
     pc_lits: &[(Id, Polarity)],
-) -> Vec<(Id, VerifyError)> {
-    match kind {
+) -> (Vec<(Id, VerifyError)>, Option<Framing>) {
+    let obligations = match kind {
         // `0 < perm(heap, loc)` — the location must be framed by the heap being
         // read. In a function body that heap is the one the entry bound `inhale`
         // reconstructs from the snapshot parameter, so this failing means a read
@@ -3139,19 +3144,23 @@ fn inst_obligations(
         InstKind::Pure(_, PureInst::Deref(hv, loc)) => {
             let heap = match get_heap(ctx, state, hv, pc_lits) {
                 Ok(heap) => heap,
-                Err(e) => return vec![(expr!(ctx, false), e)],
+                Err(e) => return (vec![(expr!(ctx, false), e)], None),
             };
             let Some(l) = state.loc(ctx, loc) else {
-                return vec![(expr!(ctx, false), VerifyError::InsufficientPermission)];
+                return (
+                    vec![(expr!(ctx, false), VerifyError::InsufficientPermission)],
+                    None,
+                );
             };
             let framing = heap.framing(ctx, &l, pc_lits);
             // On failure a trivially-false goal carries the error.
             if !framing.frames(ctx) {
-                return vec![(expr!(ctx, false), VerifyError::InsufficientPermission)];
+                return (
+                    vec![(expr!(ctx, false), VerifyError::InsufficientPermission)],
+                    None,
+                );
             }
-            // The read takes its value from these same holders.
-            state.framed_read.set(Some((*hv, loc.clone(), framing)));
-            vec![]
+            return (vec![], Some(framing));
         }
         // An exhale asserts the resource's **boolean**, and what an inhale names is
         // assumed right behind it with no condition about the amount. So at zero
@@ -3180,14 +3189,14 @@ fn inst_obligations(
                 let perm = eval_perm(ctx, state, perm);
                 let goal = expr!(ctx, { perm } == (1 / 1));
                 let error = "a contract with exact amounts must be used as a whole";
-                return vec![(goal, VerifyError::SideCondition(error))];
+                return (vec![(goal, VerifyError::SideCondition(error))], None);
             }
             if perm.is_wildcard() {
-                return vec![];
+                return (vec![], None);
             }
             let perm = eval_perm(ctx, state, perm);
             if prove_positive(ctx, perm, pc_lits, Obligation::PermAmount) {
-                return vec![];
+                return (vec![], None);
             }
             let error = VerifyError::SideCondition("permission must be positive");
             vec![(expr!(ctx, false), error)]
@@ -3199,7 +3208,7 @@ fn inst_obligations(
         // wildcard-derived one is positive or `none`, so there is nothing to prove.
         InstKind::Heap(HeapInst::Add { perm, .. } | HeapInst::Sub { perm, .. }) => {
             if state.perm_is_wild(perm) {
-                return vec![];
+                return (vec![], None);
             }
             let perm = eval_perm(ctx, state, perm);
             // The operation adds this to what is held at the address, or takes it from there.
@@ -3209,7 +3218,7 @@ fn inst_obligations(
                 ctx.saturate();
             }
             if prove_not_negative(ctx, perm, pc_lits, Obligation::PermAmount) {
-                return vec![];
+                return (vec![], None);
             }
             let error = VerifyError::SideCondition("permission may be negative");
             vec![(expr!(ctx, false), error)]
@@ -3218,7 +3227,8 @@ fn inst_obligations(
         // sequence index (shared with the quantifier bodies' checked walk).
         InstKind::Pure(ty, pi) => pure_obligations(ctx, state, ty, pi),
         _ => vec![],
-    }
+    };
+    (obligations, None)
 }
 
 #[cfg(test)]
