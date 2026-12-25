@@ -1,10 +1,7 @@
-// KNOWN LIMITATION: "assertion failed" in `m`.
-//
 // The goal needs no function, only the second quantifier. The first one calls `f0`, and each of
-// `f0` to `f7` calls the next function twice. Z3 is told what they all mean, and unfolds this
-// tree of calls until its resources are used up, before it finds the proof. Without the first
-// quantifier, or if only six functions call the next one twice, it verifies. The e-graph unfolds a tree of calls that
-// it has met in the same way. Silicon verifies this.
+// `f0` to `f7` calls the next function twice. Z3 is told what they all mean and unfolds this tree
+// of calls. It does so in rounds and looks at the cases of the goal in between, so it does not
+// have to come to the end of the tree first (`smt::z3`).
 
 domain D {
   function h(i: Int): Int
@@ -35,5 +32,5 @@ method m(j: Int, x: Int, b: Bool, v: Int, z: Int)
 {
   var y: Int := k(j)
   var y2: Int := u(v)
-  assert h(x) != 77 ==> a(z) == 5 //~ ERROR: assertion failed
+  assert h(x) != 77 ==> a(z) == 5
 }

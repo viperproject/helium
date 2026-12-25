@@ -14,28 +14,6 @@ use crate::verify::smt::{Binder, Literal, Op, Quantifier, Sort, Symbol, Term};
 use crate::vmir::{BinOp, Polarity, Type, Val};
 use std::sync::Arc;
 
-/// The weight of a collection axiom's Z3 quantifier: an instance costs this
-/// much more than its generation, so Z3 stops instantiating sooner along a
-/// chain. Z3 has no generation bound like the e-graph's, and the
-/// concatenation-index axioms build an index term the next one matches
-/// (`t[i - |s|]`, then `(s ++ t)[n + |s|]`, ...); each new index on a sorted
-/// sequence then pairs with every other one in a `{s[i], s[j]}` trigger. At
-/// weight 0 `insert_sorted` runs out of resources after 18k instances; at 10
-/// it is proved with 2.5k. The set axioms get the same weight: their
-/// membership axioms feed each other new `x in s` terms the same way.
-const COLL_AXIOM_WEIGHT: u32 = 10;
-
-/// The weight of a quantifier that says what a function means. Z3 adds up the
-/// weights along a chain of instances and stops at its threshold of 100. So at
-/// weight 1 it counts how often it has opened one definition on top of another,
-/// and a chain without end (`p(i) ==> f(i)`, where `f(i)` is `p(g(i))`) stops after
-/// 100 of them. A larger weight only allows shorter chains. At weight 0 only the
-/// resource limit stops them.
-pub(super) const FUNCTION_AXIOM_WEIGHT: u32 = 1;
-
-/// The weight of a quantifier of the program: Z3 may use it any number of times.
-pub(super) const PROGRAM_WEIGHT: u32 = 0;
-
 /// `checked` of [`forall_to_smt`] for a quantifier whose calls are allowed without a further
 /// condition: an axiom about a function (its own token is in front of them), or a quantifier
 /// nested in another one (they stand where its token stood, behind the same conditions).
@@ -72,9 +50,6 @@ pub(super) struct Quantified {
 /// quantifier holds at every type, so each instance is sound on its own (see
 /// `instantiate::forall_type_args` for which ones are asserted).
 ///
-/// It and the quantifiers nested in it get `weight`, unless they are axioms about
-/// collections, which have [their own](COLL_AXIOM_WEIGHT).
-///
 /// `checked` is the condition under which its calls are known to be allowed. Without it,
 /// nothing is said about the calls, neither its own nor those of a
 /// quantifier nested in it.
@@ -83,11 +58,10 @@ pub(super) fn forall_to_smt(
     rid: RecipeId,
     tys: &[Type],
     caps: &[Id],
-    weight: u32,
     checked: Option<&Term>,
 ) -> Quantified {
     let caps = class_consts(ctxt, caps);
-    translate_for_all(ctxt, rid, tys, &caps, weight, checked)
+    translate_for_all(ctxt, rid, tys, &caps, checked)
 }
 
 /// Recipe `rid` at type arguments `tys` (ground) with its captures bound to
@@ -114,7 +88,6 @@ fn translate_for_all(
     rid: RecipeId,
     tys: &[Type],
     caps: &[Expr],
-    weight: u32,
     checked: Option<&Term>,
 ) -> Quantified {
     let recipe = Arc::clone(ctxt.alloc.recipes.get(rid));
@@ -191,7 +164,6 @@ fn translate_for_all(
                     *recipe,
                     &inner_tys,
                     &inner_caps,
-                    weight,
                     token.map(|_| CHECKED_EVERYWHERE),
                 );
                 if let (Some(token), Some(calls)) = (token, inner.calls) {
@@ -259,11 +231,6 @@ fn translate_for_all(
 
     // One multi-pattern per trigger group; the groups are alternatives. MBQI is
     // off in Z3, so these are the only way it instantiates the quantifier.
-    let weight = if ctxt.alloc.recipes.is_coll_axiom(rid) {
-        COLL_AXIOM_WEIGHT
-    } else {
-        weight
-    };
     // Named after the recipe and its type arguments, for Z3's `smt.qi.profile`.
     let name = format!("forall#{}{}", rid.0, type_args(tys));
     let mut groups = Vec::with_capacity(recipe.groups.len());
@@ -283,9 +250,8 @@ fn translate_for_all(
     let quantify = |groups: &[(Vec<Term>, Vec<(Symbol, Sort)>)], body: Term| {
         let body = with_steps(body);
         let quantifier = |bounds: Vec<(Symbol, Sort)>, patterns: Vec<Vec<Term>>| -> Term {
-            let quantifier = Quantifier::new(Binder::Forall, bounds, body.clone())
-                .weight(weight)
-                .qid(name.as_str());
+            let quantifier =
+                Quantifier::new(Binder::Forall, bounds, body.clone()).qid(name.as_str());
             patterns
                 .into_iter()
                 .fold(quantifier, Quantifier::pattern)

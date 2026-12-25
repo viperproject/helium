@@ -2929,10 +2929,6 @@ pub(crate) fn verify_function(
 pub(crate) struct RecursiveScc {
     /// The limited twin of each of them: an uninterpreted function, which no axiom unfolds.
     twins: HashMap<FuncId, FuncId>,
-    /// Whether a body has a quantifier (see [`RecipeTable::endless`]).
-    ///
-    /// [`RecipeTable::endless`]: crate::verify::quant::RecipeTable::endless
-    quantifies: bool,
     /// What each body may assume about the calls it makes inside the cycle: their
     /// postconditions, behind the call's `f%made` token. Published once, and
     /// installed in the graph of every member that is verified.
@@ -2947,13 +2943,10 @@ impl RecursiveScc {
     ) -> Self {
         let mut posts = Vec::new();
         let mut twins = HashMap::default();
-        let mut quantifies = false;
         for &m in members {
             let vmir::Declaration::Function(f) = &program.decls[m] else {
                 unreachable!("analyze guarantees a recursive SCC contains only functions");
             };
-            quantifies |= (f.body.iter().flat_map(|body| &body.insts))
-                .any(|inst| matches!(inst.kind, InstKind::Pure(_, PureInst::Forall(_))));
             twins.insert(
                 func_id_for_member(m),
                 alloc.mint_limited(m, program.name(m)),
@@ -2967,11 +2960,7 @@ impl RecursiveScc {
             let post = postcondition(alloc, program, f, func_id_for_member(m), made);
             posts.extend(post.map(|post| alloc.add_function_axiom(post)));
         }
-        Self {
-            twins,
-            quantifies,
-            posts,
-        }
+        Self { twins, posts }
     }
 
     pub(crate) fn contains(&self, m: MemberId) -> bool {
@@ -2981,10 +2970,8 @@ impl RecursiveScc {
     /// What a call of `f` applies: `f`, and in the definition of a function of
     /// `cycle` the limited twin of an `f` in it, so that unfolding stops after one
     /// level. A call inside a quantifier of the definition stays `f` (`prepare_body`):
-    /// there the bound on the depth of the e-graph's terms ends the unfolding. The solver is
-    /// not told such a definition ([`RecipeTable::endless`]).
-    ///
-    /// [`RecipeTable::endless`]: crate::verify::quant::RecipeTable::endless
+    /// there the bound on the depth of the e-graph's terms ends the unfolding, and in Z3 that
+    /// on the length of a chain of instances (`smt::z3`).
     pub(crate) fn callee(cycle: Option<&Self>, f: MemberId) -> FuncId {
         let f = func_id_for_member(f);
         cycle
@@ -3048,11 +3035,7 @@ pub(crate) fn function_axioms(
         let value = rb.call(f, &xs);
         let is_body = rb.emit(AxiomPure::Binary(BinOp::Eq, value, body));
         let definition = rb.into_axiom(alloc, &params, f, Some(token), is_body);
-        let id = alloc.add_function_axiom(definition);
-        if cycle.is_some_and(|cycle| cycle.quantifies) {
-            alloc.recipes.endless.insert(id);
-        }
-        axioms.push(id);
+        axioms.push(alloc.add_function_axiom(definition));
     }
     // `f` itself outside of a cycle.
     let twin = RecursiveScc::callee(cycle, self_id);

@@ -1,7 +1,7 @@
 // The goals do not need the bodies of `valid`, `here` and `there`, which stand beside them.
-// Told these bodies, Z3 would unfold `valid(l(i))`, `valid(l(l(i)))`, .. until its resources
-// are used up, before it finds the proof (see `recursive_body_with_a_quantifier.vpr`). It is
-// asked with quantifiers because of the nonlinear precondition.
+// Z3 is told these bodies and can unfold `valid(l(i))`, `valid(l(l(i)))`, .. without end (see
+// `recursive_body_with_a_quantifier.vpr`). It is asked with quantifiers because of the
+// nonlinear precondition.
 domain D {
   function h(i: Int): Int
   function a(i: Int): Int

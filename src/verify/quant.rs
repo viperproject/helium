@@ -160,13 +160,6 @@ pub(crate) struct RecipeTable {
     /// space). A `vmir::Forall` is `Hash + Eq`, so no id bookkeeping is needed on
     /// the IR, and caching the free list keeps a re-walked body from rescanning.
     by_forall: HashMap<vmir::Forall, (RecipeId, Arc<[usize]>)>,
-    /// The definitions of functions that would send a solver round in circles: those of a
-    /// recursion cycle with a quantifier in one of its bodies. An instance of the quantifier
-    /// calls the cycle again, and that call's body can match the quantifier once more. In the
-    /// e-graph the bound on the depth of terms ends that soon. A solver can go on until its
-    /// resources are used up, beside a goal that does not need these definitions, so it is not
-    /// told them.
-    pub(crate) endless: crate::dhash::HashSet<RecipeId>,
     /// The built-in collection axioms' recipes (`verify::coll_axioms`), by
     /// `CollKind` (`CollKind::ALL` order), each compiled on first use.
     coll_axioms: [Option<Vec<RecipeId>>; 4],

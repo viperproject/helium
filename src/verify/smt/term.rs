@@ -83,7 +83,7 @@ pub struct SortedVar {
     pub sort: Sort,
 }
 
-/// `(forall (vars) (! body :pattern (t ...) ... :weight w :qid q))`.
+/// `(forall (vars) (! body :pattern (t ...) ... :qid q))`.
 ///
 /// SMT-LIB attaches the attributes to the body. They are part of the
 /// quantifier here, as no other term can carry them.
@@ -93,7 +93,6 @@ pub struct Quantifier {
     pub(super) vars: Vec<SortedVar>,
     pub(super) body: Term,
     pub(super) patterns: Vec<Vec<Term>>,
-    pub(super) weight: u32,
     pub(super) qid: Option<Symbol>,
 }
 
@@ -117,7 +116,6 @@ impl Quantifier {
             vars,
             body,
             patterns: vec![],
-            weight: 0,
             qid: None,
         }
     }
@@ -128,13 +126,6 @@ impl Quantifier {
         let terms = terms.into();
         assert!(!terms.is_empty(), "a pattern has at least one term");
         self.patterns.push(terms);
-        self
-    }
-
-    /// Set the `:weight`, 0 unless set: how much an instance costs. A Z3
-    /// attribute, which other solvers are free to ignore.
-    pub fn weight(mut self, weight: u32) -> Self {
-        self.weight = weight;
         self
     }
 
@@ -325,7 +316,6 @@ impl fmt::Display for Quantifier {
             f.write_str(" :pattern ")?;
             write_list(f, pattern)?;
         }
-        write!(f, " :weight {}", self.weight)?;
         if let Some(qid) = &self.qid {
             write!(f, " :qid {qid}")?;
         }

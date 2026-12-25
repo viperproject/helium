@@ -21,20 +21,47 @@ const DEFAULT_PARAMS: &[(&str, &str)] = &[
     ("smt.case_split", "3"),
     ("smt.delay_units", "true"),
     ("smt.mbqi", "false"),
-    ("smt.qi.eager_threshold", "100"),
     ("smt.arith.solver", "2"),
     ("smt.qi.max_multi_patterns", "1000"),
 ];
 
-/// Set [`DEFAULT_PARAMS`] once per process. They are global parameters, and
-/// `auto_config` is read when a context is made, so this has to run before the
-/// first z3 call on any thread creates that thread's context.
+// When Z3 makes an instance of a quantifier. What the question's own terms give is made at
+// once, everything deeper in rounds, much as the e-graph saturates: Z3 first decides its open
+// cases, then makes every instance that is waiting, and so on.
+//
+// So a quantifier that feeds itself takes one step per round, beside the others. Made at once,
+// it would keep Z3 from the cases of a goal beside it until its chain of instances ends. What
+// is made in a round is lost when Z3 takes back a case, and made again. That is why the first
+// step is not left to a round: most of it the e-graph has made already and told Z3, which
+// would make it again and again.
+
+/// What an instance costs more than the terms it was found at (its `:weight`), for every
+/// quantifier alike. The terms of the question cost nothing, and a new term what its instance
+/// does, so the cost counts the instances on the way to it.
+const INSTANCE_COST: u32 = 1;
+
+/// Up to this cost an instance is made at once: found at the question's own terms.
+const COST_AT_OWN_TERMS: u32 = INSTANCE_COST;
+
+/// Up to this cost an instance is made in a round, so this is how long a chain gets. The number
+/// is Silicon's: its `smt.qi.eager_threshold` ends a chain there after 100 instances, too.
+///
+/// The resource limit alone does not do it. Before each round Z3's arithmetic goes over all
+/// integer terms, which is not counted: a false goal beside `arr(i) <= arr(i + 1)` for all `i`
+/// took half a minute.
+const COST_OF_LONGEST_CHAIN: u32 = 100;
+
+/// Set [`DEFAULT_PARAMS`] and when Z3 makes an instance, once per process. They are global
+/// parameters, and `auto_config` is read when a context is made, so this has to run before
+/// the first z3 call on any thread creates that thread's context.
 pub(super) fn set_default_params() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         for (name, value) in DEFAULT_PARAMS {
             z3::set_global_param(name, value);
         }
+        z3::set_global_param("smt.qi.eager_threshold", &COST_AT_OWN_TERMS.to_string());
+        z3::set_global_param("smt.qi.lazy_threshold", &COST_OF_LONGEST_CHAIN.to_string());
     });
 }
 
@@ -215,7 +242,7 @@ impl Z3Solver {
         let qid = quantifier.qid.as_ref().map_or("unnamed", Symbol::as_str);
         let result = quantifier_const(
             quantifier.binder == Binder::Forall,
-            quantifier.weight,
+            INSTANCE_COST,
             qid,
             format!("{qid}!sk"),
             &bounds,

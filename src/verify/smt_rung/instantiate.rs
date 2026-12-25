@@ -2,9 +2,7 @@
 
 use super::classes::{class_const, class_fact};
 use super::expr::Expr;
-use super::quantifiers::{
-    CHECKED_EVERYWHERE, FUNCTION_AXIOM_WEIGHT, PROGRAM_WEIGHT, forall_to_smt,
-};
+use super::quantifiers::{CHECKED_EVERYWHERE, forall_to_smt};
 use super::unique::assert_unique_sorts;
 use crate::dhash::{HashMap, HashSet};
 use crate::verify::context::VerifyContext;
@@ -64,8 +62,7 @@ pub(super) fn foralls_and_functions(ctxt: &mut VerifyContext) -> Vec<Term> {
         }
     }
     for rid in reachable_axioms(ctxt, recipes) {
-        let weight = FUNCTION_AXIOM_WEIGHT;
-        let axiom = forall_to_smt(ctxt, rid, &[], &[], weight, Some(CHECKED_EVERYWHERE));
+        let axiom = forall_to_smt(ctxt, rid, &[], &[], Some(CHECKED_EVERYWHERE));
         facts.push(axiom.says);
     }
     assert_type_axioms(ctxt);
@@ -74,13 +71,10 @@ pub(super) fn foralls_and_functions(ctxt: &mut VerifyContext) -> Vec<Term> {
 
 /// The axioms of the functions that an instance of `recipes` can call: those of the functions
 /// and tokens that appear in `recipes`, then those that appear in these axioms, and so on. They
-/// are the ones the e-graph would state at the same calls (`rewrite::function`), except for
-/// the [endless](crate::verify::quant::RecipeTable::endless) definitions: of such a function
-/// the solver knows the body only at the calls that the e-graph has unfolded.
+/// are the ones the e-graph would state at the same calls (`rewrite::function`).
 ///
-/// Telling Z3 the axioms of all functions instead proves nothing more on three large files of
-/// VerifiedSCION, loses members in two of them, and costs 1.5 to 2.5 times as much: Z3 spends
-/// two to four times as many steps on the goals that it does not prove.
+/// Telling Z3 the axioms of all functions instead proves nothing more on the eight dearest
+/// files of VerifiedSCION, loses members in four of them, and costs 1.1 to 2.5 times as much.
 fn reachable_axioms(ctxt: &VerifyContext, mut recipes: Vec<RecipeId>) -> Vec<RecipeId> {
     let table = &ctxt.alloc.recipes;
     let mut about: HashMap<FuncId, Vec<RecipeId>> = HashMap::default();
@@ -101,7 +95,7 @@ fn reachable_axioms(ctxt: &VerifyContext, mut recipes: Vec<RecipeId>) -> Vec<Rec
         let calls = table.calls(rid).into_iter().flat_map(|calls| &calls.calls);
         applied.extend(calls.map(|call| call.token));
         for axiom in applied.iter().filter_map(|f| about.remove(f)).flatten() {
-            if !table.endless.contains(&axiom) && seen.insert(axiom) {
+            if seen.insert(axiom) {
                 found.push(axiom);
                 recipes.push(axiom);
             }
@@ -126,7 +120,7 @@ fn forall_fact(ctxt: &mut VerifyContext, i: usize, tys: &[Type]) -> Term {
     let id = Id::from(i);
     let (rid, payload, caps) = forall_node(ctxt, i);
     let checked = calls_checked(ctxt, rid, payload, &caps);
-    let q = forall_to_smt(ctxt, rid, tys, &caps, PROGRAM_WEIGHT, checked.as_ref());
+    let q = forall_to_smt(ctxt, rid, tys, &caps, checked.as_ref());
     let says = class_fact(ctxt, id, &Expr::bool(q.says));
     Term::and([says].into_iter().chain(q.calls).collect::<Vec<_>>())
 }

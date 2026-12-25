@@ -1,10 +1,8 @@
 // The quantifier in the body of `valid` calls `valid` again, and the body of that call has a
-// term that matches the quantifier once more: `h(i)`, `valid(l(i))`, `h(l(i))`, .. Z3 would
-// follow this until its resources are used up, so it is not told such a body. It knows it
-// only of the calls that the e-graph has unfolded.
+// term that matches the quantifier once more: `h(i)`, `valid(l(i))`, `h(l(i))`, .. Z3 follows
+// this until it finds a proof or the chain of instances gets too long (`smt::z3`).
 //
-// See also `goal_beside_a_recursive_body.vpr` and
-// `known_limitations/quantifiers/recursive_body_with_a_quantifier.vpr`.
+// See also `goal_beside_a_recursive_body.vpr`.
 domain D {
   function h(i: Int): Int
   function k(i: Int): Int
@@ -31,8 +29,37 @@ method unfolded(i: Int)
   assert valid(k(i)) ==> h(k(i)) >= 0
 }
 
-// Z3 is told a recursive body without a quantifier, also if it calls a function that has one
-// and does not call it back. Only Z3 makes these calls.
+// Only Z3 makes the calls from here on.
+method made_by_the_solver()
+{
+  assert forall i: Int :: { k(i) } valid(k(i)) ==> h(k(i)) >= 0
+}
+
+// The quantifier is in only one of two functions that call each other.
+function here(n: Int): Bool { h(n) >= 0 && there(n) }
+function there(n: Int): Bool { forall i: Int :: { h(i) } i < n ==> here(l(i)) }
+
+method made_by_the_solver_of_two()
+{
+  assert forall i: Int :: { k(i) } here(k(i)) ==> h(k(i)) >= 0
+}
+
+// Z3 finds the instance for `j`, and with it the call `fits(j)`. (It knows that `x` is `k(j)`
+// because a square is not negative.) The quantifier in `fits` makes no new term `h(..)`.
+function fits(n: Int): Bool
+{ h(n) >= 0 && (forall i: Int :: { h(i) } i < n ==> fits(i)) }
+
+method in_an_instance(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == 1 ==> fits(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires h(x) == 1 && j > 3
+{
+  var y: Int := k(j)
+  var z: Int := h(3)
+  assert fits(3)
+}
+
+// Without a quantifier in the recursion.
 function plain(n: Int): Bool { h(n) >= 0 && (n > 0 ==> plain(l(n))) }
 
 method without_a_quantifier()
