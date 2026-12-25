@@ -490,7 +490,10 @@ method m(x: Ref)
         };
         *perm = PermVal::Amount(sum_at);
         let sum = InstKind::Pure(Type::Real, sum);
-        body.insert(exhale, Inst::new(Default::default(), sum));
+        body.insert(
+            exhale,
+            Inst::new(crate::position::Position::NOWHERE, Default::default(), sum),
+        );
         let analyzed = vmir::analyze(program).unwrap().program;
         verify_named_method(&analyzed, "m")
     };

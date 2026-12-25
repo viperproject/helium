@@ -205,7 +205,7 @@ pub(crate) struct SlotRecipe {
     /// each token of the resource once.
     pub(crate) tokens: BodyRecipe,
     /// Where the permission is stated.
-    pub(crate) pos: Option<Position>,
+    pub(crate) pos: Position,
 }
 
 /// What distinguishes a single `acc(e.f, p)` from a quantified
@@ -286,7 +286,7 @@ struct PendingSlot {
     elem: Type,
     shape: SlotShape<Val, PermRecipe<Val>>,
     tokens_before: usize,
-    pos: Option<Position>,
+    pos: Position,
 }
 
 /// The recipe under construction during a function's or resource's **single**
@@ -582,7 +582,7 @@ impl RecipeBuilder {
         kind: LocationKind,
         elem: Type,
         shape: SlotShape<Val, PermRecipe<Val>>,
-        pos: Option<Position>,
+        pos: Position,
     ) -> Val {
         let value = self.emit_seed(SeedRef::SlotValue(self.pending_slots.len()));
         self.pending_slots.push(PendingSlot {

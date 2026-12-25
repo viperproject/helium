@@ -306,6 +306,7 @@ impl FunctionTranslator<'_, Metaed> {
                 snap: None,
             });
             let body = pure_exp::lower_function_body(
+                f.pos,
                 |sink, heap| {
                     sink.pair_side = pair_side;
                     spatial::lower_assumption(ctx, &env, sink, heap, None, ensures)
@@ -369,6 +370,7 @@ impl FunctionTranslator<'_, Metaed> {
         let body = match &f.body {
             None => None,
             Some(body_exp) => Some(pure_exp::lower_function_body(
+                f.pos,
                 |sink, heap| {
                     let hctx = pure_exp::HeapCtx {
                         value: heap,

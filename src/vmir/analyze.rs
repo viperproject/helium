@@ -322,6 +322,7 @@ fn method_deps(m: &Method, out: &mut Vec<MemberId>) {
 mod tests {
     use super::*;
     use crate::dhash::HashSet;
+    use crate::position::Position;
     use crate::vmir::{
         Amounts, Block, BlockId, Function, FunctionBody, FunctionCall, HeapInst, HeapVal, Inst,
         InstKind, Opening, PathConds, PermVal, Precond, Preds, Resource, ResourceCall, Val,
@@ -345,7 +346,7 @@ mod tests {
             heap: None,
             origin: crate::vmir::Origin::Body,
             kind: InstKind::Pure(Type::Int, PureInst::FunctionCall(call)),
-            pos: None,
+            pos: Position::NOWHERE,
         };
         Declaration::Function(Function {
             ty_params: 0.into(),
@@ -383,7 +384,7 @@ mod tests {
     }
 
     fn method_with(op: HeapInst) -> Declaration {
-        let inst = Inst::new(PathConds::default(), InstKind::Heap(op));
+        let inst = Inst::new(Position::NOWHERE, PathConds::default(), InstKind::Heap(op));
         Declaration::Method(Method {
             name: lasso::Spur::try_from_usize(0).unwrap(),
             blocks: vec![Block {
@@ -480,7 +481,11 @@ mod tests {
                 unreachable!()
             };
             (a.amounts, b.amounts) = (used, user);
-            b.body.insts = vec![Inst::new(PathConds::default(), InstKind::Heap(exhale))];
+            b.body.insts = vec![Inst::new(
+                Position::NOWHERE,
+                PathConds::default(),
+                InstKind::Heap(exhale),
+            )];
             let result = analyze(program(&["used", "user"], decls));
             match result {
                 Ok(_) => assert!(accepted, "{used:?} from {user:?}"),

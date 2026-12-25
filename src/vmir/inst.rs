@@ -45,10 +45,9 @@ pub struct Inst {
     /// no verifier decision reads it. A query the verifier issues while
     /// evaluating this instruction is attributed to it (`verify::origin`).
     pub origin: Origin,
-    /// Where the source of this instruction stands, if a text says it. Diagnostic only, too.
-    /// The body of a quantifier always has positions: it is looked up by comparing it, and
-    /// there `None` would differ from a position.
-    pub pos: Option<Position>,
+    /// Where the source of this instruction stands. Diagnostic only, too. What no text
+    /// says, as where branches join, has the position of its member.
+    pub pos: Position,
 }
 
 /// The Viper construct an [`Inst`] was lowered from: the statement, or the part
@@ -184,28 +183,16 @@ impl From<bool> for Polarity {
 }
 
 impl Inst {
-    /// Construct an instruction with no check-in heap. A non-empty `pc` gates the
+    /// Construct an instruction for what stands at `pos`, with no check-in heap. A non-empty `pc` gates the
     /// instruction's side condition; the translation attaches one only where it is
     /// needed (see the `*_guarded` emitters in `translate`).
-    pub fn new(pc: PathConds, kind: InstKind) -> Self {
+    pub fn new(pos: Position, pc: PathConds, kind: InstKind) -> Self {
         Self {
             pc,
             heap: None,
             kind,
             origin: Origin::Body,
-            pos: None,
-        }
-    }
-
-    /// Construct an obligation instruction carrying the `heap` its side condition
-    /// is checked in (see [`Inst::heap`]).
-    pub fn in_heap(pc: PathConds, heap: HeapVal, kind: InstKind) -> Self {
-        Self {
-            pc,
-            heap: Some(heap),
-            kind,
-            origin: Origin::Body,
-            pos: None,
+            pos,
         }
     }
 

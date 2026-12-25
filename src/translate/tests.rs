@@ -1665,10 +1665,11 @@ domain D {
 
 #[test]
 fn sink_value_numbers_total_pure_insts() {
+    use crate::position::Position;
     use crate::translate::sink::Sink;
     use vmir::{PureInst, Type, Val};
 
-    let mut sink = Sink::new(0, 0);
+    let mut sink = Sink::new(0, 0, Position::NOWHERE);
     let a = sink.emit_pure(Type::Bool, PureInst::Fresh);
     let b = sink.emit_pure(Type::Bool, PureInst::Fresh);
     assert_ne!(a, b, "each fresh is a distinct value");

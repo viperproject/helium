@@ -908,6 +908,7 @@ impl<'a> Scope<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::position::Position;
     use crate::vmir::{FALSE, FunctionCall, NULL, QuantBody, QuantChunks};
 
     const PROGRAM: &str = r#"
@@ -969,11 +970,16 @@ method m(x: Ref, i: Int, b: Bool) requires acc(x.f)
     /// One instruction more at the end of `m`.
     fn append(p: &mut Program, kind: InstKind) {
         let last = method(p).blocks.last_mut().unwrap();
-        last.body.push(Inst::new(PathConds::default(), kind));
+        last.body
+            .push(Inst::new(Position::NOWHERE, PathConds::default(), kind));
     }
 
     fn assume(fact: Val, export: bool) -> Inst {
-        Inst::new(PathConds::default(), InstKind::Assume { fact, export })
+        Inst::new(
+            Position::NOWHERE,
+            PathConds::default(),
+            InstKind::Assume { fact, export },
+        )
     }
 
     fn resource<'p>(p: &'p mut Program, name: &str) -> &'p mut Vec<Inst> {
@@ -1081,7 +1087,7 @@ method m(x: Ref, i: Int, b: Bool) requires acc(x.f)
             InstKind::Heap(HeapInst::Union { a: base, b: base }),
         ] {
             rejected(misplaced, |p| {
-                let inst = Inst::new(PathConds::default(), kind);
+                let inst = Inst::new(Position::NOWHERE, PathConds::default(), kind);
                 resource(p, "P#body").push(inst);
             });
         }
@@ -1090,7 +1096,11 @@ method m(x: Ref, i: Int, b: Bool) requires acc(x.f)
                 Declaration::Axiom(a) => Some(a),
                 _ => None,
             });
-            let assert = Inst::new(PathConds::default(), InstKind::Assert(crate::vmir::TRUE));
+            let assert = Inst::new(
+                Position::NOWHERE,
+                PathConds::default(),
+                InstKind::Assert(crate::vmir::TRUE),
+            );
             axiom.unwrap().body.insts.push(assert);
         });
     }
@@ -1123,7 +1133,10 @@ method m(x: Ref, i: Int, b: Bool) requires acc(x.f)
             let label = InstKind::Heap(HeapInst::Label {
                 base: HeapVal::Empty,
             });
-            insts.insert(i + 1, Inst::new(PathConds::default(), label));
+            insts.insert(
+                i + 1,
+                Inst::new(Position::NOWHERE, PathConds::default(), label),
+            );
         });
     }
 
@@ -1131,7 +1144,7 @@ method m(x: Ref, i: Int, b: Bool) requires acc(x.f)
     fn a_permission_stays_in_its_block() {
         let ite = |t, e| {
             let ite = InstKind::Perm(PermInst::Ite(crate::vmir::TRUE, t, e));
-            Inst::new(PathConds::default(), ite)
+            Inst::new(Position::NOWHERE, PathConds::default(), ite)
         };
         rejected("p0 is used outside its block", |p| {
             let blocks = &mut method(p).blocks;
@@ -1625,13 +1638,13 @@ method m(x: Ref, b: Bool, c: Bool) requires acc(x.f) {
                 Type::Bool,
                 PureInst::Binary(BinOp::Eq, crate::vmir::TRUE, crate::vmir::TRUE),
             );
-            insts.insert(0, Inst::new(PathConds::default(), first));
+            insts.insert(0, Inst::new(Position::NOWHERE, PathConds::default(), first));
         });
         // What it defines is gone behind it.
         rejected("e1 is used before it is defined", |p| {
             let twice = PureInst::Binary(BinOp::Eq, Val::Temp(1), Val::Temp(1));
             let use_it = InstKind::Pure(Type::Bool, twice);
-            axiom(p, false).push(Inst::new(PathConds::default(), use_it));
+            axiom(p, false).push(Inst::new(Position::NOWHERE, PathConds::default(), use_it));
         });
         // Nobody proves or guards what stands in it.
         let added = |kind: InstKind| {
@@ -1639,7 +1652,9 @@ method m(x: Ref, b: Bool, c: Bool) requires acc(x.f) {
                 let InstKind::Pure(_, PureInst::Forall(q)) = &mut axiom(p, false)[0].kind else {
                     unreachable!()
                 };
-                q.body.insts.push(Inst::new(PathConds::default(), kind));
+                q.body
+                    .insts
+                    .push(Inst::new(Position::NOWHERE, PathConds::default(), kind));
             })
         };
         added(InstKind::Assert(crate::vmir::TRUE));
@@ -1651,7 +1666,9 @@ method m(x: Ref, b: Bool, c: Bool) requires acc(x.f) {
             let label = InstKind::Heap(HeapInst::Label {
                 base: HeapVal::Empty,
             });
-            q.body.insts.push(Inst::new(PathConds::default(), label));
+            q.body
+                .insts
+                .push(Inst::new(Position::NOWHERE, PathConds::default(), label));
         });
     }
 
@@ -1681,7 +1698,11 @@ method m(xs: Set[Ref])
         let in_the_amount = program(&|body| body.perm = PermVal::Wildcard);
         let in_an_arm = program(&|body| {
             let arms = PermInst::Ite(crate::vmir::TRUE, PermVal::Wildcard, PermVal::none());
-            let inst = Inst::new(PathConds::default(), InstKind::Perm(arms));
+            let inst = Inst::new(
+                Position::NOWHERE,
+                PathConds::default(),
+                InstKind::Perm(arms),
+            );
             body.insts.push(inst);
         });
         for refused in [in_the_amount, in_an_arm] {
@@ -1709,7 +1730,14 @@ method m(xs: Set[Ref])
                 then_h: HeapVal::Empty,
                 els_h: HeapVal::Empty,
             };
-            insts.insert(0, Inst::new(PathConds::default(), InstKind::Heap(merge)));
+            insts.insert(
+                0,
+                Inst::new(
+                    Position::NOWHERE,
+                    PathConds::default(),
+                    InstKind::Heap(merge),
+                ),
+            );
         });
     }
 }

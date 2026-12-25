@@ -147,7 +147,7 @@ fn eval_heap_inst(
     state: &EvalState,
     inst: &HeapInst,
     pc: &PathConds,
-    pos: Option<Position>,
+    pos: Position,
 ) -> Result<Heap, VerifyError> {
     match inst {
         // Heap SUM: both heaps are held at once, so permissions at a shared

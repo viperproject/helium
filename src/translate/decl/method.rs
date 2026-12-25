@@ -263,7 +263,7 @@ pub(crate) fn lower_method(
         }
     })?;
 
-    let mut sink = Sink::new(0, 0);
+    let mut sink = Sink::new(0, 0, m.pos);
     // Nothing replays a method body, so its calls carry no `export` mark.
     sink.in_method_body = true;
 
@@ -363,7 +363,7 @@ pub(crate) fn lower_method(
 
         // --- join phase: reach/edge emissions ---
         sink.set_origin(vmir::Origin::Join);
-        sink.pos = None;
+        sink.pos = m.pos;
         let join_mark = sink.insts.len();
         let (pc, edges, level_pcs) = if is_entry {
             (PathConds::default(), Vec::new(), Vec::new())
@@ -674,7 +674,7 @@ pub(crate) fn lower_method(
             }
             let mut heap = h_in;
             for stmt in &blk.stmts {
-                sink.pos = Some(stmt.pos);
+                sink.pos = stmt.pos;
                 let stmt = &stmt.kind;
                 heap = sink.with_origin(stmt_origin(stmt), |sink| {
                     lower_stmt(b, &mut env, sink, heap, baseline, &mut labeled, stmt)
@@ -706,7 +706,7 @@ pub(crate) fn lower_method(
                 // At each exit, exhale the postcondition under this block's
                 // pc against the final values of the return variables.
                 Terminator::Return => {
-                    sink.pos = m.ensures.as_ref().map(|e| e.pos);
+                    sink.pos = m.ensures.as_ref().map_or(m.pos, |e| e.pos);
                     if let Some(ensures) = in_place.and_then(|m| m.ensures.as_ref()) {
                         let old = pure_exp::OldHeaps {
                             baseline,
@@ -937,7 +937,7 @@ fn lower_contract_check(
     m: &typed::Method,
     name: Spur,
 ) -> Result<vmir::Method, TranslationError> {
-    let mut sink = Sink::new(0, 0);
+    let mut sink = Sink::new(0, 0, m.pos);
     sink.in_method_body = true;
     let mut env = HashMap::default();
     fresh_vars(b, &mut sink, &m.params, &mut env);

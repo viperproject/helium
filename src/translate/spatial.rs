@@ -68,7 +68,7 @@ pub(crate) fn lower_spatial_never<Ext: PureExt>(
     read_only: bool,
     pair_side: Option<PairSide>,
 ) -> Result<vmir::ResourceBody, TranslationError> {
-    let mut sink = Sink::new(val_base, heap_base);
+    let mut sink = Sink::new(val_base, heap_base, exp.pos);
     sink.read_only = read_only;
     sink.pair_side = pair_side;
     sink.in_resource_body = true;
@@ -128,7 +128,7 @@ pub(crate) fn lower_pure_precond_body(
     val_base: usize,
     pair_side: Option<PairSide>,
 ) -> Result<vmir::FunctionBody, TranslationError> {
-    let mut sink = Sink::new(val_base, 0);
+    let mut sink = Sink::new(val_base, 0, exp.pos);
     sink.pair_side = pair_side;
     let bv = lower_assumption(b, env, &mut sink, HeapVal::Empty, None, exp)?;
     Ok(vmir::FunctionBody {
@@ -145,7 +145,7 @@ pub(crate) fn lower_spatial_ensures(
     initial_heap: HeapVal,
     snap_entry: Option<pure_exp::SnapEntry>,
 ) -> Result<vmir::ResourceBody, TranslationError> {
-    let mut sink = Sink::new(val_base, 0);
+    let mut sink = Sink::new(val_base, 0, exp.pos);
     sink.in_resource_body = true;
     // A two-state ensures opens with a bound `inhale` of `req(args)`:
     // reconstruct the method pre-state from the trailing snapshot parameter.
@@ -464,9 +464,8 @@ fn lower_quant_chunks<Ext: PureExt>(
     }
 
     // Body permission temps are local to the body, so its counter starts at 0.
-    let mut inner = Sink::new(binder_base + n, 0);
+    let mut inner = Sink::new(binder_base + n, 0, sink.pos);
     inner.read_only = sink.read_only;
-    inner.pos = sink.pos;
     inner.elsewhere = sink.elsewhere;
     let hctx = HeapCtx {
         in_quantifier: true,

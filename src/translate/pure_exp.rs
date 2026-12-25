@@ -1085,8 +1085,7 @@ fn lower_forall<Ext: PureExt>(
 
     // Lower the body in an inner sink whose params (everything up to and including
     // the binders) occupy `Val::Temp(0..binder_base + n)`.
-    let mut inner = Sink::new(binder_base + n, 0);
-    inner.pos = sink.pos;
+    let mut inner = Sink::new(binder_base + n, 0, sink.pos);
     inner.elsewhere = sink.elsewhere;
     let nested = hctx.in_quantifier;
     let hctx = HeapCtx {
@@ -1647,13 +1646,14 @@ fn call_contract(sink: &mut Sink, func: vmir::MemberId, args: Vec<Val>) -> Val {
 /// `Some`, the body **assumes** `requires(params)` at entry and **asserts**
 /// `ensures(params ++ [body_result] ++ [snap])` at exit.
 pub(crate) fn lower_function_body(
+    pos: Position,
     lower_exp: impl FnOnce(&mut Sink, HeapVal) -> Result<Val, TranslationError>,
     val_base: usize,
     heap: HeapVal,
     contract: Option<FnContract>,
     snap_entry: Option<SnapEntry>,
 ) -> Result<vmir::FunctionBody, TranslationError> {
-    let mut sink = Sink::new(val_base, 0);
+    let mut sink = Sink::new(val_base, 0, pos);
     // Function bodies are read-only: every `unfolding`/`acc` permission is
     // weakened to a wildcard (a function only needs *some* positive share).
     sink.read_only = true;
@@ -1706,7 +1706,7 @@ pub(crate) fn lower_function_body(
         args.extend(is_caller.clone());
         args.extend(snap.clone());
         sink.set_origin(vmir::Origin::FunctionPost);
-        sink.pos = Some(*pos);
+        sink.pos = *pos;
         let check = call_contract(&mut sink, *ens, args);
         sink.emit_assert(check);
     }
@@ -1723,7 +1723,7 @@ pub(crate) fn lower_axiom_body(
     env: &HashMap<Spur, Val>,
     exp: &typed::TypedPureExp<typed::AxiomExt>,
 ) -> Result<vmir::FunctionBody, TranslationError> {
-    let mut sink = Sink::new(0, 0);
+    let mut sink = Sink::new(0, 0, exp.pos);
     let hctx = HeapCtx {
         value: HeapVal::Empty,
         perm: HeapVal::Empty,

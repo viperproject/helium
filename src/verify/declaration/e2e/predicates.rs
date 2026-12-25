@@ -219,7 +219,8 @@ method opens(x: Ref, i: Int)
                 export: true,
             };
             for kind in [InstKind::Pure(Type::Bool, same), assumed] {
-                insts.push(Inst::new(Default::default(), kind));
+                let pos = crate::position::Position::NOWHERE;
+                insts.push(Inst::new(pos, Default::default(), kind));
             }
         }
         vmir::analyze(program).expect("no cycle").program

@@ -129,15 +129,15 @@ pub(crate) struct Sink {
     /// ([`Inst::origin`]). Set for a region via [`Sink::with_origin`].
     origin: vmir::Origin,
     /// The position of the statement or expression being lowered, stamped onto every
-    /// emitted `Inst`. `None` for what no text says, as where branches join.
-    pub(crate) pos: Option<Position>,
+    /// emitted `Inst`. What no text says, as where branches join, has that of the member.
+    pub(crate) pos: Position,
     /// Whether the text being lowered stands elsewhere, as the contract of a callee at a
     /// call. What it says has the position of the call.
     pub(crate) elsewhere: bool,
 }
 
 impl Sink {
-    pub fn new(val_base: usize, heap_base: usize) -> Self {
+    pub fn new(val_base: usize, heap_base: usize, pos: Position) -> Self {
         Self {
             insts: Vec::new(),
             val_base,
@@ -153,7 +153,7 @@ impl Sink {
             in_method_body: false,
             pair_side: None,
             origin: vmir::Origin::Body,
-            pos: None,
+            pos,
             elsewhere: false,
         }
     }
@@ -194,7 +194,7 @@ impl Sink {
     pub(crate) fn at<R>(&mut self, pos: Position, f: impl FnOnce(&mut Self) -> R) -> R {
         let prev = self.pos;
         if !self.elsewhere {
-            self.pos = Some(pos);
+            self.pos = pos;
         }
         let r = f(self);
         self.pos = prev;
@@ -209,10 +209,21 @@ impl Sink {
         r
     }
 
-    fn push_inst(&mut self, mut inst: Inst) {
-        inst.origin = self.origin;
-        inst.pos = self.pos;
-        self.insts.push(inst);
+    fn push_inst(&mut self, pc: PathConds, kind: InstKind) {
+        self.insts.push(Inst {
+            origin: self.origin,
+            ..Inst::new(self.pos, pc, kind)
+        });
+    }
+
+    /// Emit an obligation, attaching the current check-in heap when one is set (see
+    /// [`Sink::heap`]).
+    fn push_checked_inst(&mut self, pc: PathConds, kind: InstKind) {
+        self.insts.push(Inst {
+            origin: self.origin,
+            heap: self.heap,
+            ..Inst::new(self.pos, pc, kind)
+        });
     }
 
     /// Run `f` with `heap` as the current obligation check-in heap, restoring the
@@ -223,15 +234,6 @@ impl Sink {
         let r = f(self);
         self.heap = prev;
         r
-    }
-
-    /// Build an obligation instruction, attaching the current check-in heap when
-    /// one is set (see [`Sink::heap`]).
-    fn checked_inst(&self, pc: PathConds, kind: InstKind) -> Inst {
-        match self.heap {
-            Some(h) => Inst::in_heap(pc, h, kind),
-            None => Inst::new(pc, kind),
-        }
     }
 
     pub(crate) fn with_cond<R>(
@@ -325,7 +327,7 @@ impl Sink {
     /// under one branch) must stay two temps: a `p` temp denotes *one* share, so
     /// sharing the temp would hand two distinct locations the same wildcard.
     pub(crate) fn emit_perm(&mut self, inst: PermInst) -> PermVal {
-        self.push_inst(Inst::new(PathConds::default(), InstKind::Perm(inst)));
+        self.push_inst(PathConds::default(), InstKind::Perm(inst));
         self.next_perm_temp()
     }
 
@@ -477,7 +479,7 @@ impl Sink {
     ) -> Val {
         if inst == PureInst::Fresh {
             let v = self.next_val_temp();
-            self.push_inst(Inst::new(pc, InstKind::Pure(ty, inst)));
+            self.push_inst(pc, InstKind::Pure(ty, inst));
             return v;
         }
         if let Some(v) = self.memo.get(&(ty.clone(), inst.clone(), key_pc.clone())) {
@@ -486,7 +488,7 @@ impl Sink {
         let v = self.next_val_temp();
         self.memo
             .insert((ty.clone(), inst.clone(), key_pc), v.clone());
-        self.push_inst(Inst::new(pc, InstKind::Pure(ty, inst)));
+        self.push_inst(pc, InstKind::Pure(ty, inst));
         v
     }
 
@@ -511,7 +513,7 @@ impl Sink {
             "emit_pure_at must fill the most recently allocated temp"
         );
         let pc = self.guard();
-        self.push_inst(Inst::new(pc, InstKind::Pure(ty, inst)));
+        self.push_inst(pc, InstKind::Pure(ty, inst));
     }
 
     /// Emit a pure instruction whose side condition (e.g. `Deref` permission,
@@ -528,19 +530,18 @@ impl Sink {
             _ => false,
         };
         let kind = InstKind::Pure(ty, inst);
-        let node = if heapless_obligation {
-            self.checked_inst(pc, kind)
+        if heapless_obligation {
+            self.push_checked_inst(pc, kind);
         } else {
-            Inst::new(pc, kind)
-        };
-        self.push_inst(node);
+            self.push_inst(pc, kind);
+        }
         v
     }
 
     /// Emit a **total** heap instruction (no side condition) — e.g. `Add`.
     pub fn emit_heap(&mut self, inst: HeapInst) -> HeapVal {
         let h = self.next_heap_temp();
-        self.push_inst(Inst::new(PathConds::default(), InstKind::Heap(inst)));
+        self.push_inst(PathConds::default(), InstKind::Heap(inst));
         h
     }
 
@@ -549,7 +550,7 @@ impl Sink {
     pub fn emit_heap_guarded(&mut self, inst: HeapInst) -> HeapVal {
         let h = self.next_heap_temp();
         let pc = self.guard();
-        self.push_inst(Inst::new(pc, InstKind::Heap(inst)));
+        self.push_inst(pc, InstKind::Heap(inst));
         h
     }
 
@@ -558,19 +559,17 @@ impl Sink {
     pub fn emit_assume(&mut self, fact: Val) {
         let pc = self.guard();
         let export = self.in_resource_body;
-        self.push_inst(Inst::new(pc, InstKind::Assume { fact, export }));
+        self.push_inst(pc, InstKind::Assume { fact, export });
     }
 
     pub fn emit_assert(&mut self, v: Val) {
         let pc = self.guard();
-        let node = self.checked_inst(pc, InstKind::Assert(v));
-        self.push_inst(node);
+        self.push_checked_inst(pc, InstKind::Assert(v));
     }
 
     pub fn emit_refute(&mut self, v: Val) {
         let pc = self.guard();
-        let node = self.checked_inst(pc, InstKind::Refute(v));
-        self.push_inst(node);
+        self.push_checked_inst(pc, InstKind::Refute(v));
     }
 
     /// Add the footprint of a resource, with the values from `bind`, and assume its
@@ -622,7 +621,7 @@ impl Sink {
         // NOT `emit_heap_guarded`: that mints a heap temp, and this instruction
         // produces no heap. Only the `Val` counter advances.
         let pc = self.guard();
-        self.push_inst(Inst::new(
+        self.push_inst(
             pc,
             InstKind::Heap(HeapInst::Exhale {
                 outputs: vmir::ExhaleOutputs::Snapshot,
@@ -630,7 +629,7 @@ impl Sink {
                 call,
                 perm,
             }),
-        ));
+        );
         self.next_val_temp()
     }
 

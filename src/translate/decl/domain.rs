@@ -13,6 +13,7 @@
 //! that binds only types, with triggers inferred by [`generic_root`].
 
 use crate::dhash::{HashMap, HashSet};
+use crate::position::Position;
 use std::marker::PhantomData;
 
 use lasso::Spur;
@@ -194,7 +195,7 @@ impl DomainTranslator<'_, Metaed> {
                 body
             } else {
                 let body = body.subst_generics(&compaction(&order, declared));
-                match generic_root(body, order.len()) {
+                match generic_root(ax.exp.pos, body, order.len()) {
                     Some(body) => body,
                     None => {
                         result = Err(TranslationError::UntypedGenericAxiom(ax_name));
@@ -267,7 +268,11 @@ fn fixes(term: &TrigTerm) -> HashSet<usize> {
 ///     triggers are alternatives).
 ///   - With no such candidate, one multi-pattern is picked greedily: again and
 ///     again the earliest candidate fixing the most parameters still open.
-fn generic_root(mut body: vmir::FunctionBody, n: usize) -> Option<vmir::FunctionBody> {
+fn generic_root(
+    pos: Position,
+    mut body: vmir::FunctionBody,
+    n: usize,
+) -> Option<vmir::FunctionBody> {
     let all: HashSet<usize> = (0..n).collect();
     let fixes_all = |t: &TrigTerm| all.is_subset(&fixes(t));
     if let [inst] = &mut body.insts[..]
@@ -354,6 +359,7 @@ fn generic_root(mut body: vmir::FunctionBody, n: usize) -> Option<vmir::Function
     };
     Some(vmir::FunctionBody {
         insts: vec![vmir::Inst::new(
+            pos,
             Default::default(),
             InstKind::Pure(vmir::Type::Bool, PureInst::Forall(Box::new(wrapper))),
         )],

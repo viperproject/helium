@@ -89,26 +89,20 @@ impl VerifyError {
 
     /// Give this error a position, unless it has one: that was given further inside (to a
     /// permission of a contract or an expression in a quantifier).
-    pub(crate) fn at(self, pos: Option<Position>) -> Self {
-        match (self.position(), pos) {
-            (None, Some(pos)) => Self::At {
+    pub(crate) fn at(self, pos: Position) -> Self {
+        match self.position() {
+            None => Self::At {
                 pos,
                 source: Box::new(self),
             },
-            _ => self,
+            Some(_) => self,
         }
     }
 
     /// Wrap this error with the position and text of the instruction it occurred
     /// at, plus the instruction's index and the body's total (idempotent — an
     /// already-wrapped error keeps its innermost source).
-    pub(crate) fn with_inst(
-        self,
-        pos: Option<Position>,
-        inst: String,
-        at: usize,
-        total: usize,
-    ) -> Self {
+    pub(crate) fn with_inst(self, pos: Position, inst: String, at: usize, total: usize) -> Self {
         match self {
             Self::AtInst { .. } => self,
             _ => Self::AtInst {
