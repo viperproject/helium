@@ -20,6 +20,7 @@ use crate::viper::{
 
 use annotations::InstDepth;
 
+mod adts;
 mod error;
 mod lattice;
 mod wildcard;
@@ -2548,6 +2549,10 @@ fn typecheck_adt(
 ) -> Result<typed::Declaration, TypeError> {
     let type_params = globals.type_params(adt.name.0.id());
     let type_params = type_params.expect("a declared ADT");
+    if adt.variants.is_empty() {
+        let name = interner.resolve(&adt.name.0.id());
+        return Err(TypeError::AdtWithoutConstructor(name.to_string()));
+    }
     let mut variants = Vec::with_capacity(adt.variants.len());
     for v in &adt.variants {
         let mut params = Vec::with_capacity(v.fields.len());
@@ -3178,6 +3183,12 @@ pub fn typecheck_program_reporting(
             Err(e) => errors.push((unit_name_interned(decl, &interner), e)),
         }
     }
+
+    let adts = decls.iter().filter_map(|decl| match decl {
+        typed::Declaration::Adt(adt) => Some(adt),
+        _ => None,
+    });
+    errors.extend(adts::check_adts(adts, &interner));
 
     let errors = errors
         .into_iter()

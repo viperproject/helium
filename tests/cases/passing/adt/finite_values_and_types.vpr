@@ -1,0 +1,65 @@
+// ADTs that look like those that Helium refuses (see `unsupported/adt_*.vpr`). Each has a
+// finite value and needs finitely many types. Every method needs Z3 for `x > 0`, which is
+// then told the type of `v`.
+adt List[T] { Nil() Cons(head: T, tail: List[T]) }
+
+// A tree without sons is a value.
+adt Rose { Node(sons: List[Rose]) }
+
+// To tell Z3 a datatype, the elements of a sequence are not needed.
+adt Tree { Fork(forks: Seq[Tree]) }
+adt Nested[T] { N0() N1(more: Seq[Nested[Nested[T]]]) }
+
+// `Tag` has no field of its parameter.
+adt Tag[T] { Red() Blue() }
+adt Tagged[T] { T0() T1(tag: Tag[Tagged[Tagged[T]]]) }
+
+// Only one of the arguments has to have a value.
+adt Either[A, B] { Left(l: A) Right(r: B) }
+adt Chain { Link(next: Either[Chain, Int]) }
+
+// Two parameters that change places, and one that always gets the same type.
+adt Swap[A, B] { W0() W1(a: A, swap: Swap[B, A]) }
+adt Fixed[T] { F0() F1(fixed: Fixed[Fixed[Int]]) }
+
+method rose_m(v: Rose, x: Int)
+  requires x == 1 || x == 2
+{
+  assert x > 0 && (v.isNode)
+}
+
+method tree_m(v: Tree, x: Int)
+  requires x == 1 || x == 2
+{
+  assert x > 0 && (v.isFork)
+}
+
+method nested_m(v: Nested[Int], x: Int)
+  requires x == 1 || x == 2
+{
+  assert x > 0 && (v.isN0 || v.isN1)
+}
+
+method tagged_m(v: Tagged[Int], x: Int)
+  requires x == 1 || x == 2
+{
+  assert x > 0 && (v.isT0 || v.isT1)
+}
+
+method swap_m(v: Swap[Int, Bool], x: Int)
+  requires x == 1 || x == 2
+{
+  assert x > 0 && (v.isW0 || v.isW1)
+}
+
+method fixed_m(v: Fixed[Bool], x: Int)
+  requires x == 1 || x == 2
+{
+  assert x > 0 && (v.isF0 || v.isF1)
+}
+
+method chain_m(v: Chain, x: Int)
+  requires x == 1 || x == 2
+{
+  assert x > 0 && (v.isLink)
+}

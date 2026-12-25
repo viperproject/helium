@@ -2,6 +2,7 @@ use rusttyc::TcErr;
 
 use super::lattice::{TcTypeErr, ViperTcType};
 use crate::viper::interner::Interner;
+use crate::viper::typed::{BuiltinCollection, Type};
 
 #[derive(Debug, Clone)]
 pub enum TypeError {
@@ -99,6 +100,21 @@ pub enum TypeError {
     /// Nothing constrains an expression's type, as in `|Seq()|`: the solver's
     /// [`TcTypeErr::Abstract`], made readable by [`TypeError::with_names`].
     CannotInferType,
+    /// `adt Void { }`. Silver rejects it, too.
+    AdtWithoutConstructor(String),
+    /// See `adts`. `constructor` has a field of type `field`, which has no value either.
+    AdtWithoutValue {
+        adt: String,
+        constructor: String,
+        field: String,
+    },
+    /// An ADT that needs endlessly many types, among them those of the field of `owner` that has
+    /// type `field` (see `adts`).
+    GrowingAdt {
+        adt: String,
+        owner: String,
+        field: String,
+    },
     Other(String),
 }
 
@@ -110,7 +126,8 @@ impl TypeError {
     /// The test is what Viper itself would say. A program Silver accepts and we
     /// refuse is our limitation, whatever phase catches it: an inferred trigger,
     /// a labelled `old` in a postcondition, an axiom over a function with a
-    /// precondition, a call in an axiom that leans on Silver's `ground()` rule. A
+    /// precondition, a call in an axiom that leans on Silver's `ground()` rule, an ADT
+    /// without a finite value. A
     /// program Silver also rejects — `old` where there is no pre-state, a field
     /// read in an axiom, `unfold` of a bodyless predicate — is an error in the
     /// input and stays one.
@@ -126,6 +143,8 @@ impl TypeError {
                 | TypeError::IllegalLabeledOldUsage
                 | TypeError::PreconditionedFunctionInAxiom(_)
                 | TypeError::UnconstrainedTypeParamInAxiom(_)
+                | TypeError::AdtWithoutValue { .. }
+                | TypeError::GrowingAdt { .. }
         )
     }
 }
@@ -145,6 +164,28 @@ impl TypeError {
                 | TcErr::ChildConstruction(_, _, _, TcTypeErr::Abstract),
             ) => TypeError::CannotInferType,
             other => other,
+        }
+    }
+}
+
+/// `ty` as Viper spells it.
+pub(super) fn type_name(ty: &Type, interner: &Interner) -> String {
+    use BuiltinCollection::*;
+    let name = |ty| type_name(ty, interner);
+    match ty {
+        Type::Bool => "Bool".to_string(),
+        Type::Int => "Int".to_string(),
+        Type::Real => "Perm".to_string(),
+        Type::Ref => "Ref".to_string(),
+        Type::Generic(id) => interner.resolve(&id.0).to_string(),
+        Type::Collection(Seq(ty)) => format!("Seq[{}]", name(ty)),
+        Type::Collection(Set(ty)) => format!("Set[{}]", name(ty)),
+        Type::Collection(MultiSet(ty)) => format!("Multiset[{}]", name(ty)),
+        Type::Collection(Map(key, value)) => format!("Map[{}, {}]", name(key), name(value)),
+        Type::Domain(id, args) if args.is_empty() => interner.resolve(&id.0).to_string(),
+        Type::Domain(id, args) => {
+            let args: Vec<String> = args.iter().map(name).collect();
+            format!("{}[{}]", interner.resolve(&id.0), args.join(", "))
         }
     }
 }
@@ -307,6 +348,21 @@ impl std::fmt::Display for TypeError {
             TypeError::CannotInferType => write!(
                 f,
                 "cannot infer the type of an expression; annotate it, e.g. `Seq[Int]()`"
+            ),
+            TypeError::AdtWithoutConstructor(adt) => {
+                write!(f, "ADT `{adt}` must have at least one constructor")
+            }
+            TypeError::AdtWithoutValue {
+                adt,
+                constructor,
+                field,
+            } => write!(
+                f,
+                "ADT `{adt}` has no finite value: each of its constructors has a field of a type without one (`{constructor}` has one of type `{field}`)"
+            ),
+            TypeError::GrowingAdt { adt, owner, field } => write!(
+                f,
+                "ADT `{adt}` contains itself at ever larger types: `{owner}` has a field of type `{field}`"
             ),
             TypeError::Other(msg) => write!(f, "{msg}"),
         }
