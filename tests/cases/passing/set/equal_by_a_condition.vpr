@@ -1,0 +1,39 @@
+// suite: no-z3
+// When two sets are equal is known as soon as their members are, without Z3.
+define all(s, p) forall z: Bool :: { z in s } (z in s) == p
+field f: Int
+function h(b: Bool): Ref
+predicate P(b: Bool)
+
+method equal_iff(a: Set[Bool], b: Set[Bool], p: Bool, q: Bool)
+  requires all(a, p) && all(b, q)
+  ensures (a == b) == (p == q)
+{}
+method empty_iff(a: Set[Bool], p: Bool)
+  requires all(a, p)
+  ensures (a == Set[Bool]()) == !p
+{}
+method as_value(a: Set[Bool], b: Set[Bool], p: Bool, q: Bool, n: Int)
+  requires all(a, p) && all(b, q)
+  requires n == (p == q ? 1 : 0)
+  ensures n == (a == b ? 1 : 0)
+{}
+method in_sequence(s: Seq[Set[Bool]], w: Seq[Bool], b: Set[Bool], i: Int)
+  requires 0 <= i && i < |s| && |w| == |s| && all(b, true)
+  requires forall z: Bool, j: Int :: { z in s[j] } 0 <= j && j < |s| ==> (z in s[j]) == w[j]
+  ensures (s[i] == b) == w[i]
+{}
+method location(a: Set[Bool], b: Set[Bool], p: Bool)
+  requires all(a, p) && all(b, true)
+  requires acc(h(a == b).f) && h(a == b).f == 3
+  ensures acc(h(p).f) && h(p).f == 3
+{}
+method predicate_argument(a: Set[Bool], b: Set[Bool], p: Bool)
+  requires all(a, p) && all(b, true)
+  requires P(a == b)
+  ensures P(p)
+{}
+method written(a: Set[Bool], b: Set[Bool], p: Bool)
+  requires all(a, p) && all(b, true)
+  requires acc(h(p).f)
+{ h(a == b).f := 2 }

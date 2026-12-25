@@ -20,13 +20,13 @@
 //! Each axiom comes with the outermost function that no other axiom is about (`store`,
 //! `covers`, `within`): it is stated where that function occurs, and nowhere else.
 
-use super::{STerm, Skolems, Steps, eq, implies, ite, trigger, v};
+use super::{STerm, Steps, eq, implies, ite, trigger};
 use crate::verify::func_registry::ValueFunction;
 use crate::verify::heap::LocationKind;
 use crate::verify::lang::FuncId;
 use crate::verify::quant::QuantRecipe;
 use crate::verify::rewrite::PreparedTrigger;
-use crate::vmir::{CollKind, Type};
+use crate::vmir::Type;
 
 /// The axioms of `kind`'s value map, its functions `f`, each with the function where it is stated.
 pub(crate) fn recipes(kind: &LocationKind, f: ValueFunction) -> Vec<(FuncId, QuantRecipe)> {
@@ -36,15 +36,16 @@ pub(crate) fn recipes(kind: &LocationKind, f: ValueFunction) -> Vec<(FuncId, Qua
         bound: kind.bound.clone(),
     };
     let map = Type::ValueMap(Box::new(addr.clone()));
-    let lookup = |m, r| STerm::App(f.lookup, vec![m, r]);
+    let v = STerm::Var;
+    let app = |func, args| STerm::App(func, Box::new([]), args);
+    let lookup = |m, r| app(f.lookup, vec![m, r]);
 
     // Read-over-write. Binders: m, a, v, r.
     let (m, a, val, r) = (v(0), v(1), v(2), v(3));
-    let stored = STerm::App(f.store, vec![m.clone(), a.clone(), val.clone()]);
+    let stored = app(f.store, vec![m.clone(), a.clone(), val.clone()]);
     let read = lookup(stored, r.clone());
     let body = eq(read.clone(), ite(eq(r.clone(), a), val, lookup(m, r)));
     let over_write = axiom(
-        kind,
         Box::new([map.clone(), addr.clone(), kind.value.clone(), addr.clone()]),
         &[(&read, None)],
         &body,
@@ -54,19 +55,17 @@ pub(crate) fn recipes(kind: &LocationKind, f: ValueFunction) -> Vec<(FuncId, Qua
     let (m, all, part) = (v(0), v(1), v(2));
     let locs = Type::Locations(Box::new(addr));
     let bound: Box<[Type]> = Box::new([map, locs.clone(), locs]);
-    let restrict = |m, s| STerm::App(f.restrict, vec![m, s]);
+    let restrict = |m, s| app(f.restrict, vec![m, s]);
     let restricted = restrict(m.clone(), all.clone());
-    let within = STerm::App(f.within, vec![part.clone(), all]);
-    let covers = STerm::App(f.covers, vec![restricted.clone(), part.clone()]);
+    let within = app(f.within, vec![part.clone(), all]);
+    let covers = app(f.covers, vec![restricted.clone(), part.clone()]);
     let covered = axiom(
-        kind,
         bound.clone(),
         &[(&covers, Some(true))],
         &implies(covers.clone(), within.clone()),
     );
     let twice = restrict(restricted, part.clone());
     let of_part = axiom(
-        kind,
         bound,
         &[(&twice, None), (&within, Some(true))],
         &implies(within.clone(), eq(twice.clone(), restrict(m, part))),
@@ -80,23 +79,8 @@ pub(crate) fn recipes(kind: &LocationKind, f: ValueFunction) -> Vec<(FuncId, Qua
 }
 
 /// The recipe of `forall bound :: {triggers} body`, each trigger with the value it must have.
-fn axiom(
-    kind: &LocationKind,
-    bound: Box<[Type]>,
-    triggers: &[(&STerm, Option<bool>)],
-    body: &STerm,
-) -> QuantRecipe {
-    // The terms are all `App`s, `Bin`s and `Ite`s, so the collection kind,
-    // element type and witnesses the builder carries are never consulted.
-    let unused = CollKind::Seq;
-    let skolems = Skolems { funcs: vec![] };
-    let mut steps = Steps {
-        next: bound.len(),
-        insts: Vec::new(),
-        kind: unused,
-        tys: Box::new([kind.value.clone()]),
-        skolems: &skolems,
-    };
+fn axiom(bound: Box<[Type]>, triggers: &[(&STerm, Option<bool>)], body: &STerm) -> QuantRecipe {
+    let mut steps = Steps::new(bound.len());
     let res = steps.emit(body);
     QuantRecipe {
         n_caps: 0,
@@ -107,7 +91,7 @@ fn axiom(
             triggers
                 .iter()
                 .map(|&(term, must_be)| PreparedTrigger {
-                    term: trigger(term, unused, std::slice::from_ref(&kind.value)),
+                    term: trigger(term),
                     must_be,
                 })
                 .collect(),

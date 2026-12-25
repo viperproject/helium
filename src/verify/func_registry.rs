@@ -172,9 +172,6 @@ pub struct FuncRegistry {
     quantifier_names: HashMap<QuantifierKey, std::rc::Rc<QuantifierName>>,
     /// The signature of each skolem function, by its [`FuncKind::Skolem`] index.
     skolems: Vec<SkolemSig>,
-    /// Each collection kind's axiom skolem functions, minted with its
-    /// recipes, by `CollKind` (`CollKind::ALL` order).
-    coll_skolems: [Option<crate::verify::builtin_axioms::Skolems>; 4],
     /// See [`Self::spread_definitions`].
     spread_maps: HashMap<FuncId, Vec<(crate::verify::lang::RecipeId, Vec<usize>)>>,
 }
@@ -366,7 +363,6 @@ impl FuncRegistry {
             spread_fns: Default::default(),
             quantifier_names: Default::default(),
             skolems: Vec::new(),
-            coll_skolems: [None, None, None, None],
             spread_maps: HashMap::default(),
         }
     }
@@ -678,17 +674,15 @@ impl FuncRegistry {
         kind: crate::vmir::CollKind,
         antecedent_triggers: bool,
     ) -> Vec<crate::verify::lang::RecipeId> {
-        let slot = kind as usize;
-        if self.coll_skolems[slot].is_none() {
-            let s = crate::verify::builtin_axioms::Skolems::mint(kind, |name, sig| {
-                self.skolem(name, sig)
-            });
-            self.coll_skolems[slot] = Some(s);
+        if let Some(ids) = self.recipes.coll_axioms(kind) {
+            return ids.to_vec();
         }
+        let witness = |name: &str, sig| self.skolem(name, sig);
+        let axioms = crate::verify::builtin_axioms::recipes(kind, antecedent_triggers, witness);
         let symbols = self.symbols();
-        let skolems = self.coll_skolems[slot].as_ref().expect("just minted");
         self.recipes
-            .coll_axioms(&symbols, kind, skolems, antecedent_triggers)
+            .add_coll_axioms(&symbols, kind, axioms)
+            .to_vec()
     }
 
     // ---- Builtin `Option` resolution -------------------------------------
