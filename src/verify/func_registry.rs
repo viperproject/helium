@@ -24,6 +24,7 @@ use std::{fmt::Debug, hash::Hash, sync::Arc};
 use crate::verify::egraph::symbols::{Role, Symbols};
 use crate::verify::heap::LocationKind;
 use crate::verify::lang::FuncId;
+use crate::vmir::visit::VmirVisitable;
 use crate::vmir::{Declaration, Function, MemberId, Opening, Program, Type};
 
 #[derive(Debug, Clone, Copy)]

@@ -8,14 +8,13 @@
 //! limited-function encoding. A cyclic SCC containing anything other than
 //! functions (a recursive resource/method) is still rejected.
 
+use derive_generic_visitor::Visitor;
 use petgraph::algo::tarjan_scc;
 use petgraph::prelude::DiGraphMap;
 
 use crate::vmir::check::{IllFormed, check};
-use crate::vmir::{
-    Declaration, HeapInst, Inst, InstKind, MemberId, Method, Precond, Program, PureInst,
-    ResourceBody, Type,
-};
+use crate::vmir::visit::{VmirVisitable, VmirVisitor};
+use crate::vmir::{Declaration, MemberId, Program, Type};
 
 /// Dependency graph: node = schedulable `MemberId`, edge dependency ->
 /// dependent. May contain cycles among functions (recursion); those are grouped
@@ -167,7 +166,7 @@ fn build_dep_graph(program: &Program) -> DepGraph {
             continue;
         }
         deps.clear();
-        decl_deps(decl, &mut deps);
+        decl.drive(&mut Deps(&mut deps));
         for &dep in &deps {
             if graph.contains_node(dep) && !location(dep) {
                 graph.add_edge(dep, id, ());
@@ -211,111 +210,23 @@ fn is_schedulable(decl: &Declaration) -> bool {
     )
 }
 
-/// Collect the `MemberId`s a declaration depends on (must be verified
-/// first). Domain/ADT references are included verbatim; the caller drops
-/// any that aren't schedulable nodes.
-fn decl_deps(decl: &Declaration, out: &mut Vec<MemberId>) {
-    match decl {
-        Declaration::Resource(r) => {
-            if let Precond::Ctx(req, _) = &r.precond {
-                out.push(*req);
-            }
-            resource_body_deps(&r.body, out);
-        }
-        Declaration::Method(m) => method_deps(m, out),
-        Declaration::Function(f) => {
-            // A function depends on every function it calls — including its own
-            // `f#requires`/`f#ensures`, which are ordinary `Function` decls. This
-            // orders callees before callers (so their bodies inline) and turns any
-            // (mutual) recursion into a dependency cycle, rejected by `analyze`.
-            if let Some(body) = &f.body {
-                inst_deps(&body.insts, out);
-            }
-            // Contract links: an abstract function has no body insts, but its
-            // synthesized post axiom still needs the contract decls verified
-            // first. (For a concrete function these edges duplicate the body's
-            // call edges — harmless.)
-            out.extend(f.requires);
-            if let Some(en) = &f.ensures {
-                out.push(en.member);
-            }
-        }
-        Declaration::Axiom(ax) => inst_deps(&ax.body.insts, out),
-        // Leaf declarations: nothing to depend on.
-        Declaration::Domain(_) | Declaration::Adt(_) => {}
-    }
-}
-
-/// The members a trigger pattern mentions: the function at each application head
-/// it matches on (an ADT head is not a declaration the verifier schedules — its
-/// ids are minted by the verifier).
-fn trig_term_deps(term: &crate::vmir::TrigTerm, out: &mut Vec<MemberId>) {
-    match term {
-        crate::vmir::TrigTerm::App { head, args, .. } => {
-            if let crate::vmir::TrigHead::Func(id) = head {
-                out.push(*id);
-            }
-            for a in args.iter() {
-                trig_term_deps(a, out);
-            }
-        }
-        crate::vmir::TrigTerm::Read { loc, .. } => trig_term_deps(loc, out),
-        crate::vmir::TrigTerm::Var(_)
-        | crate::vmir::TrigTerm::Lit(_)
-        | crate::vmir::TrigTerm::Wild => {}
-    }
-}
-
-/// Collect the schedulable members referenced by an instruction stream: the
-/// callee of each `FunctionCall`, and the resource of each
-/// inhale/exhale. Shared by resource, method, and function bodies.
+/// Collects the members that a declaration depends on, which must be verified first: those
+/// that it calls, inhales or exhales, matches on in a trigger, or has as its contract (also
+/// an abstract function: what it ensures is an axiom for its callers). ADTs are among them;
+/// the caller drops what is not scheduled.
 ///
 /// A resource that holds locations whose value is its own snapshot (`acc(P(this.next))` in
 /// the body of a Viper predicate `P`) does not depend on itself: it calls the location
 /// function, and names itself only in a type.
-fn inst_deps(insts: &[Inst], out: &mut Vec<MemberId>) {
-    for inst in insts {
-        match &inst.kind {
-            InstKind::Pure(_, PureInst::FunctionCall(fc)) => out.push(fc.function),
-            InstKind::Heap(HeapInst::Inhale { call, .. } | HeapInst::Exhale { call, .. }) => {
-                out.push(call.resource)
-            }
-            // An inline `forall` depends on whatever its body calls and its
-            // triggers match on — the body is an ordinary inst stream one scope
-            // down, so recurse (nested `forall`s included).
-            InstKind::Pure(_, PureInst::Forall(q)) => {
-                inst_deps(&q.body.insts, out);
-                for group in q.triggers.iter() {
-                    for term in group.patterns() {
-                        trig_term_deps(term, out);
-                    }
-                }
-            }
-            // A quantified permission likewise: its condition, receiver and
-            // amount call functions whose postconditions its well-formedness
-            // check needs (`in_bounds(x, s) ==> acc(s[x].f)`).
-            InstKind::Heap(HeapInst::AddForall { q, .. } | HeapInst::SubForall { q, .. }) => {
-                inst_deps(&q.body.insts, out);
-                for group in q.triggers.iter() {
-                    for term in group.patterns() {
-                        trig_term_deps(term, out);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
+#[derive(Visitor)]
+struct Deps<'a>(&'a mut Vec<MemberId>);
 
-fn resource_body_deps(body: &ResourceBody, out: &mut Vec<MemberId>) {
-    inst_deps(&body.insts, out);
-}
-
-fn method_deps(m: &Method, out: &mut Vec<MemberId>) {
-    for b in &m.blocks {
-        inst_deps(&b.join, out);
-        inst_deps(&b.body, out);
+impl VmirVisitor for Deps<'_> {
+    fn visit_member_id(&mut self, id: &MemberId) {
+        self.0.push(*id);
     }
+    // What only a type names is no dependency.
+    fn visit_type(&mut self, _: &Type) {}
 }
 
 #[cfg(test)]
@@ -324,7 +235,8 @@ mod tests {
     use crate::dhash::HashSet;
     use crate::vmir::{
         Amounts, Block, BlockId, Function, FunctionBody, FunctionCall, HeapInst, HeapVal, Inst,
-        InstKind, Opening, PathConds, PermVal, Precond, Preds, Resource, ResourceCall, Val,
+        InstKind, Method, Opening, PathConds, PermVal, Precond, Preds, PureInst, Resource,
+        ResourceBody, ResourceCall, Val,
     };
     use lasso::{Key, Rodeo};
     use typed_index_collections::TiVec;

@@ -3,6 +3,7 @@
 use crate::verify::context::VerifyContext;
 use crate::verify::smt::{ConstructorDec, DatatypeDec, Declaration, Sort};
 use crate::vmir::Type;
+use crate::vmir::visit::VmirVisitable;
 use crate::{HashMap, vmir};
 use std::borrow::Cow;
 

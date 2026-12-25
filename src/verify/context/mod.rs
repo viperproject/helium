@@ -10,6 +10,7 @@ use crate::dhash::HashMap;
 
 use crate::verify::egraph::{EGraph, Id, Level};
 use crate::verify::smt_rung::SmtTranslation;
+use crate::vmir::visit::VmirVisitable;
 use crate::{
     verify::{
         func_registry::FuncRegistry,

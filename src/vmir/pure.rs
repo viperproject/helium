@@ -1,9 +1,10 @@
 use crate::vmir::display::VmirDisplay;
 use crate::vmir::{FunctionCall, HeapVal, Type};
+use derive_generic_visitor::{Drive, DriveMut};
 use std::fmt::{self, Display, Formatter};
 
 /// A value can be either a literal or a temporary variable defined earlier.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum Val {
     Literal(Literal),
     Temp(usize),
@@ -671,7 +672,7 @@ impl MultisetOp {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum PureInst {
     Fresh,
     Binary(BinOp, Val, Val),
@@ -757,34 +758,6 @@ pub enum PureInst {
 }
 
 impl PureInst {
-    /// Visit every `Val` operand, in source order. A `Forall` yields the enclosing
-    /// temps its triggers and body mention (its own binders and steps stay
-    /// inside), which is exactly its implicit capture list.
-    pub fn for_each_operand(&self, f: &mut impl FnMut(&Val)) {
-        match self {
-            PureInst::Fresh => {}
-            PureInst::Binary(_, l, r) => {
-                f(l);
-                f(r);
-            }
-            PureInst::Ternary(c, t, e) => {
-                f(c);
-                f(t);
-                f(e);
-            }
-            PureInst::RealCast(v)
-            | PureInst::Deref(_, v)
-            | PureInst::Perm(_, v)
-            | PureInst::AdtProj { base: v, .. }
-            | PureInst::AdtIs { base: v, .. }
-            | PureInst::CollLit { elem: v, .. } => f(v),
-            PureInst::FunctionCall(fc) => fc.args.iter().for_each(&mut *f),
-            PureInst::OptionUnwrap(v) => f(v),
-            PureInst::AdtCons { args, .. } => args.iter().for_each(&mut *f),
-            PureInst::Forall(q) => q.free_temps().iter().for_each(|k| f(&Val::Temp(*k))),
-            PureInst::Coll { args, .. } => args.iter().for_each(&mut *f),
-        }
-    }
     /// The collection operation `op` on a collection of type arguments `tys`.
     /// Panics if `args` or `tys` do not have the lengths `op` takes.
     pub fn coll(tys: impl Into<Box<[Type]>>, op: impl Into<CollOp>, args: Vec<Val>) -> PureInst {

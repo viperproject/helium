@@ -1,5 +1,6 @@
 use crate::vmir::display::VmirDisplay;
 use crate::vmir::{FunctionBody, TyParams};
+use derive_generic_visitor::{Drive, DriveMut};
 use std::fmt::{self, Display, Formatter};
 
 use lasso::Spur;
@@ -9,7 +10,7 @@ use lasso::Spur;
 /// generic over the domain parameters its signature mentions (renumbered, see
 /// [`Function::ty_params`](crate::vmir::Function::ty_params)); an axiom binds
 /// the ones it mentions itself (see [`Axiom`]).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Domain {
     pub name: Spur,
     pub ty_params: TyParams,
@@ -31,7 +32,7 @@ pub struct Domain {
 /// either the axiom's own top-level `forall` (when each of its trigger groups
 /// fixes every type), or a wrapper binding only types, with inferred triggers
 /// (`translate::decl::domain`). Outside that root the body is ground.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Axiom {
     pub name: Option<Spur>,
     pub body: FunctionBody,

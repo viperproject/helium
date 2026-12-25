@@ -1,5 +1,6 @@
 use crate::vmir::display::VmirDisplay;
 use crate::vmir::{Inst, MemberId, TyParams, Type, Val};
+use derive_generic_visitor::{Drive, DriveMut};
 use lasso::Spur;
 use std::fmt::{self, Display, Formatter};
 
@@ -15,7 +16,7 @@ use std::fmt::{self, Display, Formatter};
 /// parameter (`Type::Snap(req_id)`). Call sites build the snapshot with
 /// a frame-only `exhale` of its `#requires`; the body reconstructs its precondition heap with
 /// `HeapInst::a bound inhale` and reads it via `Deref`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Function {
     pub name: Spur,
     /// Generic over this many types (`Generic(0..n)` in `params` / `ret`). Only a
@@ -56,14 +57,14 @@ pub struct Function {
 
 /// An argument of a postcondition link: a value over the owning function's params,
 /// or the function's own result.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum ContractArg {
     Val(Val),
     Result,
 }
 
 /// A postcondition link: `member` applied to explicit `args`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct ContractCall {
     pub member: MemberId,
     pub args: Vec<ContractArg>,
@@ -72,14 +73,14 @@ pub struct ContractCall {
 /// A pure function body: a stream of pure/heap instructions plus the result
 /// `Val`. Mirrors [`crate::vmir::ResourceBody`] but returns a single value with
 /// no heap delta (a function produces a value, not a heap change).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct FunctionBody {
     pub insts: Vec<Inst>,
     pub res: Val,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct Param {
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
+pub(super) struct Param {
     ty: Type,
     injective: bool,
 }
@@ -94,7 +95,7 @@ struct Param {
 /// function with a body, a precondition or a postcondition cannot have marks. The
 /// translator marks every parameter of the location of a field or predicate, and no
 /// others.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Params(Vec<Param>);
 
 /// None of them is injective.
@@ -152,7 +153,7 @@ impl Params {
 /// result). Always pure and heap-free: a heap-dependent function receives its
 /// precondition snapshot (yielded by the frame-only `exhale` at the call site) as an
 /// ordinary trailing argument.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct FunctionCall {
     pub function: MemberId,
     pub type_args: Vec<Type>,
@@ -212,7 +213,7 @@ pub enum Opening {
     Open,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Args(Vec<Val>);
 
 impl From<Vec<Val>> for Args {

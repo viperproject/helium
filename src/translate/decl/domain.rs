@@ -23,6 +23,7 @@ use crate::translate::{DeclSlot, Declarator, Definer};
 use crate::translate::{Declared, Metaed, TranslationContext, TranslationError, pure_exp};
 use crate::viper::typed;
 use crate::vmir;
+use crate::vmir::visit::VmirVisitable;
 use crate::vmir::{InstKind, PureInst, QuantTrigger, TrigHead, TrigTerm, Val};
 
 pub(crate) struct DomainTranslator<'a, P = Declared> {
@@ -94,10 +95,8 @@ impl<'a> DomainTranslator<'a, Declared> {
             // Generic over only the parameters the signature mentions,
             // renumbered `0..k` in order of first occurrence.
             let mut order = Vec::new();
-            params
-                .iter()
-                .chain([&ret])
-                .for_each(|t| generics_in_order(t, &mut order));
+            generics_in_order(&params, &mut order);
+            generics_in_order(&ret, &mut order);
             let compact = compaction(&order, domain_params.len());
             let id = ctx.name_map[&df.name.0];
             ctx.domain_fn_sigs.insert(
@@ -189,7 +188,7 @@ impl DomainTranslator<'_, Metaed> {
             // Bind only the parameters the axiom mentions, renumbered `0..k`
             // in order of first occurrence, as for a domain function.
             let mut order = Vec::new();
-            body.for_each_type(&mut |t| generics_in_order(t, &mut order));
+            generics_in_order(&body, &mut order);
             let body = if order.is_empty() {
                 body
             } else {
@@ -216,16 +215,12 @@ impl DomainTranslator<'_, Metaed> {
     }
 }
 
-/// Append each `Generic(i)` of `ty` not yet in `out`, in order of occurrence.
-fn generics_in_order(ty: &vmir::Type, out: &mut Vec<usize>) {
-    match ty {
+/// Append each `Generic(i)` of `node` not yet in `out`, in order of occurrence.
+fn generics_in_order(node: &impl VmirVisitable, out: &mut Vec<usize>) {
+    node.for_each_type(|ty| match ty {
         vmir::Type::Generic(i) if !out.contains(i) => out.push(*i),
-        vmir::Type::Domain(_, args) => args.iter().for_each(|a| generics_in_order(a, out)),
-        vmir::Type::Option(t) => generics_in_order(t, out),
-        vmir::Type::Coll(_, tys) => tys.iter().for_each(|t| generics_in_order(t, out)),
-        vmir::Type::Addr { value, .. } => generics_in_order(value, out),
         _ => {}
-    }
+    });
 }
 
 /// The substitution renumbering the domain parameters `order` lists to
@@ -297,9 +292,7 @@ fn generic_root(mut body: vmir::FunctionBody, n: usize) -> Option<vmir::Function
             forall_candidates(q, &fixes_all, &mut cands)
         } else {
             let mut inner = false;
-            pi.for_each_operand(&mut |v| {
-                inner |= matches!(v, Val::Temp(k) if holds_full[*k]);
-            });
+            pi.for_each_temp(|k| inner |= holds_full[k]);
             match app_candidate(pi) {
                 Some(term) => {
                     let full = fixes_all(&term);

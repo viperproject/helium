@@ -9,6 +9,7 @@ use crate::verify::lang::{FuncId, Symbolic};
 use crate::verify::rewrite::{PreparedTerm, TermHead};
 use crate::verify::smt::{Op, Sort, Term};
 use crate::vmir::Type;
+use crate::vmir::visit::VmirVisitable;
 
 /// Assert each collection axiom at every type it has not been asserted at yet
 /// among those [`forall_type_args`] finds. The axioms are all the solver knows about

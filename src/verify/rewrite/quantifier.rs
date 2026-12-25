@@ -50,6 +50,7 @@ use crate::verify::egraph::{
 use crate::verify::lang::{FuncId, RecipeId};
 use crate::verify::quant::{QuantRecipe, RecipeTable, SetLimit};
 use crate::verify::{qp_trace, stats};
+use crate::vmir::visit::VmirVisitable;
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, Type};
 
 /// The head of a trigger application, resolved to what the e-graph speaks.

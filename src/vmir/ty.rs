@@ -1,9 +1,10 @@
 use crate::vmir::display::{VmirDisplay, text};
 use crate::vmir::{CollKind, MemberId};
+use derive_generic_visitor::{Drive, DriveMut};
 use lasso::{Key, Spur};
 use std::fmt::{self, Display, Formatter};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Drive, DriveMut)]
 pub enum Type {
     Int,
     Bool,
@@ -131,57 +132,6 @@ impl Type {
         match self {
             Type::Addr { value, .. } => Some(value),
             _ => None,
-        }
-    }
-
-    /// Record every `Generic(i)` index occurring in this type into `out`.
-    pub fn collect_generics(&self, out: &mut crate::dhash::HashSet<usize>) {
-        match self {
-            Type::Generic(i) => {
-                out.insert(*i);
-            }
-            Type::Domain(_, args) => {
-                for a in args {
-                    a.collect_generics(out);
-                }
-            }
-            Type::Option(t) => t.collect_generics(out),
-            Type::Addr { value, .. } => value.collect_generics(out),
-            Type::Int | Type::Bool | Type::Real | Type::Ref | Type::Snap(_) | Type::Reads => {}
-            Type::Coll(_, tys) => {
-                for t in tys {
-                    t.collect_generics(out);
-                }
-            }
-            Type::ValueMap(t) | Type::Locations(t) => t.collect_generics(out),
-        }
-    }
-
-    /// Substitute each `Generic(i)` with `args[i]`, recursing structurally.
-    pub fn subst_generics(&self, args: &[Type]) -> Type {
-        match self {
-            Type::Generic(i) => args[*i].clone(),
-            Type::Domain(id, tys) => {
-                Type::Domain(*id, tys.iter().map(|t| t.subst_generics(args)).collect())
-            }
-            Type::Option(t) => Type::Option(Box::new(t.subst_generics(args))),
-            Type::Addr {
-                group,
-                value,
-                bound,
-            } => Type::Addr {
-                group: *group,
-                value: Box::new(value.subst_generics(args)),
-                bound: bound.clone(),
-            },
-            Type::Int | Type::Bool | Type::Real | Type::Ref | Type::Snap(_) | Type::Reads => {
-                self.clone()
-            }
-            Type::Coll(kind, tys) => {
-                Type::Coll(*kind, tys.iter().map(|t| t.subst_generics(args)).collect())
-            }
-            Type::ValueMap(t) => Type::ValueMap(Box::new(t.subst_generics(args))),
-            Type::Locations(t) => Type::Locations(Box::new(t.subst_generics(args))),
         }
     }
 
@@ -323,6 +273,7 @@ fn fmt_args<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vmir::visit::VmirVisitable;
 
     /// A collection type pattern binds its element type only against a
     /// collection of the same kind.
