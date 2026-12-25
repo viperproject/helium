@@ -371,16 +371,23 @@ method wrong(x: Ref)
     let analyzed = vmir::analyze(program.clone()).unwrap().program;
     assert!(verify_named_function(&analyzed, "different").is_err());
     assert!(verify_named_method(&analyzed, "wrong").is_err());
-    // With exact amounts the limit decides, but then nobody can call the function.
+    // Nor if it does not name what it opens as its precondition.
+    let mut unnamed = program.clone();
+    let id = unnamed.id("different").unwrap();
+    let vmir::Declaration::Function(f) = &mut unnamed.decls[id] else {
+        unreachable!()
+    };
+    f.requires = None;
+    assert!(verify_named_function(&unnamed, "different").is_err());
+    // A precondition with exact amounts is one that nobody can call or open.
     make_exact(&mut program, requires);
-    verify_named_function(&program, "different").unwrap();
     assert!(vmir::analyze(program).is_err());
 }
 
 /// The same for the postcondition of a function.
 #[test]
 fn a_function_postcondition_does_not_tell_the_locations_of_its_precondition_apart() {
-    let (mut program, requires) = with_whole_amounts(
+    let (program, _) = with_whole_amounts(
         r#"
 field f: Int
 
@@ -394,8 +401,6 @@ function different(x: Ref, y: Ref): Bool
 "#,
     );
     assert!(verify_named_function(&program, "different#ensures").is_err());
-    make_exact(&mut program, requires);
-    verify_named_function(&program, "different#ensures").unwrap();
 }
 
 /// The same for the postcondition of a method, which opens the precondition to read the
@@ -440,6 +445,55 @@ method reads(s: Set[Ref])
     make_exact(&mut program, requires);
     assert!(matches!(
         vmir::analyze(program),
-        Err(vmir::AnalysisError::ShareOfExactResource { member, .. }) if member == "reads"
+        Err(vmir::AnalysisError::IllFormed(e)) if e.rule.contains("whose amounts are exact")
     ));
+}
+
+/// The contract of a method is taken at `write`, however that is written.
+#[test]
+fn a_contract_with_exact_amounts_is_used_as_a_whole() {
+    use vmir::{BinOp, Inst, PermVal, PureInst, Type};
+    let program = lower(
+        r#"
+field f: Int
+
+method m(x: Ref)
+  requires acc(x.f)
+  ensures acc(x.f)
+{}
+"#,
+    );
+    let at = |first: i32, second: i32| {
+        let part = |n: i32| {
+            let part = num::BigRational::new(n.into(), 4.into());
+            vmir::Val::Literal(vmir::Literal::Real(part))
+        };
+        let sum = PureInst::Binary(BinOp::AddR, part(first), part(second));
+        let mut program = program.clone();
+        let id = program.id("m").unwrap();
+        let vmir::Declaration::Method(m) = &mut program.decls[id] else {
+            unreachable!()
+        };
+        let values = m.iter_insts().filter(|i| match &i.kind {
+            InstKind::Pure(..) => true,
+            InstKind::Heap(hi) => hi.yields_val(),
+            _ => false,
+        });
+        let sum_at = vmir::Val::Temp(values.count());
+        let body = &mut m.blocks.last_mut().unwrap().body;
+        let exhale = body
+            .iter()
+            .rposition(|i| matches!(i.kind, InstKind::Heap(HeapInst::Exhale { .. })));
+        let exhale = exhale.unwrap();
+        let InstKind::Heap(HeapInst::Exhale { perm, .. }) = &mut body[exhale].kind else {
+            unreachable!()
+        };
+        *perm = PermVal::Amount(sum_at);
+        let sum = InstKind::Pure(Type::Real, sum);
+        body.insert(exhale, Inst::new(Default::default(), sum));
+        let analyzed = vmir::analyze(program).unwrap().program;
+        verify_named_method(&analyzed, "m")
+    };
+    at(2, 2).unwrap();
+    assert!(at(1, 2).is_err());
 }

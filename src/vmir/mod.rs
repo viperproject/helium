@@ -1,5 +1,6 @@
 mod adt;
 mod analyze;
+mod check;
 mod domain;
 mod function;
 mod heap;
@@ -23,6 +24,7 @@ pub use pure::{
 pub use adt::TyParams;
 pub use adt::{Adt, AdtVariant};
 pub use analyze::{AnalysisError, AnalyzedProgram, Cycle, DepGraph, analyze};
+pub use check::IllFormed;
 pub use domain::{Axiom, Domain};
 pub use function::{
     Args, ContractArg, ContractCall, Function, FunctionBody, FunctionCall, Opening, Params,
@@ -59,7 +61,7 @@ pub struct Program {
 impl Program {
     /// The display name of a member.
     pub fn name(&self, id: MemberId) -> &str {
-        self.interner.resolve(&self.decls[id].name())
+        display::member_name(&self.decls, &self.interner, id)
     }
 
     /// The member with the given name, if any. A linear scan — for tests/debug
@@ -72,9 +74,9 @@ impl Program {
             .map(|(id, _)| id)
     }
 
-    /// What the amounts in the heaps of `id`'s body mean. A function and a postcondition
-    /// open the precondition that they belong to as a whole, and are used by callers that
-    /// hold a share of it. So where that is per share, they are as well.
+    /// What the amounts in the heaps of `id`'s body mean. A function is called by whoever
+    /// holds a share of what it reads, so they are per share. A postcondition opens the
+    /// precondition that it belongs to, so they are where those of that one are.
     pub fn amounts(&self, id: MemberId) -> Amounts {
         match &self.decls[id] {
             Declaration::Resource(Resource {
@@ -83,10 +85,7 @@ impl Program {
                 ..
             }) => self.amounts(*requires),
             Declaration::Resource(r) => r.amounts,
-            Declaration::Function(Function {
-                requires: Some(requires),
-                ..
-            }) => self.amounts(*requires),
+            Declaration::Function(_) => Amounts::PerShare,
             _ => Amounts::Exact,
         }
     }

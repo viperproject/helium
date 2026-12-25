@@ -197,15 +197,3 @@ method m(a: Bool, b: Bool)
     f.params.mark_injective(0);
     verify_named_method(&program, "m").unwrap();
 }
-
-#[test]
-#[should_panic(expected = "function `f` has injective parameters")]
-fn a_function_with_a_body_cannot_have_injective_parameters() {
-    let mut program = lower("function f(n: Int): Bool { n > 0 } method m() { assert f(1) }");
-    let f = program.id("f").unwrap();
-    let vmir::Declaration::Function(f) = &mut program.decls[f] else {
-        panic!("a function is declared as one");
-    };
-    f.params.mark_injective(0);
-    let _ = verify_named_method(&program, "m");
-}

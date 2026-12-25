@@ -3169,6 +3169,17 @@ fn inst_obligations(
                 ..
             },
         ) => {
+            // Exact amounts (`Amounts::Exact`) are those of a whole.
+            if let InstKind::Heap(HeapInst::Inhale { call, .. } | HeapInst::Exhale { call, .. }) =
+                kind
+                && let vmir::Declaration::Resource(r) = &ctx.decls[call.resource]
+                && r.amounts == vmir::Amounts::Exact
+            {
+                let perm = eval_perm(ctx, state, perm);
+                let goal = expr!(ctx, { perm } == (1 / 1));
+                let error = "a contract with exact amounts must be used as a whole";
+                return vec![(goal, VerifyError::SideCondition(error))];
+            }
             if perm.is_wildcard() {
                 return vec![];
             }

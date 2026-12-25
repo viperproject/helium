@@ -6,7 +6,7 @@ use crate::viper::{
     visit::{AstVisitor, AstVisitorMut},
 };
 
-fn run(input: &str) -> vmir::Program {
+pub(crate) fn run(input: &str) -> vmir::Program {
     let mut program = viper_parser::vpr_program(input).expect("parse failed");
     let mut ident_collector = IdentCollector::default();
     ident_collector.visit(&mut program);

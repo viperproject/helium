@@ -945,10 +945,11 @@ impl<'a> Display for VmirDisplay<'a, &'a PureInst> {
                     (Multiset(Ms::Subset), [s, t]) => write!(f, "{s} subset {t}"),
                     (Multiset(Ms::Add), [s, x]) => write!(f, "{s} add {x}"),
                     (Multiset(Ms::Eq), [s, t]) => write!(f, "{s} ==mset {t}"),
-                    (op, args) => unreachable!(
-                        "`{op:?}` with {} operands; `PureInst::coll` checks arity",
-                        args.len()
-                    ),
+                    // The wrong number of operands: what `vmir::check` rejects and prints.
+                    (op, args) => {
+                        let args: Vec<_> = args.iter().map(Val::to_string).collect();
+                        write!(f, "{}({})", op.token(), args.join(", "))
+                    }
                 }
             }
         }

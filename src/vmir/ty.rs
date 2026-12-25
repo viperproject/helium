@@ -1,4 +1,4 @@
-use crate::vmir::display::VmirDisplay;
+use crate::vmir::display::{VmirDisplay, text};
 use crate::vmir::{CollKind, MemberId};
 use lasso::{Key, Spur};
 use std::fmt::{self, Display, Formatter};
@@ -287,7 +287,7 @@ impl<'a> Display for VmirDisplay<'a, &'a Type> {
             } => write!(
                 f,
                 "&[{}] {} @ {bound}",
-                self.groups.resolve(group),
+                text(self.groups, group),
                 self.with(value.as_ref())
             ),
             Type::Coll(kind, tys) => {

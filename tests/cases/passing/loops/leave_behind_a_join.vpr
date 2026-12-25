@@ -1,0 +1,35 @@
+// suite: no-z3
+// What a loop does not take comes back where the loop is left: here from behind a join in
+// its body, and from two loops at once.
+field f: Int
+
+method behind_a_join(x: Ref, y: Ref, b: Bool, c: Bool)
+  requires acc(x.f) && acc(y.f) && y.f == 3
+  ensures acc(x.f) && acc(y.f)
+{
+  while (true)
+    invariant acc(x.f)
+  {
+    if (b) { x.f := 1 } else { x.f := 2 }
+    if (c) { goto out }
+  }
+  label out
+  assert y.f == 3
+}
+
+method out_of_two_loops(x: Ref, y: Ref, z: Ref, c: Bool)
+  requires acc(x.f) && acc(y.f) && acc(z.f) && y.f == 3 && z.f == 4
+{
+  while (true)
+    invariant acc(x.f) && acc(y.f) && y.f == 3
+  {
+    while (true)
+      invariant acc(x.f)
+    {
+      x.f := 1
+      if (c) { goto out }
+    }
+  }
+  label out
+  assert x.f == 1 && y.f == 3 && z.f == 4
+}
