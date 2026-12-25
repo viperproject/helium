@@ -1,0 +1,35 @@
+// suite: no-z3
+// Each program asks for more than one of the arms has received.
+
+field f: Int
+
+method some_share(b: Bool)
+{
+  var r: Ref
+  if (b) { r := new(f) } else { r := new() }
+  exhale acc(r.f, wildcard) //~ ERROR: insufficient permission
+}
+
+method some_share_by_another_name(x: Ref, y: Ref)
+  requires acc(y.f, 1/2)
+{
+  exhale x == y ==> acc(x.f, 1/2)
+  exhale x == y ==> acc(x.f, wildcard) //~ ERROR: insufficient permission
+}
+
+method as_a_set(b: Bool)
+{
+  var r: Ref
+  if (b) { r := new(f) } else { r := new(f) }
+  exhale forall o: Ref :: {o in Set(r)} o in Set(r) ==> acc(o.f, 1/2)
+  exhale forall o: Ref :: {o in Set(r)} o in Set(r) ==> acc(o.f, 3/4) //~ ERROR: insufficient permission
+}
+
+method the_whole_set(s: Set[Ref], x: Ref, b: Bool)
+  requires x in s
+{
+  if (b) { inhale forall r: Ref :: {r in s} r in s ==> acc(r.f, 1/2) }
+  else { inhale forall r: Ref :: {r in s} r in s ==> acc(r.f) }
+  exhale forall r: Ref :: {r in s} r in s ==> acc(r.f, 1/2)
+  assert perm(x.f) == none //~ ERROR: assertion failed
+}

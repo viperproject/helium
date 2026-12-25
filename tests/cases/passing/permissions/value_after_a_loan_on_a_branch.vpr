@@ -1,0 +1,16 @@
+// suite: no-z3
+// A call on one side of a branch borrows a share and brings it back. After the branch the
+// location has the value that it had, whichever side was taken.
+field f: Int
+
+method reads(x: Ref)
+  requires acc(x.f, 1/8)
+  ensures acc(x.f, 1/8)
+
+method client(x: Ref, s: Set[Ref], b: Bool)
+  requires acc(x.f, 1/2) && x.f > 0
+  requires forall y: Ref :: { y in s } y in s ==> acc(y.f, 1/4)
+{
+  if (b) { reads(x) }
+  assert x.f > 0
+}

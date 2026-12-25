@@ -1,0 +1,23 @@
+// A `wildcard` of what a set holds is less than what each holder has by itself, so what is held
+// beside the set stays whole, also if it is the same location.
+field f: Int
+
+predicate Part(s: Set[Ref], p: Perm) { none <= p && forall x: Ref :: { x in s } x in s ==> acc(x.f, p) }
+
+method single_beside(s: Set[Ref], z: Ref, p: Perm)
+  requires none < p
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, p)
+  requires acc(z.f, 1/2)
+{
+  fold acc(Part(s, p), wildcard)
+  exhale acc(z.f, 1/2)
+}
+
+method maybe_nothing(s: Set[Ref], z: Ref, p: Perm)
+  requires none <= p
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, p)
+  requires acc(z.f, 1/2)
+{
+  fold acc(Part(s, p), wildcard)
+  assert perm(z.f) >= 1/2
+}

@@ -11,9 +11,8 @@
 // leaf, `0 < w` was assumed about `w`, and nothing connected the two. The state
 // stayed satisfiable and this method was non-vacuous.
 //
-// `perm_add` now hands back a fresh `s` with `1/1 < s` assumed. The bound
-// axiom (`assume_room_for`) assumes `not (1/1 <r s)` about the SAME leaf, so
-// the two meet in one e-class with both polarities and the state collapses.
+// Now the sum is read term by term (`heap/algebra/bound.rs`): that no more than `1/1` is held
+// (`Account::assume_room`) says `w <= 0` of `1/1 + w`, against `0 < w`.
 //
 // The gate value is the pair with `wildcard_perm_order.vpr`: that file's methods
 // must reject an `assert false`, this one must accept it. A change that made

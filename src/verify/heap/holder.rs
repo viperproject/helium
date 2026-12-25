@@ -12,7 +12,7 @@
 //! | need                                   | method                        |
 //! |----------------------------------------|-------------------------------|
 //! | the amount held                        | [`Chunk::gated_perm`]         |
-//! | the amount as it counts under a pc     | [`Chunk::perm_under`]         |
+//! | the two apart (`view::Share`)          | [`Chunk::amount_held`]        |
 //! | a new amount, same presence            | [`Chunk::map_perm`]           |
 //! | two chunks at one address combined     | [`Chunk::sum`], [`Chunk::join`] |
 //! | a chunk set's amount at an address     | [`Holder::gate`]              |
@@ -31,11 +31,11 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 use crate::verify::context::{Effort, VerifyContext};
-use crate::verify::heap::algebra::{PermSum, perm_add, prove_perm_positive};
+use crate::verify::heap::algebra::{PermSum, perm_add, prove_perm_positive, settled};
 use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::interface::{HeldRecipe, Value};
-use crate::verify::heap::value::{Sum, held_sum};
-use crate::verify::heap::{ChunkPerm, QPTaken, SetId, TakeId, Taken};
+use crate::verify::heap::value::{Scalar, Sum, held_sum};
+use crate::verify::heap::{ChunkPerm, Since, Stamp, Valued};
 use crate::vmir;
 
 /// A body held under a presence cube. Derefs to the body, which never holds an
@@ -94,12 +94,6 @@ impl<F: Clone> Holder<F> {
         self.presence.within(ctx, pc)
     }
 
-    /// Whether `pc` syntactically entails the presence: inside `pc` this is held
-    /// unconditionally.
-    pub(super) fn present_under(&self, ctx: &VerifyContext<'_>, pc: &[Lit]) -> bool {
-        self.presence.entailed_by(ctx, pc)
-    }
-
     /// `body`, held exactly where this is: a record derived from this holder
     /// (what an exhale of it took) that must count only where it does.
     pub(super) fn with_body<G>(&self, body: G) -> Holder<G> {
@@ -111,7 +105,7 @@ impl<F: Clone> Holder<F> {
 
     /// `presence ? perm : 0`: an amount computed from this holder's body, as
     /// it is actually held.
-    pub(super) fn gate(&self, ctx: &VerifyContext<'_>, perm: ChunkPerm) -> ChunkPerm {
+    pub(super) fn gate(&self, ctx: &mut VerifyContext<'_>, perm: ChunkPerm) -> ChunkPerm {
         ChunkPerm::gate(ctx, &self.presence, perm)
     }
 }
@@ -150,7 +144,7 @@ impl Cell {
     fn join(ctx: &mut VerifyContext<'_>, cond: Id, a: &Cell, b: &Cell) -> Cell {
         let value = Value::join(ctx, cond, &a.value, &b.value);
         Cell {
-            perm: ChunkPerm::select(ctx, cond, a.perm.clone(), b.perm.clone()),
+            perm: ChunkPerm::select(ctx, cond, a.perm, b.perm),
             held: None,
             value,
         }
@@ -168,15 +162,10 @@ impl Cell {
         known: (bool, bool),
         pc: &[Lit],
     ) -> Cell {
-        let (pa, pb) = (&a.perm, &b.perm);
-        // Structural sum: `perm_add` distributes over the gates' `Select`s, so
-        // the total keeps one concrete amount per branch (`Select(b, 1/1+1/2,
-        // 0+1/2)`) rather than collapsing to an opaque `AddR` whose positivity
-        // nothing can decide. Safe only because the bound is stated branch by
-        // branch (`algebra::produce::fits`): otherwise an over-bound arm would
-        // fold the bound ungated and make the unit inconsistent.
+        let (pa, pb) = (a.perm, b.perm);
         let (a_held, b_held) = (pa.is_held(ctx), pb.is_held(ctx));
         let perm = perm_add(ctx, pa, pb);
+        let perm = settled(ctx, perm).unwrap_or(perm);
         fn positive(c: &Cell) -> Option<&vmir::Val> {
             c.held.as_ref().map(|held| &held.positive)
         }
@@ -207,15 +196,15 @@ impl Cell {
 
     /// This cell holding `f(amount)` instead, its value unchanged: a debit.
     /// The positivity recipe is dropped, since a debit does not follow it.
-    pub(super) fn debited(&self, f: impl FnOnce(&ChunkPerm) -> ChunkPerm) -> Cell {
+    pub(super) fn debited(&self, f: impl FnOnce(ChunkPerm) -> ChunkPerm) -> Cell {
         Cell {
-            perm: f(&self.perm),
+            perm: f(self.perm),
             held: None,
             value: self.value.clone(),
         }
     }
 
-    /// Whether the amount is positive under `pc` (proven per leaf).
+    /// Whether the amount is positive under `pc`.
     fn positive(&self, ctx: &mut VerifyContext<'_>, pc: &[Lit]) -> bool {
         prove_perm_positive(
             ctx,
@@ -234,23 +223,28 @@ pub(crate) struct Point {
     pub(crate) addr: Id,
     /// What it holds there. Private: see the module docs.
     cell: Cell,
+    /// Two chunks that are combined ([`Chunk::zip`]) can hold since different times, and then
+    /// neither of these is the other's: it is held since the earlier one, and has its value
+    /// since the later one.
+    since: Since,
+    valued: Valued,
 }
 
 /// A single location's permission, held under a presence cube.
 pub(crate) type Chunk = Holder<Point>;
 
 impl Chunk {
-    /// Build a chunk from a bare permission id, wrapped as a concrete
-    /// `ChunkPerm::Leaf`. Test-only: production code builds the permission as a
-    /// [`ChunkPerm`] first, so that a wildcard's origin and a gate's branch
-    /// structure are not lost on the way in.
+    /// Build a chunk from a bare permission id. Test-only: production code builds a
+    /// [`ChunkPerm`] first, so that it is not lost where that is a wildcard.
     #[cfg(test)]
     pub fn new(addr: Id, perm: Id, value: Id) -> Self {
-        Self::new_perm(addr, ChunkPerm::leaf(perm), None, Value::plain(value))
+        let (perm, value) = (ChunkPerm::leaf(perm), Value::plain(value));
+        Self::new_perm(Stamp(0), addr, perm, None, value)
     }
 
-    /// An unconditional chunk holding `perm`: an inhaled `acc`, or a demand.
+    /// An unconditional chunk that holds `perm` from `now` on: an inhaled `acc`.
     pub(super) fn new_perm(
+        now: Stamp,
         addr: Id,
         perm: ChunkPerm,
         held: Option<Box<HeldRecipe>>,
@@ -259,7 +253,17 @@ impl Chunk {
         Holder::unconditional(Point {
             addr,
             cell: Cell { perm, held, value },
+            since: Since(now),
+            valued: Valued(now),
         })
+    }
+
+    pub(super) fn since(&self) -> Since {
+        self.body.since
+    }
+
+    pub(super) fn valued(&self) -> Valued {
+        self.body.valued
     }
 
     /// The value this chunk was given, **not** the location's value: that is
@@ -289,63 +293,51 @@ impl Chunk {
         self.body.cell.value.recipe.as_ref()
     }
 
-    /// This chunk holding `value` instead (a write, a join, a heap sum). The
-    /// recipe goes with it: a new value never keeps the old one's name.
-    pub(super) fn set_value(&mut self, value: Value) {
-        self.body.cell.value = value;
+    /// This chunk with `value`, which is known to be the one that its own location has, and which
+    /// came in at `valued`.
+    pub(super) fn revalued(&self, valued: Valued, value: Value) -> Chunk {
+        let mut chunk = self.clone();
+        chunk.body.cell.value = value;
+        chunk.body.valued = valued;
+        chunk
+    }
+
+    /// This chunk after a write of `new` at `at`, which may be its location. **Every** holder
+    /// that may sit there has to be told, since its value came in when it did before: where the
+    /// chunk is another location, it can be one that has not been current for long.
+    pub(super) fn told_of_write(&self, ctx: &mut VerifyContext<'_>, at: Id, new: Id) -> Chunk {
+        let mut chunk = self.clone();
+        chunk.body.cell.value = self
+            .value()
+            .written(ctx, &Scalar { addr: self.addr }, at, new);
+        chunk
     }
 
     /// **The permission this chunk actually holds**: `presence ? perm : 0`.
     /// With an empty presence this is the bare amount and mints nothing.
-    pub(super) fn gated_perm(&self, ctx: &VerifyContext<'_>) -> ChunkPerm {
-        self.gate(ctx, self.body.cell.perm.clone())
+    pub(super) fn gated_perm(&self, ctx: &mut VerifyContext<'_>) -> ChunkPerm {
+        self.gate(ctx, self.body.cell.perm)
     }
 
-    /// The amount as it counts in a state with path condition `pc`: bare when
-    /// `pc` entails the presence (the gate would be a no-op there, and the bare
-    /// amount keeps the term small), gated otherwise.
-    pub(super) fn perm_under(&self, ctx: &VerifyContext<'_>, pc: &[Lit]) -> ChunkPerm {
-        if self.present_under(ctx, pc) {
-            self.body.cell.perm.clone()
-        } else {
-            self.gated_perm(ctx)
-        }
-    }
-
-    /// This chunk in the form a consume under `pc` works on.
-    ///
-    /// When `pc` entails the presence, the chunk unchanged: the consume happens
-    /// inside the very region it is held in, and its presence must survive the
-    /// consume as a flat cube — folded into the amount, a later join-level
-    /// consume would have no structure to case-split on (how the `&mut`
-    /// reborrow shape lost its proof). Otherwise the presence is folded into
-    /// the amount and the chunk is unconditional.
-    ///
-    /// Either way [`Chunk::perm_under`] on the result is its bare amount.
-    pub(super) fn normalized_for(&self, ctx: &VerifyContext<'_>, pc: &[Lit]) -> Chunk {
-        if self.present_under(ctx, pc) {
-            return self.clone();
-        }
-        Holder::unconditional(Point {
-            addr: self.body.addr,
-            cell: self.gated_cell(ctx),
-        })
+    /// The amount together with where it is held, without the rest of the chunk.
+    pub(super) fn amount_held(&self) -> Holder<ChunkPerm> {
+        self.with_body(self.body.cell.perm)
     }
 
     /// This chunk holding `f(amount)` under the same presence. The new amount
     /// stays conditional on it, so `f` may work on the bare amount. Its
     /// positivity recipe is dropped: `f` is a debit ([`Cell::debited`]).
-    pub(super) fn map_perm(&self, f: impl FnOnce(&ChunkPerm) -> ChunkPerm) -> Chunk {
+    pub(super) fn map_perm(&self, f: impl FnOnce(ChunkPerm) -> ChunkPerm) -> Chunk {
         self.with_body(Point {
-            addr: self.body.addr,
             cell: self.body.cell.debited(f),
+            ..self.body.clone()
         })
     }
 
     /// The cell with the presence folded into its amount: what this chunk
     /// holds, as an unconditional one would. The positivity recipe is of the
     /// bare amount, not of the gated one, so it is dropped.
-    fn gated_cell(&self, ctx: &VerifyContext<'_>) -> Cell {
+    fn gated_cell(&self, ctx: &mut VerifyContext<'_>) -> Cell {
         Cell {
             perm: self.gated_perm(ctx),
             held: None,
@@ -356,8 +348,18 @@ impl Chunk {
     /// The chunk at a join on `cond` of an arm holding `a` and one holding `b`,
     /// at `a`'s address ([`Cell::join`]). The two are never held at once, so
     /// nothing is said about their values being equal.
+    ///
+    /// The presence goes where `presence ? perm : 0` adds up to one `p` on every path
+    /// ([`settled`]). That is no claim that the presence always holds: where it does not, the
+    /// sums have shown that `p` is `0`. So the chunk still holds nothing there, and nothing is
+    /// said of its value, which counts only where the amount is positive.
     pub(super) fn join(ctx: &mut VerifyContext<'_>, cond: Id, a: &Chunk, b: &Chunk) -> Chunk {
-        Chunk::zip(ctx, a, b, |ctx, a, b, _| Cell::join(ctx, cond, a, b))
+        let joined = Chunk::zip(ctx, a, b, |ctx, a, b, _| Cell::join(ctx, cond, a, b));
+        let held = joined.gated_perm(ctx);
+        match settled(ctx, held) {
+            Some(perm) => Holder::unconditional(joined.map_perm(|_| perm).body),
+            None => joined,
+        }
     }
 
     /// The chunk that holds what `a` and `b` hold at once under `pc`, at `a`'s
@@ -406,27 +408,28 @@ impl Chunk {
         b: &Chunk,
         f: impl FnOnce(&mut VerifyContext<'_>, &Cell, &Cell, &Cube) -> Cell,
     ) -> Chunk {
-        let addr = a.body.addr;
+        // Nothing is claimed of it that is not so of both: what is held longer than that counts
+        // more of the later takes against it.
+        let point = |cell| Point {
+            addr: a.body.addr,
+            cell,
+            since: a.since().min(b.since()),
+            valued: a.valued().max(b.valued()),
+        };
         if a.presence.same(ctx, &b.presence) {
             let cell = f(ctx, &a.body.cell, &b.body.cell, &a.presence);
-            a.with_body(Point { addr, cell })
+            a.with_body(point(cell))
         } else {
             let (ca, cb) = (a.gated_cell(ctx), b.gated_cell(ctx));
             let cell = f(ctx, &ca, &cb, &Cube::empty());
-            Holder::unconditional(Point { addr, cell })
+            Holder::unconditional(point(cell))
         }
-    }
-
-    /// Whether this chunk holds nothing on any branch (const-fold only), so it
-    /// can be dropped. Where its presence fails it holds nothing anyway.
-    pub(super) fn is_emptied(&self, ctx: &VerifyContext<'_>) -> bool {
-        crate::verify::heap::algebra::perm_all_zero(ctx, &self.body.cell.perm)
     }
 
     /// A representative e-class id for this chunk's amount, WITHOUT mutating the
     /// graph. Debug/tests only — not a real permission id.
     pub(crate) fn perm_repr_id(&self) -> Option<Id> {
-        self.body.cell.perm.repr_id()
+        Some(self.body.cell.perm.to_id())
     }
 }
 
@@ -435,13 +438,13 @@ impl Chunk {
 // ---------------------------------------------------------------------------
 
 /// A quantified permission `forall xs :: c(xs) ==> acc(e(xs).f, p(xs))` as held:
-/// its body with the captures it was inhaled with, its inverses, and what was
-/// taken from it since. Its amount at an address is computed
+/// its body with the captures it was inhaled with, and its inverses. Its amount at an
+/// address is computed
 /// (`quantified_permissions::qp_perm_at`) and gated by [`Holder::gate`].
 #[derive(Debug, Clone)]
 pub(crate) struct SetBody {
-    /// Which inhale this set is a version of (see [`SetId`]).
-    pub(super) origin: SetId,
+    /// Its inhale. Two sets with one are copies of it.
+    pub(super) stamp: Stamp,
     /// The body, still in vmir temp space.
     pub(super) q: Rc<vmir::QuantChunks>,
     /// `free_temps()` resolved at inhale: enclosing temp -> its e-class then.
@@ -457,11 +460,6 @@ pub(crate) struct SetBody {
     /// in establishes the rest, and a use outside that region is rehomed by
     /// [`crate::verify::heap::Heap::at`], which extends the presence instead.
     pub(super) pc: Cube,
-    /// What was exhaled from this set, each under its own presence guard:
-    /// whole chunk sets and single locations. A lookup subtracts their
-    /// permission at the address from this set's own, so the set's permission
-    /// is never rebuilt.
-    pub(super) taken: Rc<[Debit]>,
     /// The set's value map, with its recipe (same role as [`Point`]'s): in a
     /// resource body the footprint seed `SlotValue(i)`, so a read through this
     /// set purifies to `lookup(seed, addr)`.
@@ -504,31 +502,12 @@ impl QuantChunk {
         of(&self.q.body.perm, &most)
     }
 
-    /// This set with `what` recorded as taken from it, as a new exhale of an
-    /// unconditional demand (a single location).
-    pub(super) fn with_taken(&self, ctx: &mut VerifyContext<'_>, what: Taken) -> QuantChunk {
-        let id = TakeId::fresh(ctx);
-        self.with_debit(Holder::unconditional(QPTaken { id, what }))
+    pub(super) fn since(&self) -> Since {
+        Since(self.stamp)
     }
 
-    /// This set with `what` recorded as taken from it, as a new exhale of the
-    /// holder `by` (an exhaled chunk set): it counts where `by` is held.
-    pub(super) fn with_taken_by<G: Clone>(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        by: &Holder<G>,
-        what: Taken,
-    ) -> QuantChunk {
-        let id = TakeId::fresh(ctx);
-        self.with_debit(by.with_body(QPTaken { id, what }))
-    }
-
-    fn with_debit(&self, debit: Debit) -> QuantChunk {
-        let mut taken = self.taken.to_vec();
-        taken.push(debit);
-        let mut out = self.clone();
-        out.taken = taken.into();
-        out
+    pub(super) fn valued(&self) -> Valued {
+        Valued(self.stamp)
     }
 
     /// What this set's body is evaluated under: the inhale's path condition
@@ -539,26 +518,5 @@ impl QuantChunk {
             .chain(self.presence.iter())
             .copied()
             .collect()
-    }
-}
-
-// ---------------------------------------------------------------------------
-// What was taken from a chunk set
-// ---------------------------------------------------------------------------
-
-/// One exhale recorded against a chunk set (its `taken` list), held under the
-/// presence it counts under. A join extends it like any holder's
-/// ([`Holder::under`]), and its amount at an address is gated through
-/// [`Holder::gate`].
-pub(crate) type Debit = Holder<QPTaken>;
-
-impl Debit {
-    /// A whole set this exhale took, as the set it is: held under this debit's
-    /// presence. `None` for any other take.
-    pub(super) fn as_set(&self) -> Option<QuantChunk> {
-        match &self.what {
-            Taken::Set(body) => Some(self.with_body(body.clone())),
-            _ => None,
-        }
     }
 }

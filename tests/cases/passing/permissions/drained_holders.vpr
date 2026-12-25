@@ -1,0 +1,85 @@
+// suite: no-z3
+// A take of a location from several chunks empties each of them wherever it is held,
+// and an emptied chunk is gone from the heap.
+
+field f: Int
+
+method takes_where_it_sits(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && acc(y.f)
+{
+  var r: Ref
+  if (b) { r := x } else { r := y }
+  exhale acc(r.f)
+  exhale b ==> acc(y.f)
+  exhale !b ==> acc(x.f)
+}
+
+// Inhaled again, `x.f` comes after the new location, so that one gives first.
+method takes_where_it_is_held(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  var r: Ref
+  if (b) { r := new(f) } else { r := x }
+  exhale acc(x.f)
+  inhale acc(x.f)
+  exhale acc(r.f)
+  exhale b ==> acc(x.f)
+}
+
+method two_halves(b: Bool)
+{
+  var r: Ref
+  if (b) { r := new(f) } else { r := new(f) }
+  exhale acc(r.f, 1/2)
+  exhale acc(r.f, 1/2)
+}
+
+method restored_through_alias(x: Ref, y: Ref)
+  requires acc(x.f)
+  ensures acc(x.f)
+{
+  if (x == y) {
+    exhale acc(y.f)
+    inhale acc(y.f)
+  }
+}
+
+// Both holders sit at `r` on the same path, so what `x.f` gives is no longer asked of
+// `y.f`.
+method partly_from_two(x: Ref, y: Ref, r: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  exhale r == x && r == y ==> acc(r.f, 1/2)
+  exhale r == x && r == y ==> acc(r.f, 1/2)
+}
+
+// Neither holder covers the demand, so what `x.f` gives is asked less of `y.f`, which
+// keeps a quarter.
+method split_between_two(x: Ref, y: Ref, r: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  exhale r == x && r == y ==> acc(r.f, 3/4)
+  exhale r == x && r == y ==> acc(r.f, 1/4)
+}
+
+// The chunk of `x.f` is gone after the exhale. The read finds the one inhaled for `y.f`
+// as an alias.
+method reads_after_emptied(x: Ref, y: Ref)
+  requires acc(x.f)
+{
+  if (x == y) {
+    exhale acc(y.f)
+    inhale acc(y.f) && y.f == 1
+    assert x.f == 1
+  }
+}
+
+// A chunk set and a chunk hold half of `x.f` each. The chunk is emptied first, and the
+// set keeps a quarter.
+method set_beside_chunk(s: Set[Ref], x: Ref)
+  requires x in s && acc(x.f, 1/2)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/2)
+{
+  exhale acc(x.f, 3/4)
+  exhale acc(x.f, 1/4)
+}

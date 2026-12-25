@@ -1,11 +1,19 @@
-// A set whose condition is known to be false asks for nothing, also in a `fold` at
-// `wildcard`: nothing has to be held.
+// A `wildcard` of nothing is nothing. So a `fold` at `wildcard` of a set wants nothing where
+// the condition of the set is false, or where the amount in the body is `none`.
 //
 // Should VERIFY.
 field f: Int
 
 predicate Behind(s: Set[Ref], b: Bool) {
   b ==> forall x: Ref :: { x in s } x in s ==> acc(x.f)
+}
+
+predicate Amount(s: Set[Ref], p: Perm) {
+  none <= p && forall x: Ref :: { x in s } x in s ==> acc(x.f, p)
+}
+
+predicate Within(s: Set[Ref], t: Set[Ref]) {
+  forall x: Ref :: { x in s } x in s ==> acc(x.f, x in t ? write : none)
 }
 
 method condition_is_false(s: Set[Ref])
@@ -17,4 +25,23 @@ method condition_is_known_false(s: Set[Ref], b: Bool)
   requires !b
 {
   fold acc(Behind(s, b), wildcard)
+}
+
+method nothing_is_asked_for(s: Set[Ref], p: Perm)
+  requires none <= p && p <= none
+{
+  fold acc(Amount(s, p), wildcard)
+}
+
+method only_one_is_asked_for(s: Set[Ref], x: Ref)
+  requires acc(x.f)
+{
+  fold acc(Within(s, Set(x)), wildcard)
+}
+
+// Nothing is held exactly where nothing is asked for.
+method as_much_is_held(s: Set[Ref], p: Perm)
+  requires none <= p && forall x: Ref :: { x in s } x in s ==> acc(x.f, p)
+{
+  fold acc(Amount(s, p), wildcard)
 }

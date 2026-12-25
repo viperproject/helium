@@ -1,0 +1,65 @@
+// suite: no-z3
+// Single locations taken from a set, each of which may be the one asked for.
+
+field f: Int
+
+domain Array {
+  function loc(a: Array, i: Int): Ref
+  function array_of(r: Ref): Array
+  function index_of(r: Ref): Int
+  axiom { forall a: Array, i: Int :: {loc(a, i)} array_of(loc(a, i)) == a && index_of(loc(a, i)) == i }
+}
+
+method read_other(xs: Set[Ref], y: Ref, z: Ref)
+  requires forall x: Ref :: {x.f} x in xs ==> acc(x.f)
+  requires y in xs && z in xs
+{
+  exhale acc(y.f, 1/2)
+  var t: Int := z.f
+}
+
+method read_after_both(xs: Set[Ref], y: Ref, z: Ref)
+  requires forall x: Ref :: {x.f} x in xs ==> acc(x.f)
+  requires y in xs && z in xs
+{
+  exhale acc(y.f, 1/2)
+  exhale acc(z.f, 1/4)
+  var t: Int := y.f
+}
+
+method borrow_two(a: Array, i: Int)
+  requires acc(loc(a, i).f) && acc(loc(a, i + 1).f)
+  ensures acc(loc(a, i).f) && acc(loc(a, i + 1).f)
+
+method many_borrows(a: Array)
+  requires forall i: Int :: {loc(a, i)} 0 <= i && i < 16 ==> acc(loc(a, i).f)
+  ensures forall i: Int :: {loc(a, i)} 0 <= i && i < 16 ==> acc(loc(a, i).f)
+{
+  borrow_two(a, 0)
+  borrow_two(a, 2)
+  borrow_two(a, 4)
+  borrow_two(a, 6)
+  borrow_two(a, 8)
+  borrow_two(a, 10)
+  borrow_two(a, 12)
+  borrow_two(a, 14)
+}
+
+method read_after_many(a: Array, k: Int)
+  requires forall i: Int :: {loc(a, i)} 0 <= i && i < 16 ==> acc(loc(a, i).f)
+  requires 0 <= k && k < 16
+{
+  exhale acc(loc(a, 0).f, 1/2)
+  exhale acc(loc(a, 1).f, 1/2)
+  exhale acc(loc(a, 2).f, 1/2)
+  exhale acc(loc(a, 3).f, 1/2)
+  exhale acc(loc(a, 4).f, 1/2)
+  exhale acc(loc(a, 5).f, 1/2)
+  exhale acc(loc(a, 6).f, 1/2)
+  exhale acc(loc(a, 7).f, 1/2)
+  exhale acc(loc(a, 8).f, 1/2)
+  exhale acc(loc(a, 9).f, 1/2)
+  exhale acc(loc(a, 10).f, 1/2)
+  exhale acc(loc(a, 11).f, 1/2)
+  var t: Int := loc(a, k).f
+}

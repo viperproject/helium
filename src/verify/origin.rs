@@ -58,14 +58,8 @@ pub(crate) enum Obligation {
     PermPositive,
     /// A held permission is a full (write) share.
     PermWrite,
-    /// The demanded amount is zero here, so nothing need be held.
-    PermEmpty,
-    /// A chunk holds a positive share before it is consumed from.
-    PermHeld,
     /// Nothing is demanded where nothing is held (`¬guard`).
     GuardAbsent,
-    /// A chunk's address equals the address looked up (aliasing).
-    AliasEq,
     /// A path-condition literal holds under another path condition.
     PcLiteral,
     /// The path is dead (`false` is provable).
@@ -93,10 +87,7 @@ impl Obligation {
             Obligation::PermSufficient => "perm_sufficient",
             Obligation::PermPositive => "perm_positive",
             Obligation::PermWrite => "perm_write",
-            Obligation::PermEmpty => "perm_empty",
-            Obligation::PermHeld => "perm_held",
             Obligation::GuardAbsent => "guard_absent",
-            Obligation::AliasEq => "alias_eq",
             Obligation::PcLiteral => "pc_literal",
             Obligation::DeadPath => "dead_path",
             Obligation::QpScale => "qp_scale",

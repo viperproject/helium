@@ -1,0 +1,117 @@
+// What is held in each of these is proven only with Z3. Without it the first two are in the
+// file of this name in `known_limitations/heap`.
+field f: Int
+
+domain D {
+  function same(a: Ref, b: Ref): Bool
+  axiom { forall a: Ref, b: Ref :: { same(a, b) } same(a, b) ==> a == b }
+}
+
+// That the branch cannot be taken follows from the comparisons.
+method comparisons_exclude_the_branch(x: Ref, y: Ref, i: Int, j: Int, k: Int)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 4
+{
+  inhale same(x, y)
+  if (i < j && j < k && k < i) { x.f := 1 }
+  assert y.f == 4
+}
+
+predicate Readable(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard) }
+
+method some_amount(s: Set[Ref], r: Ref)
+  requires Readable(s) && r in s
+{
+  unfold Readable(s)
+  var v: Int := r.f
+  fold acc(Readable(s), wildcard)
+  assert (unfolding acc(Readable(s), wildcard) in r.f) == v
+}
+
+predicate P(x: Ref)
+predicate W(y: Ref)
+function inner(x: Ref): Ref
+  requires acc(P(x))
+
+method call(x: Ref)
+  requires acc(P(x)) && acc(W(inner(x)))
+  ensures acc(P(x)) && acc(W(inner(x)))
+
+// Every call moves `W` to a new address, so after k branches it sits at one of k + 1.
+// Holders left behind by the calls before would multiply at each join.
+method conditional_calls(x: Ref, b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool)
+  requires acc(P(x)) && acc(W(inner(x)))
+  ensures acc(P(x)) && acc(W(inner(x)))
+{
+  if (b0) { call(x) }
+  if (b1) { call(x) }
+  if (b2) { call(x) }
+  if (b3) { call(x) }
+  if (b4) { call(x) }
+  if (b5) { call(x) }
+}
+
+method known_alias(x: Ref, y: Ref)
+  requires acc(x.f)
+{
+  if (x == y) {
+    exhale acc(y.f, wildcard)
+    exhale acc(y.f, wildcard)
+    exhale acc(x.f, wildcard)
+  }
+}
+
+// Only one of the two gives, so the other still has its half, also if both are at `z`.
+method one_gives(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  if (z == x && z == y) {
+    exhale acc(z.f, wildcard) && acc(y.f, 1/2)
+  }
+}
+
+// What `x.f` is left with is some amount where `c` holds. That it is not negative is all the
+// later takes need to know of it.
+method given_back(x: Ref, y: Ref, c: Bool)
+{
+  inhale x == y ==> (c ==> acc(x.f, 1/2))
+  if (x == y) {
+    exhale c ==> acc(y.f, wildcard)
+    inhale acc(x.f, 1/2)
+  }
+  exhale x == y ==> acc(x.f, wildcard)
+}
+
+method shares(x: Ref, xs: Set[Ref], b: Bool, c: Bool) returns (v: Int)
+  requires x in xs && forall o: Ref :: {o in xs} o in xs ==> acc(o.f)
+{
+  exhale b ==> acc(x.f, wildcard)
+  if (c) { exhale acc(x.f, wildcard) }
+  exhale acc(x.f, wildcard)
+  v := x.f
+}
+
+// a `wildcard` is less than all there is, so each leaves something for the next
+method wildcards_under_conditions(xs: Set[Ref], x: Ref, a: Bool, b: Bool, c: Bool)
+  requires x in xs && forall o: Ref :: { o in xs } o in xs ==> acc(o.f)
+{
+  exhale a ==> acc(x.f, wildcard)
+  exhale b ==> acc(x.f, wildcard)
+  exhale c ==> acc(x.f, wildcard)
+  exhale acc(x.f, wildcard)
+}
+
+field n: Ref
+
+method step(x: Ref)
+  requires acc(x.n) && acc(x.n.f)
+  ensures acc(x.n) && forall r: Ref :: { r in Set(x.n) } r in Set(x.n) ==> acc(r.f)
+
+// each call takes from the set that the last one gave, or from one before
+method steps_under_conditions(x: Ref, a: Bool, b: Bool, c: Bool)
+  requires acc(x.n) && forall r: Ref :: { r in Set(x.n) } r in Set(x.n) ==> acc(r.f)
+  ensures acc(x.n) && forall r: Ref :: { r in Set(x.n) } r in Set(x.n) ==> acc(r.f)
+{
+  if (a) { step(x) }
+  if (b) { step(x) }
+  if (c) { step(x) }
+}

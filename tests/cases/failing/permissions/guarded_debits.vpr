@@ -1,0 +1,63 @@
+// suite: no-z3
+// Each program asks for more than one path has left.
+
+field f: Int
+
+method independent(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  exhale b ==> acc(x.f, 1/4)
+  exhale c ==> acc(x.f, 1/2)
+  exhale acc(x.f, 1/2) //~ ERROR: insufficient permission
+}
+
+method exclusive(x: Ref, b: Bool, c: Bool) returns (v: Int)
+  requires b ? acc(x.f) : acc(x.f, 1/4)
+{
+  exhale c ==> acc(x.f, 1/4)
+  exhale !c ==> acc(x.f, 1/4)
+  v := x.f //~ ERROR: insufficient permission
+}
+
+method overlapping(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  exhale b && c ==> acc(x.f, 1/2)
+  exhale c ==> acc(x.f, 1/4)
+  exhale acc(x.f, 1/2) //~ ERROR: insufficient permission
+}
+
+method write_where_something_was_taken(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  exhale b && c ==> acc(x.f, 1/4)
+  if (!b || c) { x.f := 1 } //~ ERROR: insufficient permission
+}
+
+method symbolic(x: Ref, b: Bool, c: Bool, p: Perm)
+  requires none < p && acc(x.f, p) && acc(x.f, 1/4)
+{
+  exhale b ==> acc(x.f, p)
+  exhale c ==> acc(x.f, p) //~ ERROR: insufficient permission
+}
+
+method fractions(x: Ref, a: Ref, b: Ref, p: Perm, q: Perm)
+  requires none < p && none < q && acc(x.f, p) && acc(x.f, q)
+  requires none < p / 3 && none < q / 2
+{
+  exhale acc(x.f, p / 3)
+  exhale a == b ==> acc(x.f, p / 3)
+  exhale a == x ==> acc(x.f, q / 2)
+  exhale acc(x.f, p / 3)
+  exhale a == x ==> acc(x.f, q / 2)
+  var v: Int := x.f //~ ERROR: insufficient permission
+}
+
+method split_over_two_holders(xs: Set[Ref], x: Ref, b: Bool)
+  requires forall y: Ref :: {y.f} y in xs ==> acc(y.f, 1/2)
+  requires x in xs && acc(x.f, 1/2)
+{
+  exhale b ==> acc(x.f, 1/4)
+  exhale acc(x.f, 3/4)
+  exhale acc(x.f, 1/4) //~ ERROR: insufficient permission
+}

@@ -1,0 +1,15 @@
+// suite: no-z3
+// `z` is both `x` and `y` on the path, and only `y.f` is held there.
+field f: Int
+
+method m(x: Ref, y: Ref, z: Ref, b: Bool) returns (v: Int)
+{
+  if (b) { inhale acc(x.f) } else { inhale acc(y.f) && y.f == 3 }
+  if (b) {
+  } else {
+    if (z == x && z == y) {
+      v := z.f
+      assert v == 3
+    }
+  }
+}

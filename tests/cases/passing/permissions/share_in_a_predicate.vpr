@@ -1,0 +1,36 @@
+// suite: no-z3
+// Two references are different, since otherwise more than everything would be held: some of it
+// directly, the rest in a predicate.
+
+field f: Int
+
+predicate Two(x: Ref, y: Ref) { acc(x.f) && acc(y.f) }
+
+function body(b: Bool): Bool
+  requires b
+  ensures b
+{ true }
+
+method some_share(x: Ref, y: Ref)
+  requires acc(x.f, wildcard) && acc(Two(x, y), 2/3)
+{
+  unfold acc(Two(x, y), 2/3)
+  assert x != y
+}
+
+method some_share_in_the_contract(x: Ref, y: Ref)
+  requires acc(x.f, wildcard) && acc(Two(x, y), 2/3)
+  requires unfolding acc(Two(x, y), 2/3) in body(x != y)
+{ }
+
+method unknown_amount(x: Ref, y: Ref, p: Perm)
+  requires p >= none && acc(x.f, p) && Two(x, y)
+{
+  unfold Two(x, y)
+  assert x != y
+}
+
+method unknown_amount_in_the_contract(x: Ref, y: Ref, p: Perm)
+  requires p >= none && acc(x.f, p) && Two(x, y)
+  requires unfolding Two(x, y) in body(x != y)
+{ }

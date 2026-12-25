@@ -1,0 +1,135 @@
+// suite: no-z3
+// Permission that is received under many guards. Trying every combination of them would
+// never end.
+
+field f: Int
+
+method given_back(x: Ref, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool)
+  requires acc(x.f)
+{
+  exhale b1 ==> acc(x.f, 1/32)
+  exhale b2 ==> acc(x.f, 1/32)
+  exhale b3 ==> acc(x.f, 1/32)
+  exhale b4 ==> acc(x.f, 1/32)
+  exhale b5 ==> acc(x.f, 1/32)
+  exhale b6 ==> acc(x.f, 1/32)
+  exhale b7 ==> acc(x.f, 1/32)
+  exhale b8 ==> acc(x.f, 1/32)
+  exhale b9 ==> acc(x.f, 1/32)
+  exhale b10 ==> acc(x.f, 1/32)
+  exhale b11 ==> acc(x.f, 1/32)
+  exhale b12 ==> acc(x.f, 1/32)
+  exhale b13 ==> acc(x.f, 1/32)
+  exhale b14 ==> acc(x.f, 1/32)
+  exhale b15 ==> acc(x.f, 1/32)
+  exhale b16 ==> acc(x.f, 1/32)
+  inhale b1 ==> acc(x.f, 1/32)
+  inhale b2 ==> acc(x.f, 1/32)
+  inhale b3 ==> acc(x.f, 1/32)
+  inhale b4 ==> acc(x.f, 1/32)
+  inhale b5 ==> acc(x.f, 1/32)
+  inhale b6 ==> acc(x.f, 1/32)
+  inhale b7 ==> acc(x.f, 1/32)
+  inhale b8 ==> acc(x.f, 1/32)
+  inhale b9 ==> acc(x.f, 1/32)
+  inhale b10 ==> acc(x.f, 1/32)
+  inhale b11 ==> acc(x.f, 1/32)
+  inhale b12 ==> acc(x.f, 1/32)
+  inhale b13 ==> acc(x.f, 1/32)
+  inhale b14 ==> acc(x.f, 1/32)
+  inhale b15 ==> acc(x.f, 1/32)
+  inhale b16 ==> acc(x.f, 1/32)
+  x.f := 1
+}
+
+method given_back_in_branches(x: Ref, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool)
+  requires acc(x.f)
+{
+  if (b1) { exhale acc(x.f, 1/32) }
+  if (b2) { exhale acc(x.f, 1/32) }
+  if (b3) { exhale acc(x.f, 1/32) }
+  if (b4) { exhale acc(x.f, 1/32) }
+  if (b5) { exhale acc(x.f, 1/32) }
+  if (b6) { exhale acc(x.f, 1/32) }
+  if (b7) { exhale acc(x.f, 1/32) }
+  if (b8) { exhale acc(x.f, 1/32) }
+  if (b9) { exhale acc(x.f, 1/32) }
+  if (b10) { exhale acc(x.f, 1/32) }
+  if (b11) { exhale acc(x.f, 1/32) }
+  if (b12) { exhale acc(x.f, 1/32) }
+  if (b13) { exhale acc(x.f, 1/32) }
+  if (b14) { exhale acc(x.f, 1/32) }
+  if (b15) { exhale acc(x.f, 1/32) }
+  if (b16) { exhale acc(x.f, 1/32) }
+  if (b1) { inhale acc(x.f, 1/32) }
+  if (b2) { inhale acc(x.f, 1/32) }
+  if (b3) { inhale acc(x.f, 1/32) }
+  if (b4) { inhale acc(x.f, 1/32) }
+  if (b5) { inhale acc(x.f, 1/32) }
+  if (b6) { inhale acc(x.f, 1/32) }
+  if (b7) { inhale acc(x.f, 1/32) }
+  if (b8) { inhale acc(x.f, 1/32) }
+  if (b9) { inhale acc(x.f, 1/32) }
+  if (b10) { inhale acc(x.f, 1/32) }
+  if (b11) { inhale acc(x.f, 1/32) }
+  if (b12) { inhale acc(x.f, 1/32) }
+  if (b13) { inhale acc(x.f, 1/32) }
+  if (b14) { inhale acc(x.f, 1/32) }
+  if (b15) { inhale acc(x.f, 1/32) }
+  if (b16) { inhale acc(x.f, 1/32) }
+  x.f := 1
+}
+
+method wildcards(x: Ref, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool, b9: Bool, b10: Bool, b11: Bool, b12: Bool, b13: Bool, b14: Bool, b15: Bool, b16: Bool)
+  requires acc(x.f, 1/2)
+{
+  inhale b1 ==> acc(x.f, wildcard)
+  inhale b2 ==> acc(x.f, wildcard)
+  inhale b3 ==> acc(x.f, wildcard)
+  inhale b4 ==> acc(x.f, wildcard)
+  inhale b5 ==> acc(x.f, wildcard)
+  inhale b6 ==> acc(x.f, wildcard)
+  inhale b7 ==> acc(x.f, wildcard)
+  inhale b8 ==> acc(x.f, wildcard)
+  inhale b9 ==> acc(x.f, wildcard)
+  inhale b10 ==> acc(x.f, wildcard)
+  inhale b11 ==> acc(x.f, wildcard)
+  inhale b12 ==> acc(x.f, wildcard)
+  inhale b13 ==> acc(x.f, wildcard)
+  inhale b14 ==> acc(x.f, wildcard)
+  inhale b15 ==> acc(x.f, wildcard)
+  inhale b16 ==> acc(x.f, wildcard)
+  exhale acc(x.f, 1/2)
+  exhale b16 ==> acc(x.f, wildcard)
+}
+
+// More than a full permission cannot be held, so not all guards are true.
+method too_much(x: Ref, b: Bool, c: Bool, d: Bool)
+{
+  inhale b ==> acc(x.f, 1/2)
+  inhale c ==> acc(x.f, 1/2)
+  inhale d ==> acc(x.f, 1/2)
+  assert !(b && c && d)
+}
+
+// The same for what else is held on one of the paths.
+method too_much_on_a_path(y: Ref, z: Ref, b: Bool, c: Bool)
+  requires b ==> acc(y.f)
+{
+  inhale !(!c && y == z) ==> acc(y.f, 1/3)
+  assert b ==> perm(z.f) >= 1/8
+}
+
+method counted(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  if (b) { exhale acc(x.f, 1/4) }
+  if (c) { exhale acc(x.f, 1/4) }
+  assert 1/2 <= perm(x.f)
+  if (b) { inhale acc(x.f, 1/4) }
+  if (c) { inhale acc(x.f, 1/4) }
+  assert perm(x.f) == write
+  exhale b ==> acc(x.f, 1/4)
+  exhale !b ==> acc(x.f, 1/4)
+  assert perm(x.f) == 3/4
+}

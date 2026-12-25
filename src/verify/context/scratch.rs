@@ -124,10 +124,6 @@ impl<'b> BlockScratch<'b> {
         self.egraph.is_inconsistent()
     }
 
-    pub(super) fn same_class(&self, a: ScratchId, b: ScratchId) -> bool {
-        self.egraph.find(a.0) == self.egraph.find(b.0)
-    }
-
     /// [`Graph::decide`] for a goal and literals of ground: where the cube and
     /// `path` hold.
     pub(super) fn decide(
@@ -142,6 +138,11 @@ impl<'b> BlockScratch<'b> {
             .collect();
         let goal = self.import(ground, goal);
         self.egraph.decide(&path, goal.0)
+    }
+
+    /// The graph, to read ids in ([`ScratchId::in_clone`]).
+    pub(super) fn graph(&self) -> &Graph<'b> {
+        &self.egraph
     }
 
     /// A throwaway copy to assume more in (a probe); read ids into it with

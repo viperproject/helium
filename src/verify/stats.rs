@@ -136,9 +136,6 @@ pub struct VerifyStats {
     /// Goals discharged by the last e-graph tier: that they are false contradicts the
     /// path condition and the facts.
     pub prove_contradiction: u64,
-    /// Permission-positivity leaves settled by their structure alone
-    /// (`perm_known_positive`), before any prover call.
-    pub prove_perm_positive_structural: u64,
     /// Goals that every e-graph tier failed and that stopped short of Z3, the
     /// rung an `Effort::Obligation` would have run: an `Effort::Probe` goal,
     /// or an `Effort::QuantifierFree` goal that reaches a quantifier.

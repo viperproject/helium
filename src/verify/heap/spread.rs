@@ -12,15 +12,16 @@
 //!
 //! where `cs` lists every holder's arguments, `h_j(at)` says that holder `j`
 //! holds something at `at`, and `v_j(at)` is its value there:
-//! - a chunk set: `0 <` its exact amount ([`amount`](super::amount), presence and
-//!   debits included), and `lookup(map_j, at)`;
+//! - a chunk set: `0 <` what it was given ([`amount`](super::amount), presence
+//!   included), and `lookup(map_j, at)`;
 //! - a single chunk at `a`: `at == a` and [`ChunkPerm::is_held`], and its value.
 //!
-//! The first holder that holds a positive amount names the value: every one
-//! that does holds the location's value. The definition is consistent for any
+//! The first of them that was given something names the value. Once something was taken of the
+//! kind, the one that came in last is the first: where the location is held, that has its value
+//! (`heap::view`). Before that every one has it. The definition is consistent for any
 //! arguments, so it belongs to the function
 //! ([`FuncRegistry::spread_definitions`]): a certificate only names the map
-//! `F(cs)`, and gets the definition where it is used. Presences and debits carry
+//! `F(cs)`, and gets the definition where it is used. Presences carry
 //! no recipe, so with one of them the map has none. None of them occurs in a
 //! certificate walk, which only produces and frames, and where every presence is
 //! empty.
@@ -40,7 +41,7 @@ use crate::verify::heap::amount::{
 };
 use crate::verify::heap::cond::Lit;
 use crate::verify::heap::interface::Value;
-use crate::verify::heap::{Heap, LocationKind};
+use crate::verify::heap::{Heap, LocationKind, Valued};
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, TermHead};
 use crate::vmir::{BinOp, Type, Val};
@@ -67,7 +68,7 @@ pub(super) fn spread_value(
     pc: &[Lit],
 ) -> Result<Value, VerifyError> {
     let mut b = Builder::new(kind);
-    let mut entries: Vec<(E, E)> = Vec::new();
+    let mut entries: Vec<(Valued, E, E)> = Vec::new();
     for set in heap.qp_chunks_of(kind) {
         if set.presence_within(ctx, pc).is_none() {
             continue;
@@ -75,7 +76,7 @@ pub(super) fn spread_value(
         let held = b.set_positive(ctx, set, pc)?;
         let map = b.arg(ctx, set.value_map.id, set.value_map.recipe.clone());
         let value = b.lookup(ctx, map);
-        entries.push((held, value));
+        entries.push((set.valued(), held, value));
     }
     for c in heap.chunks_of(kind) {
         // The recipe is that of the bare amount.
@@ -93,9 +94,12 @@ pub(super) fn spread_value(
         let value = b.arg(ctx, c.value().id, c.recipe().cloned());
         let is_at = Builder::bin(BinOp::Eq, addr, b.at());
         let held = Builder::and(is_at, positive);
-        entries.push((held, value));
+        entries.push((c.valued(), held, value));
     }
-    let Some((_, last)) = entries.last() else {
+    if !heap.takes_of(kind).is_empty() {
+        entries.sort_by_key(|&(valued, ..)| std::cmp::Reverse(valued));
+    }
+    let Some((.., last)) = entries.last() else {
         let map_ty = Type::ValueMap(Box::new(kind.addr_type()));
         let rb = ctx.recipe.as_mut();
         let recipe = rb.map(|rb| rb.emit_unspecified(ctx.alloc, map_ty.clone()));
@@ -104,7 +108,7 @@ pub(super) fn spread_value(
     };
     // Where no holder holds `at` the value is never read: the last one's.
     let mut chosen = last.clone();
-    for (held, v) in entries.into_iter().rev() {
+    for (_, held, v) in entries.into_iter().rev() {
         chosen = Builder::ite(held, v, chosen);
     }
 

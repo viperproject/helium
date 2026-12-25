@@ -1,0 +1,39 @@
+// suite: no-z3
+// One location out of each of several sets of one field. Nothing says that `a(0)` is not `b(0)`,
+// but if it were, it would be held twice.
+field v: Int
+
+domain Arr {
+  function a(i: Int): Ref
+  function b(i: Int): Ref
+  function c(i: Int): Ref
+  function ia(r: Ref): Int
+  function ib(r: Ref): Int
+  function ic(r: Ref): Int
+  axiom { forall i: Int :: { a(i) } ia(a(i)) == i }
+  axiom { forall i: Int :: { b(i) } ib(b(i)) == i }
+  axiom { forall i: Int :: { c(i) } ic(c(i)) == i }
+}
+
+predicate Three() { acc(a(0).v) && acc(b(0).v) && acc(c(0).v) }
+
+method out_of_two()
+{
+  inhale (forall i: Int :: { a(i) } acc(a(i).v)) && (forall i: Int :: { b(i) } acc(b(i).v))
+  exhale acc(a(0).v) && acc(b(0).v)
+}
+
+method out_of_three()
+{
+  inhale (forall i: Int :: { a(i) } acc(a(i).v)) && (forall i: Int :: { b(i) } acc(b(i).v))
+  inhale forall i: Int :: { c(i) } acc(c(i).v)
+  fold Three()
+}
+
+method a_share_of_each(p: Perm)
+  requires none < p
+{
+  inhale (forall i: Int :: { a(i) } acc(a(i).v, p)) && (forall i: Int :: { b(i) } acc(b(i).v, p))
+  inhale forall i: Int :: { c(i) } acc(c(i).v, p)
+  exhale acc(a(0).v, p) && acc(b(0).v, p) && acc(c(0).v, p)
+}

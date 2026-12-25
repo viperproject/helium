@@ -1,4 +1,4 @@
-// SOUNDNESS CANARY for the gate split in `sufficient_leaf`.
+// SOUNDNESS CANARY for amounts read arm by arm (`heap/algebra/bound.rs`).
 //
 // Unfolding `Outer` yields `acc(Q(s))` with the amount `ite(isnap(discr(s)) ==
 // cons(1), 1/1, 0)`. The split proves that amount sufficient per arm — `1/1` under

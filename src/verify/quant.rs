@@ -1021,16 +1021,24 @@ impl Canonical {
         }
     }
 
-    /// The application that the canonical value `v` is a step of.
-    fn app(&self, v: &Val) -> Option<(crate::verify::lang::FuncId, &[Type], &[Val])> {
+    /// The step that the canonical value `v` is, if it is one.
+    pub(crate) fn step_of(&self, v: &Val) -> Option<&AxiomPure> {
         let Val::Temp(k) = v else { return None };
         let first = self.next - self.insts.len();
         match self.insts.get(k.checked_sub(first)?)? {
-            AxiomInst::Val(AxiomPure::App {
+            AxiomInst::Val(step) => Some(step),
+            _ => None,
+        }
+    }
+
+    /// The application that the canonical value `v` is a step of.
+    fn app(&self, v: &Val) -> Option<(crate::verify::lang::FuncId, &[Type], &[Val])> {
+        match self.step_of(v)? {
+            AxiomPure::App {
                 func,
                 type_args,
                 args,
-            }) => Some((*func, type_args, args)),
+            } => Some((*func, type_args, args)),
             _ => None,
         }
     }

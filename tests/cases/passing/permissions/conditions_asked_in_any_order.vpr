@@ -1,0 +1,123 @@
+// suite: no-z3
+// From Prusti: a function that opens three `Option`s, one inside of the other. Every way to the
+// end gives `Int32(r)`, or cannot be taken since a tag is 0 or 1. The three tags have to be
+// excluded one after the other. As long as one is open the question is not answered with no,
+// whichever of them is asked first.
+domain Int32Value {
+  function int32(arg0: Int): Int32Value
+  function int32_value(arg0: Int32Value): Int
+  axiom bounds {
+    (forall s: Int32Value :: { int32_value(s) } -2147483648 <= int32_value(s) && int32_value(s) <= 2147483647)
+  }
+}
+domain Tag {
+  function tag_of(arg0: Int): Tag
+  function number(arg0: Tag): Int
+  axiom number_of_tag {
+    (forall value: Int :: { tag_of(value) } number(tag_of(value)) == value)
+  }
+  function inhabited(arg0: Type): Bool
+  axiom int_is_inhabited {
+    inhabited(IntType())
+  }
+}
+field val: Int32Value
+function content(self: Ref, T: Type): Ref
+function tag(self: Ref): Ref
+function tag_at(self: Ref): Tag
+predicate Int32(self: Ref) {
+  acc(self.val)
+}
+predicate NoneOwned(self: Ref, T: Type) {
+  true
+}
+predicate SomeOwned(self: Ref, T: Type) {
+  acc(Owned(content(self, T), T))
+}
+predicate Option(self: Ref, T: Type) {
+  ((tag_at(tag(self)) == tag_of(0) || tag_at(tag(self)) == tag_of(1)) && ((tag_at(tag(self)) == tag_of(0) ==> acc(NoneOwned(self, T))) && (tag_at(tag(self)) == tag_of(1) ==> acc(SomeOwned(self, T)))))
+}
+predicate Owned(self: Ref, T: Type)
+method peel(r: Ref, x: Ref)
+  requires inhabited(OptionOf(OptionOf(OptionOf(OptionOf(IntType()))))) && acc(Option(x, OptionOf(OptionOf(OptionOf(IntType())))))
+  ensures inhabited(IntType()) && acc(Int32(r))
+{
+  var x_tag: Ref
+  var y: Ref
+  var y_tag: Ref
+  var z: Ref
+  var z_tag: Ref
+  var w: Ref
+  var x_is: Tag
+  var x_number: Int
+  var y_value: OptionValue
+  var y_is: Tag
+  var y_number: Int
+  var z_value: OptionValue
+  var z_is: Tag
+  var z_number: Int
+  assign_tag(x_tag, (unfolding acc(Option(x, OptionOf(OptionOf(OptionOf(IntType())))), wildcard) in tag_at(tag(x))))
+  x_is := tag_at(x_tag)
+  x_number := number(x_is)
+  if (x_number == 0) {
+    goto x_none
+  } elseif (x_number == 1) {
+  } else {
+    goto x_other
+  }
+  assign_option(y, OptionOf(OptionOf(IntType())), y_value)
+  assign_tag(y_tag, (unfolding acc(Option(y, OptionOf(OptionOf(IntType()))), wildcard) in tag_at(tag(y))))
+  y_is := tag_at(y_tag)
+  y_number := number(y_is)
+  if (y_number == 0) {
+    goto y_none
+  } elseif (y_number == 1) {
+  } else {
+    goto y_other
+  }
+  assign_option(z, OptionOf(IntType()), z_value)
+  assign_tag(z_tag, (unfolding acc(Option(z, OptionOf(IntType())), wildcard) in tag_at(tag(z))))
+  z_is := tag_at(z_tag)
+  z_number := number(z_is)
+  if (z_number == 0) {
+    goto z_none
+  } elseif (z_number == 1) {
+  } else {
+    goto z_other
+  }
+  new_int(content(w, IntType()))
+  label z_none
+  assign_int(r, int32(0))
+  goto y_done
+  label z_other
+  goto end
+  label y_none
+  assign_int(r, int32(0))
+  label y_done
+  goto x_done
+  label y_other
+  label before_y
+  goto end
+  label x_none
+  assign_int(r, int32(0))
+  label x_done
+  goto end
+  label x_other
+  label before_x
+  label end
+}
+method new_int(self: Ref)
+  ensures acc(Int32(self))
+method assign_int(self: Ref, value: Int32Value)
+  ensures acc(Int32(self))
+method assign_option(self: Ref, T: Type, value: OptionValue)
+  ensures acc(Option(self, T))
+method assign_tag(self: Ref, value: Tag)
+  ensures tag_at(self) == value
+adt OptionValue {
+  no_option()
+}
+adt Type {
+  IntType()
+  OptionOf(typaram: Type)
+}

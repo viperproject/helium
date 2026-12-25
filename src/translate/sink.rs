@@ -306,11 +306,7 @@ impl Sink {
     /// Every permission gates *structurally* as a [`PermInst::Ite`] step — a
     /// concrete amount no less than a wildcard-bearing one. The gate is the same
     /// term either way (`eval_perm`/`build_perm` build the `Symbolic::Ite` a folded
-    /// `Ternary` temp used to build), but keeping it as permission structure is what
-    /// lets a consume align the demand's arms against the held permission's rather
-    /// than proving against an opaque `ite`. Folding it into the value instead is
-    /// what left `perm_sub_aligned` dead and made `fold q(c, x)` fail while holding
-    /// `acc(x.f)`.
+    /// `Ternary` temp used to build), but a `wildcard` in it stays one that way.
     pub(crate) fn gate_perm(&mut self, perm: PermVal) -> PermVal {
         let mut p = perm;
         for (lit, pol) in self.branch_conds().into_iter().rev() {

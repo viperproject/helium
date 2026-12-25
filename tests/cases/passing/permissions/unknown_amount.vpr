@@ -1,0 +1,40 @@
+// suite: no-z3
+// What a sum with an amount says that is only known not to be negative.
+
+field f: Int
+
+method some_with_all(x: Ref, p: Perm)
+  requires p >= none
+{ assert p + write > none }
+
+method nothing_beside_all(x: Ref, p: Perm)
+  requires p >= none && acc(x.f, p)
+{
+  inhale acc(x.f)
+  assert p <= none
+}
+
+method at_most_half(x: Ref, y: Ref, p: Perm)
+  requires p >= none && acc(x.f, p)
+{
+  inhale acc(x.f, 1/2)
+  assert p <= 1/2
+  inhale acc(y.f, 2/3)
+  assert x != y
+}
+
+method neither_negative_nor_none(p: Perm)
+  requires p >= none && p != none
+{ assert none < p }
+
+predicate Part(x: Ref, p: Perm) { p >= none && acc(x.f, p) }
+
+// What is not negative and not nothing is something, so a share of it is, too.
+method neither_negative_nor_nothing(x: Ref, p: Perm)
+  requires p >= none && acc(x.f)
+{
+  if (p != none) {
+    fold acc(Part(x, p), wildcard)
+    assert perm(x.f) < write
+  }
+}

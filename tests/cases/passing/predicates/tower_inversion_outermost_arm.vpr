@@ -11,11 +11,10 @@
 // (no pin, correctly — it could be the taken one) and the else-arm `T3` is an
 // undecided `ite`, of whose value nothing is known. No fingerprint, no pin.
 //
-// What closes it is not a stronger fingerprint but a case split in the right
-// place: `sufficient_leaf` splits the *gate* amount `ite(d == cons(4), 1/1, 0)`
-// and proves `0 >= 1/1` under `d != cons(4)` — discharged because that
-// assumption collapses the tower onto a different constructor and refutes
-// itself. See the doc on `sufficient_leaf` in src/verify/declaration.rs.
+// What closes it is not a stronger fingerprint but the *gate* amount
+// `ite(d == cons(4), 1/1, 0)`: it is too little only under `d != cons(4)`, and that
+// assumption collapses the tower onto a different constructor and refutes itself.
+// See `prove_bound` in src/verify/heap/algebra/perm.rs.
 //
 // Identical to passing/predicates/domain_cons_tower_inversion.vpr except that the
 // permission gate and the branch target the tower's outermost arm (cons(4))

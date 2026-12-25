@@ -1,6 +1,6 @@
 //! Running the rules over a graph, with the books kept.
 
-use crate::verify::egraph::{EGraph, Level};
+use crate::verify::egraph::{EGraph, FALSE, Id, Level, TRUE};
 use crate::verify::stats;
 
 /// Run the rules of `graph` up to `level`, recorded in the stats.
@@ -23,14 +23,27 @@ pub(super) fn run_probe(probe: &mut EGraph) {
 
 /// A throwaway copy of a graph whose creation and drop are timed as probe work
 /// (`graph_timing.probe`), wherever it goes out of scope.
-pub(super) struct ProbeGraph<'b>(Option<EGraph<'b>>);
+pub(crate) struct ProbeGraph<'b>(Option<EGraph<'b>>);
 
 impl<'b> ProbeGraph<'b> {
-    pub(super) fn clone_of(source: &EGraph<'b>) -> Self {
+    pub(crate) fn clone_of(source: &EGraph<'b>) -> Self {
         let t = std::time::Instant::now();
         let graph = source.scratch_clone();
         stats::bump(|s| s.graph_timing.probe += t.elapsed().as_secs_f64());
         Self(Some(graph))
+    }
+
+    /// Assume that each of `case` has this truth value and derive what follows. Whether that
+    /// can be.
+    pub(crate) fn assume(&mut self, case: &[(Id, bool)]) -> bool {
+        for &(id, value) in case {
+            if self.truth(id) == Some(!value) {
+                return false;
+            }
+            self.union(id, if value { TRUE } else { FALSE });
+        }
+        run_probe(self);
+        !self.is_inconsistent()
     }
 }
 

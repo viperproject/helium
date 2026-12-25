@@ -1,0 +1,34 @@
+field f: Int
+
+method unknown_sign(x: Ref, p: Perm)
+{ assert p + write > none } //~ ERROR: assertion failed
+
+method less_than_half(x: Ref, p: Perm)
+  requires p >= none && acc(x.f, p)
+{
+  inhale acc(x.f, 1/2)
+  assert p < 1/2 //~ ERROR: assertion failed
+}
+
+method may_be_the_same(x: Ref, y: Ref, p: Perm)
+  requires p >= none && acc(x.f, p)
+{
+  inhale acc(x.f, 1/2)
+  inhale acc(y.f, 1/2)
+  assert x != y //~ ERROR: assertion failed
+}
+
+predicate Part(x: Ref, p: Perm) { p >= none && acc(x.f, p) }
+
+method not_nothing_only_on_one_path(x: Ref, p: Perm)
+  requires p >= none && acc(x.f)
+{
+  if (p != none) {
+    fold acc(Part(x, p), wildcard)
+  }
+  assert perm(x.f) < write //~ ERROR: assertion failed
+}
+
+method not_nothing_may_be_negative(p: Perm)
+  requires p != none
+{ assert none < p } //~ ERROR: assertion failed

@@ -1,0 +1,30 @@
+// The `wildcard` that was taken for a set is less than what was held. A reader works that out
+// from what is held on its own path, so it says nothing for the others: `y.f` is not held where
+// `b` fails, and `z.f` not where it holds.
+field f: Int
+
+method read_on_the_other_path(b: Bool, x: Ref, y: Ref, z: Ref)
+  requires y != z && (b ? x == y : x == z)
+{
+  if (b) { inhale acc(y.f) } else { inhale acc(z.f) }
+  exhale forall r: Ref :: { r in Set(x) } r in Set(x) ==> acc(r.f, wildcard)
+  if (b) {} else {
+    var v: Int
+    v := x.f
+  }
+  if (b) {
+    assert false //~ ERROR: assertion failed
+  }
+}
+
+// The same without a read: what a location allows is worked out where something comes in.
+method inhale_on_the_other_path(b: Bool, x: Ref, y: Ref, z: Ref)
+  requires y != z && (b ? x == y : x == z)
+{
+  if (b) { inhale acc(y.f) } else { inhale acc(z.f) }
+  exhale forall r: Ref :: { r in Set(x) } r in Set(x) ==> acc(r.f, wildcard)
+  if (b) {} else { inhale acc(x.f, none) }
+  if (b) {
+    assert false //~ ERROR: assertion failed
+  }
+}

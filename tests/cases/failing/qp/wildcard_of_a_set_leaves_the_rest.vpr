@@ -1,0 +1,23 @@
+// What `passing/qp/wildcard_of_a_set_leaves_the_rest.vpr` does not allow.
+field f: Int
+
+predicate Part(s: Set[Ref], p: Perm) { none <= p && forall x: Ref :: { x in s } x in s ==> acc(x.f, p) }
+
+// If `z` is in `s`, a part of what `s` has there is gone.
+method not_all(s: Set[Ref], z: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  requires acc(z.f, 1/2) && z in s
+{
+  fold acc(Part(s, 1/2), wildcard)
+  exhale acc(z.f) //~ ERROR: insufficient permission
+}
+
+// The bounds do not contradict each other.
+method no_contradiction(s: Set[Ref], z: Ref)
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, 1/2)
+  requires acc(z.f, 1/2) && z in s
+{
+  fold acc(Part(s, 1/2), wildcard)
+  assert perm(z.f) >= 1/2
+  assert false //~ ERROR: assertion failed
+}

@@ -1,0 +1,14 @@
+// suite: no-z3
+// KNOWN LIMITATION: the function reads its set from a single permission and a set together. That `x` has the value
+// of the single one there is found only with Z3.
+field f: Int
+
+function read(x: Ref, s: Set[Ref]): Int
+  requires x in s && forall r: Ref :: { r.f } r in s ==> acc(r.f)
+{ x.f }
+
+method in_pieces(x: Ref, s: Set[Ref])
+  requires x in s && acc(x.f) && forall r: Ref :: { r.f } r in s && r != x ==> acc(r.f)
+{
+  assert read(x, s) == x.f //~ ERROR: assertion failed
+}

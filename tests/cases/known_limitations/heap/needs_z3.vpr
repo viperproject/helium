@@ -1,0 +1,29 @@
+// suite: no-z3
+// KNOWN LIMITATION: questions about amounts that only Z3 answers. The file of this name in
+// `passing/permissions` has the same methods.
+field f: Int
+
+domain D {
+  function same(a: Ref, b: Ref): Bool
+  axiom { forall a: Ref, b: Ref :: { same(a, b) } same(a, b) ==> a == b }
+}
+
+// That the branch cannot be taken follows from the comparisons.
+method comparisons_exclude_the_branch(x: Ref, y: Ref, i: Int, j: Int, k: Int)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 4
+{
+  inhale same(x, y)
+  if (i < j && j < k && k < i) { x.f := 1 }
+  assert y.f == 4 //~ ERROR: assertion failed
+}
+
+predicate Readable(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard) }
+
+method some_amount(s: Set[Ref], r: Ref)
+  requires Readable(s) && r in s
+{
+  unfold Readable(s)
+  var v: Int := r.f
+  fold acc(Readable(s), wildcard)
+  assert (unfolding acc(Readable(s), wildcard) in r.f) == v //~ ERROR: insufficient permission
+}

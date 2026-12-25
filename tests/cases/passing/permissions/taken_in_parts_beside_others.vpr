@@ -1,0 +1,34 @@
+// Taken in parts of an amount that is not known. The other permissions may be to this
+// location, too, but the ones that are known to be have enough, and only they give.
+predicate P(x: Ref)
+
+method from_alias(x: Ref, y: Ref, p: Perm, q: Perm, r: Perm,
+         z0: Ref, z1: Ref, z2: Ref, z3: Ref, z4: Ref, z5: Ref,
+         z6: Ref, z7: Ref, z8: Ref, z9: Ref, z10: Ref, z11: Ref)
+  requires p > none && q > none && r > none && 4 * r <= p + q
+  requires acc(P(x), p) && acc(P(y), q)
+  requires acc(P(z0), 1/2) && acc(P(z1), 1/2) && acc(P(z2), 1/2) && acc(P(z3), 1/2)
+  requires acc(P(z4), 1/2) && acc(P(z5), 1/2) && acc(P(z6), 1/2) && acc(P(z7), 1/2)
+  requires acc(P(z8), 1/2) && acc(P(z9), 1/2) && acc(P(z10), 1/2) && acc(P(z11), 1/2)
+{
+  if (x == y) {
+    exhale acc(P(x), r)
+    exhale acc(P(x), r)
+    exhale acc(P(x), r)
+    exhale acc(P(x), r)
+  }
+}
+
+method from_set(s: Set[Ref], x: Ref, p: Perm, r: Perm,
+         z0: Ref, z1: Ref, z2: Ref, z3: Ref, z4: Ref, z5: Ref,
+         z6: Ref, z7: Ref)
+  requires p > none && r > none && 4 * r <= p && x in s
+  requires forall a: Ref :: { a in s } a in s ==> acc(P(a), p)
+  requires acc(P(z0), 1/2) && acc(P(z1), 1/2) && acc(P(z2), 1/2) && acc(P(z3), 1/2)
+  requires acc(P(z4), 1/2) && acc(P(z5), 1/2) && acc(P(z6), 1/2) && acc(P(z7), 1/2)
+{
+  exhale acc(P(x), r)
+  exhale acc(P(x), r)
+  exhale acc(P(x), r)
+  exhale acc(P(x), r)
+}

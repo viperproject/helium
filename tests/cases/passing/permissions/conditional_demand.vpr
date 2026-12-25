@@ -1,3 +1,4 @@
+// suite: no-z3
 field f: Int
 
 method absent(x: Ref, b: Bool, p: Perm)
@@ -24,8 +25,6 @@ method aliases(x: Ref, y: Ref)
   exhale acc(y.f)
 }
 
-// The rest of this file needs Z3. Without Z3 the next three methods are in
-// `known_limitations/heap/assert_needs_z3.vpr`.
 method amounts(x: Ref, y: Ref, u: Ref)
   requires acc(y.f, 3/4)
 {
@@ -46,11 +45,31 @@ method half_at_a_possible_alias(x: Ref, y: Ref)
   assert (y == x ==> acc(y.f, 1/2)) && acc(x.f, 1/2)
 }
 
-// One half is at `y` and the other at `u` or `v`. See
-// `known_limitations/heap/sum_over_possible_aliases.vpr` for the condition in the `assert`.
+// One half is at `y` and the other at `u` or `v`.
 method sum_over_possible_aliases(x: Ref, y: Ref, u: Ref, v: Ref)
   requires acc(y.f, 1/2) && acc(u.f, 1/2) && acc(v.f, 1/2)
   requires x == y && (x == u || x == v)
 {
   assert acc(x.f)
+}
+
+// The same where that is known only under the condition of what is asked.
+method where_asserted(x: Ref, y: Ref, u: Ref, v: Ref)
+  requires acc(y.f, 1/2) && acc(u.f, 1/2) && acc(v.f, 1/2)
+{
+  assert x == y && (x == u || x == v) ==> acc(x.f)
+}
+
+method where_asserted_in_a_branch(x: Ref, y: Ref, u: Ref, v: Ref)
+  requires acc(y.f, 1/2) && acc(u.f, 1/2) && acc(v.f, 1/2)
+{
+  if (x == y && (x == u || x == v)) {
+    assert acc(x.f)
+  }
+}
+
+method where_exhaled(x: Ref, y: Ref, u: Ref, v: Ref)
+  requires acc(y.f, 1/2) && acc(u.f, 1/2) && acc(v.f, 1/2)
+{
+  exhale x == y && (x == u || x == v) ==> acc(x.f)
 }

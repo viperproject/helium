@@ -1,7 +1,6 @@
 // Folding a predicate whose only footprint is gated by a symbolic condition,
-// while holding FULL permission. The slot demands `c ? 1/1 : 0`, and proving
-// `not (1/1 < ite(c, 1/1, 0))` outright needs `c` decided; `prove_sufficient_aligned`
-// splits the DEMAND instead — `1/1 >= 1/1` under `c`, `1/1 >= 0` under `!c`.
+// while holding FULL permission. The slot demands `c ? 1/1 : 0`, which is read as
+// `1/1` where `c` holds: no more than what is held.
 field f: Int
 
 predicate q(b: Bool, x: Ref) {

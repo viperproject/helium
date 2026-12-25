@@ -1,0 +1,104 @@
+// suite: no-z3
+// The amount itself is a choice, or is asked for with `perm`.
+
+field f: Int
+
+method chosen(x: Ref, a: Bool)
+  requires acc(x.f)
+{
+  exhale acc(x.f, a ? 1/4 : 1/2)
+  exhale acc(x.f, 1/2)
+}
+
+method chosen_under_a_condition(x: Ref, a: Bool, b: Bool)
+  requires acc(x.f)
+{
+  exhale b ==> acc(x.f, a ? 1/4 : 1/2)
+  exhale acc(x.f, b ? 1/2 : write)
+}
+
+method sum_of_choices(x: Ref, a: Bool, b: Bool)
+  requires acc(x.f)
+{
+  exhale acc(x.f, (a ? 1/4 : none) + (b ? 1/4 : none))
+  exhale acc(x.f, 1/2)
+}
+
+method counted_by_the_program(x: Ref, a: Bool, b: Bool)
+  requires acc(x.f)
+{
+  var p: Perm := write
+  if (a) {
+    exhale acc(x.f, 1/4)
+    p := p - 1/4
+  }
+  if (b) {
+    exhale acc(x.f, 1/4)
+    p := p - 1/4
+  }
+  exhale acc(x.f, p)
+}
+
+method of_a_set(xs: Set[Ref], x: Ref, a: Bool)
+  requires x in xs
+  requires forall o: Ref :: {o in xs} o in xs ==> acc(o.f, a ? 1/2 : 1/4)
+{
+  var v: Int := x.f
+  exhale forall o: Ref :: {o in xs} o in xs ==> acc(o.f, a ? 1/4 : 1/8)
+  v := x.f
+}
+
+method in_one_of_two_sets(x: Ref, xs: Set[Ref], ys: Set[Ref])
+  requires forall o: Ref :: {o in xs} o in xs ==> acc(o.f, 1/2)
+  requires forall o: Ref :: {o in ys} o in ys ==> acc(o.f, 1/2)
+  requires x in xs || x in ys
+{
+  exhale acc(x.f, 1/2)
+}
+
+method half_or_quarter(x: Ref, a: Bool)
+  requires a ? acc(x.f, 1/2) : acc(x.f, 1/4)
+  ensures a ? acc(x.f, 1/4) : acc(x.f, 1/2)
+
+// Where `b` and `c` fail there would be more than the location has.
+method too_much_elsewhere(x: Ref, b: Bool, c: Bool)
+  requires acc(x.f)
+{
+  inhale !b ==> acc(x.f, 1/4)
+  half_or_quarter(x, c)
+  assert c
+}
+
+method what_is_left(x: Ref, a: Bool, b: Bool)
+  requires acc(x.f)
+{
+  exhale a ==> acc(x.f, 1/4)
+  exhale b ==> acc(x.f, 1/4)
+  assert perm(x.f) >= 1/2
+  assert !a ==> perm(x.f) >= 3/4
+  assert perm(x.f) == 1/2 ==> a && b
+}
+
+method what_is_left_of_two(x: Ref, t: Int)
+  requires acc(x.f)
+{
+  exhale t == 1 ==> acc(x.f, 1/2)
+  exhale t == 2 ==> acc(x.f, 1/2)
+  assert perm(x.f) >= 1/2
+}
+
+method what_is_left_by_another_name(x: Ref, y: Ref, a: Bool, b: Bool)
+  requires acc(x.f) && acc(y.f)
+{
+  exhale a ==> acc(x.f, 1/4)
+  var r: Ref := b ? y : x
+  assert perm(r.f) >= 3/4
+}
+
+// At least two of the four hold. No one condition decides it.
+method two_of_four(x: Ref, a: Bool, b: Bool, c: Bool, d: Bool)
+  requires (a ==> acc(x.f, 1/2)) && (b ==> acc(x.f, 1/2)) && (c ==> acc(x.f, 1/2)) && (d ==> acc(x.f, 1/2))
+  requires (a && b) || (a && c) || (a && d) || (b && c) || (b && d) || (c && d)
+{
+  x.f := 1
+}

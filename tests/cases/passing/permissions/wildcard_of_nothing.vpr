@@ -3,6 +3,33 @@
 field f: Int
 
 predicate Part(x: Ref, p: Perm) { p >= none && acc(x.f, p) }
+predicate Parts(s: Set[Ref], p: Perm) {
+  p >= none && forall r: Ref :: { r.f } r in s ==> acc(r.f, p)
+}
+
+method nothing_is_needed(s: Set[Ref], p: Perm)
+  requires p == none
+{
+  fold acc(Parts(s, p), wildcard)
+}
+
+method needed_where_it_is_something(x: Ref, p: Perm)
+  requires p >= none && (p > none ==> acc(x.f))
+{
+  fold acc(Part(x, p), wildcard)
+}
+
+method taken_from_a_set(x: Ref, p: Perm, s: Set[Ref])
+  requires p >= none && x in s && forall r: Ref :: { r.f } r in s ==> acc(r.f)
+{
+  fold acc(Part(x, p), wildcard)
+  if (p == none) {
+    assert perm(x.f) == write
+  }
+  if (p > none) {
+    assert none < perm(x.f) && perm(x.f) < write
+  }
+}
 
 method no_more_than_before(x: Ref, p: Perm)
   requires p >= none && acc(x.f)

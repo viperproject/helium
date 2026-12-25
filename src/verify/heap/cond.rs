@@ -70,18 +70,11 @@ impl Cube {
     /// now (`a` and `b`, after `assert a == b`), so neither the order nor the length counts,
     /// and each has to be within the other.
     pub(crate) fn same(&self, ctx: &VerifyContext<'_>, other: &[Lit]) -> bool {
-        entails(ctx, self, other) && entails(ctx, other, self)
-    }
-
-    /// Whether `pc` syntactically entails this cube: every literal of it occurs
-    /// in `pc` with the same polarity.
-    pub(crate) fn entailed_by(&self, ctx: &VerifyContext<'_>, pc: &[Lit]) -> bool {
-        entails(ctx, pc, self)
+        self.without(ctx, other).is_empty() && Cube::from(other).without(ctx, self).is_empty()
     }
 
     /// Whether this cube holds wherever `pc` does: each literal is in `pc` or
-    /// proven under it. The semantic counterpart of [`Cube::entailed_by`], for
-    /// cubes `reach.rs` minimised differently.
+    /// proven under it, for cubes `reach.rs` minimised differently.
     pub(crate) fn holds_under(
         &self,
         ctx: &mut VerifyContext<'_>,
@@ -90,6 +83,13 @@ impl Cube {
     ) -> bool {
         self.iter()
             .all(|&lit| lit_holds_under(ctx, pc, lit, effort))
+    }
+
+    /// This cube without the literals that `known` has: the same wherever `known`
+    /// holds.
+    pub(crate) fn without(&self, ctx: &VerifyContext<'_>, known: &[Lit]) -> Cube {
+        let new = self.iter().copied().filter(|&l| !contains(ctx, known, l));
+        Cube::from(new.collect::<Vec<Lit>>())
     }
 
     /// `pc ∧ self`, `pc`'s literals first (the order the block scratch's prefix
@@ -104,11 +104,6 @@ pub(crate) fn contains(ctx: &VerifyContext<'_>, cube: &[Lit], (id, pol): Lit) ->
     let c = ctx.egraph.find(id);
     cube.iter()
         .any(|&(i, p)| p == pol && ctx.egraph.find(i) == c)
-}
-
-/// Whether `cube` entails `sub`: every literal of `sub` occurs in `cube`.
-fn entails(ctx: &VerifyContext<'_>, cube: &[Lit], sub: &[Lit]) -> bool {
-    sub.iter().all(|&l| contains(ctx, cube, l))
 }
 
 /// Whether the single literal `lit` holds wherever `pc` does.
@@ -155,7 +150,7 @@ pub(crate) fn meet(ctx: &VerifyContext<'_>, a: &[Lit], b: &[Lit]) -> Option<Vec<
 }
 
 /// `fact ∧ cube`, as a nested `ite` over `false` — the boolean twin of
-/// [`VerifyContext::gate_amount_by_pc`]. With an empty cube this is `fact`
+/// `amount_where`. With an empty cube this is `fact`
 /// unchanged (no node).
 pub(super) fn gate_bool_by_cube(
     ctx: &mut VerifyContext<'_>,
@@ -171,17 +166,4 @@ pub(super) fn gate_bool_by_cube(
         };
         ctx.add(Symbolic::Ite(arms))
     })
-}
-
-/// `¬cube` as one literal. The negation of several literals is a disjunction, which
-/// no cube expresses, so their conjunction becomes one term.
-pub(super) fn negate_cube(ctx: &mut VerifyContext<'_>, cube: &[Lit]) -> Lit {
-    match cube {
-        [(id, Polarity::Positive)] => (*id, Polarity::Negative),
-        [(id, Polarity::Negative)] => (*id, Polarity::Positive),
-        _ => {
-            let true_ = expr!(ctx, true);
-            (gate_bool_by_cube(ctx, true_, cube), Polarity::Negative)
-        }
-    }
 }

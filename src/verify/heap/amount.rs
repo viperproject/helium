@@ -3,40 +3,26 @@
 //! once for every address, so a quantified fact can be conditional on it.
 //!
 //! ```text
-//! amount(set, at) = presence ? (body(set, at) − Σ_d debit_d(at)) : 0
-//! body(set, at)   = s · A(cs, at)
+//! given(set, at)  = presence ? s · A(cs, at) : 0
 //! A(cs, at)      == ite(e(inv(cs, at)) == at, p(inv(cs, at)), 0)  (definition)
-//! debit_d(at)     = presence_d ? taken_d(at) : 0
-//!   Set(t)          amount(t, at)
-//!   Single(a, p)    ite(a == at, p, 0)
-//!   Share(d, h, j)  greedy take of holder j of h: rem_0 = amount(d, at),
-//!                   take_k = ite(hold_k < rem_k, hold_k, rem_k),
-//!                   rem_k+1 = rem_k − take_k
+//! taken(t, at)    = given(t, at) of a set, presence ? ite(a == at, p, 0) : 0 of a location
+//! left(set, at)   = given(set, at) − Σ_t taken(t, at)   over the takes since the set came
 //! ```
 //!
 //! `A` is minted once per set body (its inverses fix the body;
 //! [`amount_fn`]) with its definition, a quantifier over its
 //! captures `cs`. Every other part is spelled out over ground arguments (the
-//! captures, presence literals, debited addresses and amounts, the single
-//! chunks of a heap a share was split over), collected by a [`Builder`].
+//! captures, presence literals, addresses and amounts), collected by a [`Builder`].
 //!
 //! # Soundness
 //!
-//! A fact conditional on `0 < amount(set, at)` (a spread map's choice of
-//! holder, an agreement between two sets) is only as sound as the amount is
-//! exact: one that is positive where the set holds nothing would tie the set's
-//! stale values to live ones. Every case above mirrors [`qp_perm_at`] and the
-//! parts it calls ([`super::view::View::all_shares`],
-//! `Shares::greedy_takes`, [`ChunkPerm::gate`], `gate_at`), which is the
-//! amount the heap checks and takes with. Two of them prune what they sum,
-//! both exactly where the pruned part is `0`:
-//! - a single chunk whose address is known distinct from the location, or whose
-//!   presence the pc excludes, is skipped by `chunk_share_at`; here it is kept
-//!   as `ite(c == at, presence ? p : 0, 0)`, which is `0` there too;
-//! - a share is recomputed under the exhale's pc, as the debit itself is: the
-//!   set it is recorded on exists only where that pc holds.
+//! A fact conditional on `0 < left(set, at)` (an agreement between two sets) is only as sound
+//! as the amount is exact: one that is positive where the set may have been given away
+//! would tie the set's stale values to live ones. Every case above mirrors [`qp_perm_at`]
+//! and `view::View::takes_at`, which is the amount the heap checks and takes with. Of the takes
+//! none may be left out, except one that is known to have taken nothing there.
 //!
-//! What a wildcard take is bounded by (`bound_wildcard_take`) is a fact about
+//! What a wildcard take is bounded by (`view::bound_wildcard_take`) is a fact about
 //! its fresh amount, not part of the amount, and is not restated here: without
 //! it a positivity may stay undecided, never wrong.
 //!
@@ -52,9 +38,9 @@ use crate::dhash::HashMap;
 use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::cond::Lit;
-use crate::verify::heap::holder::Holder;
+use crate::verify::heap::holder::{Holder, SetBody};
 use crate::verify::heap::quantified_permissions::qp_perm_at;
-use crate::verify::heap::{Heap, LocationKind, QuantChunk, SetId, TakeId, Taken};
+use crate::verify::heap::{ChunkPerm, LocationKind, QuantChunk, Stamp, Take, Taken};
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
 use crate::verify::quant::{Canonical, QuantRecipe};
 use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, PreparedTrigger, TermHead};
@@ -73,7 +59,7 @@ pub(super) enum Term {
     Bin(BinOp, E, E),
     Ite(E, E, E),
     /// `A(cs, at)` of a set body ([`amount_fn`]); `bare` is the set without
-    /// presence, debits and scale, whose [`qp_perm_at`] is this at one address
+    /// presence and scale, whose [`qp_perm_at`] is this at one address
     /// (what [`check`] evaluates it as).
     Body {
         func: FuncId,
@@ -84,14 +70,8 @@ pub(super) enum Term {
 
 pub(super) type E = Rc<Term>;
 
-/// Which version of a set an amount is of: its origin and what was taken from
-/// it, each under the presence it is held under.
-#[derive(PartialEq, Eq, Hash)]
-struct SetKey {
-    origin: SetId,
-    presence: Vec<Lit>,
-    taken: Vec<(TakeId, Vec<Lit>)>,
-}
+/// Whose amount it is: when that came, and the presence it is held under.
+type SetKey = (Stamp, Vec<Lit>);
 
 /// Collects the ground arguments of terms over one bound location, and the
 /// definitions ([`amount_fn`]) those terms apply.
@@ -207,7 +187,7 @@ impl Builder {
     }
 
     /// `amount` where the literals `lits` hold, `0` elsewhere
-    /// ([`ChunkPerm::gate`](super::ChunkPerm::gate)).
+    /// ([`ChunkPerm::gate`]).
     fn gate(&mut self, ctx: &VerifyContext<'_>, lits: &[Lit], amount: E) -> E {
         lits.iter().fold(amount, |acc, &(id, pol)| {
             let l = self.arg(ctx, id, None);
@@ -219,73 +199,73 @@ impl Builder {
         })
     }
 
-    /// What `set` holds at the bound location, exactly as [`qp_perm_at`]
+    /// What `set` was given at the bound location, exactly as [`qp_perm_at`]
     /// computes it at an address.
     pub(super) fn set_amount(
         &mut self,
         ctx: &mut VerifyContext<'_>,
         set: &QuantChunk,
     ) -> Result<E, VerifyError> {
-        let key = SetKey {
-            origin: set.origin,
-            presence: canon(ctx, set.presence()),
-            taken: set
-                .taken
-                .iter()
-                .map(|d| (d.id, canon(ctx, d.presence())))
-                .collect(),
-        };
+        let key = (set.stamp, canon(ctx, set.presence()));
         if let Some(e) = self.memo.get(&key) {
             return Ok(e.clone());
         }
-        let mut amount = self.body(ctx, set)?;
-        for debit in set.taken.iter() {
-            let taken = match &debit.what {
-                // A set, held under the debit's presence (`as_set`).
-                Taken::Set(_) => {
-                    let t = debit
-                        .as_set()
-                        .expect("a whole-set take reads back as a set");
-                    self.set_amount(ctx, &t)?
-                }
-                Taken::Single { addr, perm } => {
-                    let p = perm.to_id(ctx);
-                    let p = self.arg(ctx, p, None);
-                    let p = self.gate(ctx, debit.presence(), p);
-                    let a = self.arg(ctx, *addr, None);
-                    let is_at = Self::bin(BinOp::Eq, a, self.at());
-                    Self::ite(is_at, p, Rc::new(Term::Zero))
-                }
-                Taken::Share {
-                    demand,
-                    before,
-                    holder,
-                    ..
-                } => {
-                    let take = self.share(ctx, demand, before, *holder)?;
-                    self.gate(ctx, debit.presence(), take)
-                }
-            };
-            amount = Self::bin(BinOp::SubR, amount, taken);
-        }
+        let amount = self.body(ctx, set)?;
         let amount = self.gate(ctx, set.presence(), amount);
         self.memo.insert(key, amount.clone());
         Ok(amount)
     }
 
-    /// `0 < amount(set, at)`. A set nothing was taken from, at a scale `s`
-    /// proven positive under `pc`, holds a positive amount exactly where its
-    /// unscaled body does, `0 < s · a ⟺ 0 < a`: so stated, the scale needs no
-    /// argument, and a certificate keeps its recipe.
+    /// What `take` took at the bound location.
+    fn taken(&mut self, ctx: &mut VerifyContext<'_>, take: &Take) -> Result<E, VerifyError> {
+        Ok(match &take.what {
+            Taken::Set { body, .. } => {
+                let set = take.with_body(SetBody::clone(body));
+                self.set_amount(ctx, &set)?
+            }
+            Taken::Single { addr, perm } => {
+                let amount = self.arg(ctx, perm.to_id(), None);
+                let amount = self.gate(ctx, take.presence(), amount);
+                let addr = self.arg(ctx, *addr, None);
+                let is_at = Self::bin(BinOp::Eq, addr, self.at());
+                Self::ite(is_at, amount, Rc::new(Term::Zero))
+            }
+        })
+    }
+
+    /// That `set` was given more at the bound location than all of `takes` that came since took
+    /// there: then its value is the location's.
+    pub(super) fn undrained(
+        &mut self,
+        ctx: &mut VerifyContext<'_>,
+        set: &QuantChunk,
+        takes: &[Take],
+        pc: &[Lit],
+    ) -> Result<E, VerifyError> {
+        let mut gone = None;
+        for take in takes.iter().filter(|take| take.after(set.since())) {
+            let taken = self.taken(ctx, take)?;
+            gone = Some(match gone {
+                Some(gone) => Self::bin(BinOp::AddR, gone, taken),
+                None => taken,
+            });
+        }
+        match gone {
+            Some(gone) => Ok(Self::bin(BinOp::LtR, gone, self.set_amount(ctx, set)?)),
+            None => self.set_positive(ctx, set, pc),
+        }
+    }
+
+    /// `0 < given(set, at)`. At a scale `s` proven positive under `pc`, a set was given
+    /// something exactly where its unscaled body is positive, `0 < s · a ⟺ 0 < a`: so stated,
+    /// the scale needs no argument, and a certificate keeps its recipe.
     pub(super) fn set_positive(
         &mut self,
         ctx: &mut VerifyContext<'_>,
         set: &QuantChunk,
         pc: &[Lit],
     ) -> Result<E, VerifyError> {
-        if let Some(s) = set.caps.scale
-            && set.taken.is_empty()
-        {
+        if let Some(s) = set.caps.scale {
             let s = s.amount();
             let pos = expr!(ctx, (0 / 1) < r { s });
             if ctx.prove_under_pc(
@@ -334,53 +314,12 @@ impl Builder {
             self.defs.push((def, idx));
         }
         let mut bare = (**set).clone();
-        bare.taken = Rc::from([]);
         bare.caps.scale = None;
         Ok(Rc::new(Term::Body {
             func,
             caps,
             bare: Box::new(Holder::unconditional(bare)),
         }))
-    }
-
-    /// What the holder `holder` (a set index) of `before` gave up of `demand`
-    /// at the bound location, split greedily over every holder there in
-    /// `View::all_shares` order: the single chunks, then the sets.
-    fn share(
-        &mut self,
-        ctx: &mut VerifyContext<'_>,
-        demand: &QuantChunk,
-        before: &Heap,
-        holder: usize,
-    ) -> Result<E, VerifyError> {
-        let kind = LocationKind::from_addr_type(&demand.q.loc_ty).expect("QP loc_ty must be Addr");
-        let mut remaining = self.set_amount(ctx, demand)?;
-        let mut holds = Vec::new();
-        for c in before.chunks_of(&kind) {
-            let p = c.gated_perm(ctx).to_id(ctx);
-            let p = self.arg(ctx, p, None);
-            let a = self.arg(ctx, c.addr, None);
-            let is_at = Self::bin(BinOp::Eq, a, self.at());
-            holds.push(Self::ite(is_at, p, Rc::new(Term::Zero)));
-        }
-        let first_set = holds.len();
-        for set in before.qp_chunks_of(&kind) {
-            holds.push(self.set_amount(ctx, set)?);
-        }
-        let at = first_set + holder;
-        assert!(
-            at < holds.len(),
-            "a share names a set of the heap it was split over"
-        );
-        for (k, hold) in holds.into_iter().enumerate() {
-            let less = Self::bin(BinOp::LtR, hold.clone(), remaining.clone());
-            let take = Self::ite(less, hold, remaining.clone());
-            if k == at {
-                return Ok(take);
-            }
-            remaining = Self::bin(BinOp::SubR, remaining, take);
-        }
-        unreachable!("the share's holder is among the holders")
     }
 
     /// Emit `roots` as recipe steps over the arguments (temps `0..n`) and the
@@ -438,7 +377,7 @@ impl Builder {
                 args.push(addr);
                 ctx.add(Symbolic::FuncApp(*func, Box::new([]), args.into()))
             }
-            Term::Body { bare, .. } => qp_perm_at(ctx, bare, addr)?.to_id(ctx),
+            Term::Body { bare, .. } => qp_perm_at(ctx, bare, addr).to_id(),
         })
     }
 
@@ -625,14 +564,14 @@ fn amount_of(c: &mut Canonical, p: &PermVal, perms: &[&PermInst]) -> Val {
 }
 
 /// [`HELIUM_CHECK_AMOUNTS`](self): whether the term of `set`'s amount at `addr`
-/// is provably `perm`, what [`qp_perm_at`] gave there. Reports a mismatch on
-/// stderr; never changes the live graph.
+/// is provably what [`qp_perm_at`] gives there, `bare` where it is held. Reports a
+/// mismatch on stderr; never changes the live graph.
 pub(super) fn check(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
     set: &QuantChunk,
     addr: Id,
-    perm: Id,
+    bare: ChunkPerm,
 ) {
     thread_local! {
         static ON: bool = std::env::var_os("HELIUM_CHECK_AMOUNTS").is_some();
@@ -640,8 +579,9 @@ pub(super) fn check(
     if !ON.with(|on| *on) {
         return;
     }
+    let perm = set.gate(ctx, bare).to_id();
     let pc = set.eval_pc();
-    // The structure (debits, presences, scale) with each body as the heap
+    // The structure (presence, scale) with each body as the heap
     // evaluates it, then each body through its definition.
     let ok = ctx.with_scratch_graph(|ctx| {
         let mut b = Builder::new(kind);
@@ -673,24 +613,10 @@ pub(super) fn check(
     match ok {
         Ok(true) => {
             if std::env::var_os("HELIUM_CHECK_AMOUNTS").is_some_and(|v| v == "verbose") {
-                let kinds: Vec<&str> = set
-                    .taken
-                    .iter()
-                    .map(|d| match &d.what {
-                        Taken::Set(_) => "set",
-                        Taken::Single { .. } => "single",
-                        Taken::Share { .. } => "share",
-                    })
-                    .collect();
-                eprintln!("[amount-ok] debits {kinds:?}");
+                eprintln!("[amount-ok]");
             }
         }
-        Ok(false) => {
-            eprintln!(
-                "[amount-mismatch] set with {} debit(s): compiled amount not provably qp_perm_at",
-                set.taken.len()
-            );
-        }
+        Ok(false) => eprintln!("[amount-mismatch] compiled amount not provably qp_perm_at"),
         Err(e) => eprintln!("[amount-mismatch] error building the amount: {e:?}"),
     }
 }
@@ -778,19 +704,17 @@ pub(super) fn types_of(ctx: &VerifyContext<'_>, ids: &[Id]) -> Vec<Type> {
     ids.iter().map(|&id| ctx.class_type(id)).collect()
 }
 
-/// Assume that the sets `a` and `b` of `kind` agree wherever both hold a
-/// positive amount, under `pc`:
+/// Assume that the sets `a` and `b` of `kind` agree wherever both have the location's value
+/// ([`Builder::undrained`] of `takes`, all that was taken of the kind), under `pc`:
 ///
 /// ```text
 /// forall at :: {lookup(m_a, at), lookup(m_b, at)}
-///     pc ∧ 0 < amount(a, at) ∧ 0 < amount(b, at)  ==>  lookup(m_a, at) == lookup(m_b, at)
+///     pc ∧ 0 < left(a, at) ∧ 0 < left(b, at)  ==>  lookup(m_a, at) == lookup(m_b, at)
 /// ```
 ///
-/// A location has one value, which every holder of a positive share holds
-/// (`agree`). The amounts are the sets' as they are now, exactly
-/// (the module docs), so the fact stays true when either later gives its
-/// share up: it is about these maps and these amounts. Nothing when the two
-/// maps are one already.
+/// The amounts are the sets' as they are now, exactly (the module docs), so the fact stays true
+/// when something is taken later: it is about these maps and these amounts. Nothing when the
+/// two maps are one already.
 ///
 /// It fires where both maps are read at one location: a read of a location
 /// reads every set of its kind there (`View::all_shares`), so where one set's
@@ -800,16 +724,16 @@ pub(super) fn types_of(ctx: &VerifyContext<'_>, ids: &[Id]) -> Vec<Type> {
 pub(super) fn assume_sets_agree(
     ctx: &mut VerifyContext<'_>,
     kind: &LocationKind,
-    a: &QuantChunk,
-    b: &QuantChunk,
+    [a, b]: [&QuantChunk; 2],
+    takes: &[Take],
     pc: &[Lit],
 ) -> Result<(), VerifyError> {
     if ctx.egraph.find(a.value_map.id) == ctx.egraph.find(b.value_map.id) {
         return Ok(());
     }
     let mut bl = Builder::new(kind);
-    let held_a = bl.set_positive(ctx, a, pc)?;
-    let held_b = bl.set_positive(ctx, b, pc)?;
+    let held_a = bl.undrained(ctx, a, takes, pc)?;
+    let held_b = bl.undrained(ctx, b, takes, pc)?;
     let ma = bl.arg(ctx, a.value_map.id, None);
     let mb = bl.arg(ctx, b.value_map.id, None);
     let guard = bl.holds(ctx, pc);
@@ -818,54 +742,5 @@ pub(super) fn assume_sets_agree(
     let both = Builder::and(guard, Builder::and(held_a, held_b));
     let fact = Builder::ite(both, agree, Builder::truth());
     bl.assume_forall(ctx, &fact, &[Builder::index(&ma), Builder::index(&mb)]);
-    Ok(())
-}
-
-/// A set given back to the chunk set `kept` it was taken from (a loop exit
-/// hands back what its head took, `algebra::combine`), where the two maps
-/// differ: `kept`'s values become the fresh `map`, which reads the returned
-/// values `new` inside the taken `region` and `kept`'s own `old` elsewhere.
-pub(crate) struct Restored<'a> {
-    pub(crate) map: Id,
-    pub(crate) region: &'a QuantChunk,
-    pub(crate) kept: &'a QuantChunk,
-    pub(crate) new: Id,
-    pub(crate) old: Id,
-}
-
-/// Define a restored map (see [`Restored`]), for every location:
-///
-/// ```text
-/// forall at :: {lookup(map, at)}
-///     lookup(map, at) == (0 < amount(region, at) ? lookup(new, at) : lookup(old, at))
-///   ∧ (pc ∧ 0 < amount(region, at) ∧ 0 < amount(kept, at)  ==>  lookup(new, at) == lookup(old, at))
-/// ```
-///
-/// The first line defines a fresh map, so it holds on every path. The second
-/// is agreement: where `kept` (as it was before the give-back) held a share
-/// too, the values cannot have changed. It holds under `pc`, the give-back's
-/// path condition: `new` is the map of the heap that reached that loop exit,
-/// unrelated to `old` on any other path.
-pub(crate) fn assume_restored(
-    ctx: &mut VerifyContext<'_>,
-    kind: &LocationKind,
-    r: &Restored<'_>,
-    pc: &[Lit],
-) -> Result<(), VerifyError> {
-    let mut bl = Builder::new(kind);
-    let in_region = bl.set_positive(ctx, r.region, pc)?;
-    let in_kept = bl.set_positive(ctx, r.kept, pc)?;
-    let map = bl.arg(ctx, r.map, None);
-    let new = bl.arg(ctx, r.new, None);
-    let old = bl.arg(ctx, r.old, None);
-    let read = bl.lookup(ctx, map.clone());
-    let (vn, vo) = (bl.lookup(ctx, new), bl.lookup(ctx, old));
-    let chosen = Builder::ite(in_region.clone(), vn.clone(), vo.clone());
-    let defined = Builder::bin(BinOp::Eq, read, chosen);
-    let guard = bl.holds(ctx, pc);
-    let both = Builder::and(guard, Builder::and(in_region, in_kept));
-    let unchanged = Builder::ite(both, Builder::bin(BinOp::Eq, vn, vo), Builder::truth());
-    let fact = Builder::and(defined, unchanged);
-    bl.assume_forall(ctx, &fact, &[Builder::index(&map)]);
     Ok(())
 }

@@ -1,0 +1,139 @@
+// suite: no-z3
+// Guards that say something about each other, known from the facts of the path.
+
+field f: Int
+
+adt Shape { Circle(r: Int) Square(side: Int) Point() }
+
+method values(x: Ref, t: Int)
+  requires acc(x.f)
+{
+  exhale t == 0 ==> acc(x.f, 1/2)
+  exhale t == 1 ==> acc(x.f, 1/2)
+  exhale acc(x.f, 1/2)
+}
+
+method references(x: Ref, r: Ref, a: Ref, b: Ref)
+  requires acc(x.f) && a != b
+{
+  exhale r == a ==> acc(x.f, 1/2)
+  exhale r == b ==> acc(x.f, 1/2)
+  exhale acc(x.f, 1/2)
+}
+
+method variants(x: Ref, s: Shape)
+  requires acc(x.f)
+{
+  exhale s.isCircle ==> acc(x.f, 1/2)
+  exhale s.isSquare ==> acc(x.f, 1/2)
+  exhale s.isPoint ==> acc(x.f, 1/2)
+  exhale acc(x.f, 1/2)
+}
+
+method implied(x: Ref, b: Bool, c: Bool, d: Bool)
+  requires acc(x.f) && (b ==> c) && (c ==> d)
+{
+  exhale b ==> acc(x.f, 1/2)
+  exhale !d ==> acc(x.f, 1/2)
+  exhale acc(x.f, 1/2)
+}
+
+method groups(x: Ref, t: Int)
+  requires acc(x.f)
+{
+  exhale t == 0 || t == 1 ==> acc(x.f, 1/2)
+  exhale t == 2 || t == 3 ==> acc(x.f, 1/2)
+  exhale acc(x.f, 1/2)
+}
+
+// It takes any two of the guards to go below 3/4, and any five to go below nothing.
+method small_shares(x: Ref, t: Int)
+  requires acc(x.f)
+{
+  exhale t == 1 ==> acc(x.f, 1/4)
+  exhale t == 2 ==> acc(x.f, 1/4)
+  exhale t == 3 ==> acc(x.f, 1/4)
+  exhale t == 4 ==> acc(x.f, 1/4)
+  exhale t == 5 ==> acc(x.f, 1/4)
+  exhale t == 6 ==> acc(x.f, 1/4)
+  exhale t == 7 ==> acc(x.f, 1/4)
+  exhale t == 8 ==> acc(x.f, 1/4)
+  exhale t == 9 ==> acc(x.f, 1/4)
+  exhale t == 10 ==> acc(x.f, 1/4)
+  exhale t == 11 ==> acc(x.f, 1/4)
+  exhale t == 12 ==> acc(x.f, 1/4)
+  exhale acc(x.f, 3/4)
+}
+
+// Which reference `y` is depends on the path, and so does what is held of each.
+method one_of(y: Ref, x1: Ref, x2: Ref, x3: Ref, x4: Ref, x5: Ref, x6: Ref, x7: Ref, x8: Ref,
+              b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool, b7: Bool, b8: Bool)
+  requires b1 ==> acc(x1.f)
+  requires b2 ==> acc(x2.f)
+  requires b3 ==> acc(x3.f)
+  requires b4 ==> acc(x4.f)
+  requires b5 ==> acc(x5.f)
+  requires b6 ==> acc(x6.f)
+  requires b7 ==> acc(x7.f)
+  requires b8 ==> acc(x8.f)
+  requires (b1 && y == x1) || (b2 && y == x2) || (b3 && y == x3) || (b4 && y == x4) ||
+           (b5 && y == x5) || (b6 && y == x6) || (b7 && y == x7) || (b8 && y == x8)
+{
+  y.f := 1
+}
+
+// The same with the two parts of each guard exchanged.
+method one_of_exchanged(y: Ref, x1: Ref, x2: Ref, x3: Ref, b1: Bool, b2: Bool, b3: Bool)
+  requires b1 ==> acc(x1.f)
+  requires b2 ==> acc(x2.f)
+  requires b3 ==> acc(x3.f)
+  requires (y == x1 && b1) || (y == x2 && b2) || (y == x3 && b3)
+{
+  y.f := 1
+}
+
+// Each guard tells where `y` is, and what was taken is still of one of them.
+method one_of_in_parts(y: Ref, x1: Ref, x2: Ref, x3: Ref, x4: Ref,
+                       b1: Bool, b2: Bool, b3: Bool, b4: Bool)
+  requires b1 ==> acc(x1.f, 1/2)
+  requires b2 ==> acc(x2.f, 1/2)
+  requires b3 ==> acc(x3.f, 1/2)
+  requires b4 ==> acc(x4.f, 1/2)
+  requires (b1 ==> y == x1) && (b2 ==> y == x2) && (b3 ==> y == x3) && (b4 ==> y == x4)
+  requires b1 || b2 || b3 || b4
+{
+  exhale acc(y.f, 1/4)
+  exhale acc(y.f, 1/4)
+}
+
+method lend(x: Ref)
+  requires acc(x.f)
+  ensures acc(x.f)
+
+// `x` lent under two other names.
+method other_names(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f)
+  ensures acc(x.f)
+{
+  if (x == y) { lend(y) }
+  if (x == z) { lend(z) }
+}
+
+// The guard of the amount is about the amount itself.
+method circular(x: Ref, p: Perm)
+  requires p == (none < p ? write : none)
+  requires none < p
+  requires acc(x.f, p)
+{
+  x.f := 1
+}
+
+// `y` can be another name of `z`. The set gives the share, and not `z`.
+method share_of_a_set(y: Ref, z: Ref)
+  requires acc(z.f, 1/2)
+  requires z != y ==> acc(y.f, 1/2)
+{
+  inhale forall o: Ref :: {o in Set(y)} o in Set(y) ==> acc(o.f, wildcard)
+  exhale acc(y.f, wildcard)
+  exhale acc(y.f, 1/2)
+}

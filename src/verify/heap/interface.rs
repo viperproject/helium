@@ -32,11 +32,11 @@
 //! | module                   | what                                              |
 //! |--------------------------|---------------------------------------------------|
 //! | `cond`                   | conditions: [`Cube`](super::cond::Cube)s of literals |
-//! | `holder`                 | what a heap holds: a body under a presence cube (single chunks, chunk sets, what was taken from a set) |
+//! | `holder`                 | what a heap holds: a body under a presence cube (single chunks, chunk sets, what was taken) |
 //! | `view`                   | a heap under a pc: who holds a location (`Shares`), the total, the value, taking from them |
 //! | `agree`                  | a location has one value: the agreement between holders (at merge, read, and exhale) |
 //! | `value`                  | a new [`Value`] from held ones (join, sum, write), its recipe mirrored once |
-//! | `algebra`                | amounts (`perm`), the consume ladder, produce, join and sum of heaps, location axioms |
+//! | `algebra`                | amounts (`perm`), consume, produce, join and sum of heaps, location axioms |
 //! | `quantified_permissions` | chunk sets: injectivity, inverses, a set's amount at an address, containment |
 
 use crate::verify::egraph::Id;
@@ -45,16 +45,18 @@ use std::rc::Rc;
 use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::heap::algebra::{
-    Demand, PermSum, find_chunk_consolidated, heap_union, known_positive, merge_heaps, perm_value,
-    prove_perm_positive, prove_perm_write, subtract_location, union_heaps, with_room_for_set,
+    self, Demand, find_chunk_consolidated, heap_subtract, heap_union, known_sign, merge_heaps,
+    prove_perm_positive, prove_perm_write, union_heaps, with_room_for_set,
 };
 use crate::verify::heap::amount;
+use crate::verify::heap::cond::{Cube, Lit};
 use crate::verify::heap::quantified_permissions::{
-    covered_by_sum, find_covering_qp, lies_within, quant_chunk_from_caps, take_from_qp, take_spread,
+    covered_by_sum, find_covering_qp, lies_within, never_negative, quant_chunk_from_caps,
+    take_quantified,
 };
-use crate::verify::heap::value::{Map, Scalar};
+use crate::verify::heap::value::{Map, assert_no_recipe_walk};
 use crate::verify::heap::view::{HolderAt, Shares};
-use crate::verify::heap::{Chunk, ChunkPerm, Heap, LocationKind, Scale};
+use crate::verify::heap::{Chunk, ChunkPerm, Heap, LocationKind, Scale, Stamp, Valued};
 use crate::verify::lang::Symbolic;
 use crate::verify::origin::Obligation;
 use crate::verify::quant::Resolved;
@@ -232,8 +234,10 @@ pub(crate) enum QpCheck {
 /// How [`Heap::consume`] treats what it finds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ConsumeMode {
-    /// Take the permission away.
-    Take,
+    /// Take the permission away. An exhale proves the conditions in front of a permission
+    /// only after it has taken it: they are in the path condition, or this says whether they
+    /// hold.
+    Take { front: Option<Id> },
     /// Only check that it is held (a heap-dependent function's precondition):
     /// the heap is returned unchanged. For a single location the demanded
     /// permission is a presence indicator: wherever it is positive, the heap
@@ -284,10 +288,10 @@ impl Heap {
         ctx: &mut VerifyContext<'_>,
         loc: &Loc,
         pc: &[(Id, Polarity)],
-    ) -> Result<Framing, VerifyError> {
+    ) -> Framing {
         let pc = &self.effective_pc(ctx, pc)[..];
-        let shares = self.view(pc).shares(ctx, &loc.kind, loc.addr)?;
-        Ok(Framing(shares, self.clone(), loc.addr))
+        let shares = self.view(pc).shares(ctx, &loc.kind, loc.addr);
+        Framing(shares, self.clone(), loc.addr)
     }
 
     /// The value at `loc`, `None` when nothing is known to hold it. Decided by
@@ -303,7 +307,7 @@ impl Heap {
         read_recipe: Option<&ReadRecipe>,
     ) -> Result<Option<Value>, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
-        let shares = self.view(pc).shares(ctx, &loc.kind, loc.addr)?;
+        let shares = self.view(pc).shares(ctx, &loc.kind, loc.addr);
         self.value_of(ctx, &shares, loc.addr, read_recipe)
     }
 
@@ -350,10 +354,10 @@ impl Heap {
         ctx: &mut VerifyContext<'_>,
         loc: &Loc,
         pc: &[(Id, Polarity)],
-    ) -> Result<Option<(HolderAt, Id)>, VerifyError> {
+    ) -> Option<(HolderAt, Id)> {
         let pc = &self.effective_pc(ctx, pc)[..];
-        let shares = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
-        Ok(shares.holder_alone(ctx))
+        let shares = self.view(pc).all_shares(ctx, &loc.kind, loc.addr);
+        shares.holder_alone(ctx)
     }
 
     /// Check that a read of `loc` is framed under `pc`, and hand back
@@ -366,13 +370,14 @@ impl Heap {
         pc: &[(Id, Polarity)],
     ) -> Result<Option<(HolderAt, Id)>, VerifyError> {
         let pc = &self.effective_pc(ctx, pc)[..];
-        let shares = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
+        let shares = self.view(pc).all_shares(ctx, &loc.kind, loc.addr);
         if let Some(alone) = shares.holder_alone(ctx) {
             return Ok(Some(alone));
         }
+        let total = shares.total(ctx);
         match prove_perm_positive(
             ctx,
-            &shares.total(),
+            &total,
             pc,
             Effort::Obligation,
             crate::verify::origin::Obligation::PermPositive,
@@ -384,15 +389,11 @@ impl Heap {
 
     /// `perm(loc)`: exactly the permission this heap holds at `loc`, the sum
     /// over every single chunk and chunk set that may hold it, as a term.
-    pub(crate) fn perm(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        loc: &Loc,
-        pc: &[(Id, Polarity)],
-    ) -> Result<Id, VerifyError> {
+    pub(crate) fn perm(&self, ctx: &mut VerifyContext<'_>, loc: &Loc, pc: &[(Id, Polarity)]) -> Id {
         let pc = &self.effective_pc(ctx, pc)[..];
-        let total = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?.total();
-        Ok(perm_value(ctx, &total))
+        let shares = self.view(pc).all_shares(ctx, &loc.kind, loc.addr);
+        let total = shares.total(ctx);
+        total.to_id(ctx)
     }
 
     /// Add `access` holding `value` (a location's value, or a chunk set's value
@@ -408,7 +409,8 @@ impl Heap {
         let pc = &self.effective_pc(ctx, pc)[..];
         match access {
             Access::Single { loc, perm, held } => {
-                let chunk = Chunk::new_perm(loc.addr, perm, held, value);
+                let now = Stamp::now(ctx);
+                let chunk = Chunk::new_perm(now, loc.addr, perm, held, value);
                 Ok(heap_union(ctx, self, &loc.kind, chunk))
             }
             Access::Set(mut spec) => {
@@ -438,7 +440,8 @@ impl Heap {
     /// only check that it is held). Returns the heap after and the value that
     /// was held: a location's value, or the covering chunk set's value map. It means
     /// something only where the amount is positive: where nothing is asked for, it can
-    /// be the value left in a chunk that holds nothing any more.
+    /// be the value left in a chunk that holds nothing any more. Nobody may use it there:
+    /// who puts it into a snapshot says beside it that the slot is there.
     pub(crate) fn consume(
         &self,
         ctx: &mut VerifyContext<'_>,
@@ -449,21 +452,26 @@ impl Heap {
         let pc = &self.effective_pc(ctx, pc)[..];
         match access {
             Access::Single { loc, perm, .. } => match mode {
-                ConsumeMode::Take => {
+                ConsumeMode::Take { front } => {
                     // Before a holder gives up its share, its value is tied to
                     // every other holder there: a chunk set, or a single chunk that
                     // is there only under the pc. The read of the location has done
                     // that for single chunks, except where it was read only where
                     // something is taken: then one holder may have been enough.
                     let view = self.view(pc);
-                    let amount = perm.to_id(ctx);
-                    if !self.qp_chunks_of(&loc.kind).is_empty() {
-                        view.all_shares(ctx, &loc.kind, loc.addr)?
-                            .assume_agreement(ctx);
-                    } else if !known_positive(ctx, amount, pc) {
-                        view.shares(ctx, &loc.kind, loc.addr)?.assume_agreement(ctx);
+                    let amount = perm.to_id();
+                    let mut value = None;
+                    let recorded = !self.takes_of(&loc.kind).is_empty();
+                    if recorded || !self.qp_chunks_of(&loc.kind).is_empty() {
+                        let all = view.all_shares(ctx, &loc.kind, loc.addr);
+                        value = all.assume_agreement(ctx);
+                    } else if known_sign(ctx, amount, pc) != Some(true) {
+                        view.shares(ctx, &loc.kind, loc.addr).assume_agreement(ctx);
                     }
-                    self.take_single(ctx, &loc, perm, pc)
+                    let taken = self.taken_of(ctx, perm, pc, front);
+                    let needed = perm;
+                    let demand = Demand { needed, taken };
+                    heap_subtract(ctx, self, &loc.kind, loc.addr, demand, value, pc)
                 }
                 ConsumeMode::Frame => self.frame_single(ctx, &loc, perm, pc),
             },
@@ -472,7 +480,7 @@ impl Heap {
                     let (_, value) = self.frame_set(ctx, spec, pc)?;
                     Ok((self.clone(), value))
                 }
-                ConsumeMode::Take => self.take_set(ctx, spec, pc),
+                ConsumeMode::Take { front } => self.take_set(ctx, spec, pc, front),
             },
         }
     }
@@ -519,33 +527,72 @@ impl Heap {
         Ok(known.then(|| all.clone()))
     }
 
+    /// How much a take of `perm` counts for, which a statement makes under `pc` and `front`
+    /// ([`ConsumeMode::Take`]). They may be false, and the heap after the take is that of every
+    /// path. If too much is taken there, that says nothing. But a negative amount would leave
+    /// more than there was, and so would a `wildcard`, of which something always stays: they
+    /// count only where the conditions hold. For a `wildcard` that is `pc`, since enough was
+    /// shown without `front`.
+    fn taken_of(
+        &self,
+        ctx: &mut VerifyContext<'_>,
+        perm: ChunkPerm,
+        pc: &[Lit],
+        front: Option<Id>,
+    ) -> ChunkPerm {
+        let front = match perm.wild() {
+            Some(_) => None,
+            None if algebra::never_negative(ctx, perm.to_id(), &self.region) => return perm,
+            None => front,
+        };
+        let front = self.in_front(ctx, pc, front);
+        ChunkPerm::gate(ctx, &front, perm)
+    }
+
+    /// The conditions of a take that say more than where this heap exists.
+    pub(super) fn in_front(&self, ctx: &VerifyContext<'_>, pc: &[Lit], front: Option<Id>) -> Cube {
+        let front = front.map(|holds| (holds, Polarity::Positive));
+        let all: Vec<Lit> = pc.iter().copied().chain(front).collect();
+        Cube::from(all).without(ctx, &self.region)
+    }
+
     /// [`Heap::consume`] of a chunk set in [`ConsumeMode::Take`], under the
-    /// effective `pc`.
+    /// effective `pc` and `front`.
     fn take_set(
         &self,
         ctx: &mut VerifyContext<'_>,
         spec: QuantSpec,
         pc: &[(Id, Polarity)],
+        front: Option<Id>,
     ) -> Result<(Heap, Value), VerifyError> {
         let SetDemand {
             kind,
-            exhaled,
+            mut exhaled,
             cover,
-        } = self.demand(ctx, spec, ConsumeMode::Take, pc)?;
-        let Some(i) = cover else {
-            let value = self.spread_map(ctx, &kind, pc)?;
-            // Every set may give: each is tied to the others before the take.
-            // Its debits record the heap before it.
-            let n = self.qp_chunks_of(&kind).len();
-            self.hand_over(ctx, &kind, 0..n, pc)?;
-            let heap = take_spread(ctx, self, &kind, exhaled)?;
-            return Ok((heap, value));
+        } = self.demand(ctx, spec, ConsumeMode::Take { front: None }, pc)?;
+        let (value, givers) = match cover {
+            Some(i) => (self.covering_map(ctx, &kind, i), i..i + 1),
+            // Every set may have given: each is tied to the others before the take.
+            None => {
+                let sets = self.qp_chunks_of(&kind).len();
+                (self.spread_map(ctx, &kind, pc)?, 0..sets)
+            }
         };
-        let value = self.covering_map(ctx, &kind, i);
-        // Before the take: it may drop set `i` and shift the indices of the
-        // others.
-        self.hand_over(ctx, &kind, i..i + 1, pc)?;
-        Ok((take_from_qp(ctx, self, &kind, i, exhaled), value))
+        self.hand_over(ctx, &kind, givers, pc)?;
+        // As for one location ([`Heap::taken_of`]). A `wildcard` counts everywhere: it is no
+        // more than what was held only where `pc` holds (`view::bound_wildcard_take`).
+        let front = self.in_front(ctx, pc, front);
+        if !exhaled.caps.is_wildcard()
+            && !front.is_empty()
+            && !never_negative(ctx, &exhaled, &self.region)?
+        {
+            let front = front.iter();
+            exhaled = front.fold(exhaled, |taken, &lit| taken.under(ctx, lit));
+        }
+        // Recorded as taken it is never read by a recipe.
+        exhaled.value_map = Value::plain(value.id);
+        let heap = take_quantified(ctx, self, &kind, cover, exhaled)?;
+        Ok((heap, value))
     }
 
     /// The demanded set `spec` under the effective `pc`, and which holders
@@ -564,12 +611,12 @@ impl Heap {
             "a consumed chunk set must have its injectivity checked"
         );
         // A demand at a `wildcard` asks for a positive share at each location
-        // (`WildcardAsks::AnyShare`). What a take then debits is bounded by what was
-        // held, wherever that is read (`bound_wildcard_take`). A frame takes nothing, so
+        // (`WildcardAsks::AnyShare`). What a take then takes is bounded by what was
+        // held, wherever that is read (`view::View::takes_at`). A frame takes nothing, so
         // any amount does.
         if spec.q.wildcard {
             let w = match mode {
-                ConsumeMode::Take => ctx.fresh_wildcard(),
+                ConsumeMode::Take { .. } => ctx.fresh_wildcard(),
                 ConsumeMode::Frame => expr!(ctx, 1 / 1),
             };
             spec.pick_wildcard(ctx, w);
@@ -582,7 +629,7 @@ impl Heap {
         crate::verify::qp_trace::qp_set(
             ctx,
             match mode {
-                ConsumeMode::Take => "consume",
+                ConsumeMode::Take { .. } => "consume",
                 ConsumeMode::Frame => "frame",
             },
             &spec.q,
@@ -673,21 +720,21 @@ impl Heap {
         value: Id,
         pc: &[(Id, Polarity)],
     ) -> Result<Heap, VerifyError> {
+        assert_no_recipe_walk(ctx, "a field write");
         let pc = &self.effective_pc(ctx, pc)[..];
-        // The common case: one chunk sits exactly at `loc` with write permission.
-        if let Some(mut c) = self.chunk(&loc.kind, loc.addr).cloned() {
-            let perm = PermSum::of(&c.gated_perm(ctx));
+        // The common case: one chunk sits exactly at `loc` with write permission. It has it by
+        // itself, so nobody else holds anything there, and its value is the newest.
+        if let Some(c) = self.chunk(&loc.kind, loc.addr).cloned() {
+            let alone = self.view(pc).outright(ctx, &loc.kind, loc.addr, [&c]);
+            let perm = alone.total(ctx);
             // A probe: on `false` the sum over every holder is asked below.
             if prove_perm_write(ctx, &perm, &loc.kind.bound, pc, Effort::Probe) {
-                let new = c
-                    .value()
-                    .written(ctx, &Scalar { addr: c.addr }, loc.addr, value);
-                c.set_value(new);
+                let c = c.revalued(Valued(Stamp::now(ctx)), Value::plain(value));
                 return Ok(self.with_chunk(&loc.kind, c));
             }
         }
-        let holders = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
-        let total = holders.total();
+        let holders = self.view(pc).all_shares(ctx, &loc.kind, loc.addr);
+        let total = holders.total(ctx);
         if !prove_perm_write(ctx, &total, &loc.kind.bound, pc, Effort::Obligation) {
             return Err(VerifyError::InsufficientPermission);
         }
@@ -695,16 +742,10 @@ impl Heap {
         // representation (`value::Repr`).
         let mut heap = self.clone();
         for h in holders.iter() {
-            match h.at {
+            match h.at() {
                 HolderAt::Chunk(at) => {
-                    let mut c = self
-                        .chunk(&loc.kind, at)
-                        .expect("a share's chunk is held")
-                        .clone();
-                    let new = c
-                        .value()
-                        .written(ctx, &Scalar { addr: c.addr }, loc.addr, value);
-                    c.set_value(new);
+                    let c = self.chunk(&loc.kind, at).expect("a share's chunk is held");
+                    let c = c.told_of_write(ctx, loc.addr, value);
                     heap = heap.with_chunk(&loc.kind, c);
                 }
                 HolderAt::Set(i) => {
@@ -733,8 +774,7 @@ impl Heap {
 
     /// The sum of two heaps held at once.
     ///
-    /// A chunk set given back to the set it was taken from cancels that take
-    /// (`algebra::combine::give_back`); every other set is kept as it is.
+    /// What was given and taken in one of them was so in the sum.
     pub(crate) fn union(
         &self,
         ctx: &mut VerifyContext<'_>,
@@ -751,10 +791,10 @@ impl Heap {
     ///
     /// - Each single chunk of the kind agrees, at its own address, with every
     ///   holder there ([`Shares::assume_agreement`]): ground, stated now.
-    /// - Each giver agrees with every other set wherever both hold a positive
-    ///   amount, under `pc`: one quantified fact per pair
+    /// - Each giver agrees with every other set wherever both have the current
+    ///   value, under `pc`: one quantified fact per pair
     ///   ([`amount::assume_sets_agree`]), over the sets as they are now, before
-    ///   the take, so what either gave up earlier is already accounted for. It
+    ///   the take. It
     ///   stays true after: it is about their maps and amounts at this moment.
     fn hand_over(
         &self,
@@ -765,10 +805,10 @@ impl Heap {
     ) -> Result<(), VerifyError> {
         for c in self.chunks_of(kind) {
             self.view(pc)
-                .all_shares(ctx, kind, c.addr)?
+                .all_shares(ctx, kind, c.addr)
                 .assume_agreement(ctx);
         }
-        let sets = self.qp_chunks_of(kind);
+        let (sets, takes) = (self.qp_chunks_of(kind), self.takes_of(kind));
         for g in givers.clone() {
             for (j, kept) in sets.iter().enumerate() {
                 // Each unordered pair once: agreement is symmetric, so a pair
@@ -776,28 +816,10 @@ impl Heap {
                 if j == g || (givers.contains(&j) && j < g) {
                     continue;
                 }
-                amount::assume_sets_agree(ctx, kind, &sets[g], kept, pc)?;
+                amount::assume_sets_agree(ctx, kind, [&sets[g], kept], takes, pc)?;
             }
         }
         Ok(())
-    }
-
-    /// [`Heap::consume`] of one location: the permission is taken (from the
-    /// single chunks, else from the chunk sets) and the value handed back is
-    /// the one the take resolved from the holders it took from.
-    fn take_single(
-        &self,
-        ctx: &mut VerifyContext<'_>,
-        loc: &Loc,
-        perm: ChunkPerm,
-        pc: &[(Id, Polarity)],
-    ) -> Result<(Heap, Value), VerifyError> {
-        let demand = if perm.has_wild() {
-            Demand::Wildcard
-        } else {
-            Demand::Concrete
-        };
-        subtract_location(ctx, self, &loc.kind, loc.addr, perm, pc, demand)
     }
 
     /// [`Heap::consume`] of one location in [`ConsumeMode::Frame`]: `presence`
@@ -814,10 +836,11 @@ impl Heap {
         let mut under_guard = pc.to_vec();
         under_guard.push((guard, Polarity::Positive));
         // The chunk at the address on ground, when there is one: `guard ⇒ 0 <
-        // held`, proven per leaf (the held `Select` is never materialized).
+        // held`.
         let (_, existing) = find_chunk_consolidated(ctx, self, &loc.kind, loc.addr, true);
         let framed = existing.is_some_and(|c| {
-            let held = PermSum::of(&c.gated_perm(ctx));
+            let alone = self.view(pc).outright(ctx, &loc.kind, loc.addr, [&c]);
+            let held = alone.total(ctx);
             prove_perm_positive(
                 ctx,
                 &held,
@@ -826,9 +849,9 @@ impl Heap {
                 Obligation::PermPositive,
             )
         }) || {
-            let holders = self.view(pc).all_shares(ctx, &loc.kind, loc.addr)?;
+            let holders = self.view(pc).all_shares(ctx, &loc.kind, loc.addr);
             !holders.is_empty() && {
-                let total = holders.total();
+                let total = holders.total(ctx);
                 prove_perm_positive(
                     ctx,
                     &total,
@@ -846,10 +869,7 @@ impl Heap {
         }
         // The value of the location as its holders resolve it, as for a read: a
         // chunk that matched on ground but holds nothing here does not name it.
-        let value = self
-            .view(pc)
-            .shares(ctx, &loc.kind, loc.addr)?
-            .resolve(ctx, None);
+        let value = self.view(pc).shares(ctx, &loc.kind, loc.addr).resolve(ctx);
         Ok((self.clone(), value))
     }
 }

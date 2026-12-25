@@ -1,0 +1,26 @@
+// suite: no-z3
+// A set that is borrowed as a whole and given back is held once after that, also if something
+// else was taken of the field before.
+field f: Int
+
+method borrow(s: Set[Ref])
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+  ensures forall r: Ref :: { r in s } r in s ==> acc(r.f)
+
+method in_turn(a: Set[Ref], b: Set[Ref], c: Set[Ref], z: Ref)
+  requires forall r: Ref :: { r in a } r in a ==> acc(r.f)
+  requires forall r: Ref :: { r in b } r in b ==> acc(r.f)
+  requires forall r: Ref :: { r in c } r in c ==> acc(r.f)
+  requires z in c
+  ensures forall r: Ref :: { r in a } r in a ==> acc(r.f)
+  ensures forall r: Ref :: { r in b } r in b ==> acc(r.f)
+{
+  exhale acc(z.f, 1/2)
+  borrow(a)
+  borrow(b)
+  borrow(a)
+  borrow(b)
+  borrow(a)
+  borrow(b)
+  assert perm(z.f) >= 1/2
+}

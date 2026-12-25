@@ -1,0 +1,36 @@
+// Counterpart of passing/permissions/wildcard_from_alias.vpr.
+field f: Int
+
+method some_is_gone(x: Ref, y: Ref)
+  requires acc(x.f)
+{
+  if (x == y) {
+    exhale acc(y.f, wildcard)
+  }
+  assert acc(x.f) //~ ERROR: insufficient permission
+}
+
+method not_an_alias(x: Ref, y: Ref)
+  requires acc(x.f)
+{
+  if (x != y) {
+    exhale acc(y.f, wildcard) //~ ERROR: insufficient permission
+  }
+}
+
+method some_of_either_is_gone(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f) && acc(y.f)
+  requires z == x || z == y
+{
+  exhale acc(z.f, wildcard)
+  assert acc(x.f) && acc(y.f) //~ ERROR: insufficient permission
+}
+
+method one_gives(x: Ref, y: Ref, z: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  if (z == x && z == y) {
+    exhale acc(z.f, wildcard)
+    exhale acc(z.f) //~ ERROR: insufficient permission
+  }
+}

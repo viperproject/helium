@@ -1,0 +1,84 @@
+// KNOWN LIMITATION: half of a set is lent to two calls, one after the other. The caller keeps the other half all
+// the time, so the values stay. What came back from the first call and what was kept are each
+// lent once by the second, and that the two together were still held is not asked. All verify in
+// Carbon, and `asserted_between`, `three_thirds` and `in_two_sets` in Silicon, too.
+field f: Int
+
+method lend_set(s: Set[Ref], p: Perm)
+  requires p >= none && forall r: Ref :: { r in s } r in s ==> acc(r.f, p)
+  ensures  forall r: Ref :: { r in s } r in s ==> acc(r.f, p)
+
+method lend_one(x: Ref)
+  requires acc(x.f, 1/2)
+  ensures  acc(x.f, 1/2)
+
+method two_halves(s: Set[Ref], x: Ref)
+  requires x in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := x.f
+  lend_set(s, 1/2)
+  lend_set(s, 1/2)
+  assert x.f == v //~ ERROR: assertion failed
+}
+
+method asserted_between(s: Set[Ref], x: Ref)
+  requires x in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := x.f
+  lend_set(s, 1/2)
+  assert x.f == v
+  lend_set(s, 1/2)
+  assert x.f == v //~ ERROR: assertion failed
+}
+
+method three_thirds(s: Set[Ref], x: Ref)
+  requires x in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := x.f
+  lend_set(s, 1/3)
+  lend_set(s, 1/3)
+  lend_set(s, 1/3)
+  assert x.f == v //~ ERROR: assertion failed
+}
+
+method the_set_then_one_of_it(s: Set[Ref], x: Ref)
+  requires x in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := x.f
+  lend_set(s, 1/2)
+  lend_one(x)
+  assert x.f == v //~ ERROR: assertion failed
+}
+
+method in_a_loop(s: Set[Ref], x: Ref, n: Int)
+  requires x in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := x.f
+  var i: Int := 0
+  while (i < n)
+    invariant x in s && (forall r: Ref :: { r in s } r in s ==> acc(r.f)) && x.f == v //~ ERROR: assertion failed
+  {
+    lend_set(s, 1/2)
+    lend_set(s, 1/2)
+    i := i + 1
+  }
+}
+
+method two_that_may_be_one(s: Set[Ref], x: Ref, y: Ref)
+  requires x in s && y in s && forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := x.f
+  lend_one(x)
+  lend_one(y)
+  assert x.f == v //~ ERROR: assertion failed
+}
+
+// `z` is in both sets, and only one half is given away.
+method in_two_sets(s: Set[Ref], u: Set[Ref], z: Ref)
+  requires z in s && z in u
+  requires (forall r: Ref :: { r.f } r in s ==> acc(r.f, 1/2)) && (forall r: Ref :: { r.f } r in u ==> acc(r.f, 1/2)) && z.f == 3
+{
+  exhale acc(z.f, 1/2)
+  inhale acc(z.f, 1/4)
+  assert z.f == 3 //~ ERROR: assertion failed
+}

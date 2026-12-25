@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 /// The objects of a report and the keys a reader finds in them. The keys are the
 /// field names of the Rust types, so renaming a field shows up here.
-const SCHEMA_4: &[(&str, &str)] = &[
+const SCHEMA_5: &[(&str, &str)] = &[
     (
         "",
         "schema commit dirty file config ok error results phases total member_times stats \
@@ -21,7 +21,7 @@ const SCHEMA_4: &[(&str, &str)] = &[
          inst_guard_skips inst_matches inst_memo_hits inst_generation_peak egraph_nodes_peak \
          egraph_classes_peak insts_processed rule_applications per_rule prove_calls \
          prove_inconsistent prove_dead_block prove_goal_true prove_memo prove_folding \
-         prove_probe prove_contradiction prove_perm_positive_structural prove_z3_skipped \
+         prove_probe prove_contradiction prove_z3_skipped \
          prove_refuted timing graph_timing z3_timing z3_by_origin rule_timing",
     ),
     ("/stats/timing", "rules rebuild"),
@@ -42,7 +42,7 @@ fn report(out: &Output) -> Value {
 }
 
 #[test]
-fn schema_4_keeps_its_keys() {
+fn schema_5_keeps_its_keys() {
     // The case needs Z3, so `z3_by_origin` has an entry.
     let out = Command::new(env!("CARGO_BIN_EXE_verify"))
         .env_clear()
@@ -56,8 +56,8 @@ fn schema_4_keeps_its_keys() {
         .expect("verify runs");
     let report = report(&out);
     assert!(out.status.success(), "{report}");
-    assert_eq!(report["schema"], 4);
-    for (object, keys) in SCHEMA_4 {
+    assert_eq!(report["schema"], 5);
+    for (object, keys) in SCHEMA_5 {
         let found = report.pointer(object).and_then(Value::as_object);
         let found = found.unwrap_or_else(|| panic!("no object at `{object}`: {report}"));
         for key in keys.split_whitespace() {

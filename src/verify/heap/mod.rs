@@ -1,6 +1,7 @@
 // The heap's internals: only `interface` is used from outside.
 mod agree;
 mod algebra;
+pub(crate) use algebra::{comparison, prove_not_negative, prove_positive};
 mod amount;
 mod cond;
 mod holder;
@@ -26,8 +27,6 @@ pub(crate) use spread::SpreadFns;
 
 use crate::dhash::HashMap;
 use crate::verify::egraph::Id;
-use std::borrow::Cow;
-use std::cell::Cell;
 use std::rc::Rc;
 
 use lasso::Spur;
@@ -35,102 +34,10 @@ use lasso::Spur;
 use crate::verify::context::{Effort, VerifyContext};
 use crate::verify::error::VerifyError;
 use crate::verify::lang::Symbolic;
-use crate::vmir::{Bound, Literal, Polarity, Type};
-use cond::{Cube, Lit, contains};
+use crate::vmir::{Bound, Polarity, Type};
+use cond::{Cube, Lit};
 use holder::{Chunk, QuantChunk, SetBody};
 
-/// S0 merge instrumentation (gated by `HELIUM_TRACE_MERGE`). Counts the
-/// join-merge structures the pc-hoist plan aims to flatten: branches actually
-/// built (a `Select`, or one literal added to a `Gate` — the one-sided branch a
-/// zero-armed `Select` was), `0`-leaf constructions (absence encoded as a `?:0`
-/// amount), and the deepest branch nesting seen. Reset/dumped per
-/// method by [`MergeTrace::take`]. Pure diagnostics — no effect when the flag is
-/// off (the `enabled()` check short-circuits every hot-path bump).
-#[derive(Default, Clone, Copy)]
-pub struct MergeTrace {
-    pub selects_built: u64,
-    pub zero_leaves: u64,
-    pub max_depth: u32,
-}
-
-thread_local! {
-    static MERGE_TRACE: Cell<MergeTrace> = const { Cell::new(MergeTrace {
-        selects_built: 0,
-        zero_leaves: 0,
-        max_depth: 0,
-    }) };
-    static MERGE_TRACE_ON: Cell<Option<bool>> = const { Cell::new(None) };
-}
-
-impl MergeTrace {
-    fn enabled() -> bool {
-        MERGE_TRACE_ON.with(|c| match c.get() {
-            Some(b) => b,
-            None => {
-                let b = std::env::var_os("HELIUM_TRACE_MERGE").is_some();
-                c.set(Some(b));
-                b
-            }
-        })
-    }
-
-    fn bump_select(depth: u32) {
-        if !Self::enabled() {
-            return;
-        }
-        MERGE_TRACE.with(|c| {
-            let mut t = c.get();
-            t.selects_built += 1;
-            t.max_depth = t.max_depth.max(depth);
-            c.set(t);
-        });
-    }
-
-    fn bump_zero() {
-        if !Self::enabled() {
-            return;
-        }
-        MERGE_TRACE.with(|c| {
-            let mut t = c.get();
-            t.zero_leaves += 1;
-            c.set(t);
-        });
-    }
-
-    /// Read and reset the per-thread counters. `None` when tracing is off.
-    pub fn take() -> Option<MergeTrace> {
-        if !Self::enabled() {
-            return None;
-        }
-        MERGE_TRACE.with(|c| {
-            let t = c.get();
-            c.set(MergeTrace::default());
-            Some(t)
-        })
-    }
-}
-
-/// A permission amount as an explicit term, held OUTSIDE the union-find so a
-/// branch structure collapses without saturation. The conditions *on the amount
-/// itself* (a join's divergence, a gated `acc`, an address gate, a chunk set's
-/// domain) live in this tree. The condition under which its holder is held at
-/// all is the holder's presence, kept apart and applied by
-/// [`holder::Holder::gate`]: a bare amount is not a holder's permission.
-///
-/// - `Zero` is no permission. Structural: it becomes an e-node (`0/1`) only when
-///   lowered by [`ChunkPerm::to_id`], so absence costs nothing to build or test.
-/// - `Leaf` is an e-class id (a literal `1/1`, a symbolic real, a wildcard),
-///   treated as OPAQUE: never structurally decomposed.
-/// - `Gate` is `when ? then : 0` over a flat cube: a presence guard, an address
-///   gate, a gated `acc`. Built only by [`ChunkPerm::gate`] (or by
-///   [`ChunkPerm::select`] when one arm is zero), so `when` is never empty and
-///   `then` is never zero. Its literals are a chain read **last-outermost**: it
-///   means what `select(lₙ, … select(l₁, then, 0) …, 0)` does.
-/// - `Select` is a genuine two-sided branch: a control-flow **join** whose arms
-///   hold different amounts, or a gated `acc` with a non-zero else arm.
-///
-/// Recursive operations over the tree should not match on `Gate` themselves:
-/// [`ChunkPerm::shape`] presents it as the branch on its outermost literal.
 /// What permissions are multiplied by: the amount that a resource is unfolded, inhaled
 /// or exhaled at, or a quantified permission's own `wildcard`.
 #[derive(Debug, Clone, Copy)]
@@ -138,9 +45,8 @@ pub(crate) enum Scale {
     /// A fixed amount: `1/2`, a symbolic `p`.
     Amount(Id),
     /// A `wildcard`, evaluated to a fresh positive amount, or to `1/1` where only some
-    /// positive share is asked for and nothing is taken. Every leaf it scales
-    /// is wildcard-derived, whatever its own amount was, so a later take from
-    /// it debits a fresh smaller share rather than a fixed amount.
+    /// positive share is asked for and nothing is taken. What it scales is a
+    /// `wildcard`, whatever its own amount was.
     Wildcard(Id),
 }
 
@@ -157,442 +63,82 @@ impl Scale {
     }
 }
 
-#[derive(Debug, Clone)]
-pub enum ChunkPerm {
-    Zero,
-    Leaf {
-        id: Id,
-        /// Whether this amount **came from** a `wildcard` — origin, not sign. A
-        /// `1/2` is positive too, and must not trigger [`perm_add`]'s
-        /// fresh-share rule; a `wildcard` must, however its class const-folds.
-        /// Carried structurally because the e-graph cannot answer it: congruence
-        /// puts wildcard-bearing terms into a literal's class, and by the time the
-        /// merge side sees two amounts their provenance is otherwise gone.
-        wild: bool,
-    },
-    Gate {
-        when: Cube,
-        then: Box<ChunkPerm>,
-    },
-    Select {
-        cond: Id,
-        then: Box<ChunkPerm>,
-        els: Box<ChunkPerm>,
-    },
-}
-
-/// One node of a [`ChunkPerm`] seen as at most a single branch: a `Gate` is
-/// peeled to the branch on its outermost literal, with `Zero` on the other arm.
-/// What recursive operations match on, so they handle a `Gate` exactly as the
-/// `Select` chain it stands for.
-pub(super) enum Shape<'a> {
-    Zero,
-    Leaf {
-        id: Id,
-        wild: bool,
-    },
-    Branch {
-        cond: Id,
-        then: Cow<'a, ChunkPerm>,
-        els: Cow<'a, ChunkPerm>,
-    },
+/// A permission amount, as a term. What it is on which path is in its terms, and is read
+/// off them ([`algebra`]'s `bound`). The condition under which its holder is held at all is
+/// the holder's presence, kept apart and applied by [`holder::Holder::gate`]: a bare amount
+/// is not a holder's permission.
+#[derive(Debug, Clone, Copy)]
+pub struct ChunkPerm {
+    id: Id,
+    /// Where this amount **came from** a `wildcard`: demanding it asks for some share there,
+    /// not for this amount. The e-graph cannot answer that: congruence puts
+    /// wildcard-bearing terms into a literal's class.
+    wild: Option<Id>,
 }
 
 impl ChunkPerm {
-    /// A concrete leaf: an amount with no `wildcard` in its provenance.
+    /// An amount with no `wildcard` in its provenance.
     pub(crate) fn leaf(id: Id) -> Self {
-        ChunkPerm::Leaf { id, wild: false }
+        ChunkPerm { id, wild: None }
     }
 
-    /// A leaf minted from a `wildcard` (or from a term one flowed into). Selects
-    /// the fresh-share rule on the produce side; see the `wild` field.
-    pub(crate) fn wild_leaf(id: Id) -> Self {
-        ChunkPerm::Leaf { id, wild: true }
+    /// A `wildcard`.
+    pub(crate) fn wild_leaf(ctx: &mut VerifyContext<'_>, id: Id) -> Self {
+        let wild = Some(expr!(ctx, true));
+        ChunkPerm { id, wild }
     }
 
-    /// This node as at most one branch (see [`Shape`]).
-    pub(super) fn shape(&self) -> Shape<'_> {
-        match self {
-            ChunkPerm::Zero => Shape::Zero,
-            ChunkPerm::Leaf { id, wild } => Shape::Leaf {
-                id: *id,
-                wild: *wild,
-            },
-            ChunkPerm::Select { cond, then, els } => Shape::Branch {
-                cond: *cond,
-                then: Cow::Borrowed(then),
-                els: Cow::Borrowed(els),
-            },
-            ChunkPerm::Gate { when, then } => {
-                let (&(cond, pol), rest) = when.split_last().expect("a gate's cube is never empty");
-                let inner = if rest.is_empty() {
-                    Cow::Borrowed(&**then)
-                } else {
-                    Cow::Owned(ChunkPerm::Gate {
-                        when: Cube::from(rest),
-                        then: then.clone(),
-                    })
-                };
-                let zero = Cow::Owned(ChunkPerm::Zero);
-                match pol {
-                    Polarity::Positive => Shape::Branch {
-                        cond,
-                        then: inner,
-                        els: zero,
-                    },
-                    Polarity::Negative => Shape::Branch {
-                        cond,
-                        then: zero,
-                        els: inner,
-                    },
-                }
-            }
-        }
+    pub(crate) fn zero(ctx: &mut VerifyContext<'_>) -> Self {
+        Self::leaf(expr!(ctx, 0 / 1))
     }
 
-    /// The branch nesting depth of this perm tree (a leaf is 0). Diagnostic.
-    fn depth(&self) -> u32 {
-        match self {
-            ChunkPerm::Zero | ChunkPerm::Leaf { .. } => 0,
-            ChunkPerm::Gate { when, then } => when.len() as u32 + then.depth(),
-            ChunkPerm::Select { then, els, .. } => 1 + then.depth().max(els.depth()),
-        }
+    pub(crate) fn to_id(self) -> Id {
+        self.id
     }
 
-    /// Whether any leaf of this tree came from a `wildcard`.
-    pub(crate) fn has_wild(&self) -> bool {
-        match self {
-            ChunkPerm::Zero => false,
-            ChunkPerm::Leaf { wild, .. } => *wild,
-            ChunkPerm::Gate { then, .. } => then.has_wild(),
-            ChunkPerm::Select { then, els, .. } => then.has_wild() || els.has_wild(),
-        }
+    /// `0 < self`, pushed into the choices that it is made of: `b ? 1/2 : none` is held
+    /// where `b` holds, and that is the term `b`. A certificate and the snapshot of a call
+    /// in a quantifier say it in the same way ([`crate::verify::quant::presence`]), so that
+    /// a call is the same term everywhere.
+    pub(crate) fn is_held(self, ctx: &mut VerifyContext<'_>) -> Id {
+        algebra::is_held(ctx, self.id)
     }
 
-    /// Scale every leaf by `scale`, preserving the branch structure.
-    ///
-    /// Distributing rather than wrapping (`ite(c, s*t, s*e)` over
-    /// `s * ite(c, t, e)`) is what keeps the tree intact through an
-    /// `unfolding`'s or `unfold`'s multiplier. The two are equal but not
-    /// identical; `mul-one-real-l` puts them in one class once `ctx.reduce()`
-    /// runs, which is why the common `1/1` scale costs nothing.
-    pub(crate) fn scaled(self, ctx: &mut VerifyContext<'_>, scale: Scale) -> ChunkPerm {
-        match self {
-            ChunkPerm::Zero => ChunkPerm::Zero,
-            ChunkPerm::Leaf { id, wild } => ChunkPerm::Leaf {
-                id: ctx.add(Symbolic::Binary(
-                    crate::vmir::BinOp::MulR,
-                    [scale.amount(), id],
-                )),
-                wild: wild || scale.is_wildcard(),
-            },
-            ChunkPerm::Gate { when, then } => {
-                let t = then.scaled(ctx, scale);
-                ChunkPerm::gate(ctx, &when, t)
-            }
-            ChunkPerm::Select { cond, then, els } => {
-                let t = then.scaled(ctx, scale);
-                let e = els.scaled(ctx, scale);
-                ChunkPerm::select(ctx, cond, t, e)
-            }
-        }
+    /// The condition under which this is a `wildcard`, if it is one at all.
+    pub(crate) fn wild(self) -> Option<Id> {
+        self.wild
     }
 
-    /// Whether this is no permission: `Zero`, or a leaf whose class const-folds
-    /// to `0`. Const-fold only, no prover.
-    pub(super) fn is_zero(&self, ctx: &VerifyContext<'_>) -> bool {
-        match self {
-            ChunkPerm::Zero => true,
-            ChunkPerm::Leaf { id, .. } => matches!(
-                ctx.egraph.known(*id).as_ref(),
-                Some(Literal::Real(r)) if *r == num::BigRational::from(num::BigInt::from(0))
-            ),
-            ChunkPerm::Gate { .. } | ChunkPerm::Select { .. } => false,
-        }
-    }
-
-    /// Structural equality with LEAVES compared by e-class `find` (so a `1/1`
-    /// from either arm counts as equal), a `Gate` compared as the chain it
-    /// stands for, and every zero equal to every other. O(size), no saturation.
-    fn same(ctx: &VerifyContext<'_>, a: &ChunkPerm, b: &ChunkPerm) -> bool {
-        if a.is_zero(ctx) || b.is_zero(ctx) {
-            return a.is_zero(ctx) && b.is_zero(ctx);
-        }
-        match (a.shape(), b.shape()) {
-            (Shape::Leaf { id: x, .. }, Shape::Leaf { id: y, .. }) => {
-                ctx.egraph.find(x) == ctx.egraph.find(y)
-            }
-            (
-                Shape::Branch {
-                    cond: c1,
-                    then: t1,
-                    els: e1,
-                },
-                Shape::Branch {
-                    cond: c2,
-                    then: t2,
-                    els: e2,
-                },
-            ) => {
-                ctx.egraph.find(c1) == ctx.egraph.find(c2)
-                    && Self::same(ctx, &t1, &t2)
-                    && Self::same(ctx, &e1, &e2)
-            }
-            _ => false,
-        }
-    }
-
-    /// Descend into an arm while it re-branches on the SAME condition class,
-    /// taking the then-side (`take_then`) or els-side. This is the `ite`
-    /// idempotence identity `ite(c, ite(c, a, b), e) = ite(c, a, e)` (and the
-    /// dual for the els arm): under `c` an inner `ite(c, …)` is decided, so only
-    /// its matching branch survives. CFG lowering makes many joins in one match
-    /// arm share the arm's reach `cond`, so without this the perm accretes a
-    /// redundant `Select` layer per such join.
-    ///
-    /// A `Gate` mentioning `cond` anywhere in its cube is decided too: under the
-    /// literal's own polarity it drops out, under the other the gate is `Zero`.
-    fn collapse_same_cond(
-        ctx: &VerifyContext<'_>,
-        cond_c: Id,
-        arm: ChunkPerm,
-        take_then: bool,
-    ) -> ChunkPerm {
-        match arm {
-            ChunkPerm::Select {
-                cond: c2,
-                then,
-                els,
-            } if ctx.egraph.find(c2) == cond_c => {
-                let inner = if take_then { *then } else { *els };
-                Self::collapse_same_cond(ctx, cond_c, inner, take_then)
-            }
-            ChunkPerm::Gate { when, then } => {
-                let Some(k) = when.iter().position(|(i, _)| ctx.egraph.find(*i) == cond_c) else {
-                    return ChunkPerm::Gate { when, then };
-                };
-                if (when[k].1 == Polarity::Positive) != take_then {
-                    return ChunkPerm::Zero;
-                }
-                let rest: Vec<Lit> = when
-                    .iter()
-                    .enumerate()
-                    .filter(|&(j, _)| j != k)
-                    .map(|(_, l)| *l)
-                    .collect();
-                let inner = if rest.is_empty() {
-                    *then
-                } else {
-                    ChunkPerm::Gate {
-                        when: Cube::from(rest),
-                        then,
-                    }
-                };
-                Self::collapse_same_cond(ctx, cond_c, inner, take_then)
-            }
-            other => other,
-        }
-    }
-
-    /// This tree as seen from *inside* one arm of `cond`: every re-branch on the
-    /// same condition class is decided, so only the matching side survives. The
-    /// public face of [`Self::collapse_same_cond`], used by `perm_add` to restrict
-    /// one addend while descending into the other.
-    fn restrict(ctx: &VerifyContext<'_>, cond: Id, arm: ChunkPerm, take_then: bool) -> ChunkPerm {
-        Self::collapse_same_cond(ctx, ctx.egraph.find(cond), arm, take_then)
-    }
-
-    /// This amount where `cube` holds: without the branches that `cube` decides.
-    fn under(&self, ctx: &mut VerifyContext<'_>, cube: &[Lit]) -> ChunkPerm {
-        let Shape::Branch { cond, then, els } = self.shape() else {
-            return self.clone();
+    pub(crate) fn scaled(self, ctx: &mut VerifyContext<'_>, scale: Scale) -> Self {
+        let by = [scale.amount(), self.id];
+        let id = ctx.add(Symbolic::Binary(crate::vmir::BinOp::MulR, by));
+        let wild = match scale {
+            Scale::Amount(_) => self.wild,
+            Scale::Wildcard(_) => Some(self.is_held(ctx)),
         };
-        if contains(ctx, cube, (cond, Polarity::Positive)) {
-            return then.under(ctx, cube);
-        }
-        if contains(ctx, cube, (cond, Polarity::Negative)) {
-            return els.under(ctx, cube);
-        }
-        let (then, els) = (then.under(ctx, cube), els.under(ctx, cube));
-        Self::select(ctx, cond, then, els)
+        ChunkPerm { id, wild }
     }
 
-    /// `when ? perm : 0`, the gate smart constructor. Literals are applied in
-    /// order, each becoming the new outermost one, and each is simplified the way
-    /// [`Self::select`] simplifies a branch: a literal already decided inside
-    /// `perm` is collapsed, a zero amount stays `Zero`, and a literal that
-    /// const-folds drops (true) or zeroes the whole gate (false). With an empty
-    /// cube this is `perm` unchanged.
-    pub(crate) fn gate(ctx: &VerifyContext<'_>, when: &[Lit], perm: ChunkPerm) -> ChunkPerm {
-        when.iter()
-            .fold(perm, |acc, &lit| Self::gate_lit(ctx, lit, acc))
-    }
-
-    fn gate_lit(ctx: &VerifyContext<'_>, (id, pol): Lit, perm: ChunkPerm) -> ChunkPerm {
-        let c = ctx.egraph.find(id);
-        let positive = pol == Polarity::Positive;
-        let perm = Self::collapse_same_cond(ctx, c, perm, positive);
-        if perm.is_zero(ctx) {
-            return ChunkPerm::Zero;
-        }
-        match ctx.egraph.truth(c) {
-            Some(b) if b == positive => return perm,
-            Some(_) => return ChunkPerm::Zero,
-            None => {}
-        }
-        let out = match perm {
-            ChunkPerm::Gate { when, then } => {
-                let mut lits = when.to_vec();
-                lits.push((id, pol));
-                ChunkPerm::Gate {
-                    when: Cube::from(lits),
-                    then,
-                }
+    /// `when ? perm : 0`.
+    pub(crate) fn gate(ctx: &mut VerifyContext<'_>, when: &[Lit], perm: ChunkPerm) -> Self {
+        when.iter().fold(perm, |perm, &(cond, polarity)| {
+            let zero = Self::zero(ctx);
+            match polarity {
+                Polarity::Positive => Self::select(ctx, cond, perm, zero),
+                Polarity::Negative => Self::select(ctx, cond, zero, perm),
             }
-            other => ChunkPerm::Gate {
-                when: Cube::from(vec![(id, pol)]),
-                then: Box::new(other),
-            },
-        };
-        // A gate literal is the one-sided branch a `Select` with a zero arm used
-        // to be: count it as one, so the trace means what it did.
-        MergeTrace::bump_select(out.depth());
-        out
+        })
     }
 
-    /// The join-select smart constructor. `cond` is the then-edge reach value.
-    /// Applies, in order: (0) `ite`-idempotence flattening of arms that branch on
-    /// the same `cond`; (i) same-amount collapse (`then ≡ els ⇒ then`, the
-    /// give-back / untouched kill); (ii) dead-arm drop when `cond` const-folds to
-    /// a boolean literal; (iii) a `Gate` when one arm is zero; (iv) otherwise a
-    /// `Select`. Deterministic, bounded.
+    /// `cond ? then : els`.
     pub fn select(ctx: &mut VerifyContext<'_>, cond: Id, then: ChunkPerm, els: ChunkPerm) -> Self {
-        let cond_c = ctx.egraph.find(cond);
-        let then = Self::collapse_same_cond(ctx, cond_c, then, true);
-        let els = Self::collapse_same_cond(ctx, cond_c, els, false);
-        if Self::same(ctx, &then, &els) {
-            return then;
-        }
-        match ctx.egraph.truth(cond_c) {
-            Some(true) => return then,
-            Some(false) => return els,
-            None => {}
-        }
-        if els.is_zero(ctx) {
-            return Self::gate_lit(ctx, (cond, Polarity::Positive), then);
-        }
-        if then.is_zero(ctx) {
-            return Self::gate_lit(ctx, (cond, Polarity::Negative), els);
-        }
-        let out = ChunkPerm::Select {
-            cond,
-            then: Box::new(then),
-            els: Box::new(els),
-        };
-        MergeTrace::bump_select(out.depth());
-        out
-    }
-
-    /// `0 < self`, built branch by branch: `b ? 1/2 : none` is held where `b` holds,
-    /// and that is the term `b`. A certificate and the snapshot of a call in a
-    /// quantifier say it in the same way ([`crate::verify::quant::presence`]), so
-    /// that a call is the same term everywhere.
-    pub(crate) fn is_held(&self, ctx: &mut VerifyContext<'_>) -> Id {
-        match self.shape() {
-            Shape::Zero => expr!(ctx, false),
-            Shape::Leaf { id, .. } => expr!(ctx, (0 / 1) < r { id }),
-            Shape::Branch { cond, then, els } => {
-                let (then, els) = (then.is_held(ctx), els.is_held(ctx));
-                expr!(ctx, if {cond} then {then} else {els})
-            }
-        }
-    }
-
-    /// Lower to an e-graph id — ONLY where the prover needs an e-class
-    /// (sufficiency, bound/non-alias axioms, `perm > 0` framing). For a `Leaf`
-    /// this is the identity (no node added). A `Gate` lowers to exactly the
-    /// `ite(l, …, 0)` chain it stands for.
-    pub fn to_id(&self, ctx: &mut VerifyContext<'_>) -> Id {
-        match self {
-            ChunkPerm::Zero => expr!(ctx, 0 / 1),
-            ChunkPerm::Leaf { id, .. } => *id,
-            ChunkPerm::Gate { when, then } => {
-                let mut acc = then.to_id(ctx);
-                for &(lit, pol) in when.iter() {
-                    let zero = expr!(ctx, 0 / 1);
-                    let arms = match pol {
-                        Polarity::Positive => [lit, acc, zero],
-                        Polarity::Negative => [lit, zero, acc],
-                    };
-                    acc = ctx.add(Symbolic::Ite(arms));
-                }
-                acc
-            }
-            ChunkPerm::Select { cond, then, els } => {
-                let t = then.to_id(ctx);
-                let e = els.to_id(ctx);
-                ctx.add(Symbolic::Ite([*cond, t, e]))
-            }
-        }
-    }
-
-    /// The leaf amount id if this is a bare `Leaf` (no branch structure).
-    pub fn as_leaf(&self) -> Option<Id> {
-        match self {
-            ChunkPerm::Leaf { id, .. } => Some(*id),
-            _ => None,
-        }
-    }
-
-    /// Visit every non-zero leaf amount id **with the branch conditions that
-    /// reach it** — the conditions on the path from the root, outermost first,
-    /// each with the polarity of the arm taken.
-    ///
-    /// A leaf only describes the permission *under its own arm*, so any fact
-    /// stated about it must be gated by that cube. `Zero` arms hold nothing and
-    /// are skipped.
-    fn for_each_leaf_under(&self, f: &mut impl FnMut(Id, &[Lit])) {
-        fn go(p: &ChunkPerm, path: &mut Vec<Lit>, f: &mut impl FnMut(Id, &[Lit])) {
-            match p {
-                ChunkPerm::Zero => {}
-                ChunkPerm::Leaf { id, .. } => f(*id, path),
-                ChunkPerm::Gate { when, then } => {
-                    let n = path.len();
-                    path.extend(when.iter().rev());
-                    go(then, path, f);
-                    path.truncate(n);
-                }
-                ChunkPerm::Select { cond, then, els } => {
-                    path.push((*cond, Polarity::Positive));
-                    go(then, path, f);
-                    path.pop();
-                    path.push((*cond, Polarity::Negative));
-                    go(els, path, f);
-                    path.pop();
-                }
-            }
-        }
-        go(self, &mut Vec::new(), f);
-    }
-
-    /// The non-zero arms: each leaf amount with the branch literals that reach
-    /// it, outermost first. Permission is held only on these.
-    fn arms(&self) -> Vec<(Id, Vec<Lit>)> {
-        let mut out = Vec::new();
-        self.for_each_leaf_under(&mut |id, path| out.push((id, path.to_vec())));
-        out
-    }
-
-    /// A representative e-class id for debug display, WITHOUT mutating the graph
-    /// (a `Leaf`'s id, or a branch's condition); `None` for `Zero`, which has no
-    /// e-class until lowered. Viz and tests only — not a real perm id.
-    fn repr_id(&self) -> Option<Id> {
-        match self {
-            ChunkPerm::Zero => None,
-            ChunkPerm::Leaf { id, .. } => Some(*id),
-            ChunkPerm::Gate { when, .. } => when.last().map(|&(c, _)| c),
-            ChunkPerm::Select { cond, .. } => Some(*cond),
-        }
+        let id = ctx.add(Symbolic::Ite([cond, then.id, els.id]));
+        let wild = (then.wild.is_some() || els.wild.is_some()).then(|| {
+            let no = expr!(ctx, false);
+            let [then, els] = [then, els].map(|arm| arm.wild.unwrap_or(no));
+            ctx.add(Symbolic::Ite([cond, then, els]))
+        });
+        ChunkPerm { id, wild }
     }
 }
 
@@ -634,77 +180,86 @@ impl LocationKind {
     }
 }
 
-/// The identity of a chunk set: minted where the set is created (its inhale,
-/// or a produced footprint slot) and kept by every later version of it (a
-/// take, a write, a join). Two sets with one origin are copies of one inhale.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct SetId(u32);
+/// When something was added to a heap or taken from it: each is newer than all that were
+/// minted before it in the same unit. A copy keeps it, so equal stamps name one event. Only a
+/// give, a take and a write are events. What is worked out from the entries of a heap, such as
+/// one chunk for two, has the time of one of these: with a time of its own it would count as
+/// newer than a permission that is just about to come in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Stamp(u32);
 
-/// The identity of one exhale recorded against a chunk set ([`QPTaken`]),
-/// minted when it is recorded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct TakeId(u32);
-
-impl SetId {
-    pub(crate) fn fresh(ctx: &mut VerifyContext<'_>) -> SetId {
-        SetId(ctx.fresh_heap_id())
+impl Stamp {
+    pub(crate) fn now(ctx: &mut VerifyContext<'_>) -> Stamp {
+        Stamp(ctx.fresh_heap_id())
     }
 }
 
-impl TakeId {
-    pub(crate) fn fresh(ctx: &mut VerifyContext<'_>) -> TakeId {
-        TakeId(ctx.fresh_heap_id())
-    }
-}
+/// Since when all of an amount is held. What was taken later may have been a part of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Since(Stamp);
 
-/// One exhale recorded against a [`QuantChunk`] (its `taken` list): what was
-/// taken, and which exhale took it. Recorded as a [`holder::Debit`], under the
-/// presence it counts under: empty for a single location, the exhaled set's
-/// own otherwise, and extended per join like any holder's.
+/// When a value came in. Where something is held at a location, it has the value that came in
+/// last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Valued(Stamp);
+
+/// An exhale that no single chunk gave by itself, under the presence it counts under.
+type Take = holder::Holder<Taking>;
+
 #[derive(Debug, Clone)]
-struct QPTaken {
-    /// Which exhale this is. Copies of one set share the entries recorded
-    /// before they diverged, and only those share an id.
-    pub(crate) id: TakeId,
-    pub(crate) what: Taken,
+struct Taking {
+    time: Stamp,
+    what: Taken,
 }
 
-/// What an exhale took from a chunk set (see [`QPTaken`]). Its presence is the
-/// debit's ([`holder::Debit`]), so none of these carry one.
+impl Taking {
+    /// Whether this may have taken a part of an amount that is held `since` then.
+    fn after(&self, since: Since) -> bool {
+        self.time > since.0
+    }
+}
+
+/// What an exhale took from a location kind.
 #[derive(Debug, Clone)]
 enum Taken {
-    /// A whole chunk set exhaled from this one. It applies the same address
-    /// function; its `pc` is the exhale's path condition. Read back as a set
-    /// held under the debit's presence ([`holder::Debit::as_set`]).
-    Set(SetBody),
-    /// `perm` exhaled at the single location `addr`. Counts only at an address
-    /// equal to `addr`.
+    /// `perm` at the location `addr`.
     Single { addr: Id, perm: ChunkPerm },
-    /// This set's share of an exhaled set `demand` that no single holder
-    /// covered: the exhale split it greedily over every holder of `before`
-    /// (the heap just before it), each giving `min(what it holds, what is still
-    /// needed)` in `View::all_shares` order. This set is `before`'s set number
-    /// `holder`; at an address its share is recomputed from `before` there.
-    ///
-    /// `pc` is the exhale's path condition, under which (with the debit's
-    /// presence) the split is recomputed.
-    Share {
-        demand: QuantChunk,
-        before: Heap,
-        holder: usize,
-        pc: Cube,
+    /// A quantified permission. If its amount is a `wildcard`, `before` is what was held
+    /// then: at each location that is more than was taken.
+    Set {
+        body: Box<SetBody>,
+        before: Option<Box<Heap>>,
     },
 }
 
-/// Everything a heap holds at one location kind: the single chunks and the
-/// quantified chunk sets. Each part is an `Rc<[..]>` so cloning a heap
-/// (frequent — one per instruction) shares them; changing one copies just that
-/// slice (copy-on-write).
+/// Everything a heap holds at one location kind: what was given, as single chunks and
+/// quantified chunk sets, and what was taken.
+///
+/// **What is held at a location is the sum of what was given there less the sum of what was
+/// taken** ([`view`]). Nobody asks from whom something was taken. Only a chunk that covers a
+/// take at its own location is reduced by it instead, which is the same sum.
+///
+/// **The three lists are a possible history of the kind**: with each entry at its time, at
+/// every moment and at every location no more was taken so far than was given. (Not always the
+/// one that was: an amount that was taken in place, or a set that was dropped with the take
+/// that emptied it, never was there.) The reading of values rests on this, so whoever changes
+/// an entry has to keep it:
+/// - A chunk gives in place only what it still has with all takes since it came counted
+///   against it.
+/// - A set is dropped with a take only if at each take since it came the others had enough.
+/// - A chunk that stands for two is held since the earlier one, and has the value that the
+///   location has now, which came in with the newest holder there.
+/// - A write is a new value: the chunk that has the whole location gets the newest, or every
+///   holder that may be there is told.
+///
+/// Each part is an `Rc<[..]>` so cloning a heap (frequent — one per instruction) shares
+/// them; changing one copies just that slice (copy-on-write).
 #[derive(Debug, Clone)]
 struct Group {
     /// Identity is the chunk's `addr` e-class: at most one chunk per address.
     points: Rc<[Chunk]>,
     sets: Rc<[QuantChunk]>,
+    takes: Rc<[Take]>,
 }
 
 impl Group {
@@ -712,11 +267,12 @@ impl Group {
         Group {
             points: Rc::from([]),
             sets: Rc::from([]),
+            takes: Rc::from([]),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.points.is_empty() && self.sets.is_empty()
+        self.points.is_empty() && self.sets.is_empty() && self.takes.is_empty()
     }
 }
 
@@ -837,6 +393,19 @@ impl Heap {
         self.group(kind).map_or(&[], |g| &g.sets[..])
     }
 
+    /// What was taken of one location kind.
+    fn takes_of(&self, kind: &LocationKind) -> &[Take] {
+        self.group(kind).map_or(&[], |g| &g.takes[..])
+    }
+
+    /// Record `take` of `kind`. It was shown that so much is held.
+    fn with_take(&self, kind: &LocationKind, take: Take) -> Self {
+        self.with_group(kind, |g| Group {
+            takes: g.takes.iter().cloned().chain([take]).collect(),
+            ..g
+        })
+    }
+
     /// The chunk held at `addr` within `kind`'s group (exact e-class match).
     fn chunk(&self, kind: &LocationKind, addr: Id) -> Option<&Chunk> {
         self.chunks_of(kind).iter().find(|c| c.addr == addr)
@@ -897,6 +466,16 @@ impl Heap {
         })
     }
 
+    /// What was there of `kind` once something was taken at `time`, or less: what came in later
+    /// is left out, also with an earlier amount that it was added to.
+    fn until(&self, kind: &LocationKind, time: Stamp) -> Self {
+        self.with_group(kind, |g| Group {
+            points: (g.points.iter().filter(|c| c.valued().0 <= time).cloned()).collect(),
+            sets: (g.sets.iter().filter(|s| s.valued().0 <= time).cloned()).collect(),
+            takes: (g.takes.iter().filter(|t| t.time <= time).cloned()).collect(),
+        })
+    }
+
     /// Drop the `i`-th chunk set of `kind`.
     fn with_qp_chunk_removed(&self, kind: &LocationKind, i: usize) -> Self {
         self.with_group(kind, |g| {
@@ -910,7 +489,7 @@ impl Heap {
     }
 
     /// Add the chunk set `set` to `kind`'s group. States nothing about the single chunks:
-    /// a set that is new or holds more goes through `algebra::produce::with_room_for_set`.
+    /// a set that is new goes through `algebra::produce::with_room_for_set`.
     fn with_qp_chunk(&self, kind: &LocationKind, set: QuantChunk) -> Self {
         self.with_group(kind, |g| {
             let mut v = g.sets.to_vec();

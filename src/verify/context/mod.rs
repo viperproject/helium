@@ -1,4 +1,5 @@
 mod graph_utils;
+pub(crate) use graph_utils::ProbeGraph;
 mod parts;
 pub(crate) mod prove;
 pub(crate) use prove::Effort;
@@ -52,8 +53,7 @@ pub(crate) struct VerifyContext<'a> {
     /// counter means no id is ever reused across them — so folding `Wildcard` into
     /// `Fresh` later needs no id migration.
     fresh_counter: u32,
-    /// Monotonic source of heap identities: the origin of a chunk set and the
-    /// id of each exhale recorded against one (see [`Self::fresh_heap_id`]).
+    /// The clock of the heaps (see [`Self::fresh_heap_id`]).
     heap_id_counter: u32,
     /// The snapshots of this unit's heap-dependent calls, for a later call of
     /// the same resource to be related to (`heap::relate_call_snapshot`).
@@ -498,11 +498,21 @@ impl<'a> VerifyContext<'a> {
     /// don't grow the e-graph) without the cost/divergence risk of full
     /// saturation.
     pub(crate) fn reduce(&mut self) {
-        if self.egraph.is_settled(Level::Reduced) {
+        self.reduce_to(Level::Reduced);
+    }
+
+    /// Learn which of the terms in the live graph are equal, without new facts about them:
+    /// no definition is unfolded, no quantifier instantiated.
+    pub(crate) fn simplify(&mut self) {
+        self.reduce_to(Level::Simplified);
+    }
+
+    fn reduce_to(&mut self, level: Level) {
+        if self.egraph.is_settled(level) {
             return;
         }
         let t = std::time::Instant::now();
-        graph_utils::run(&mut self.egraph, Level::Reduced);
+        graph_utils::run(&mut self.egraph, level);
         stats::bump(|s| s.graph_timing.ground += t.elapsed().as_secs_f64());
         stats::bump(|s| s.reduces += 1);
     }
@@ -534,10 +544,9 @@ impl<'a> VerifyContext<'a> {
         self.add(Symbolic::FuncApp(id, type_args, args))
     }
 
-    /// A heap identity never handed out before in this context: the origin of
-    /// a chunk set (`heap::SetId`) or the id of a recorded exhale
-    /// (`heap::TakeId`). Unique per context, so two copies of a heap item
-    /// carry the same id exactly when they descend from one creation.
+    /// The next time at which something is added to a heap or taken from it
+    /// (`heap::Stamp`). Unique per context, so two copies of a heap item
+    /// carry the same one exactly when they descend from one creation.
     pub(crate) fn fresh_heap_id(&mut self) -> u32 {
         let id = self.heap_id_counter;
         self.heap_id_counter += 1;
@@ -555,12 +564,7 @@ impl<'a> VerifyContext<'a> {
     /// assumed strictly positive (`0 < w`). Viper's `wildcard` — an unspecified
     /// positive share. Its upper bound (`w ≤ 1` for a field via the location axiom,
     /// `w < held` at exhale) is imposed elsewhere.
-    ///
-    /// No distinct node: nothing reads a wildcard off the graph any more. The two
-    /// things that did are now answered where the answer actually lives —
-    /// positivity by the `0 < w` fact this mints (`perm_sign`), and *origin* by
-    /// `ChunkPerm::Leaf`'s `wild` flag, which an e-class could never have supplied
-    /// since congruence puts wildcard-bearing terms into a literal's class.
+    /// That it is one is not in the graph ([`crate::verify::heap::ChunkPerm`]).
     pub(crate) fn fresh_wildcard(&mut self) -> Id {
         let id = self.fresh_counter;
         self.fresh_counter += 1;

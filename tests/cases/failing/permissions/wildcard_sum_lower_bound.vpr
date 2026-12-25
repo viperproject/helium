@@ -1,0 +1,31 @@
+// Counterpart of passing/permissions/wildcard_sum_lower_bound.vpr.
+field f: Int
+
+method unknown_amount(x: Ref, p: Perm)
+  requires p >= none
+{
+  inhale acc(x.f, wildcard)
+  var before: Perm := perm(x.f)
+  inhale acc(x.f, p)
+  assert perm(x.f) > before //~ ERROR: assertion failed
+}
+
+method after_some_was_given(x: Ref)
+{
+  inhale acc(x.f, 1/4)
+  exhale acc(x.f, wildcard)
+  inhale acc(x.f, 1/2)
+  exhale acc(x.f, 1/4)
+  inhale acc(x.f, 1/2)
+  exhale acc(x.f, write) //~ ERROR: insufficient permission
+}
+
+method given_through_an_alias(x: Ref, y: Ref, a: Bool, b: Bool)
+{
+  inhale acc(x.f, 1/2)
+  var r: Ref := (a ? y : x)
+  if (r != y) { exhale acc(r.f, wildcard) }
+  inhale acc(x.f, 1/2)
+  inhale acc(x.f, b ? 1/2 : none)
+  exhale acc(x.f, write) //~ ERROR: insufficient permission
+}

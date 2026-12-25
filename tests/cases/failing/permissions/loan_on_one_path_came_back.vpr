@@ -1,0 +1,56 @@
+// What is taken on one path and comes back on it leaves the same amount on every path. That
+// amount then stands without a condition, but the value on each path is still its own, and where
+// nothing is held nothing is said.
+
+field f: Int
+predicate P(x: Ref) { acc(x.f) }
+
+method ok_not_lent(x: Ref, b: Bool)
+    requires acc(x.f) && x.f == 1
+{
+    if (b) { exhale acc(x.f) }
+    if (b) { inhale acc(x.f) }
+    assert !b ==> x.f == 1
+    exhale acc(x.f)
+}
+
+method bad_lent(x: Ref, b: Bool)
+    requires acc(x.f) && x.f == 1
+{
+    if (b) { exhale acc(x.f) }
+    if (b) { inhale acc(x.f) }
+    assert x.f == 1 //~ ERROR: assertion failed
+}
+
+method bad_one_of_two(x: Ref, y: Ref, b: Bool)
+    requires acc(x.f) && acc(y.f)
+{
+    if (b) { exhale acc(x.f) } else { exhale acc(y.f) }
+    if (b) { inhale acc(x.f) && x.f == 1 } else { inhale acc(y.f) && y.f == 2 }
+    assert x.f == 1 //~ ERROR: assertion failed
+}
+
+// Nothing is left of the permission that came in, on no path, and so nothing of its value.
+method bad_value_of_nothing(x: Ref, b: Bool)
+{
+    if (b) { inhale acc(x.f, 1/2) && x.f == 1 }
+    if (b) { exhale acc(x.f, 1/2) }
+    inhale acc(x.f, 1/2)
+    assert x.f == 1 //~ ERROR: assertion failed
+}
+
+method bad_alias(x: Ref, y: Ref)
+    requires acc(x.f) && x.f == 1
+{
+    if (x == y) { exhale acc(y.f) }
+    if (x == y) { inhale acc(x.f) }
+    assert x.f == 1 //~ ERROR: assertion failed
+}
+
+method bad_predicate(x: Ref, b: Bool)
+    requires P(x) && (unfolding P(x) in x.f) == 1
+{
+    if (b) { unfold P(x) x.f := 2 }
+    if (b) { fold P(x) }
+    assert (unfolding P(x) in x.f) == 1 //~ ERROR: assertion failed
+}

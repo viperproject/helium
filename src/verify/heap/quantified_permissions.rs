@@ -8,7 +8,7 @@
 //! 1. its body is **well-defined**: `c` everywhere, `e` and `p` where `c` holds
 //!    (divisors, indices, map keys, callees' preconditions), which the body
 //!    instructions' own `pc` says;
-//! 2. its amount `p'` is **non-negative**, checked per arm of its branches;
+//! 2. its amount `p'` is **non-negative**;
 //! 3. distinct instances that hold permission name distinct locations
 //!    (**receiver injectivity**):
 //!
@@ -43,14 +43,18 @@ use crate::verify::eval::{
     eval_perm_structural, eval_pure_inst,
 };
 use crate::verify::heap::QpCheck;
-use crate::verify::heap::algebra::{PermSum, WildcardAsks, prove_sufficient_aligned};
+use crate::verify::heap::algebra::{
+    PermSum, WildcardAsks, is_positive, prove_not_negative, prove_sufficient,
+};
 use crate::verify::heap::amount::types_of;
 use crate::verify::heap::cond::Cube;
 use crate::verify::heap::interface::{Captures, Value};
 use crate::verify::heap::spread::spread_value;
 use crate::verify::heap::value::Map;
 use crate::verify::heap::view::HolderAt;
-use crate::verify::heap::{Heap, LocationKind, QuantChunk, Scale, SetId, Taken, holder::SetBody};
+use crate::verify::heap::{
+    Heap, LocationKind, QuantChunk, Scale, Stamp, Taken, Taking, holder::SetBody,
+};
 use crate::vmir;
 
 use crate::verify::context::{Effort, VerifyContext};
@@ -116,19 +120,9 @@ fn check_well_formed_in_scratch(
     let x1 = fresh_binders(ctx, q);
     let i1 = if matches!(check, QpCheck::Body | QpCheck::InhaleAssumingInjectivity) {
         let i1 = eval_qp_instance_checked(ctx, caps, q, &x1, pc)?;
-        // Non-negative, per arm: `path ==> not(p < 0)` for each leaf `p`.
-        for (p, path) in i1.perm.arms() {
-            let lits: Vec<_> = pc.iter().chain(&path).copied().collect();
-            let zero = expr!(ctx, 0 / 1);
-            let goal = expr!(ctx, not({ p } < r { zero }));
-            if !ctx.prove_under_pc(
-                goal,
-                &lits,
-                Effort::Obligation,
-                crate::verify::origin::Obligation::QpNonNegative,
-            ) {
-                return Err(VerifyError::SideCondition("permission may be negative"));
-            }
+        let origin = crate::verify::origin::Obligation::QpNonNegative;
+        if !prove_not_negative(ctx, i1.perm.to_id(), pc, origin) {
+            return Err(VerifyError::SideCondition("permission may be negative"));
         }
         if check == QpCheck::InhaleAssumingInjectivity {
             return Ok(());
@@ -143,34 +137,26 @@ fn check_well_formed_in_scratch(
     // Same location: the address functions are injective, so this gives the
     // arguments' equality.
     let same = expr!(ctx, { i1.addr } == { i2.addr });
-    // `0 < p'(xs)` can hold only on an arm with a non-zero leaf, so the
-    // antecedent is split into one case per pair of arms. pc ++ antecedents:
-    // the order `prove_under_pc` (and the block scratch's cube prefix test)
-    // expects, as in a pure `forall`'s WD check.
-    let (arms1, arms2) = (i1.perm.arms(), i2.perm.arms());
-    for (p1, path1) in &arms1 {
-        for (p2, path2) in &arms2 {
-            let mut lits = pc.to_vec();
-            for (p, path) in [(*p1, path1), (*p2, path2)] {
-                lits.extend(path.iter().copied());
-                lits.push((expr!(ctx, (0 / 1) < r { p }), Polarity::Positive));
-            }
-            lits.push((same, Polarity::Positive));
-
-            // One goal per binder: `xs1 = xs2` component-wise.
-            for (&b1, &b2) in x1.iter().zip(&x2) {
-                let goal = expr!(ctx, { b1 } == { b2 });
-                if !ctx.prove_under_pc(
-                    goal,
-                    &lits,
-                    Effort::Obligation,
-                    crate::verify::origin::Obligation::QpInjective,
-                ) {
-                    return Err(VerifyError::SideCondition(
-                        "quantified permission might not be injective",
-                    ));
-                }
-            }
+    // pc ++ antecedents: the order `prove_under_pc` (and the block scratch's cube prefix
+    // test) expects, as in a pure `forall`'s WD check.
+    let mut lits = pc.to_vec();
+    for p in [i1.perm.to_id(), i2.perm.to_id()] {
+        let some = (is_positive(ctx, p), Polarity::Positive);
+        lits.push(some);
+    }
+    lits.push((same, Polarity::Positive));
+    // One goal per binder: `xs1 = xs2` component-wise.
+    for (&b1, &b2) in x1.iter().zip(&x2) {
+        let goal = expr!(ctx, { b1 } == { b2 });
+        if !ctx.prove_under_pc(
+            goal,
+            &lits,
+            Effort::Obligation,
+            crate::verify::origin::Obligation::QpInjective,
+        ) {
+            return Err(VerifyError::SideCondition(
+                "quantified permission might not be injective",
+            ));
         }
     }
     Ok(())
@@ -178,7 +164,7 @@ fn check_well_formed_in_scratch(
 
 /// The permission held at an address, guards folded in. Supplied by the caller,
 /// which owns the lookup (`qp_perm_at`, or a sum over all holders).
-type HeldAt<'s> = dyn FnMut(&mut VerifyContext<'_>, Id) -> Result<PermSum, VerifyError> + 's;
+type HeldAt<'s> = dyn FnMut(&mut VerifyContext<'_>, Id) -> PermSum + 's;
 
 /// Whether the exhaled quantified permission `q` is covered by a held chunk set
 /// under the exhale's path condition `pc`: every location it names has at least
@@ -191,9 +177,9 @@ type HeldAt<'s> = dyn FnMut(&mut VerifyContext<'_>, Id) -> Result<PermSum, Verif
 ///
 /// Proven by skolemization, as the injectivity check: `ys` are fresh constants
 /// on a scratch graph (nothing leaks into the live one; the certificate recipe
-/// is paused likewise), and the comparison is discharged per branch
-/// by [`prove_sufficient_aligned`] (where the binding's condition fails, `p'` is `0`). This is what makes recording the
-/// exhaled set as taken from the held one sound: no location goes negative.
+/// is paused likewise), and [`prove_sufficient`] compares (where the binding's condition
+/// fails, `p'` is `0`). This is what makes recording the exhaled set as taken sound: no
+/// location goes negative.
 fn check_qp_contained(
     ctx: &mut VerifyContext<'_>,
     q: &QuantChunks,
@@ -207,9 +193,13 @@ fn check_qp_contained(
         ctx.with_scratch_graph(|ctx| {
             let ys = fresh_binders(ctx, q);
             let inst = instantiate(ctx, &ys)?;
-            let avail = held_at(ctx, inst.addr)?;
-            Ok(prove_sufficient_aligned(
-                ctx, &avail, &inst.perm, wildcard, pc, effort,
+            let avail = held_at(ctx, inst.addr);
+            // Nobody holds less than nothing, so only the locations count of which `q` asks for
+            // something. Of those the inverse axiom says that `ys` is their binding.
+            let asked = inst.perm.is_held(ctx);
+            let pc = [pc, &[(asked, Polarity::Positive)]].concat();
+            Ok(prove_sufficient(
+                ctx, &avail, inst.perm, wildcard, &pc, effort,
             ))
         })
     })
@@ -224,8 +214,9 @@ pub(super) fn fresh_binders(ctx: &mut VerifyContext<'_>, q: &QuantChunks) -> Vec
 }
 
 /// The inverse functions of an inhaled chunk set, with its inverse axiom
-/// assumed. Returns the inverses, one per binder, for the chunk to carry (a
-/// lookup at an address applies them to the captures and it).
+/// assumed under the inhale's path condition `pc`. Returns the inverses, one
+/// per binder, for the chunk to carry (a lookup at an address applies them to
+/// the captures and it).
 ///
 /// With `cs` the captures and `f(e(cs, xs))` the location's address, the axiom is
 ///
@@ -409,21 +400,39 @@ pub(super) fn and(c: &mut Canonical, a: Val, b: Val) -> Val {
     c.push(AxiomPure::Ternary(a, b, crate::vmir::FALSE))
 }
 
-/// `0 < p` as a boolean, pushed through the permission's `ite`s.
+/// `0 < p` as a boolean, pushed through the choices in it, since the e-graph compares no choice
+/// with a number.
 pub(super) fn positive(c: &mut Canonical, p: &PermVal, perms: &[&PermInst]) -> Val {
     match p {
         PermVal::Amount(v) => {
             let v = c.rename(v);
-            c.push(AxiomPure::Binary(BinOp::LtR, crate::vmir::none(), v))
+            positive_value(c, v, &mut Default::default())
         }
         PermVal::Wildcard => unreachable!("the wildcard of a set stands in front of it"),
         PermVal::Temp(i) => {
             let PermInst::Ite(cond, t, e) = perms[*i];
-            let (t, e) = (positive(c, t, perms), positive(c, e, perms));
+            let [t, e] = [t, e].map(|side| positive(c, side, perms));
             let cond = c.rename(cond);
             c.push(AxiomPure::Ternary(cond, t, e))
         }
     }
+}
+
+/// [`positive`] of a canonical value, each step once.
+fn positive_value(c: &mut Canonical, v: Val, done: &mut crate::dhash::HashMap<Val, Val>) -> Val {
+    if let Some(positive) = done.get(&v) {
+        return positive.clone();
+    }
+    let positive = match c.step_of(&v).cloned() {
+        Some(AxiomPure::Ternary(cond, t, e)) => {
+            let [t, e] = [t, e].map(|side| positive_value(c, side, done));
+            AxiomPure::Ternary(cond, t, e)
+        }
+        _ => AxiomPure::Binary(BinOp::LtR, crate::vmir::none(), v.clone()),
+    };
+    let positive = c.push(positive);
+    done.insert(v, positive.clone());
+    positive
 }
 
 /// Evaluate a quantified permission's body at `binders`, with its captured
@@ -689,7 +698,7 @@ where
                 // is looked for under that condition.
                 SlotFrame::Single { loc, present } => {
                     let where_present = [pc, &[(*present, Polarity::Positive)]].concat();
-                    let one = h.holder_alone(ctx, loc, &where_present)?;
+                    let one = h.holder_alone(ctx, loc, &where_present);
                     let stand = one.map(|(at, value)| stand_of(&h, &loc.kind, at, value));
                     (&loc.kind, stand)
                 }
@@ -812,8 +821,28 @@ fn instance_of(
     }
 }
 
-/// The permission a quantified chunk set holds at `addr`, gated by its presence
-/// guard `chunk.guard` exactly as a [`Chunk`]'s.
+/// The permission that a quantified chunk set was given at `addr`, or that one took there, gated
+/// by its presence exactly as a [`Chunk`](super::Chunk)'s.
+pub(super) fn qp_perm_at(ctx: &mut VerifyContext<'_>, chunk: &QuantChunk, addr: Id) -> ChunkPerm {
+    let bare = set_perm_at(ctx, chunk, addr);
+    chunk.gate(ctx, bare)
+}
+
+/// Whether the amount of `set` says by its terms that it is not negative at any location,
+/// where `region` holds.
+pub(super) fn never_negative(
+    ctx: &mut VerifyContext<'_>,
+    set: &QuantChunk,
+    region: &[(Id, Polarity)],
+) -> Result<bool, VerifyError> {
+    ctx.with_scratch_graph(|ctx| {
+        let any = fresh_binders(ctx, &set.q);
+        let at = eval_qp_instance(ctx, &set.caps, &set.q, &any, &set.eval_pc())?;
+        Ok(super::algebra::never_negative(ctx, at.perm.to_id(), region))
+    })
+}
+
+/// [`qp_perm_at`] where the set is held.
 ///
 /// The binding that names `addr` is `x_j = inv_j(cs, addr)`, with the inverses
 /// minted at the inhale (whose axiom, once it fires on `addr`, lets the prover
@@ -822,40 +851,7 @@ fn instance_of(
 /// rebuilt address being `addr` (Silicon's `f(e(inv(r))) = r`). That gate is what makes the
 /// answer sound for any inverse, even an unconstrained one: the permission
 /// counts only where the instance really names `addr`.
-pub(super) fn qp_perm_at(
-    ctx: &mut VerifyContext<'_>,
-    chunk: &QuantChunk,
-    addr: Id,
-) -> Result<ChunkPerm, VerifyError> {
-    let (perm, takes) = qp_perm_and_takes_at(ctx, chunk, addr)?;
-    let left = without_takes(ctx, perm, &takes);
-    Ok(chunk.gate(ctx, left))
-}
-
-/// All of `takes` as one amount, for the other side of a comparison: subtracted from what
-/// came in, each would be a branch on the address, 2^n cases for n of them.
-pub(super) fn in_one_sum(ctx: &mut VerifyContext<'_>, takes: &[ChunkPerm]) -> Id {
-    let nothing = expr!(ctx, 0 / 1);
-    takes.iter().fold(nothing, |taken, take| {
-        let take = take.to_id(ctx);
-        expr!(ctx, { taken } + r { take })
-    })
-}
-
-/// `perm` after `takes`, one after the other.
-fn without_takes(ctx: &mut VerifyContext<'_>, perm: ChunkPerm, takes: &[ChunkPerm]) -> ChunkPerm {
-    takes.iter().fold(perm, |perm, take| {
-        crate::verify::heap::algebra::perm_sub_aligned(ctx, &perm, take)
-    })
-}
-
-/// What [`qp_perm_at`] is made of: the permission that came in, not gated by the presence
-/// of `chunk`, and what was exhaled from it, the oldest first and each gated by its own.
-pub(super) fn qp_perm_and_takes_at(
-    ctx: &mut VerifyContext<'_>,
-    chunk: &QuantChunk,
-    addr: Id,
-) -> Result<(ChunkPerm, Vec<ChunkPerm>), VerifyError> {
+pub(super) fn set_perm_at(ctx: &mut VerifyContext<'_>, chunk: &QuantChunk, addr: Id) -> ChunkPerm {
     let mut args = chunk.caps.cap_ids();
     args.push(addr);
     let binders: Vec<Id> = chunk
@@ -863,81 +859,20 @@ pub(super) fn qp_perm_and_takes_at(
         .iter()
         .map(|&inv| ctx.add(Symbolic::FuncApp(inv, Box::new([]), args.clone().into())))
         .collect();
-    let inst = eval_qp_instance(ctx, &chunk.caps, &chunk.q, &binders, &chunk.eval_pc())?;
-
-    let perm = gate_at(ctx, inst.perm, inst.addr, addr);
-    // What was exhaled from this set, each gated by its debit's presence.
-    let mut takes = Vec::new();
-    for debit in chunk.taken.iter() {
-        let p = match &debit.what {
-            // A set, held under the debit's presence: `qp_perm_at` gates it.
-            Taken::Set(_) => {
-                let set = debit
-                    .as_set()
-                    .expect("a whole-set take reads back as a set");
-                let taken = qp_perm_at(ctx, &set, addr)?;
-                if set.caps.is_wildcard() {
-                    let (gone, came_in) = (in_one_sum(ctx, &takes), perm.to_id(ctx));
-                    bound_wildcard_take(ctx, &taken, gone, came_in, &set.eval_pc());
-                }
-                taken
-            }
-            // A single location counts only where it is `addr`.
-            Taken::Single { addr: at, perm: p } => {
-                let p = debit.gate(ctx, p.clone());
-                gate_at(ctx, p, *at, addr)
-            }
-            Taken::Share {
-                demand,
-                before,
-                holder,
-                pc,
-            } => {
-                let at_pc: Vec<_> = pc.iter().chain(debit.presence().iter()).copied().collect();
-                let take = share_at(ctx, demand, before, HolderAt::Set(*holder), addr, &at_pc)?;
-                debit.gate(ctx, ChunkPerm::leaf(take))
-            }
-        };
-        takes.push(p);
-    }
-    Ok((perm, takes))
-}
-
-/// The bound on a wildcard take at one address: where it took something,
-/// something is left (Silicon's rule for a wildcard), `0 < taken ==> gone +
-/// taken < came_in`. `came_in` is what the set, or all holders, had at first, and
-/// `gone` what was exhaled of it before. `taken` is `w · p(addr)` for the one `w` of
-/// the take, and the exhale proved `gone < came_in` wherever it took. So each of these
-/// bounds can be met by itself. That one `w` meets all of them is an assumption: true for
-/// finitely many addresses, but possibly false for infinitely many
-/// (`passing/qp/wildcard_assumes_one_amount.vpr`).
-///
-/// Only under `pc`, the exhale's path condition: that was proven only
-/// there. `taken` alone does not confine it, since the exhaled set may share
-/// inverses with a set held on every path, so it can be positive there too
-/// (`failing/qp/wildcard_exhale_bound_off_path.vpr`).
-fn bound_wildcard_take(
-    ctx: &mut VerifyContext<'_>,
-    taken: &ChunkPerm,
-    gone: Id,
-    came_in: Id,
-    pc: &[(Id, Polarity)],
-) {
-    let t = taken.to_id(ctx);
-    let took = expr!(ctx, (0 / 1) < r { t });
-    let below = expr!(ctx, ({ gone } + r { t }) < r { came_in });
-    let guards = std::iter::once((took, Polarity::Positive)).chain(pc.iter().rev().copied());
-    ctx.assume_guarded(below, guards);
+    let inst = eval_qp_instance(ctx, &chunk.caps, &chunk.q, &binders, &chunk.eval_pc());
+    // The body was evaluated once already, where the set was stated.
+    let inst = inst.unwrap_or_else(|e| panic!("chunk set body failed to re-evaluate: {e:?}"));
+    gate_at(ctx, inst.perm, inst.addr, addr)
 }
 
 /// `perm` where the address `at` is `addr`, `0` elsewhere; no gate when they are
 /// one e-class. Address functions are injective, so the gate reduces to the arguments.
-fn gate_at(ctx: &mut VerifyContext<'_>, perm: ChunkPerm, at: Id, addr: Id) -> ChunkPerm {
+pub(super) fn gate_at(ctx: &mut VerifyContext<'_>, perm: ChunkPerm, at: Id, addr: Id) -> ChunkPerm {
     if ctx.egraph.find(at) == ctx.egraph.find(addr) {
         return perm;
     }
     let eq = expr!(ctx, { at } == { addr });
-    ChunkPerm::select(ctx, eq, perm, ChunkPerm::Zero)
+    ChunkPerm::gate(ctx, &[(eq, Polarity::Positive)], perm)
 }
 
 /// Whether the set `sub` is within what `held_at` says is held: at every
@@ -971,26 +906,8 @@ fn set_within(
     )
 }
 
-/// [`set_within`] the set `held`.
-fn set_within_set(
-    ctx: &mut VerifyContext<'_>,
-    sub: &QuantChunk,
-    extra_pc: &[(Id, Polarity)],
-    held: &QuantChunk,
-    wildcard: WildcardAsks,
-    effort: Effort,
-) -> Result<bool, VerifyError> {
-    set_within(
-        ctx,
-        sub,
-        extra_pc,
-        &mut |ctx, addr| Ok(PermSum::of(&qp_perm_at(ctx, held, addr)?)),
-        wildcard,
-        effort,
-    )
-}
-
-/// Index of the first held set of `kind` that covers `exhaled` by itself.
+/// Index of the first held set of `kind` that has all of `exhaled` left by itself: then its
+/// values are those of `exhaled`.
 ///
 /// Each set is asked as an [`Effort::Probe`]: all but the covering one are
 /// expected to fail, and with none [`covered_by_sum`] decides.
@@ -1000,15 +917,14 @@ pub(super) fn find_covering_qp(
     kind: &LocationKind,
     exhaled: &QuantChunk,
 ) -> Result<Option<usize>, VerifyError> {
-    for (i, held) in heap.qp_chunks_of(kind).iter().enumerate() {
-        if set_within_set(
-            ctx,
-            exhaled,
-            &[],
-            held,
-            WildcardAsks::AnyShare,
-            Effort::Probe,
-        )? {
+    let pc = exhaled.eval_pc();
+    for i in 0..heap.qp_chunks_of(kind).len() {
+        let mut left_of_it = |ctx: &mut VerifyContext<'_>, addr| {
+            let alone = heap.view(&pc).set_alone(ctx, kind, i, addr);
+            alone.total(ctx)
+        };
+        let (asks, effort) = (WildcardAsks::AnyShare, Effort::Probe);
+        if set_within(ctx, exhaled, &[], &mut left_of_it, asks, effort)? {
             return Ok(Some(i));
         }
     }
@@ -1016,8 +932,8 @@ pub(super) fn find_covering_qp(
 }
 
 /// Whether every location of which the set `q` at `caps` has a positive amount is one of
-/// which the set that `held` was produced as has one, too. What was taken from it, its scale
-/// and where it is held do not count. The calls of `q` are checked under `pc`.
+/// which the set that `held` was produced as has one, too. Its scale and where it is held do
+/// not count. The calls of `q` are checked under `pc`.
 ///
 /// The graph alone is asked: a caller goes on without the answer.
 pub(super) fn lies_within(
@@ -1034,7 +950,6 @@ pub(super) fn lies_within(
     let whole = QuantChunk::unconditional(SetBody {
         caps: unscaled(&held.caps),
         pc: Cube::from(&held.eval_pc()[..]),
-        taken: Rc::from([]),
         ..(**held).clone()
     });
     let mut caps = unscaled(caps);
@@ -1049,7 +964,7 @@ pub(super) fn lies_within(
             let holds = |ctx: &mut VerifyContext<'_>, there: &ChunkPerm| {
                 let there = PermSum::of(there);
                 let asks = WildcardAsks::AnyShare;
-                prove_sufficient_aligned(ctx, &there, &part.perm, asks, &[], Effort::Probe)
+                prove_sufficient(ctx, &there, part.perm, asks, &[], Effort::Probe)
             };
             // Mostly the two go over the same things, and the binding is the same.
             // The inverses are known only where the set is held.
@@ -1060,27 +975,10 @@ pub(super) fn lies_within(
                     return Ok(true);
                 }
             }
-            let there = qp_perm_at(ctx, &whole, part.addr)?;
+            let there = qp_perm_at(ctx, &whole, part.addr);
             Ok(holds(ctx, &there))
         })
     })
-}
-
-/// Whether `a` and `b` name the same locations with the same amounts, each
-/// within the other. What was taken from either counts, so a set that gave
-/// something away is not the same as its origin.
-pub(super) fn same_footprint(
-    ctx: &mut VerifyContext<'_>,
-    a: &QuantChunk,
-    b: &QuantChunk,
-    effort: Effort,
-) -> bool {
-    let within = |ctx: &mut VerifyContext<'_>, sub, held| {
-        set_within_set(ctx, sub, &[], held, WildcardAsks::ItsAmount, effort)
-            // The bodies evaluated once already, at their inhales.
-            .unwrap_or_else(|e| panic!("chunk set body failed to re-evaluate: {e:?}"))
-    };
-    within(ctx, a, b) && within(ctx, b, a)
 }
 
 /// Whether the exhaled set is covered by everything `heap` holds together: at
@@ -1094,7 +992,7 @@ pub(super) fn covered_by_sum(
 ) -> Result<bool, VerifyError> {
     let pc = exhaled.eval_pc();
     let mut held_at =
-        |ctx: &mut VerifyContext<'_>, addr| Ok(heap.view(&pc).all_shares(ctx, kind, addr)?.total());
+        |ctx: &mut VerifyContext<'_>, addr| heap.view(&pc).all_shares(ctx, kind, addr).total(ctx);
     set_within(
         ctx,
         exhaled,
@@ -1105,114 +1003,86 @@ pub(super) fn covered_by_sum(
     )
 }
 
-/// What the holder `at` of `before` gives up at `addr` when `demand` is split
-/// greedily over all holders there (`Shares::greedy_takes`); `0` when `demand` does
-/// not name `addr` or `at` does not hold it. Evaluated under `guard`, the
-/// exhale's path condition.
+/// `heap` after `exhaled` was taken from it, which it is known to have ([`covered_by_sum`]).
+/// `cover`: the chunk set that has it by itself, if one is known to.
 ///
-/// The amount of a demand at a `wildcard` is unknown: it is bounded here by
-/// what all holders held together ([`bound_wildcard_take`]), so the greedy
-/// split covers it and the location keeps a positive remainder.
-/// [`covered_by_sum`] proved that total positive wherever something is
-/// demanded, under the exhale's path condition, which `guard` extends. The assumption is
-/// that of [`bound_wildcard_take`].
-fn share_at(
-    ctx: &mut VerifyContext<'_>,
-    demand: &QuantChunk,
-    before: &Heap,
-    at: HolderAt,
-    addr: Id,
-    guard: &[(Id, Polarity)],
-) -> Result<Id, VerifyError> {
-    let zero = expr!(ctx, 0 / 1);
-    let d = qp_perm_at(ctx, demand, addr)?;
-    let kind = LocationKind::from_addr_type(&demand.q.loc_ty).expect("QP loc_ty must be Addr");
-    let shares = before.view(guard).all_shares(ctx, &kind, addr)?;
-    if demand.caps.is_wildcard() {
-        let total = shares.total().to_id(ctx);
-        bound_wildcard_take(ctx, &d, zero, total, guard);
-    }
-    let d = d.to_id(ctx);
-    let takes = shares.greedy_takes(ctx, d);
-    Ok(shares
-        .iter()
-        .position(|h| h.at == at)
-        .map_or(zero, |i| takes[i]))
-}
-
-/// Take the exhaled set from all holders together, after [`covered_by_sum`]
-/// proved they hold enough. The split is greedy in `View::all_shares` order: a
-/// single chunk gives up its share at its own address at once; a held set
-/// records a [`Taken::Share`], evaluated at each later lookup.
-pub(super) fn take_spread(
+/// When the exhale takes everything that a set was given, and no more (the usual hand-off of a
+/// whole set to a loop or a callee), that set is dropped instead ([`handed_over`]).
+pub(super) fn take_quantified(
     ctx: &mut VerifyContext<'_>,
     heap: &Heap,
     kind: &LocationKind,
+    cover: Option<usize>,
     exhaled: QuantChunk,
 ) -> Result<Heap, VerifyError> {
-    let pc = exhaled.eval_pc();
-    let mut out = heap.clone();
-    for c in heap.chunks_of(kind) {
-        let take = share_at(ctx, &exhaled, heap, HolderAt::Chunk(c.addr), c.addr, &pc)?;
-        let take = exhaled.gate(ctx, ChunkPerm::leaf(take));
-        // Taken from the bare amount, the remainder keeping the chunk's presence.
-        let rest =
-            c.map_perm(|held| crate::verify::heap::algebra::perm_sub_aligned(ctx, held, &take));
-        out = out.with_chunk(kind, rest);
+    let sets = match cover {
+        Some(i) => i..i + 1,
+        None => 0..heap.qp_chunks_of(kind).len(),
+    };
+    for i in sets {
+        if handed_over(ctx, heap, kind, i, cover.is_some(), &exhaled)? {
+            return Ok(heap.with_qp_chunk_removed(kind, i));
+        }
     }
-    for (i, set) in heap.qp_chunks_of(kind).iter().enumerate() {
-        let set = set.with_taken_by(
-            ctx,
-            &exhaled,
-            Taken::Share {
-                demand: exhaled.clone(),
-                before: heap.clone(),
-                holder: i,
-                pc: pc.as_slice().into(),
-            },
-        );
-        out = out.with_qp_chunk_replaced(kind, i, set);
-    }
-    Ok(out)
+    let wildcard = exhaled.caps.is_wildcard();
+    let take = exhaled.with_body(Taking {
+        time: Stamp::now(ctx),
+        what: Taken::Set {
+            body: Box::new(SetBody::clone(&exhaled)),
+            before: wildcard.then(|| Box::new(heap.clone())),
+        },
+    });
+    Ok(heap.with_take(kind, take))
 }
 
-/// `heap` after `exhaled` was taken from the `i`th chunk set of `kind`, which is known to
-/// cover it ([`find_covering_qp`]).
+/// Whether the set `i` and the take of `exhaled` can be dropped together: a give and a take that
+/// are equal at every location. This has to be so wherever the heap exists, not only under the
+/// exhale's own path condition: `exhale b ==> (forall ..)` takes nothing where `b` is false, and
+/// the heap goes on there, too.
 ///
-/// When the exhale takes everything the set still holds (the usual hand-off
-/// of a whole set to a loop or a callee), the set is dropped instead: it holds
-/// no permission, so nothing can be read through it, and later unions and
-/// reads do not have to look past it. This has to be so wherever the heap exists,
-/// not only under the exhale's own path condition: `exhale b ==> (forall ..)` takes
-/// nothing where `b` is false, and the heap goes on there, too.
-pub(super) fn take_from_qp(
+/// The heap is then one that never had the set, and that has to be a possible one: at each take
+/// since the set came the others had enough. If the set has enough `alone`, with these takes
+/// counted against it, then they took nothing at its locations.
+///
+/// "Equal" is two questions, each about the locations of which the one has something: that the
+/// other has as much there. So one that has nothing where the other has something is found. If the
+/// set has enough `alone`, one of the two is answered.
+///
+/// Each question is a probe: on `false` the set stays, and the take is recorded.
+fn handed_over(
     ctx: &mut VerifyContext<'_>,
     heap: &Heap,
     kind: &LocationKind,
     i: usize,
-    exhaled: QuantChunk,
-) -> Heap {
-    let held = &heap.qp_chunks_of(kind)[i];
-    // A probe: on `false` the set stays, with the take recorded.
-    let emptied = set_within_set(
-        ctx,
-        held,
-        &heap.region,
-        &exhaled,
-        WildcardAsks::ItsAmount,
-        Effort::Probe,
-    )
-    // The body evaluated once already, at its inhale.
-    .unwrap_or_else(|e| panic!("chunk set body failed to re-evaluate: {e:?}"));
-    if emptied {
-        return heap.with_qp_chunk_removed(kind, i);
+    alone: bool,
+    exhaled: &QuantChunk,
+) -> Result<bool, VerifyError> {
+    let set = &heap.qp_chunks_of(kind)[i];
+    let (asks, effort) = (WildcardAsks::ItsAmount, Effort::Probe);
+    let of = |set: &QuantChunk| {
+        let set = set.clone();
+        move |ctx: &mut VerifyContext<'_>, addr| PermSum::of(&qp_perm_at(ctx, &set, addr))
+    };
+    if !set_within(ctx, set, &heap.region, &mut of(exhaled), asks, effort)? {
+        return Ok(false);
     }
-    let mut exhaled = exhaled;
-    // The exhaled set's values are the held set's. Recorded as taken, it is
-    // never read by its recipe.
-    exhaled.value_map = Value::plain(held.value_map.id);
-    let held = held.with_taken_by(ctx, &exhaled, Taken::Set(SetBody::clone(&exhaled)));
-    heap.with_qp_chunk_replaced(kind, i, held)
+    if alone {
+        return Ok(true);
+    }
+    if !set_within(ctx, exhaled, &heap.region, &mut of(set), asks, effort)? {
+        return Ok(false);
+    }
+    for take in heap.takes_of(kind).iter().filter(|t| t.after(set.since())) {
+        let then = heap.until(kind, take.time);
+        let mut held_at = |ctx: &mut VerifyContext<'_>, addr| {
+            let everybody = then.view(&then.region).all_shares(ctx, kind, addr);
+            everybody.total(ctx)
+        };
+        if !set_within(ctx, set, &heap.region, &mut held_at, asks, effort)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The chunk set of `q` with its captured temps already resolved to `caps`:
@@ -1243,12 +1113,11 @@ pub(super) fn quant_chunk_from_caps(
     // One binding per location: assume the inverse axiom that names it.
     let inv = mint_and_assume_inverse_axiom(ctx, q, &caps, pc_lits)?;
     Ok(QuantChunk::unconditional(SetBody {
-        origin: SetId::fresh(ctx),
+        stamp: Stamp::now(ctx),
         q: q.clone(),
         caps,
         inv,
         pc: pc_lits.into(),
-        taken: Rc::from([]),
         value_map,
     }))
 }

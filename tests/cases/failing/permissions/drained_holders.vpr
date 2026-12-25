@@ -1,0 +1,92 @@
+// Counterpart of passing/permissions/drained_holders.vpr: what a take from several
+// holders leaves, and where. Each member claims more than is left on one path, or
+// less than is left.
+
+field f: Int
+
+// `r` is `x` on one path and `y` on the other. What `x.f` gives counts only where
+// `r == x`, so on `!b` it is `y.f` that is gone.
+method gives_where_it_sits(x: Ref, y: Ref, b: Bool)
+  requires acc(x.f) && acc(y.f)
+{
+  var r: Ref
+  if (b) { r := x } else { r := y }
+  exhale acc(r.f)
+  exhale !b ==> acc(y.f) //~ ERROR: insufficient permission
+}
+
+// The new location is held on `b` only, and comes before `x.f`. What it gives counts
+// only there, so on `!b` it is `x.f` that is gone.
+method gives_where_it_is_held(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  var r: Ref
+  if (b) { r := new(f) } else { r := x }
+  exhale acc(x.f)
+  inhale acc(x.f)
+  exhale acc(r.f)
+  exhale !b ==> acc(x.f, 1/100) //~ ERROR: insufficient permission
+}
+
+// On `b` the new location gave, so `x.f` is still held there.
+method keeps_where_it_does_not_sit(x: Ref, b: Bool)
+  requires acc(x.f)
+{
+  var r: Ref
+  if (b) { r := new(f) } else { r := x }
+  exhale acc(r.f)
+  assert b ==> perm(x.f) == none //~ ERROR: assertion failed
+}
+
+// Two halves empty the location on either path.
+method no_third_half(b: Bool)
+{
+  var r: Ref
+  if (b) { r := new(f) } else { r := new(f) }
+  exhale acc(r.f, 1/2)
+  exhale acc(r.f, 1/2)
+  exhale acc(r.f, 1/2) //~ ERROR: insufficient permission
+}
+
+// Emptied where `x == y`, `x.f` is not held on every path after the branch.
+method empty_after_join(x: Ref, y: Ref)
+  requires acc(x.f)
+{
+  if (x == y) { exhale acc(y.f) }
+  exhale acc(x.f) //~ ERROR: insufficient permission
+}
+
+// Both holders sit at `r` on the same path and hold `write` together, no more.
+method partly_from_two(x: Ref, y: Ref, r: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  exhale r == x && r == y ==> acc(r.f, 1/2)
+  exhale r == x && r == y ==> acc(r.f, 1/2)
+  exhale r == x && r == y ==> acc(r.f, 1/2) //~ ERROR: insufficient permission
+}
+
+method split_between_two(x: Ref, y: Ref, r: Ref)
+  requires acc(x.f, 1/2) && acc(y.f, 1/2)
+{
+  exhale r == x && r == y ==> acc(r.f, 3/4)
+  exhale r == x && r == y ==> acc(r.f, 1/2) //~ ERROR: insufficient permission
+}
+
+// The value of the emptied chunk is not the one of the permission inhaled after it.
+method forgets_the_value(x: Ref, y: Ref)
+  requires acc(x.f) && x.f == 1
+{
+  if (x == y) {
+    exhale acc(y.f)
+    inhale acc(y.f)
+    assert x.f == 1 //~ ERROR: assertion failed
+  }
+}
+
+method set_beside_chunk(s: Set[Ref], x: Ref)
+  requires x in s && acc(x.f, 1/2)
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, 1/2)
+{
+  exhale acc(x.f, 3/4)
+  exhale acc(x.f, 1/2) //~ ERROR: insufficient permission
+}

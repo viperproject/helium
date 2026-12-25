@@ -1,0 +1,134 @@
+// Two chunks that turn out to be one location are made one when the next permission for it comes
+// in. All of the location was given away before, so what they stand for is an old value, and the
+// permission that comes in brings the new one. The chunk for the two must not count as newer.
+// `x == y` is stated only after the exhale, and what comes back may be nothing by its terms.
+
+field f: Int
+predicate P(x: Ref) { acc(x.f) }
+
+method bad_single(x: Ref, y: Ref, z: Ref, p: Perm)
+    requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 1 && p >= none
+{
+    inhale perm(z.f) == write
+    exhale acc(z.f)
+    inhale x == y
+    assert y == x
+    inhale acc(x.f, p)
+    inhale p > none
+    assert x.f == 1 //~ ERROR: assertion failed
+}
+
+method bad_condition(x: Ref, y: Ref, z: Ref, c: Bool)
+    requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 1
+{
+    inhale perm(z.f) == write
+    exhale acc(z.f)
+    inhale x == y
+    assert y == x
+    inhale c ==> acc(x.f) && x.f == 2
+    inhale c
+    assert false //~ ERROR: assertion failed
+}
+
+method bad_set(x: Ref, y: Ref, z: Ref, s: Set[Ref], c: Bool)
+    requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 1
+    requires z in s && (forall q: Ref :: { q in s } q in s ==> q == z)
+{
+    inhale perm(z.f) == write
+    exhale forall q: Ref :: { q in s } q in s ==> acc(q.f)
+    inhale x == y
+    assert y == x
+    inhale c ==> acc(x.f)
+    inhale c
+    assert x.f == 1 //~ ERROR: assertion failed
+}
+
+method bad_predicate(x: Ref, y: Ref, z: Ref, c: Bool)
+    requires acc(P(x), 1/2) && acc(P(y), 1/2)
+{
+    var v: Int := unfolding acc(P(x), 1/2) in x.f
+    inhale perm(P(z)) >= write
+    exhale P(z)
+    inhale x == y
+    assert y == x
+    inhale c ==> P(x)
+    inhale c
+    assert (unfolding P(x) in x.f) == v //~ ERROR: assertion failed
+}
+
+// The equality is known only where the branches meet.
+method bad_join(x: Ref, y: Ref, z: Ref, c: Bool, d: Bool)
+    requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 1
+{
+    inhale perm(z.f) == write
+    exhale acc(z.f)
+    if (d) { inhale x == y } else { inhale y == x }
+    assert x == y
+    inhale c ==> acc(x.f)
+    inhale c
+    assert x.f == 1 //~ ERROR: assertion failed
+}
+
+// The two chunks are made one when a loop gives its invariant back to what was held beside it.
+method bad_loop(x: Ref, y: Ref, z: Ref, c: Bool)
+    requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 1
+{
+    inhale perm(z.f) == write
+    exhale acc(z.f)
+    inhale c ==> acc(x.f)
+    var i: Int := 0
+    while (i < 3)
+        invariant c ==> acc(x.f)
+    {
+        if (c) { x.f := 2 }
+        i := i + 1
+        inhale x == y
+    }
+    inhale x == y
+    inhale c
+    assert x.f == 1 //~ ERROR: assertion failed
+}
+
+// The gap is found by the solver, which ties `x` to `z`.
+method bad_by_z3(x: Ref, z: Ref, s: Set[Ref], b: Bool, c: Bool, d: Bool, e: Bool, p: Perm)
+{
+    inhale p >= none
+    if (!e || (b && c)) {
+        inhale acc(x.f, 1/8 + (!c ? p : none))
+        inhale perm(x.f) > none ==> x.f == 1
+    } else {
+        inhale acc(z.f, d ? 3/4 : 1/4)
+    }
+    inhale forall r: Ref :: { r in s } r in s ==> acc(r.f, d ? 3/4 : 1/4)
+    inhale perm(z.f) == write
+    exhale acc(z.f, write)
+    inhale acc(z.f, !e ? 1/4 : none)
+    inhale !e
+    inhale z.f == 10
+    assert false //~ ERROR: assertion failed
+}
+
+method ok(x: Ref, y: Ref, z: Ref, c: Bool)
+    requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 1
+{
+    inhale perm(z.f) == write
+    exhale acc(z.f)
+    inhale x == y
+    assert y == x
+    inhale c ==> acc(x.f) && x.f == 2
+    inhale c
+    assert x.f == 2 && perm(x.f) == write
+}
+
+// What stays after a part was given away keeps its value.
+method ok_part(x: Ref, y: Ref, z: Ref, c: Bool)
+    requires acc(x.f, 1/2) && acc(y.f, 1/2) && x.f == 1
+{
+    inhale perm(z.f) == write
+    exhale acc(z.f, 1/2)
+    inhale x == y
+    assert y == x
+    inhale c ==> acc(x.f, 1/2)
+    inhale c
+    assert x.f == 1
+}
