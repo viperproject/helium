@@ -119,7 +119,7 @@ pub(crate) struct Saturation {
 /// Actions write to the host directly, not to a buffer applied after the run,
 /// because later ones of the same run rely on what earlier ones wrote: the
 /// [`Pending`](host::Pending) terms, so that two matches building one term get
-/// one id; [`Host::first_time`], so that one instance is built once; and the
+/// one id; [`Host::taken_at`], so that one instance is built once; and the
 /// unions and values, which the constructors fold by. The tables are the other
 /// way around: an action reads them as the run found them ([`StateRows`]).
 ///
@@ -327,14 +327,6 @@ impl<'b> EGraph<'b> {
         db.with_execution_state(None, |state| tables.insert(state, table, row));
         db.flush_updates_no_rebuild();
         self.settled = None;
-    }
-
-    /// State that the address functions `funcs` are injective.
-    pub(crate) fn mark_injective(&mut self, funcs: impl IntoIterator<Item = FuncId>) {
-        for f in funcs {
-            let head = self.symbols().head(Head::Func(f));
-            self.insert(Table::Address, &[Id(head.0), Id(0)]);
-        }
     }
 
     /// State that the functions `funcs` read value maps.

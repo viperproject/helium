@@ -1,6 +1,7 @@
 //! Keeping the solver's facts up to date with the e-graph.
 
-use super::classes::{class_const, class_fact};
+use super::classes::{class_const, class_consts, class_fact};
+use super::injective::inverse_facts;
 use super::instantiate::instantiate_coll_axioms;
 use super::nodes::symbol_to_smt;
 use super::unique::{assert_global_unique_sorts, assert_unique_sort};
@@ -56,6 +57,15 @@ pub(super) fn sync_facts(ctxt: &mut VerifyContext) {
         }
         let fact = class_fact(ctxt, id, &expr);
         ctxt.smt.assert(&fact);
+        if let Symbolic::FuncApp(f, tys, args) = &node
+            && !ctxt.egraph.symbols().injective_positions(*f).is_empty()
+        {
+            let args = class_consts(ctxt, args);
+            let value = class_const(ctxt, id);
+            for fact in inverse_facts(ctxt, *f, tys, &args, &value) {
+                ctxt.smt.assert(&fact);
+            }
+        }
     }
     ctxt.smt.max_node_id = end;
 

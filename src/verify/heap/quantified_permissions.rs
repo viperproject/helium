@@ -32,9 +32,8 @@
 //! and the binder equalities are the goals.
 //!
 //! The injectivity antecedent compares the **addresses**, as Viper does.
-//! Address functions are injective (`address-injectivity`), so
-//! the prover gets the arguments' equality (`e(xs)`, the receiver of a field,
-//! the argument tuple of a predicate) from it.
+//! Address functions are injective, so the prover gets the arguments' equality
+//! (`e(xs)`, the receiver of a field, the argument tuple of a predicate) from it.
 
 use crate::verify::egraph::Id;
 use std::rc::Rc;
@@ -141,8 +140,8 @@ fn check_well_formed_in_scratch(
     let x2 = fresh_binders(ctx, q);
     let i2 = eval_qp_instance(ctx, caps, q, &x2, pc)?;
 
-    // Same location: the address functions are injective
-    // (`address-injectivity`), so this gives the arguments' equality.
+    // Same location: the address functions are injective, so this gives the
+    // arguments' equality.
     let same = expr!(ctx, { i1.addr } == { i2.addr });
     // `0 < p'(xs)` can hold only on an arm with a non-zero leaf, so the
     // antecedent is split into one case per pair of arms. pc ++ antecedents:
@@ -932,8 +931,7 @@ fn bound_wildcard_take(
 }
 
 /// `perm` where the address `at` is `addr`, `0` elsewhere; no gate when they are
-/// one e-class. Address functions are injective
-/// (`address-injectivity`), so the gate reduces to the arguments.
+/// one e-class. Address functions are injective, so the gate reduces to the arguments.
 fn gate_at(ctx: &mut VerifyContext<'_>, perm: ChunkPerm, at: Id, addr: Id) -> ChunkPerm {
     if ctx.egraph.find(at) == ctx.egraph.find(addr) {
         return perm;

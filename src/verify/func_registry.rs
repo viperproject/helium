@@ -24,7 +24,7 @@ use std::{fmt::Debug, hash::Hash, sync::Arc};
 use crate::verify::egraph::symbols::{Role, Symbols};
 use crate::verify::heap::LocationKind;
 use crate::verify::lang::FuncId;
-use crate::vmir::{Declaration, MemberId, Opening, Program, Type};
+use crate::vmir::{Declaration, Function, MemberId, Opening, Program, Type};
 
 #[derive(Debug, Clone, Copy)]
 pub enum FuncKind {
@@ -152,10 +152,13 @@ pub struct FuncRegistry {
     /// Display names for minted ids (which are outside the interner).
     names: HashMap<FuncId, String>,
     /// What the structural rules know of each function: the constructors, testers
-    /// and projections of every ADT, and the unique constants. Complete once
-    /// [`FuncRegistry::new`] returns, because the interner built from it
-    /// ([`Self::symbols`]) is shared by every e-graph of the program.
+    /// and projections of every ADT, the unique constants, and the functions with
+    /// injective parameters. Complete once [`FuncRegistry::new`] returns, because the
+    /// interner built from it ([`Self::symbols`]) is shared by every e-graph of the
+    /// program.
     roles: HashMap<FuncId, Role>,
+    /// The functions that are the precondition or the postcondition of another.
+    contracts: HashSet<FuncId>,
     /// The program's interner, made on first use.
     symbols: std::sync::OnceLock<Arc<Symbols>>,
     /// The ids of every `unique` domain function (`vmir::Function::unique`).
@@ -218,7 +221,7 @@ impl FuncRegistry {
             next: program.decls.len(),
             ..Self::empty()
         };
-        let contracts: HashSet<MemberId> = (program.decls.iter())
+        registry.contracts = (program.decls.iter())
             .filter_map(|decl| match decl {
                 Declaration::Function(f) => Some(f),
                 _ => None,
@@ -227,6 +230,7 @@ impl FuncRegistry {
                 let ensures = f.ensures.iter().map(|ensures| ensures.member);
                 f.requires.into_iter().chain(ensures)
             })
+            .map(func_id_for_member)
             .collect();
         for (id, decl) in program.decls.iter_enumerated() {
             // Declaration-backed ids are never minted: `func_id_for_member` reuses
@@ -245,9 +249,7 @@ impl FuncRegistry {
                         registry.unique_fns.insert(func);
                         registry.roles.insert(func, Role::Unique);
                     }
-                    if contracts.contains(&id) {
-                        registry.roles.insert(func, Role::Contract);
-                    }
+                    registry.mark_injective(func, f, program.name(id));
                     // The uninterpreted functions are recorded explicitly now; every other
                     // function's `f%pre` is minted lazily by `fn_pre_token`, so the ids
                     // of the tokens actually used keep their first-use order.
@@ -277,6 +279,21 @@ impl FuncRegistry {
         registry
     }
 
+    /// Record the injective parameters of `f`, if it has any.
+    fn mark_injective(&mut self, func: FuncId, f: &Function, name: &str) {
+        let positions: Box<[usize]> = f.params.injective_positions().collect();
+        if positions.is_empty() {
+            return;
+        }
+        assert!(
+            f.body.is_none() && f.requires.is_none() && f.ensures.is_none(),
+            "function `{name}` has injective parameters, so it must not have a body or a contract"
+        );
+        let all = positions.len() == f.params.len();
+        let role = Role::Injective { positions, all };
+        self.roles.insert(func, role);
+    }
+
     /// An allocator with no ADT heads: only the builtin `Option` ids, names and
     /// roles. The base [`FuncRegistry::new`] builds on; also used directly by
     /// tests / programs without ADTs.
@@ -288,12 +305,11 @@ impl FuncRegistry {
         names.insert(BUILTIN_OPTION_IS_SOME, "Option::Some?".to_string());
         names.insert(BUILTIN_OPTION_IS_NONE, "Option::None?".to_string());
 
-        let ctors: Arc<[FuncId]> = Arc::from([BUILTIN_OPTION_SOME, BUILTIN_OPTION_NONE]);
         let mut roles = HashMap::default();
         add_roles(
             &mut roles,
             BUILTIN_OPTION_HEAD,
-            &ctors,
+            &[BUILTIN_OPTION_SOME, BUILTIN_OPTION_NONE],
             &[BUILTIN_OPTION_IS_SOME, BUILTIN_OPTION_IS_NONE],
             &[vec![BUILTIN_OPTION_VALUE], vec![]],
         );
@@ -352,6 +368,7 @@ impl FuncRegistry {
             fn_value_map: Default::default(),
             names,
             roles,
+            contracts: HashSet::default(),
             symbols: Default::default(),
             unique_fns: HashSet::default(),
             recipes: Default::default(),
@@ -715,7 +732,7 @@ impl FuncRegistry {
     /// The program's interner, with the role of every function known to the
     /// structural rules.
     pub(crate) fn symbols(&self) -> Arc<Symbols> {
-        let make = || Arc::new(Symbols::new(self.roles.clone()));
+        let make = || Arc::new(Symbols::new(self.roles.clone(), self.contracts.clone()));
         Arc::clone(self.symbols.get_or_init(make))
     }
 
@@ -773,7 +790,7 @@ impl FuncRegistry {
             });
             projections.push(accessors.collect());
         }
-        add_roles(&mut self.roles, head, &ctors.into(), &testers, &projections);
+        add_roles(&mut self.roles, head, &ctors, &testers, &projections);
     }
 
     fn mint(&mut self, name: String, kind: FuncKind) -> FuncId {
@@ -802,7 +819,7 @@ pub fn func_id_for_member(member: MemberId) -> FuncId {
 fn add_roles(
     roles: &mut HashMap<FuncId, Role>,
     adt: MemberId,
-    ctors: &Arc<[FuncId]>,
+    ctors: &[FuncId],
     testers: &[FuncId],
     projections: &[Vec<FuncId>],
 ) {
@@ -814,14 +831,7 @@ fn add_roles(
                 projections: fields.as_slice().into(),
             },
         );
-        roles.insert(
-            tester,
-            Role::Tester {
-                adt,
-                ctor,
-                ctors: Arc::clone(ctors),
-            },
-        );
+        roles.insert(tester, Role::Tester { adt, ctor });
         roles.extend(fields.iter().map(|&f| (f, Role::Projection)));
     }
 }

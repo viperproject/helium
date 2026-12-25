@@ -81,7 +81,7 @@ impl FieldTranslator<'_, Metaed> {
             vmir::Function {
                 ty_params: 0.into(),
                 name,
-                params: vec![vmir::Type::Ref].into(),
+                params: vmir::Params::injective([vmir::Type::Ref]),
                 ret,
                 body: None,
                 requires: None,

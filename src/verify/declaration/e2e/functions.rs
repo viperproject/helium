@@ -91,3 +91,121 @@ method m()
     assert!(!has_token("plain"));
     assert!(!has_token("hidden#ensures"));
 }
+
+/// Marks set by hand on a domain function. Viper has no way to write them.
+#[test]
+fn a_mark_makes_a_parameter_injective() {
+    let program = lower(
+        r#"
+domain D {
+  function pair(first: Int, second: Int): D
+  function wrap(n: Int): D
+  function unwrap(d: D): D
+  axiom { forall n: Int :: { unwrap(wrap(n)) } unwrap(wrap(n)) == pair(n, 0) }
+}
+
+method first(a: Int, b: Int, x: Int, y: Int)
+  requires pair(a, x) == pair(b, y)
+{
+  assert a == b
+}
+
+method second(a: Int, b: Int, x: Int, y: Int)
+  requires pair(a, x) == pair(b, y)
+{
+  assert x == y
+}
+
+method set_of_two(a: Int, b: Int, x: Int)
+  requires a != b
+{
+  assert |Set(pair(a, x), pair(b, x))| == 2
+}
+
+method through_a_branch(a: Int, b: Int, x: Int, k: Bool)
+  requires a != b && pair(a, x) == (k ? pair(a, x) : pair(b, x))
+{
+  assert k
+}
+
+// The solver needs the inverse of each application it is told of.
+method by_cases(a: Int, b: Int, c: Int, d: Int, x: Int, z: D)
+  requires a != c && a != d && b != c && b != d
+  requires z == pair(a, x) || z == pair(b, x)
+  requires z == pair(c, x) || z == pair(d, x)
+{
+  assert false
+}
+
+// It needs the inverse of `pair(a, 0)`, too, which it builds itself from the axiom.
+method by_cases_of_an_axiom(a: Int, b: Int, c: Int, z: D)
+  requires a != c && b != c
+  requires z == wrap(a) || z == wrap(b)
+  requires unwrap(z) == pair(c, 0)
+{
+  assert false
+}
+"#,
+    );
+    let mut marked = program.clone();
+    let pair = marked.id("pair").unwrap();
+    let vmir::Declaration::Function(f) = &mut marked.decls[pair] else {
+        panic!("a domain function is a function");
+    };
+    f.params.mark_injective(0);
+    for name in [
+        "first",
+        "set_of_two",
+        "through_a_branch",
+        "by_cases",
+        "by_cases_of_an_axiom",
+    ] {
+        assert!(verify_named_method(&program, name).is_err(), "{name}");
+        verify_named_method(&marked, name).unwrap();
+    }
+    assert!(verify_named_method(&marked, "second").is_err());
+}
+
+/// What a function is known for does not depend on whether another one has it as its
+/// precondition.
+#[test]
+fn a_contract_keeps_its_injective_parameters() {
+    let mut program = lower(
+        r#"
+domain D {
+  function q(b: Bool): Bool
+}
+
+function uses(b: Bool): Int
+
+method m(a: Bool, b: Bool)
+  requires q(a) == q(b)
+{
+  assert a == b
+}
+"#,
+    );
+    let [q, uses] = ["q", "uses"].map(|name| program.id(name).unwrap());
+    let vmir::Declaration::Function(f) = &mut program.decls[uses] else {
+        panic!("a function is declared as one");
+    };
+    f.requires = Some(q);
+    assert!(verify_named_method(&program, "m").is_err());
+    let vmir::Declaration::Function(f) = &mut program.decls[q] else {
+        panic!("a domain function is a function");
+    };
+    f.params.mark_injective(0);
+    verify_named_method(&program, "m").unwrap();
+}
+
+#[test]
+#[should_panic(expected = "function `f` has injective parameters")]
+fn a_function_with_a_body_cannot_have_injective_parameters() {
+    let mut program = lower("function f(n: Int): Bool { n > 0 } method m() { assert f(1) }");
+    let f = program.id("f").unwrap();
+    let vmir::Declaration::Function(f) = &mut program.decls[f] else {
+        panic!("a function is declared as one");
+    };
+    f.params.mark_injective(0);
+    let _ = verify_named_method(&program, "m");
+}

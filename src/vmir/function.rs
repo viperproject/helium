@@ -79,23 +79,63 @@ pub struct FunctionBody {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Params(Vec<Type>);
+struct Param {
+    ty: Type,
+    injective: bool,
+}
 
+/// The types of a function's parameters, and which of them are **injective**: two
+/// applications of the function (with the same type arguments) that are equal have
+/// equal arguments there. So `f(a, x) == f(b, y)` gives `a == b` if the first
+/// parameter of `f` is injective, whatever is known of the second.
+///
+/// This is an assumption about the function, like an axiom, and nobody proves it: a
+/// wrong mark proves `false`, for example one on a function from `Int` to `Bool`. A
+/// function with a body, a precondition or a postcondition cannot have marks. The
+/// translator marks every parameter of the location of a field or predicate, and no
+/// others.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Params(Vec<Param>);
+
+/// None of them is injective.
 impl From<Vec<Type>> for Params {
     fn from(v: Vec<Type>) -> Self {
-        Self(v)
+        v.into_iter().collect()
     }
 }
 
+/// None of them is injective.
 impl FromIterator<Type> for Params {
     fn from_iter<I: IntoIterator<Item = Type>>(iter: I) -> Self {
-        Self(iter.into_iter().collect())
+        Self::new(iter, false)
     }
 }
 
 impl Params {
-    pub fn iter(&self) -> std::slice::Iter<'_, Type> {
-        self.0.iter()
+    fn new(types: impl IntoIterator<Item = Type>, injective: bool) -> Self {
+        let param = |ty| Param { ty, injective };
+        Self(types.into_iter().map(param).collect())
+    }
+
+    /// Parameters of these types, all of them injective.
+    pub fn injective(types: impl IntoIterator<Item = Type>) -> Self {
+        Self::new(types, true)
+    }
+
+    /// Mark the parameter at `position` as injective, in a program that does not come
+    /// from the translator.
+    pub fn mark_injective(&mut self, position: usize) {
+        self.0[position].injective = true;
+    }
+
+    /// The positions of the injective parameters.
+    pub fn injective_positions(&self) -> impl Iterator<Item = usize> {
+        (0..self.len()).filter(|&i| self.0[i].injective)
+    }
+
+    /// The types of the parameters.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Type> + Clone {
+        self.0.iter().map(|param| &param.ty)
     }
     pub fn len(&self) -> usize {
         self.0.len()
@@ -194,7 +234,10 @@ impl Display for VmirDisplay<'_, &'_ Params> {
             if i > 0 {
                 write!(f, ", ")?;
             }
-            write!(f, "e{i}: {}", self.with(param))?;
+            if param.injective {
+                write!(f, "injective ")?;
+            }
+            write!(f, "e{i}: {}", self.with(&param.ty))?;
         }
         write!(f, ")")
     }

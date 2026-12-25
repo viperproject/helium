@@ -1848,18 +1848,6 @@ fn decls_qp_kinds(
     out
 }
 
-/// The functions that give a location. Only these are injective.
-fn decls_addr_funcs(
-    decls: &typed_index_collections::TiVec<MemberId, vmir::Declaration>,
-) -> impl Iterator<Item = crate::verify::lang::FuncId> {
-    decls.iter_enumerated().filter_map(|(id, d)| match d {
-        vmir::Declaration::Function(f) if matches!(f.ret, Type::Addr { .. }) => {
-            Some(crate::verify::func_registry::func_id_for_member(id))
-        }
-        _ => None,
-    })
-}
-
 fn decls_use_coll(
     decls: &typed_index_collections::TiVec<MemberId, vmir::Declaration>,
     kind: CollKind,
@@ -1981,9 +1969,8 @@ fn ground_timed<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// The axioms that hold in every unit of the program: the domain axioms, the
-/// collection and value-map axioms the program's declarations call for, and
-/// which address functions are injective. Nothing here depends on which units were
-/// verified before, so [`unit_context`] assumes it once.
+/// collection and value-map axioms the program's declarations call for. Nothing here
+/// depends on which units were verified before, so [`unit_context`] assumes it once.
 ///
 /// An axiom's ground call states its callee's `f%pre` token, under the conditions
 /// in front of the call, whether or not the callee is verified yet (no `fn_certs`
@@ -2054,12 +2041,6 @@ fn assume_program_axioms(
     if !qp_kinds.is_empty() {
         ctx.egraph.rebuild();
     }
-    // Location functions are injective
-    // (`address-injectivity`): `a != b` decides `f(a) != f(b)`,
-    // which value maps (a read after a write), single takes from a chunk set
-    // and the aliasing gates of single chunks compare.
-    let addr_funcs = decls_addr_funcs(&program.decls);
-    ctx.egraph.mark_injective(addr_funcs);
     Ok(())
 }
 

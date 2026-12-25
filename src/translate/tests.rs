@@ -92,7 +92,7 @@ method add(this: Ref, other: Ref) returns (res: Ref)
     let vmir::Declaration::Function(loc) = &p.decls[pred_id] else {
         panic!("an abstract predicate's location must be a Function");
     };
-    assert_eq!(loc.params, vec![vmir::Type::Ref].into());
+    assert_eq!(loc.params, vmir::Params::injective([vmir::Type::Ref]));
     assert_eq!(
         loc.ret,
         vmir::Type::addr(group, vmir::Type::domain(snap_id), vmir::Bound::Unbounded),
