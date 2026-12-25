@@ -1,6 +1,7 @@
 //! Lower `typed::TypedPureExp<Ext>` into VMIR `PureInst` chains.
 
 use crate::dhash::HashMap;
+use crate::position::Position;
 use crate::viper::annotations::InstDepth;
 
 use lasso::Spur;
@@ -198,6 +199,16 @@ pub(super) fn bind_let<Ext: PureExt>(
 }
 
 pub(crate) fn lower<Ext: PureExt>(
+    b: &TranslationContext<'_>,
+    env: &HashMap<Spur, Val>,
+    sink: &mut Sink,
+    hctx: HeapCtx<'_>,
+    exp: &typed::TypedPureExp<Ext>,
+) -> Result<Val, TranslationError> {
+    sink.at(exp.pos, |sink| lower_kind(b, env, sink, hctx, exp))
+}
+
+fn lower_kind<Ext: PureExt>(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
     sink: &mut Sink,
@@ -821,7 +832,7 @@ fn lower_func_app<Ext: PureExt>(
     } else if let Some(req_id) = requires {
         // Heap-free: assert `f#requires(args)` before the call.
         let check = call_contract(sink, req_id, req_args);
-        sink.emit_assert(check);
+        sink.with_origin(vmir::Origin::FunctionPre, |sink| sink.emit_assert(check));
     }
     // No use-site `assume f#ensures(..)`: the postcondition is delivered by the
     // verifier as a guarded rewrite keyed on `f` (the pre-token is the passed
@@ -1075,6 +1086,8 @@ fn lower_forall<Ext: PureExt>(
     // Lower the body in an inner sink whose params (everything up to and including
     // the binders) occupy `Val::Temp(0..binder_base + n)`.
     let mut inner = Sink::new(binder_base + n, 0);
+    inner.pos = sink.pos;
+    inner.elsewhere = sink.elsewhere;
     let nested = hctx.in_quantifier;
     let hctx = HeapCtx {
         in_quantifier: true,
@@ -1580,7 +1593,8 @@ impl PureExt for typed::FuncEnsuresExt {
 /// symbol — see the facts replay in `verify::rewrite`.
 pub(crate) struct FnContract {
     pub requires: Option<vmir::MemberId>,
-    pub ensures: Option<vmir::MemberId>,
+    /// The postcondition, and where it stands.
+    pub ensures: Option<(vmir::MemberId, Position)>,
     pub params: Vec<Val>,
     pub is_caller: Option<Val>,
     /// The trailing snapshot param of a heap-dependent function, appended to the
@@ -1680,7 +1694,7 @@ pub(crate) fn lower_function_body(
     // the snapshot too (`(params ++ [result, s])`), so it can read the
     // precondition heap.
     if let Some(FnContract {
-        ensures: Some(ens),
+        ensures: Some((ens, pos)),
         params,
         is_caller,
         snap,
@@ -1692,6 +1706,7 @@ pub(crate) fn lower_function_body(
         args.extend(is_caller.clone());
         args.extend(snap.clone());
         sink.set_origin(vmir::Origin::FunctionPost);
+        sink.pos = Some(*pos);
         let check = call_contract(&mut sink, *ens, args);
         sink.emit_assert(check);
     }

@@ -33,9 +33,11 @@
 ## Checking verdicts
 
 - Helium stops at the first failure in a member. Put independent negative
-  checks in separate members and mark each intended failure on its line
-  with `//~ ERROR: <message>`. The suite does not check the line yet, so
-  confirm that the member verifies without that obligation.
+  checks in separate members and mark each intended failure with
+  `//~ ERROR: <message>` on the line that Helium reports. The suite compares
+  the line, but not which condition fails: if the line stands for several
+  (several `ensures`, `a && b`), confirm that the member verifies without the
+  one you mean.
 - To catch e-graph regressions that Z3 would hide, put `// suite: no-z3` on
   its own line in the case. Use `verify --suite` to reproduce the run.
 - Check new proofs for vacuity. Negate the goal or insert `assert false` at

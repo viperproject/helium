@@ -130,6 +130,10 @@ fn run_case(path: &Path) -> ExitCode {
             MemberStatus::Skipped { .. } => eprintln!("note: {member}: {status}"),
             // A failure continues on a second line with the instruction it
             // occurred at, which `diagnostics` skips.
+            MemberStatus::Failed(_, at) => {
+                let at = at.expect("a failure has a position");
+                eprintln!("error:{}: {member}: {status}", at.line);
+            }
             _ => eprintln!("error: {member}: {status}"),
         }
     }
@@ -142,11 +146,8 @@ fn run_case(path: &Path) -> ExitCode {
 
 /// Read back what [`run_case`] reported.
 ///
-/// TODO: Helium does not carry source positions through lowering, so a
-/// diagnostic has no line of its own. Each one is put on an annotation it
-/// satisfies, which leaves the annotation's line and enclosing declaration
-/// unchecked. Once `VerifyError` records a position, report that line and
-/// drop this pairing.
+/// A report without a line, such as a type error or a skipped member, is put on an
+/// annotation it satisfies, which leaves the line of that annotation unchecked.
 ///
 /// The pairing reads `//~ LEVEL: text` and `//~^ LEVEL: text` only. An
 /// annotation in another form that `ui_test` accepts stays unmatched.
@@ -166,11 +167,15 @@ fn diagnostics(path: &Path, stderr: &[u8]) -> Diagnostics {
         })
         .collect();
     let stderr_text = String::from_utf8_lossy(stderr);
-    let reports: Vec<(Level, &str)> = stderr_text
+    let reports: Vec<(Level, Option<usize>, &str)> = stderr_text
         .lines()
         .filter_map(|line| {
             let (level, message) = line.split_once(": ")?;
-            Some((level.parse().ok()?, message))
+            let (level, line) = match level.split_once(':') {
+                Some((level, line)) => (level, Some(line.parse().ok()?)),
+                None => (level, None),
+            };
+            Some((level.parse().ok()?, line, message))
         })
         .collect();
 
@@ -178,11 +183,13 @@ fn diagnostics(path: &Path, stderr: &[u8]) -> Diagnostics {
     // passes whenever some pairing satisfies every annotation.
     let fits: Vec<Vec<usize>> = reports
         .iter()
-        .map(|&(level, message)| {
+        .map(|&(level, line, message)| {
             (0..annotations.len())
                 .filter(|&index| {
-                    let (_, expected, text) = annotations[index];
-                    expected == level && message.contains(text)
+                    let (target, expected, text) = annotations[index];
+                    expected == level
+                        && line.is_none_or(|line| line == target)
+                        && message.contains(text)
                 })
                 .collect()
         })
@@ -204,7 +211,7 @@ fn diagnostics(path: &Path, stderr: &[u8]) -> Diagnostics {
         ..Diagnostics::default()
     };
     let message = |report: usize, line| {
-        let (level, message) = reports[report];
+        let (level, _, message) = reports[report];
         Message {
             level,
             message: message.to_owned(),
@@ -213,17 +220,21 @@ fn diagnostics(path: &Path, stderr: &[u8]) -> Diagnostics {
             code: None,
         }
     };
-    for (&(line, ..), &report) in annotations.iter().zip(&claimed_by) {
-        let Some(report) = report else { continue };
+    let claimed = annotations.iter().zip(&claimed_by);
+    let claimed = claimed.filter_map(|(&(line, ..), &report)| Some((report?, Some(line))));
+    let unclaimed = (0..reports.len()).filter(|report| !claimed_by.contains(&Some(*report)));
+    let unclaimed = unclaimed.map(|report| (report, reports[report].1));
+    for (report, line) in claimed.chain(unclaimed) {
+        let message = message(report, line);
+        let Some(line) = line else {
+            diagnostics.messages_from_unknown_file_or_line.push(message);
+            continue;
+        };
         if diagnostics.messages.len() <= line {
             diagnostics.messages.resize_with(line + 1, Vec::new);
         }
-        diagnostics.messages[line].push(message(report, Some(line)));
+        diagnostics.messages[line].push(message);
     }
-    diagnostics.messages_from_unknown_file_or_line = (0..reports.len())
-        .filter(|report| !claimed_by.contains(&Some(*report)))
-        .map(|report| message(report, None))
-        .collect();
     diagnostics
 }
 

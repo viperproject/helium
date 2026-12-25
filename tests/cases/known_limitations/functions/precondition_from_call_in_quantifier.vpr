@@ -20,9 +20,9 @@ function positive(x: Int): Int
 function f(n: Int): Int
   ensures result > 0
 {
-  (forall i: Int :: { t(i) } //~ ERROR: assertion failed
+  (forall i: Int :: { t(i) }
     0 < i && i <= n && (forall m: Int :: { h(m) } 0 <= m && m < i && i <= n ==> h(m) == f(m))
-      ==> positive(h(0)) > 0) ? 1 : 2
+      ==> positive(h(0)) > 0) ? 1 : 2 //~ ERROR: assertion failed
 }
 
 function holds(x: Int): Bool {

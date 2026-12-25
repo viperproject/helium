@@ -1,3 +1,4 @@
+use crate::position::Position;
 use crate::vmir::display::VmirDisplay;
 use crate::vmir::{HeapInst, HeapVal, PermInst, PermVal, PureInst, Type, Val};
 
@@ -44,12 +45,17 @@ pub struct Inst {
     /// no verifier decision reads it. A query the verifier issues while
     /// evaluating this instruction is attributed to it (`verify::origin`).
     pub origin: Origin,
+    /// Where the source of this instruction stands, if a text says it. Diagnostic only, too.
+    /// The body of a quantifier always has positions: it is looked up by comparing it, and
+    /// there `None` would differ from a position.
+    pub pos: Option<Position>,
 }
 
 /// The Viper construct an [`Inst`] was lowered from: the statement, or the part
 /// of a method's contract or control flow, whose lowering emitted it.
 /// Sub-expressions inherit their statement's construct — a field read inside an
-/// `assert` is an [`Origin::Assert`].
+/// `assert` is an [`Origin::Assert`]. The exception is [`Origin::FunctionPre`]: it is an
+/// `assert` too, and must not be taken for that of a contract in which the call stands.
 ///
 /// [`Origin::Body`] is the unit itself where its body has no finer structure: a
 /// function body, a predicate body, a contract resource, an axiom.
@@ -93,6 +99,8 @@ pub enum Origin {
     Label,
     /// The check that a permission amount in a function is not negative.
     Amount,
+    /// The precondition of a function without permissions, checked where it is called.
+    FunctionPre,
 }
 
 impl Origin {
@@ -121,6 +129,7 @@ impl Origin {
             Origin::Exhale => "exhale",
             Origin::Label => "label",
             Origin::Amount => "amount",
+            Origin::FunctionPre => "function_pre",
         }
     }
 }
@@ -184,6 +193,7 @@ impl Inst {
             heap: None,
             kind,
             origin: Origin::Body,
+            pos: None,
         }
     }
 
@@ -195,6 +205,7 @@ impl Inst {
             heap: Some(heap),
             kind,
             origin: Origin::Body,
+            pos: None,
         }
     }
 

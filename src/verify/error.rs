@@ -1,8 +1,13 @@
 //! The verifier's error type.
 
+use crate::position::Position;
+
 #[derive(Debug)]
 pub enum VerifyError {
     AssertionFailed,
+    /// One of the clauses of such a contract is not proven. Which one is not known: their
+    /// conjunction is one goal.
+    ClauseFailed(&'static str),
     /// A `refute` whose expression turned out to be provable (so the refutation
     /// fails).
     RefuteFailed,
@@ -23,6 +28,11 @@ pub enum VerifyError {
     DependsOnFailed {
         on: String,
     },
+    /// An error with the position of what could not be proven.
+    At {
+        pos: Position,
+        source: Box<VerifyError>,
+    },
     /// Verification failed while executing a specific instruction. `at`/`total`
     /// give the failing instruction's index and the body's instruction count —
     /// a progress marker, so runs can be compared on how far a failing member
@@ -39,6 +49,7 @@ impl std::fmt::Display for VerifyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::AssertionFailed => write!(f, "assertion failed"),
+            Self::ClauseFailed(what) => write!(f, "assertion failed: {what} may not hold"),
             Self::RefuteFailed => write!(f, "refuted expression is actually provable"),
             Self::InsufficientPermission => write!(f, "insufficient permission"),
             Self::SideCondition(what) => write!(f, "side condition may not hold: {what}"),
@@ -49,6 +60,7 @@ impl std::fmt::Display for VerifyError {
             Self::DependencyFailed => {
                 write!(f, "depends on a resource that failed to verify")
             }
+            Self::At { source, .. } => write!(f, "{source}"),
             Self::AtInst {
                 inst,
                 at,
@@ -68,27 +80,55 @@ impl VerifyError {
         }
     }
 
-    /// Wrap this error with the instruction text it occurred at, plus the
-    /// instruction's index and the body's total (idempotent — an
+    /// Give this error a position, unless it has one: that was given further inside (to a
+    /// permission of a contract or an expression in a quantifier).
+    pub(crate) fn at(self, pos: Option<Position>) -> Self {
+        match (self.position(), pos) {
+            (None, Some(pos)) => Self::At {
+                pos,
+                source: Box::new(self),
+            },
+            _ => self,
+        }
+    }
+
+    /// Wrap this error with the position and text of the instruction it occurred
+    /// at, plus the instruction's index and the body's total (idempotent — an
     /// already-wrapped error keeps its innermost source).
-    pub(crate) fn with_inst(self, inst: String, at: usize, total: usize) -> Self {
+    pub(crate) fn with_inst(
+        self,
+        pos: Option<Position>,
+        inst: String,
+        at: usize,
+        total: usize,
+    ) -> Self {
         match self {
             Self::AtInst { .. } => self,
             _ => Self::AtInst {
                 inst,
                 at,
                 total,
-                source: Box::new(self),
+                source: Box::new(self.at(pos)),
             },
         }
     }
 
-    /// The innermost error, peeling any `AtInst` wrapping. Used by tests to
+    /// Where the source of what could not be proven stands. Not part of the text of
+    /// the error.
+    pub fn position(&self) -> Option<Position> {
+        match self {
+            Self::At { pos, .. } => Some(*pos),
+            Self::AtInst { source, .. } => source.position(),
+            _ => None,
+        }
+    }
+
+    /// The innermost error, peeling any `At` and `AtInst` wrapping. Used by tests to
     /// assert on the underlying cause.
     #[cfg(test)]
     pub(crate) fn root_cause(&self) -> &VerifyError {
         match self {
-            Self::AtInst { source, .. } => source.root_cause(),
+            Self::At { source, .. } | Self::AtInst { source, .. } => source.root_cause(),
             _ => self,
         }
     }

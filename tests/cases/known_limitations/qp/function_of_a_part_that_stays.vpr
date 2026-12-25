@@ -1,0 +1,29 @@
+// KNOWN LIMITATION: "assertion failed", although the location that is written between the
+// two folds is not in `t`, so `part(s, t)` is what it was. Silicon proves this.
+//
+// That nothing is said of the whole of `s` is checked in
+// `failing/qp/predicate_of_a_part.vpr`.
+
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f, wildcard)
+
+predicate Cells(s: Set[Ref]) { forall r: Ref :: { r in s } r in s ==> acc(r.f) }
+
+function part(s: Set[Ref], t: Set[Ref]): Int
+  requires acc(Cells(s), wildcard) && t subset s
+{ unfolding acc(Cells(s), wildcard) in sum(t) }
+
+method two_folds_agree_on_the_part(s: Set[Ref], t: Set[Ref], y: Ref)
+  requires t subset s && y in s && !(y in t) && Cells(s)
+{
+  unfold Cells(s)
+  y.f := 1
+  fold Cells(s)
+  var z: Int := part(s, t)
+  unfold Cells(s)
+  y.f := 2
+  fold Cells(s)
+  assert part(s, t) == z //~ ERROR: assertion failed
+}

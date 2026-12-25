@@ -23,6 +23,7 @@
 
 use crate::config::Config;
 use crate::dhash::HashSet;
+use crate::position::{LineColumn, Lines};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -63,8 +64,9 @@ impl std::fmt::Display for PipelineError {
 pub enum MemberStatus {
     /// Every proof obligation in it was discharged.
     Verified,
-    /// It was verified and an obligation was not discharged.
-    Failed(verify::VerifyError),
+    /// It was verified and an obligation was not discharged, that of what stands at this
+    /// place in the file.
+    Failed(verify::VerifyError, Option<LineColumn>),
     /// It uses a Viper construct this verifier does not implement, named here
     /// as it is written in the source. Never verified.
     Unsupported(String),
@@ -81,11 +83,19 @@ impl MemberStatus {
         matches!(self, MemberStatus::Verified)
     }
 
+    /// Where in the file the problem is, if an obligation was not discharged.
+    pub fn position(&self) -> Option<LineColumn> {
+        match self {
+            MemberStatus::Failed(_, at) => *at,
+            _ => None,
+        }
+    }
+
     /// The tag this status is printed under.
     pub fn tag(&self) -> &'static str {
         match self {
             MemberStatus::Verified => "OK",
-            MemberStatus::Failed(_) => "FAIL",
+            MemberStatus::Failed(..) => "FAIL",
             MemberStatus::Unsupported(_) => "UNSUPPORTED",
             MemberStatus::Rejected(_) => "ERROR",
             MemberStatus::Skipped { .. } => "SKIP",
@@ -97,7 +107,7 @@ impl std::fmt::Display for MemberStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MemberStatus::Verified => Ok(()),
-            MemberStatus::Failed(e) => write!(f, "{e}"),
+            MemberStatus::Failed(e, _) => write!(f, "{e}"),
             MemberStatus::Unsupported(msg) => write!(f, "{msg}"),
             MemberStatus::Rejected(msg) => write!(f, "{msg}"),
             MemberStatus::Skipped { on } => write!(f, "depends on `{on}`, which was not verified"),
@@ -317,11 +327,15 @@ pub fn run_file(path: &Path, config: &Config) -> Result<Outcome, PipelineError> 
         all.into_iter()
             .map(|(idx, status)| (units.0[idx].name.clone(), status)),
     );
+    let lines = Lines::of(&input);
     results.extend(verified.into_iter().map(|(name, outcome)| {
         let status = match outcome {
             Ok(()) => MemberStatus::Verified,
             Err(verify::VerifyError::DependsOnFailed { on }) => MemberStatus::Skipped { on },
-            Err(e) => MemberStatus::Failed(e),
+            Err(e) => {
+                let at = e.position().map(|pos| lines.find(pos.start()));
+                MemberStatus::Failed(e, at)
+            }
         };
         (name, status)
     }));

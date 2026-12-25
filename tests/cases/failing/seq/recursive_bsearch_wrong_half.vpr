@@ -7,11 +7,11 @@ function sorted(xs: Seq[Int]): Bool
   forall i: Int, j: Int :: { xs[i], xs[j] } 0 <= i && i < j && j < |xs| ==> xs[i] <= xs[j]
 }
 
-method bsearch(xs: Seq[Int], key: Int, lo: Int, hi: Int) returns (index: Int)
+method bsearch(xs: Seq[Int], key: Int, lo: Int, hi: Int) returns (index: Int) //~ ERROR: assertion failed: a postcondition may not hold
   requires sorted(xs)
   requires 0 <= lo && lo <= hi && hi <= |xs|
   ensures index == -1 || (lo <= index && index < hi && xs[index] == key)
-  ensures index == -1 ==> forall i: Int :: { xs[i] } lo <= i && i < hi ==> xs[i] != key //~ ERROR: assertion failed
+  ensures index == -1 ==> forall i: Int :: { xs[i] } lo <= i && i < hi ==> xs[i] != key // This does not hold.
 {
   if (lo == hi) {
     index := -1

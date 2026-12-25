@@ -27,19 +27,17 @@ method another_part(s: Set[Ref], t: Set[Ref], u: Set[Ref])
   requires t subset s && u subset s && Cells(s)
 { assert part(s, t) == part(s, u) } //~ ERROR: assertion failed
 
-// Two sets in which the same is written, but not the rest.
-method two_folds_agree_on_the_part_only(s: Set[Ref], t: Set[Ref], y: Ref)
-  requires t subset s && y in s && !(y in t) && Cells(s)
+// Something in `s` is written between two folds.
+method two_folds_do_not_agree_on_the_whole(s: Set[Ref], y: Ref)
+  requires y in s && Cells(s)
 {
   unfold Cells(s)
   y.f := 1
   fold Cells(s)
   var x: Int := part(s, s)
-  var z: Int := part(s, t)
   unfold Cells(s)
   y.f := 2
   fold Cells(s)
-  assert part(s, t) == z
   assert part(s, s) == x //~ ERROR: assertion failed
 }
 

@@ -573,65 +573,76 @@ pub(crate) fn eval_body_checked(
     mut hook: Option<&mut dyn BodyReads>,
 ) -> Result<(), VerifyError> {
     for inst in insts {
-        let pc_lits = InstPc::new(ctx, state, host_pc, inst);
-        match &inst.kind {
-            InstKind::Pure(ty, PureInst::Deref(heap, addr)) if let Some(h) = &mut hook => {
-                let id = h.read(ctx, state, heap, addr, &pc_lits)?;
-                state.push_val(id, ty.clone(), None);
-            }
-            InstKind::Heap(hi) if let Some((heap, call)) = hi.frame_exhale() => {
-                let id = body_call_snapshot(ctx, state, hook.as_mut(), heap, call, &pc_lits)?;
-                state.push_val(id, Type::Snap(call.resource), None);
-            }
-            InstKind::Pure(ty, pi) => {
-                for (goal, err) in pure_obligations(ctx, state, ty, pi) {
-                    if !ctx.prove_under_pc(
-                        goal,
-                        &pc_lits,
-                        Effort::Obligation,
-                        crate::verify::origin::Obligation::WellDefinedness,
-                    ) {
-                        return Err(err);
-                    }
-                }
-                // A nested quantifier: checked under this level's fresh
-                // binders, then built like any other step.
-                if let PureInst::Forall(inner) = pi {
-                    // Its maps would have to be resolved against heaps this
-                    // frame does not hold; translation rejects such a body
-                    // (`translate::pure_exp::lower_forall`).
-                    assert!(
-                        inner.heap_reads().is_empty() && inner.heap_calls().is_empty(),
-                        "a nested quantifier reads the heap: translation rejects it"
-                    );
-                    check_forall_wd(ctx, inner, state, &pc_lits)?;
-                }
-                let (id, _) = eval_pure_inst(ctx, state, ty, pi, &pc_lits)?;
-                state.push_val(id, ty.clone(), None);
-            }
-            InstKind::Perm(pi) => {
-                let p = eval_perm_inst(ctx, state, pi);
-                state.push_perm(p, pi.clone());
-            }
-            // The reason a WD check needs the *ambient* facts: the guard that
-            // establishes a callee's precondition may be the body's own
-            // implication, or a fact the host already knows.
-            InstKind::Assert(val) => {
-                let id = state.get_val(ctx, val);
+        check_body_inst(ctx, state, inst, host_pc, &mut hook).map_err(|err| err.at(inst.pos))?;
+    }
+    Ok(())
+}
+
+fn check_body_inst(
+    ctx: &mut VerifyContext<'_>,
+    state: &mut EvalState,
+    inst: &Inst,
+    host_pc: &[(Id, Polarity)],
+    hook: &mut Option<&mut dyn BodyReads>,
+) -> Result<(), VerifyError> {
+    let pc_lits = InstPc::new(ctx, state, host_pc, inst);
+    match &inst.kind {
+        InstKind::Pure(ty, PureInst::Deref(heap, addr)) if let Some(h) = hook => {
+            let id = h.read(ctx, state, heap, addr, &pc_lits)?;
+            state.push_val(id, ty.clone(), None);
+        }
+        InstKind::Heap(hi) if let Some((heap, call)) = hi.frame_exhale() => {
+            let id = body_call_snapshot(ctx, state, hook.as_mut(), heap, call, &pc_lits)?;
+            state.push_val(id, Type::Snap(call.resource), None);
+        }
+        InstKind::Pure(ty, pi) => {
+            for (goal, err) in pure_obligations(ctx, state, ty, pi) {
                 if !ctx.prove_under_pc(
-                    id,
+                    goal,
                     &pc_lits,
                     Effort::Obligation,
-                    crate::verify::origin::Obligation::Assert,
+                    crate::verify::origin::Obligation::WellDefinedness,
                 ) {
-                    return Err(VerifyError::of_assertion(inst));
+                    return Err(err);
                 }
             }
-            InstKind::Assume { .. } | InstKind::Refute(_) | InstKind::Heap(_) => {
-                return Err(VerifyError::Unimplemented(
-                    "impure inst in a quantifier body",
-                ));
+            // A nested quantifier: checked under this level's fresh
+            // binders, then built like any other step.
+            if let PureInst::Forall(inner) = pi {
+                // Its maps would have to be resolved against heaps this
+                // frame does not hold; translation rejects such a body
+                // (`translate::pure_exp::lower_forall`).
+                assert!(
+                    inner.heap_reads().is_empty() && inner.heap_calls().is_empty(),
+                    "a nested quantifier reads the heap: translation rejects it"
+                );
+                check_forall_wd(ctx, inner, state, &pc_lits)?;
             }
+            let (id, _) = eval_pure_inst(ctx, state, ty, pi, &pc_lits)?;
+            state.push_val(id, ty.clone(), None);
+        }
+        InstKind::Perm(pi) => {
+            let p = eval_perm_inst(ctx, state, pi);
+            state.push_perm(p, pi.clone());
+        }
+        // The reason a WD check needs the *ambient* facts: the guard that
+        // establishes a callee's precondition may be the body's own
+        // implication, or a fact the host already knows.
+        InstKind::Assert(val) => {
+            let id = state.get_val(ctx, val);
+            if !ctx.prove_under_pc(
+                id,
+                &pc_lits,
+                Effort::Obligation,
+                crate::verify::origin::Obligation::Assert,
+            ) {
+                return Err(VerifyError::of_assertion(inst));
+            }
+        }
+        InstKind::Assume { .. } | InstKind::Refute(_) | InstKind::Heap(_) => {
+            return Err(VerifyError::Unimplemented(
+                "impure inst in a quantifier body",
+            ));
         }
     }
     Ok(())

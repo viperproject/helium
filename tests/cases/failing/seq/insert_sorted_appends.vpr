@@ -7,9 +7,9 @@ function sorted(s: Seq[Int]): Bool
   forall i: Int, j: Int :: { s[i], s[j] } 0 <= i && i < j && j < |s| ==> s[i] <= s[j]
 }
 
-method insert_sorted(s: Seq[Int], x: Int) returns (r: Seq[Int])
+method insert_sorted(s: Seq[Int], x: Int) returns (r: Seq[Int]) //~ ERROR: assertion failed: a postcondition may not hold
   requires sorted(s)
-  ensures sorted(r) //~ ERROR: assertion failed
+  ensures sorted(r) // This does not hold.
   ensures |r| == |s| + 1
 {
   r := s ++ Seq(x)

@@ -363,6 +363,7 @@ pub(crate) fn lower_method(
 
         // --- join phase: reach/edge emissions ---
         sink.set_origin(vmir::Origin::Join);
+        sink.pos = None;
         let join_mark = sink.insts.len();
         let (pc, edges, level_pcs) = if is_entry {
             (PathConds::default(), Vec::new(), Vec::new())
@@ -673,6 +674,7 @@ pub(crate) fn lower_method(
             }
             let mut heap = h_in;
             for stmt in &blk.stmts {
+                sink.pos = Some(stmt.pos);
                 let stmt = &stmt.kind;
                 heap = sink.with_origin(stmt_origin(stmt), |sink| {
                     lower_stmt(b, &mut env, sink, heap, baseline, &mut labeled, stmt)
@@ -704,6 +706,7 @@ pub(crate) fn lower_method(
                 // At each exit, exhale the postcondition under this block's
                 // pc against the final values of the return variables.
                 Terminator::Return => {
+                    sink.pos = m.ensures.as_ref().map(|e| e.pos);
                     if let Some(ensures) = in_place.and_then(|m| m.ensures.as_ref()) {
                         let old = pure_exp::OldHeaps {
                             baseline,
@@ -903,7 +906,9 @@ fn exhale(
         spatial::lower_spatial(b, env, sink, heap, mode, old, exp)
     })?;
     if let Some(v) = bv {
-        sink.with_heap(heap, |sink| sink.emit_assert(v));
+        sink.at(exp.pos, |sink| {
+            sink.with_heap(heap, |sink| sink.emit_assert(v))
+        });
     }
     Ok(h_out)
 }
@@ -1323,7 +1328,8 @@ fn lower_method_call(
         let mut callee_env: HashMap<Spur, Val> = params.zip(args).collect();
         let mut heap = current_heap;
         if let Some(requires) = &callee.requires {
-            heap = exhale(b, &callee_env, sink, heap, None, requires)?;
+            heap =
+                sink.lower_elsewhere(|sink| exhale(b, &callee_env, sink, heap, None, requires))?;
         }
         sink.set_origin(vmir::Origin::CallPost);
         let rets = fresh_vars(b, sink, &callee.rets, &mut callee_env);
@@ -1333,7 +1339,8 @@ fn lower_method_call(
                 baseline: current_heap,
                 labeled: &HashMap::default(),
             };
-            heap = inhale(b, &callee_env, sink, heap, Some(&old), ensures)?;
+            heap = sink
+                .lower_elsewhere(|sink| inhale(b, &callee_env, sink, heap, Some(&old), ensures))?;
         }
         return Ok(heap);
     }

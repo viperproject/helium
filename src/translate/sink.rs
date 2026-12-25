@@ -4,6 +4,7 @@
 //! (resource delta+bool, method effects, function result).
 
 use crate::dhash::HashMap;
+use crate::position::Position;
 
 use crate::vmir::{
     self, BinOp, HeapInst, HeapVal, Inst, InstKind, Literal, PathConds, PermInst, PermVal,
@@ -127,6 +128,12 @@ pub(crate) struct Sink {
     /// The Viper construct being lowered, stamped onto every emitted `Inst`
     /// ([`Inst::origin`]). Set for a region via [`Sink::with_origin`].
     origin: vmir::Origin,
+    /// The position of the statement or expression being lowered, stamped onto every
+    /// emitted `Inst`. `None` for what no text says, as where branches join.
+    pub(crate) pos: Option<Position>,
+    /// Whether the text being lowered stands elsewhere, as the contract of a callee at a
+    /// call. What it says has the position of the call.
+    pub(crate) elsewhere: bool,
 }
 
 impl Sink {
@@ -146,6 +153,8 @@ impl Sink {
             in_method_body: false,
             pair_side: None,
             origin: vmir::Origin::Body,
+            pos: None,
+            elsewhere: false,
         }
     }
 
@@ -181,8 +190,28 @@ impl Sink {
         std::mem::replace(&mut self.origin, origin)
     }
 
+    /// Run `f`, which lowers what stands at `pos`, and restore the prior position.
+    pub(crate) fn at<R>(&mut self, pos: Position, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.pos;
+        if !self.elsewhere {
+            self.pos = Some(pos);
+        }
+        let r = f(self);
+        self.pos = prev;
+        r
+    }
+
+    /// Run `f`, which lowers text that stands elsewhere for what is used here.
+    pub(crate) fn lower_elsewhere<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = std::mem::replace(&mut self.elsewhere, true);
+        let r = f(self);
+        self.elsewhere = prev;
+        r
+    }
+
     fn push_inst(&mut self, mut inst: Inst) {
         inst.origin = self.origin;
+        inst.pos = self.pos;
         self.insts.push(inst);
     }
 

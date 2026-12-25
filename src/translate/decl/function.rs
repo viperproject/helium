@@ -361,7 +361,7 @@ impl FunctionTranslator<'_, Metaed> {
             requires: if heap_dep { None } else { meta_requires },
             // The exit `assert #ensures(params, result[, s])` — the snapshot
             // rides along for a heap-dependent function (`FnContract.snap`).
-            ensures: meta_ensures,
+            ensures: meta_ensures.zip(f.ensures.as_ref().map(|e| e.pos)),
             params: param_vals.clone(),
             is_caller: as_body,
             snap: contract_snap,

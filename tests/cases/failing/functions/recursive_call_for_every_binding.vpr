@@ -38,8 +38,8 @@ function plain_call(n: Int): Int
 }
 
 // The quantifier in the postcondition has the same trigger.
-function beside_quantified_post(n: Int): Int
-  ensures g(n) == 5 //~ ERROR: assertion failed
+function beside_quantified_post(n: Int): Int //~ ERROR: assertion failed: a postcondition may not hold
+  ensures g(n) == 5 // This does not hold.
   ensures forall m: Int :: { g(m) } g(m) == g(m)
 {
   (forall m: Int :: { g(m) } g(m) == beside_quantified_post(m)) ? 3 : 3

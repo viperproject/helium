@@ -208,10 +208,24 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
     old: Option<&OldHeaps>,
     exp: &typed::SpatialExp<Ext>,
 ) -> Result<(HeapVal, Option<Val>), TranslationError> {
+    sink.at(exp.pos, |sink| {
+        lower_spatial_kind(b, env, sink, acc_heap, mode, old, &exp.exp)
+    })
+}
+
+fn lower_spatial_kind<Ext: PureExt>(
+    b: &TranslationContext<'_>,
+    env: &HashMap<Spur, Val>,
+    sink: &mut Sink,
+    acc_heap: HeapVal,
+    mode: SpatialMode,
+    old: Option<&OldHeaps>,
+    exp: &typed::SpatialExpKind<Ext>,
+) -> Result<(HeapVal, Option<Val>), TranslationError> {
     use typed::SpatialExpKind as S;
     // Heaps to read heap-dependent sub-expressions from at this point.
     let hctx = mode.heap_ctx(acc_heap, old);
-    match &*exp.exp {
+    match exp {
         S::Acc(res, perm) => {
             let (loc, perm) = lower_acc(b, env, sink, hctx, res, perm)?;
             // Inhale adds the chunk; exhale subtracts it (so a later `perm`
@@ -452,6 +466,8 @@ fn lower_quant_chunks<Ext: PureExt>(
     // Body permission temps are local to the body, so its counter starts at 0.
     let mut inner = Sink::new(binder_base + n, 0);
     inner.read_only = sink.read_only;
+    inner.pos = sink.pos;
+    inner.elsewhere = sink.elsewhere;
     let hctx = HeapCtx {
         in_quantifier: true,
         ..hctx
