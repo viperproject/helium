@@ -177,6 +177,9 @@ pub enum HeapInst {
         base: HeapVal,
         q: Box<QuantChunks>,
         bind: Bind,
+        /// Assume, instead of prove, that distinct bindings with permission name
+        /// distinct locations. Surface `assuming injective`.
+        assume_injective: bool,
     },
     SubForall {
         base: HeapVal,
@@ -376,8 +379,17 @@ impl<'a> Display for VmirDisplay<'a, &'a HeapInst> {
                 perm,
                 bind,
             } => write!(f, "{base} + {loc} @ {perm} with {bind}"),
-            HeapInst::AddForall { q, bind, base } => {
-                write!(f, "{base} + {} with {bind}", self.with(&**q))
+            HeapInst::AddForall {
+                q,
+                bind,
+                base,
+                assume_injective,
+            } => {
+                write!(f, "{base} + {} with {bind}", self.with(&**q))?;
+                if *assume_injective {
+                    write!(f, " assuming injective")?;
+                }
+                Ok(())
             }
             HeapInst::Sub {
                 base, loc, perm, ..

@@ -58,7 +58,7 @@ pub fn translate_reporting(
 ) -> Result<vmir::Program, Vec<(String, TranslationError)>> {
     let decls = &program.decls;
     let mut builder = Builder::new();
-    let mut ctx = TranslationContext::new(&program.interner, &config.triggers);
+    let mut ctx = TranslationContext::new(&program.interner, config);
 
     // ── Phase 1: declare ──
     // Allocate every slot and publish dependency-free meta into `ctx`. One

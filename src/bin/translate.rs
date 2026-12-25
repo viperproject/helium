@@ -4,7 +4,8 @@
 //! Usage: `cargo run --bin translate -- cases/foo.vpr [--derived] [--config <helium.toml>] [-Hsection.key=value]...`
 //!
 //! The config file is found as for `verify`; of its keys only
-//! `triggers.antecedent_triggers` changes the translation.
+//! `triggers.antecedent_triggers` and `prover.assume_injectivity_on_inhale` change the
+//! translation.
 //!
 //! With `--derived`, also dump each resource's snapshot type, which is *not* stored in
 //! plain VMIR but computed on demand via `Resource::derive_snapshot`.
