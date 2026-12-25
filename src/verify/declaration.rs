@@ -10,6 +10,7 @@ use crate::verify::heap::{
     Access, ConsumeMode, HeldRecipe, Loc, Locations, QpCheck, QuantSpec, ReadRecipe, SnapSlot,
     Value,
 };
+use derive_generic_visitor::Visitor;
 use std::rc::Rc;
 
 use crate::verify::cert::{BodyRecipe, PermRecipe, SeedRef, SlotShape};
@@ -17,6 +18,7 @@ use crate::verify::func_registry::{FuncPreToken, FuncRegistry, func_id_for_membe
 use crate::verify::lang::{FuncId, RecipeId};
 use crate::verify::quant::QuantRecipe;
 use crate::vmir::CollKind;
+use crate::vmir::visit::{VmirVisitable, VmirVisitor};
 use crate::{
     verify::{
         cert::{RecipeBuilder, ResourceDefinition},
@@ -1820,98 +1822,31 @@ fn stand_value(
     }
 }
 
-/// Whether the program has a collection of `kind` anywhere: a value of a type
-/// that mentions one (a parameter, a local, a field read, an operation's
-/// result) or an operation on one (`|s|` is an `Int` over one). Every
-/// collection the program can build or compare is one of these.
-/// The location kinds of every quantified permission in the program, in first
-/// appearance order and without duplicates: the kinds whose value map needs
-/// its axiom.
-fn decls_qp_kinds(
-    decls: &typed_index_collections::TiVec<MemberId, vmir::Declaration>,
-) -> Vec<LocationKind> {
-    let mut out: Vec<LocationKind> = Vec::new();
-    let mut scan = |insts: &[vmir::Inst]| {
-        for i in insts {
-            if let InstKind::Heap(HeapInst::AddForall { q, .. } | HeapInst::SubForall { q, .. }) =
-                &i.kind
-            {
-                let kind = LocationKind::from_addr_type(&q.loc_ty).expect("QP loc_ty must be Addr");
-                if !out.contains(&kind) {
-                    out.push(kind);
-                }
-            }
-        }
-    };
-    for d in decls.iter() {
-        match d {
-            vmir::Declaration::Method(m) => scan(&m.flatten()),
-            vmir::Declaration::Resource(r) => scan(&r.body.insts),
-            vmir::Declaration::Function(f) => {
-                if let Some(b) = &f.body {
-                    scan(&b.insts)
-                }
-            }
-            _ => {}
-        }
-    }
-    out
+/// What a program uses of the types that the verifier has axioms for.
+#[derive(Default, Visitor)]
+struct AxiomatisedTypes {
+    /// The kinds of collections in it: in a type, or operated on. Those in the fields of its
+    /// datatypes are left out: a term that reads such a field has the type itself.
+    collections: crate::dhash::HashSet<CollKind>,
+    /// The location kinds of its quantified permissions, whose value maps have axioms: each
+    /// once, in the order in which they appear.
+    value_maps: Vec<LocationKind>,
 }
 
-fn decls_use_coll(
-    decls: &typed_index_collections::TiVec<MemberId, vmir::Declaration>,
-    kind: CollKind,
-) -> bool {
-    fn mentions(ty: &Type, kind: CollKind) -> bool {
-        match ty {
-            Type::Coll(k, tys) => *k == kind || tys.iter().any(|t| mentions(t, kind)),
-            Type::Domain(_, args) => args.iter().any(|a| mentions(a, kind)),
-            Type::Option(t) => mentions(t, kind),
-            Type::Addr { value, .. } => mentions(value, kind),
-            _ => false,
+impl VmirVisitor for AxiomatisedTypes {
+    fn visit_coll_kind(&mut self, kind: &CollKind) {
+        self.collections.insert(*kind);
+    }
+    fn visit_coll_op(&mut self, op: &vmir::CollOp) {
+        self.collections.insert(op.kind());
+    }
+    fn visit_adt(&mut self, _: &vmir::Adt) {}
+    fn enter_quant_chunks(&mut self, q: &vmir::QuantChunks) {
+        let kind = LocationKind::from_addr_type(&q.loc_ty).expect("QP loc_ty must be Addr");
+        if !self.value_maps.contains(&kind) {
+            self.value_maps.push(kind);
         }
     }
-    // Recurses into quantifier bodies (a pure `forall`'s, a quantified
-    // permission's) and their binder types: a collection used only there still
-    // needs its axioms.
-    fn insts_use(insts: &[vmir::Inst], kind: CollKind) -> bool {
-        insts.iter().any(|i| match &i.kind {
-            InstKind::Pure(ty, pi) => {
-                mentions(ty, kind)
-                    || match pi {
-                        PureInst::Coll { op, tys, .. } => {
-                            op.kind() == kind || tys.iter().any(|t| mentions(t, kind))
-                        }
-                        PureInst::CollLit {
-                            kind: k, elem_ty, ..
-                        } => *k == kind || mentions(elem_ty, kind),
-                        PureInst::Forall(q) => {
-                            q.bound.iter().any(|t| mentions(t, kind))
-                                || insts_use(&q.body.insts, kind)
-                        }
-                        _ => false,
-                    }
-            }
-            InstKind::Heap(HeapInst::AddForall { q, .. } | HeapInst::SubForall { q, .. }) => {
-                q.bound.iter().any(|t| mentions(t, kind)) || insts_use(&q.body.insts, kind)
-            }
-            _ => false,
-        })
-    }
-    let insts_use = |insts: &[vmir::Inst]| insts_use(insts, kind);
-    decls.iter().any(|d| match d {
-        vmir::Declaration::Method(m) => insts_use(&m.flatten()),
-        vmir::Declaration::Function(f) => {
-            f.params.iter().any(|t| mentions(t, kind))
-                || mentions(&f.ret, kind)
-                || f.body.as_ref().is_some_and(|b| insts_use(&b.insts))
-        }
-        vmir::Declaration::Resource(r) => {
-            r.params.iter().any(|t| mentions(t, kind)) || insts_use(&r.body.insts)
-        }
-        vmir::Declaration::Axiom(a) => insts_use(&a.body.insts),
-        _ => false,
-    })
 }
 
 /// The context a unit is verified in, with every axiom's fact already available
@@ -2020,7 +1955,9 @@ fn assume_program_axioms(
     // matches to fix. Only a program that has collections of a kind gets that
     // kind's axioms, so others pay nothing. A map brings the set axioms too:
     // its axioms are about the sets `domain(m)` and `range(m)`.
-    let uses = |kind| decls_use_coll(&program.decls, kind);
+    let mut used = AxiomatisedTypes::default();
+    program.decls.drive(&mut used);
+    let uses = |kind| used.collections.contains(&kind);
     for kind in CollKind::ALL {
         let needed = uses(kind) || (kind == CollKind::Set && uses(CollKind::Map));
         if !needed {
@@ -2040,15 +1977,14 @@ fn assume_program_axioms(
     // The axioms of each value map a quantified permission uses
     // (`verify::builtin_axioms::value_map`): closed and ground, true on
     // every path. A member that never uses their functions never hears of them.
-    let qp_kinds = decls_qp_kinds(&program.decls);
-    for kind in &qp_kinds {
+    for kind in &used.value_maps {
         for (func, axiom) in ctx.alloc.value_map_axioms(kind) {
             crate::verify::rewrite::install_definition(&mut ctx.egraph, func, axiom);
         }
         let read = ctx.alloc.value_map(kind).lookup;
         ctx.egraph.mark_map_reads([read]);
     }
-    if !qp_kinds.is_empty() {
+    if !used.value_maps.is_empty() {
         ctx.egraph.rebuild();
     }
     Ok(())

@@ -1,5 +1,6 @@
 use crate::vmir::Type;
 use crate::vmir::display::VmirDisplay;
+use derive_generic_visitor::{Drive, DriveMut};
 use lasso::Spur;
 use std::fmt::{self, Display, Formatter};
 
@@ -40,7 +41,7 @@ impl Display for TyParams {
 /// their index. Purely semantic — no synthetic tester / accessor member ids.
 /// The verifier mints its own ids and reduction rules from this structure (see
 /// `verify::func_registry`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Adt {
     pub name: Spur,
     pub ty_params: TyParams,
@@ -53,7 +54,7 @@ pub struct Adt {
 /// order. A constructor is not a declaration, so its name is an interner `Spur`,
 /// not a `MemberId`. The constructor / projection / tester operations over it are
 /// the semantic `PureInst::{AdtCons,AdtProj,AdtIs}` nodes.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct AdtVariant {
     pub name: Option<Spur>,
     pub field_types: Vec<Type>,

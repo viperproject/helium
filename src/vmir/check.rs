@@ -33,6 +33,7 @@ use lasso::Spur;
 
 use crate::dhash::HashSet;
 use crate::vmir::display::VmirDisplay;
+use crate::vmir::visit::VmirVisitable;
 use crate::vmir::{
     Amounts, BinOp, Bind, Block, BlockId, Bound, ContractArg, ContractCall, Declaration, Function,
     HeapInst, HeapVal, Inst, InstKind, Literal, MemberId, Method, Opening, PathConds, PermInst,

@@ -12,6 +12,7 @@ mod resource;
 mod ty;
 
 pub mod display;
+pub mod visit;
 
 pub use ty::Type;
 
@@ -38,6 +39,7 @@ pub use quant::{
 pub use resource::{Amounts, Precond, Resource, ResourceBody, ResourceCall};
 pub use ty::Bound;
 
+use derive_generic_visitor::{Drive, DriveMut};
 use derive_more::{From, Into};
 use lasso::{Rodeo, Spur};
 use typed_index_collections::TiVec;
@@ -91,7 +93,7 @@ impl Program {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum Declaration {
     Domain(Domain),
     Axiom(Axiom),

@@ -1,11 +1,12 @@
 use crate::position::Position;
 use crate::vmir::display::VmirDisplay;
-use crate::vmir::{HeapInst, HeapVal, PermInst, PermVal, PureInst, Type, Val};
+use crate::vmir::{HeapInst, HeapVal, PermInst, PureInst, Type, Val};
+use derive_generic_visitor::{Drive, DriveMut};
 
 use std::fmt::{self, Display, Formatter};
 
 /// An instruction gated by a path condition.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Inst {
     /// The instruction's path condition, as a **delta over the ambient cube of
     /// the phase it sits in**:
@@ -134,7 +135,7 @@ impl Origin {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum InstKind {
     /// Produces a temporary of a given type.
     Pure(Type, PureInst),
@@ -162,7 +163,7 @@ pub enum InstKind {
 }
 
 /// Conjunction of literals over previously-emitted `Val`s.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct PathConds {
     pub conds: Vec<(Val, Polarity)>,
 }
@@ -206,40 +207,6 @@ impl Inst {
             kind,
             origin: Origin::Body,
             pos: None,
-        }
-    }
-
-    /// Visit every `Val` this instruction reads, path condition included, in
-    /// source order. A nested `forall` is descended into: its triggers and body
-    /// mention temps of *this* stream, which is what makes implicit capture work
-    /// across nesting levels (see [`Forall::free_temps`](crate::vmir::Forall)).
-    pub fn for_each_operand(&self, f: &mut impl FnMut(&Val)) {
-        for (v, _) in &self.pc.conds {
-            f(v);
-        }
-        match &self.kind {
-            InstKind::Pure(_, pi) => pi.for_each_operand(f),
-            InstKind::Assume { fact: v, .. } | InstKind::Assert(v) | InstKind::Refute(v) => f(v),
-            // The condition of a permission `ite` is a *value* operand, and so is
-            // an arm's concrete amount: a captured `p` in `c ? p : 0` (a gated
-            // quantified permission) must be in the capture list. A `Temp` arm
-            // names a body `p` step and a `Wildcard` names no value.
-            InstKind::Perm(PermInst::Ite(c, t, e)) => {
-                f(c);
-                for arm in [t, e] {
-                    if let PermVal::Amount(v) = arm {
-                        f(v);
-                    }
-                }
-            }
-            // Operand walking is used only on quantifier bodies, whose one heap
-            // step is a heap-dependent call's frame-only exhale.
-            InstKind::Heap(hi) => match hi.frame_exhale() {
-                Some((_, call)) => call.args.iter().for_each(&mut *f),
-                None => panic!(
-                    "a quantifier body holds a heap step other than a frame-only exhale: {hi:?}"
-                ),
-            },
         }
     }
 }

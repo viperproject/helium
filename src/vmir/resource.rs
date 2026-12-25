@@ -1,5 +1,6 @@
 use crate::vmir::display::VmirDisplay;
 use crate::vmir::{Adt, AdtVariant, Bind, HeapInst, HeapVal, Inst, InstKind, MemberId, Type, Val};
+use derive_generic_visitor::{Drive, DriveMut};
 use lasso::Spur;
 use std::fmt::{self, Display, Formatter};
 
@@ -9,7 +10,7 @@ use std::fmt::{self, Display, Formatter};
 /// a body**. It has no location of its own: a function whose result type names its
 /// snapshot type, `&[g] R@snap`, gives one (see `translate::decl::predicate`). The
 /// snapshot type is not stored but derived on demand ([`Resource::derive_snapshot`]).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Resource {
     pub name: Spur,
     pub params: Vec<Type>,
@@ -50,7 +51,7 @@ pub enum Amounts {
 ///   body's entry `HeapInst::a bound inhale`. `#ensures`. Opaque-only; never
 ///   snapshotted or folded. (The payload is metadata — the entry bound `inhale`
 ///   carries the same information explicitly.)
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum Precond {
     SelfFramed,
     Ctx(MemberId, Vec<Val>),
@@ -118,13 +119,13 @@ impl Resource {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct ResourceBody {
     pub insts: Vec<Inst>,
     pub res: (HeapVal, Val),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct ResourceCall {
     pub resource: MemberId,
     /// Call arguments. A two-state resource's pre-state snapshot is an ordinary

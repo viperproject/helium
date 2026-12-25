@@ -22,6 +22,7 @@ use crate::verify::analysis::{AdtData, ClassValue, Data, UniqueConst};
 use crate::verify::lang::{FuncId, RecipeId};
 use crate::verify::quant::RecipeTable;
 use crate::verify::rewrite::CompiledRecipe;
+use crate::vmir::visit::VmirVisitable;
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, MemberId, Type};
 
 macro_rules! index {

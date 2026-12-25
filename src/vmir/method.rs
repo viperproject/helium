@@ -1,5 +1,6 @@
 use crate::vmir::display::VmirDisplay;
 use crate::vmir::{HeapVal, Inst, InstKind, PathConds, Val};
+use derive_generic_visitor::{Drive, DriveMut};
 use derive_more::{From, Into};
 use lasso::Spur;
 use std::fmt::{self, Display, Formatter};
@@ -11,7 +12,7 @@ use typed_index_collections::TiVec;
 /// in topological order — every block precedes its successors, so a flat walk
 /// (`flatten`) is a valid linearization and the `blocks` index of a predecessor
 /// is always smaller than its successor's.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Method {
     pub name: Spur,
     pub blocks: TiVec<BlockId, Block>,
@@ -29,7 +30,7 @@ pub struct BlockId(pub usize);
 /// A basic block: a straight-line body plus a join phase that reconciles its
 /// predecessors. Transforms an entry state `(env, h_in)` — derived from
 /// [`Block::preds`] — into an exit state `(env', h_out)`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Block {
     /// The block's **control** cube (its reaching path condition), shared by all
     /// its insts. `<>` for a straight-line/entry block.
@@ -47,7 +48,7 @@ pub struct Block {
 
 /// How a block's predecessors reach it — the join-source form (forward edges are
 /// its inverse). Joins are **binary**: an n-way merge is a chain of these.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub enum Preds {
     /// The entry block: 0 predecessors. `h_in = entry_heap`, env = params.
     Entry,
