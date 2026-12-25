@@ -1,0 +1,50 @@
+// The quantifier in the body of `valid` calls `valid` again, and the body of that call has a
+// term that matches the quantifier once more: `h(i)`, `valid(l(i))`, `h(l(i))`, .. Z3 would
+// follow this until its resources are used up, so it is not told such a body. It knows it
+// only of the calls that the e-graph has unfolded.
+//
+// See also `goal_beside_a_recursive_body.vpr` and
+// `known_limitations/quantifiers/recursive_body_with_a_quantifier.vpr`.
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+  function l(i: Int): Int
+  function r(i: Int): Int
+  function g(i: Int): Int
+}
+
+function valid(n: Int): Bool {
+  h(n) >= 0 && (forall i: Int :: { h(i) } i < n ==> valid(l(i)) && valid(r(i)))
+}
+
+// The second quantifier matches the calls that the one in the body of `valid(j)` makes.
+method matches_the_calls_in_the_body(j: Int)
+  requires valid(j)
+  requires forall x: Int :: { valid(x) } valid(x) ==> g(x) == 7
+{
+  assert forall i: Int :: { h(i) } i < j && h(i) > 0 ==> g(l(i)) == 7
+}
+
+// The e-graph has this call.
+method unfolded(i: Int)
+{
+  assert valid(k(i)) ==> h(k(i)) >= 0
+}
+
+// Z3 is told a recursive body without a quantifier, also if it calls a function that has one
+// and does not call it back. Only Z3 makes these calls.
+function plain(n: Int): Bool { h(n) >= 0 && (n > 0 ==> plain(l(n))) }
+
+method without_a_quantifier()
+{
+  assert forall i: Int :: { k(i) } plain(k(i)) ==> h(k(i)) >= 0
+}
+
+function below(n: Int): Bool { forall i: Int :: { h(i) } i < n ==> h(i) >= 0 }
+function outside(n: Int): Bool { below(n) && (n > 0 ==> outside(l(n))) }
+
+method quantifier_outside_of_the_recursion()
+{
+  assert forall i: Int, m: Int :: { h(k(i)), k(m) }
+    outside(k(m)) && k(i) < k(m) ==> h(k(i)) >= 0
+}

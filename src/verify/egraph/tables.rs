@@ -193,6 +193,14 @@ impl Tables {
             .1
             .insert(state, row.iter().map(|&id| id.into()));
     }
+
+    /// Call `f` on every row of `table`: the key columns, then the output.
+    pub(super) fn for_each(&self, db: &CowDb, table: Table, mut f: impl FnMut(&[Id])) {
+        db.for_each(self.expect(table).0, |row| {
+            let row: smallvec::SmallVec<[Id; 8]> = row.iter().map(|&v| v.into()).collect();
+            f(&row);
+        });
+    }
 }
 
 impl From<Id> for Value {

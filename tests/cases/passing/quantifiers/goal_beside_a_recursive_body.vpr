@@ -1,0 +1,39 @@
+// The goals do not need the bodies of `valid`, `here` and `there`, which stand beside them.
+// Told these bodies, Z3 would unfold `valid(l(i))`, `valid(l(l(i)))`, .. until its resources
+// are used up, before it finds the proof (see `recursive_body_with_a_quantifier.vpr`). It is
+// asked with quantifiers because of the nonlinear precondition.
+domain D {
+  function h(i: Int): Int
+  function a(i: Int): Int
+  function u(i: Int): Int
+  function l(i: Int): Int
+  function e(i: Int): Int
+}
+
+function valid(n: Int): Bool {
+  h(n) >= 0 && (forall i: Int :: { h(i) } i < n ==> valid(l(i)) && valid(e(i)))
+}
+
+method m(j: Int, v: Int, z: Int)
+  requires valid(j)
+  requires forall i: Int :: { a(u(i)) } a(u(i)) == 5
+  requires v * v * v * v + j * j >= 0 ==> z == u(v)
+{
+  var y2: Int := u(v)
+  assert h(j) != 77 ==> a(z) == 5
+}
+
+// The quantifier is in only one of two functions that call each other.
+function here(n: Int): Bool { h(n) >= 0 && there(n) }
+function there(n: Int): Bool {
+  forall i: Int :: { h(i) } i < n ==> here(l(i)) && here(e(i))
+}
+
+method of_two(j: Int, w: Int, v: Int, z: Int)
+  requires there(j) && w < j && h(w) > 0
+  requires forall i: Int :: { a(u(i)) } a(u(i)) == 5
+  requires v * v * v * v + j * j >= 0 ==> z == u(v)
+{
+  var y: Int := u(v)
+  assert h(j) != 77 ==> a(z) == 5
+}

@@ -1,0 +1,110 @@
+// Types that the program mentions only in a quantifier or in a function that it
+// calls. What the solver knows about a type, it knows about these, too. But not every
+// generic axiom of the program is told at them:
+// `known_limitations/quantifiers/generic_axiom_at_a_type_told_later.vpr`.
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+  function q(i: Int): Bool
+}
+
+domain Color[T] {
+  unique function red(): Color[T]
+  unique function blue(): Color[T]
+}
+
+function length(i: Int): Int { |Seq(i, i)| }
+
+method sequence(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == length(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 2
+}
+
+method sequence_in_the_quantifier(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == |Seq(i, i)|
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 2
+}
+
+function member(i: Int): Int { i in Set(i) ? 5 : 6 }
+
+method set(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == member(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 5
+}
+
+function times(i: Int): Int { i in Multiset(i, i) }
+
+method multiset(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == times(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 2
+}
+
+function lookup(i: Int): Int { Map(i := 5)[i] }
+
+method map(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == lookup(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 5
+}
+
+function color(i: Int): Int { (red(): Color[Int]) == (blue(): Color[Int]) ? 1 : 2 }
+
+method unique_constants(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == color(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 2
+}
+
+// A generic quantifier that calls a function, at two types.
+domain Crate[T] {
+  function crate(t: T): Crate[T]
+  function weight(c: Crate[T]): Int
+  axiom { forall t: T :: { weight(crate(t)) } weight(crate(t)) == length(rank(t)) }
+  function rank(t: T): Int
+}
+
+method generic_quantifier_with_a_call(j: Int, c: Crate[Int], d: Crate[Bool])
+  requires j * j >= 0 ==> c == crate(j)
+  requires j * j >= 0 ==> d == crate(q(j))
+{
+  var y: Crate[Int] := crate(j)
+  var z: Crate[Bool] := crate(q(j))
+  assert weight(c) == 2 && weight(d) == 2
+}
+
+// The call is in a quantifier inside the generic one.
+domain Shelf[T] {
+  function shelf(t: T): Shelf[T]
+  function full(s: Shelf[T]): Bool
+  function slot(s: Shelf[T], i: Int): Int
+  axiom {
+    forall t: T :: { full(shelf(t)) } full(shelf(t)) ==>
+      (forall i: Int :: { slot(shelf(t), i) } slot(shelf(t), i) == length(i))
+  }
+}
+
+method nested_generic_quantifier_with_a_call(j: Int, c: Shelf[Int], d: Shelf[Bool])
+  requires j * j >= 0 ==> c == shelf(j)
+  requires j * j >= 0 ==> d == shelf(q(j))
+  requires full(c) && full(d)
+{
+  var y: Shelf[Int] := shelf(j)
+  var z: Shelf[Bool] := shelf(q(j))
+  assert slot(c, 7) == 2 && slot(d, 8) == 2
+}

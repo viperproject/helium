@@ -1066,11 +1066,13 @@ pub(crate) fn eval_pure_inst(
                     ))?);
                 }
                 let rb = ctx.recipe.as_mut().unwrap();
+                let forall = rb.emit_forall(recipe_id, type_args.clone(), caps.clone());
+                // After its quantifier: `smt_rung::quantifiers::translate_for_all` replaces the
+                // token by the calls of a quantifier that it has already met.
                 if let Some(checked) = checked {
-                    let guards = state.recipe_pc(pc_lits.own)?;
-                    rb.emit_token(checked, type_args.clone(), caps.clone(), guards);
+                    rb.emit_token(checked, type_args, caps, state.recipe_pc(pc_lits.own)?);
                 }
-                Some(rb.emit_forall(recipe_id, type_args, caps))
+                Some(forall)
             } else {
                 None
             };

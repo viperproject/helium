@@ -1,0 +1,27 @@
+// The condition of a permission has a quantifier that calls a function. Where the two sets
+// are read at one location, Helium makes that quantifier for the location's index. Nobody
+// has checked its call there, so there is no token that says so, and Helium must not take
+// for granted that there is one.
+
+field f: Int
+
+domain D {
+  function k(i: Int, j: Int): Int
+  function g(i: Int): Bool
+  function loc(i: Int): Ref
+  function inv(r: Ref): Int
+  axiom { forall i: Int :: { loc(i) } inv(loc(i)) == i }
+}
+
+function five(i: Int): Int { 5 }
+
+method m(n: Int, x: Int)
+  requires n > 7
+  requires forall i: Int, j: Int :: { k(i, j) } k(i, j) == five(j)
+  requires forall i: Int :: { g(i) }
+    0 <= i && i < n && (forall j: Int :: { k(i, j) } k(i, j) == five(j)) ==> acc(loc(i).f)
+  requires forall i: Int :: { loc(i) } n <= i && i < 2 * n ==> acc(loc(i).f)
+{
+  inhale forall i: Int :: { loc(i) } 3 <= i && i < n + 3 && g(i) ==> loc(i).f == 7
+  refute loc(n + 3).f == x
+}

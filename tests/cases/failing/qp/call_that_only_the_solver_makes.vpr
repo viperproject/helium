@@ -1,0 +1,54 @@
+// As passing/qp/call_that_only_the_solver_makes.vpr, with claims that do not hold.
+field f: Int
+domain D {
+  function loc(i: Int): Ref
+  function idx(r: Ref): Int
+  function h(i: Int): Int
+  function k(i: Int): Int
+  axiom { forall i: Int :: { loc(i) } idx(loc(i)) == i }
+}
+
+function third(a: Int): Int
+  requires forall i: Int :: { loc(i) } 0 <= i && i < 10 ==> acc(loc(i).f)
+{ loc(3).f + a }
+
+function upto(a: Int, n: Int): Int
+  requires n >= 0
+  requires forall i: Int :: { loc(i) } 0 <= i && i < n ==> acc(loc(i).f)
+
+method another_value()
+  requires forall i: Int :: { loc(i) } 0 <= i && i < 10 ==> acc(loc(i).f)
+{
+  assert forall i: Int :: { k(i) } third(i) == loc(3).f + i + 1 //~ ERROR: assertion failed
+}
+
+method another_location(a: Int, x: Int)
+  requires forall i: Int :: { loc(i) } 0 <= i && i < 10 ==> acc(loc(i).f)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == third(i)
+  requires a * a >= 0 ==> x == k(a)
+{
+  var y: Int := k(a)
+  assert h(x) == loc(4).f + a //~ ERROR: assertion failed
+}
+
+// What the other path knows of the values does not count here.
+method on_the_other_path(b: Bool)
+  requires forall i: Int :: { loc(i) } 0 <= i && i < 10 ==> acc(loc(i).f)
+{
+  if (b) {
+    inhale loc(3).f == 7
+    var y: Int := third(0)
+    assert y == 7
+  } else {
+    assert forall i: Int :: { k(i) } third(i) == 7 + i //~ ERROR: assertion failed
+  }
+}
+
+// A write at a location of the permission.
+method after_a_write()
+  requires forall i: Int :: { loc(i) } 0 <= i && i < 10 ==> acc(loc(i).f)
+{
+  label before
+  loc(5).f := loc(5).f + 1
+  assert forall i: Int :: { k(i) } 6 <= i && i <= 10 ==> upto(i, i) == old[before](upto(i, i)) //~ ERROR: assertion failed
+}

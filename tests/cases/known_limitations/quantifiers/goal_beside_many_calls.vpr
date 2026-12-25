@@ -1,0 +1,39 @@
+// KNOWN LIMITATION: "assertion failed" in `m`.
+//
+// The goal needs no function, only the second quantifier. The first one calls `f0`, and each of
+// `f0` to `f7` calls the next function twice. Z3 is told what they all mean, and unfolds this
+// tree of calls until its resources are used up, before it finds the proof. Without the first
+// quantifier, or if only six functions call the next one twice, it verifies. The e-graph unfolds a tree of calls that
+// it has met in the same way. Silicon verifies this.
+
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+  function a(i: Int): Int
+  function u(i: Int): Int
+  function t(i: Int, l: Int): Int
+}
+
+function f0(i: Int): Int { f1(t(i, 0)) + f1(t(i, 1)) }
+function f1(i: Int): Int { f2(t(i, 0)) + f2(t(i, 1)) }
+function f2(i: Int): Int { f3(t(i, 0)) + f3(t(i, 1)) }
+function f3(i: Int): Int { f4(t(i, 0)) + f4(t(i, 1)) }
+function f4(i: Int): Int { f5(t(i, 0)) + f5(t(i, 1)) }
+function f5(i: Int): Int { f6(t(i, 0)) + f6(t(i, 1)) }
+function f6(i: Int): Int { f7(t(i, 0)) + f7(t(i, 1)) }
+function f7(i: Int): Int { f8(t(i, 0)) + f8(t(i, 1)) }
+function f8(i: Int): Int { t(i, 2) }
+
+// That `x` is `k(j)` in both cases, and that `z` is `u(v)` by nonlinear arithmetic, hides the
+// instance of each quantifier from the e-graph.
+method m(j: Int, x: Int, b: Bool, v: Int, z: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == f0(i)
+  requires b ==> x == k(j)
+  requires !b ==> x == k(j)
+  requires forall i: Int :: { a(u(i)) } a(u(i)) == 5
+  requires v * v * v * v + j * j >= 0 ==> z == u(v)
+{
+  var y: Int := k(j)
+  var y2: Int := u(v)
+  assert h(x) != 77 ==> a(z) == 5 //~ ERROR: assertion failed
+}

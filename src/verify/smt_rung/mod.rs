@@ -11,7 +11,7 @@
 //! * [`query`]: one question to the solver, start to finish.
 //! * [`sync`]: assert what the e-graph learned since the last query, using
 //!   [`nodes`] (an e-node as a term), [`unique`] (unique constants differ) and
-//!   [`instantiate`] (which quantifiers, at which types).
+//!   [`instantiate`] (which quantifiers, at which types, and which functions).
 //! * [`classes`]: an e-class's constant, and the query over them.
 //! * [`sorts`], [`functions`], [`collections`], [`quantifiers`]: one kind of
 //!   Helium object each, as SMT-LIB. [`mod@expr`]: the sorted terms they build.
@@ -81,7 +81,7 @@ pub(crate) struct SmtTranslation {
     /// (see [`SmtTranslation::declare_fun`]).
     declared_funs: HashMap<Symbol, (Vec<Sort>, Sort)>,
     /// The enumeration `Unique@T` and tag function `T -> Unique@T` of each
-    /// sort `T` that has unique constants (see [`assert_unique_sort`](unique::assert_unique_sort)).
+    /// sort `T` that has unique constants (see [`assert_unique_sorts`](unique::assert_unique_sorts)).
     /// Declarations only, so they survive a scratch scope; the facts over them
     /// do not, which `unique_sorts_asserted` tracks.
     unique_sorts: HashMap<Type, UniqueSort>,
@@ -92,10 +92,10 @@ pub(crate) struct SmtTranslation {
     max_merges_is: usize,
     /// The program's `Forall` nodes, by node index. Never asserted for good: a
     /// query the solver fails without them is retried once with them, in a
-    /// solver scope of its own ([`assert_program_foralls`](instantiate::assert_program_foralls)).
+    /// solver scope of its own ([`foralls_and_functions`](instantiate::foralls_and_functions)).
     program_foralls: Vec<usize>,
     /// The built-in collection axioms' `Forall` nodes, by node index, and the
-    /// instances of them asserted so far ([`instantiate_coll_axioms`](instantiate::instantiate_coll_axioms)).
+    /// instances of them asserted so far ([`assert_type_axioms`](instantiate::assert_type_axioms)).
     coll_axiom_nodes: Vec<usize>,
     coll_axiom_instances: crate::dhash::HashSet<(usize, Box<[Type]>)>,
     /// The queries the solver failed on the current facts ([`FailedQueries`]).

@@ -1,0 +1,83 @@
+// The instances of `passing/quantifiers/types_only_the_solver_meets.vpr` again,
+// with claims that their types' axioms do not support.
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+}
+
+domain Color[T] {
+  unique function red(): Color[T]
+  unique function blue(): Color[T]
+  function other(): Color[T]
+}
+
+function length(i: Int): Int { |Seq(i, i)| }
+
+method sequence(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == length(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 3 //~ ERROR: assertion failed
+}
+
+function member(i: Int): Int { i in Set(i + 1) ? 5 : 6 }
+
+method set(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == member(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 5 //~ ERROR: assertion failed
+}
+
+function color(i: Int): Int { (red(): Color[Int]) == (other(): Color[Int]) ? 1 : 2 }
+
+method unique_constants(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == color(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 2 //~ ERROR: assertion failed
+}
+
+domain Crate[T] {
+  function crate(t: T): Crate[T]
+  function weight(c: Crate[T]): Int
+  function rank(t: T): Int
+  axiom { forall t: T :: { weight(crate(t)) } rank(t) > 0 ==> weight(crate(t)) == length(rank(t)) }
+}
+
+// The condition holds for the other type only.
+method generic_quantifier_with_a_call(j: Int, b: Bool, c: Crate[Int], d: Crate[Bool])
+  requires j * j >= 0 ==> c == crate(j)
+  requires j * j >= 0 ==> d == crate(b)
+  requires rank(b) > 0
+{
+  var y: Crate[Int] := crate(j)
+  var z: Crate[Bool] := crate(b)
+  var w: Int := weight(d)
+  assert weight(c) == 2 //~ ERROR: assertion failed
+}
+
+domain Shelf[T] {
+  function shelf(t: T): Shelf[T]
+  function full(s: Shelf[T]): Bool
+  function slot(s: Shelf[T], i: Int): Int
+  axiom {
+    forall t: T :: { full(shelf(t)) } full(shelf(t)) ==>
+      (forall i: Int :: { slot(shelf(t), i) } slot(shelf(t), i) == length(i))
+  }
+}
+
+// Only the shelf of the other type is full.
+method nested_generic_quantifier_with_a_call(j: Int, b: Bool, c: Shelf[Int], d: Shelf[Bool])
+  requires j * j >= 0 ==> c == shelf(j)
+  requires j * j >= 0 ==> d == shelf(b)
+  requires full(d) && !full(c)
+{
+  var y: Shelf[Int] := shelf(j)
+  var z: Shelf[Bool] := shelf(b)
+  var w: Int := slot(d, 8)
+  assert slot(c, 7) == 2 //~ ERROR: assertion failed
+}

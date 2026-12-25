@@ -1,0 +1,57 @@
+// Where a quantifier is false, Z3 makes a value for its variable, but not the term of its
+// trigger, `k(i)`. What it knows about the calls at that value must not wait for that term.
+
+domain D {
+  function k(i: Int): Int
+  function p(i: Int): Bool
+}
+
+function five(i: Int): Int { 5 }
+
+function above(i: Int): Int
+  ensures result > i
+
+method definition_in_a_goal()
+{
+  assert forall i: Int :: { k(i) } five(i) == 5
+}
+
+method postcondition_in_a_goal()
+{
+  assert forall i: Int :: { k(i) } above(i) > i
+}
+
+method behind_nonlinear_arithmetic(j: Int)
+  requires j * j >= 0 ==> p(j)
+{
+  assert p(j) && (forall i: Int :: { k(i) } five(i) == 5)
+}
+
+method known_witness()
+  requires exists i: Int :: { k(i) } five(i) != 5
+{
+  assert false
+}
+
+method known_to_be_false()
+  requires !(forall i: Int :: { k(i) } above(i) > i)
+{
+  assert false
+}
+
+method inside_another_quantifier()
+{
+  assert forall j: Int :: { p(j) } forall i: Int :: { k(i) } above(i) > i
+}
+
+// The inner quantifier is true at the value where the outer one is false.
+method inside_a_negation()
+{
+  assert forall j: Int :: { p(j) } k(j) != 7 ==> !(forall i: Int :: { k(i) } above(i) <= i)
+}
+
+method behind_a_condition()
+{
+  assert forall j: Int :: { p(j) } p(j) ==>
+    (forall i: Int :: { k(i) } i > j ==> (forall l: Int :: { k(l) } above(l) > l && five(i) == 5))
+}

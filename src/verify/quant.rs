@@ -151,7 +151,7 @@ pub(crate) struct RecipeTable {
     /// [`Self::quantifier`], for every recipe.
     quantifier: TiVec<RecipeId, RecipeId>,
     /// [`Self::calls`], by [`Self::quantifier`].
-    calls: HashMap<RecipeId, Calls>,
+    calls: HashMap<RecipeId, Arc<Calls>>,
     /// Dedup index: canonicalized recipe ⟹ its ids, one per choice of limits,
     /// the first first.
     by_key: HashMap<RecipeKey, Vec<RecipeId>>,
@@ -160,6 +160,13 @@ pub(crate) struct RecipeTable {
     /// space). A `vmir::Forall` is `Hash + Eq`, so no id bookkeeping is needed on
     /// the IR, and caching the free list keeps a re-walked body from rescanning.
     by_forall: HashMap<vmir::Forall, (RecipeId, Arc<[usize]>)>,
+    /// The definitions of functions that would send a solver round in circles: those of a
+    /// recursion cycle with a quantifier in one of its bodies. An instance of the quantifier
+    /// calls the cycle again, and that call's body can match the quantifier once more. In the
+    /// e-graph the bound on the depth of terms ends that soon. A solver can go on until its
+    /// resources are used up, beside a goal that does not need these definitions, so it is not
+    /// told them.
+    pub(crate) endless: crate::dhash::HashSet<RecipeId>,
     /// The built-in collection axioms' recipes (`verify::coll_axioms`), by
     /// `CollKind` (`CollKind::ALL` order), each compiled on first use.
     coll_axioms: [Option<Vec<RecipeId>>; 4],
@@ -215,7 +222,7 @@ impl RecipeTable {
     /// The calls of the quantifier `id`, `None` if it makes none. A recipe
     /// built from a body with calls states nothing about them unless they were
     /// given to [`FuncRegistry::add_recipe`].
-    pub(crate) fn calls(&self, id: RecipeId) -> Option<&Calls> {
+    pub(crate) fn calls(&self, id: RecipeId) -> Option<&Arc<Calls>> {
         self.calls.get(&self.quantifier(id))
     }
 
@@ -234,7 +241,7 @@ impl RecipeTable {
         debug_assert_eq!(id, pushed);
         let pushed = self.quantifier.push_and_get_key(quantifier.unwrap_or(id));
         debug_assert_eq!(id, pushed);
-        self.calls.extend(calls.map(|calls| (id, calls)));
+        self.calls.extend(calls.map(|calls| (id, Arc::new(calls))));
         symbols.add_recipe(self, id);
         id
     }

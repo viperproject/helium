@@ -293,7 +293,7 @@ pub(crate) fn recipe(ctx: &VerifyContext<'_>, what: &str, rid: RecipeId, caps: &
 fn render_recipe(
     ctx: &VerifyContext<'_>,
     r: &crate::verify::quant::QuantRecipe,
-    calls: Option<&crate::verify::rewrite::Calls>,
+    calls: Option<&std::sync::Arc<crate::verify::rewrite::Calls>>,
 ) -> String {
     let n_caps = r.n_caps;
     let n_bound = r.bound.len();

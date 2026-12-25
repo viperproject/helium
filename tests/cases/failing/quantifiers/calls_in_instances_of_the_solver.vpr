@@ -1,0 +1,145 @@
+// The instances of `passing/quantifiers/calls_in_instances_of_the_solver.vpr`
+// again, where the precondition of the call does not hold. `positive`, `down` and
+// `needs_c` ensure their precondition, so a call used outside of its condition proves
+// `false`, and with it `h(x) == 8`, which nothing else says.
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+  function c(): Bool
+}
+
+function positive(i: Int): Int
+  requires i > 0
+  ensures i > 0
+{ 7 }
+
+method outside_the_condition(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } i > 0 ==> h(k(i)) == positive(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires j <= 0
+{
+  var y: Int := k(j)
+  assert h(x) == 7 //~ ERROR: assertion failed
+}
+
+method outside_the_condition_is_consistent(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } i > 0 ==> h(k(i)) == positive(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires j <= 0
+{
+  var y: Int := k(j)
+  assert h(x) == 8 //~ ERROR: assertion failed
+}
+
+// The condition is in the function that is called.
+function calls(i: Int): Int { i > 0 ? positive(i) : 0 }
+
+method outside_the_condition_in_a_function(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == calls(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires j <= 0
+{
+  var y: Int := k(j)
+  assert h(x) == 7 //~ ERROR: assertion failed
+}
+
+method outside_the_condition_in_a_function_is_consistent(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == calls(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires j <= 0
+{
+  var y: Int := k(j)
+  assert h(x) == 8 //~ ERROR: assertion failed
+}
+
+// The goal is false: Z3 has to give up, not unfold `down` again and again.
+function down(n: Int): Int
+  requires n >= 0
+  ensures n >= 0
+{ n == 0 ? 0 : down(n - 1) }
+
+method recursive(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } i >= 0 ==> h(k(i)) == down(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 5 //~ ERROR: assertion failed
+}
+
+method recursive_outside_the_condition(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } i >= 0 ==> h(k(i)) == down(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires j < 0
+{
+  var y: Int := k(j)
+  assert h(x) == 8 //~ ERROR: assertion failed
+}
+
+method nested_quantifier(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == 1 &&
+    (forall l: Int :: { k(l) } l > 0 && i > 0 ==> k(l) == positive(l))
+  requires j * j >= 0 ==> x == k(j)
+  requires j > 0
+{
+  var y: Int := k(j)
+  assert h(x) == 1 && k(-3) == 7 //~ ERROR: assertion failed
+}
+
+method other_value(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == calls(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires j > 0
+{
+  var y: Int := k(j)
+  assert h(x) == 6 //~ ERROR: assertion failed
+}
+
+// The call is in a quantifier that the body of `holds` states: it may be used
+// where `holds` is called, not where the quantifier occurs.
+function needs_c(): Int
+  requires c()
+  ensures c()
+{ 7 }
+
+function holds(n: Int): Bool
+  requires c()
+{ forall i: Int :: { k(i) } needs_c() == needs_c() }
+
+method in_a_quantifier_of_a_function(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } c() ==> h(k(i)) == (holds(i) ? 1 : 0)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) != 77 && k(3) != 77 ==> c() //~ ERROR: assertion failed
+}
+
+function always(): Bool
+  requires c()
+{ forall i: Int :: { k(i) } needs_c() == needs_c() }
+
+method in_a_quantifier_of_a_function_without_parameters(j: Int)
+  requires forall i: Int :: { h(i) } j * j >= 0 && c() ==> always()
+{
+  assert h(3) != 77 && k(3) != 77 ==> c() //~ ERROR: assertion failed
+}
+
+// The same for a recursive call in a quantifier.
+function valid(n: Int): Bool
+{ h(n) >= 0 && (forall i: Int :: { h(i) } i < n ==> valid(i - 1)) }
+
+method recursive_in_a_quantifier(j: Int)
+  requires valid(j)
+{
+  assert h(j) == 7 //~ ERROR: assertion failed
+}
+
+// While a function is verified, its postcondition holds for the calls that the
+// body makes, not for the call it is proven for, which the axiom mentions.
+domain Same {
+  function same(n: Int): Int
+  axiom { forall n: Int :: { same(n) } same(n) == one(n) }
+}
+
+function one(n: Int): Int
+  ensures forall i: Int :: { same(i) } same(i) == 0 //~ ERROR: assertion failed
+{ n > 0 && one(n - 1) == 0 ? 1 : 1 }

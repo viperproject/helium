@@ -44,6 +44,11 @@ impl<'b> CowDb<'b> {
         self.0.lookup_id(func, key)
     }
 
+    /// Call `f` on every row of `func`: the key columns, then the output.
+    pub(super) fn for_each(&self, func: FunctionId, mut f: impl FnMut(&[Value])) {
+        self.0.for_each(func, |row| f(row.vals));
+    }
+
     /// How many unions there were.
     pub(super) fn union_count(&self) -> usize {
         self.0

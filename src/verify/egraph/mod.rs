@@ -36,7 +36,7 @@ use crate::vmir::{Literal, Polarity, Type};
 
 use cow_db::CowDb;
 pub(crate) use host::{Answer, FALSE, Host, Node, Rows, TRUE, op_code, op_of};
-use symbols::{Head, Symbols};
+use symbols::{Head, HeadId, Symbols};
 use tables::Tables;
 pub(crate) use tables::{DbRows, Rule, StateRows, Table, Term};
 
@@ -340,6 +340,28 @@ impl<'b> EGraph<'b> {
     }
 
     // ---- Reading ------------------------------------------------------------
+
+    /// The quantifiers stated about functions, also where the graph has no call of them:
+    /// [`install_function_axiom`](rewrite::install_function_axiom) and
+    /// [`install_definition`](rewrite::install_definition).
+    pub(crate) fn stated_axioms(&self) -> Vec<(FuncId, RecipeId)> {
+        let head = |id: Id| self.symbols().head_of(HeadId(id.0));
+        let function = |id| match head(id) {
+            Head::Func(f) => f,
+            _ => panic!("an axiom is stated about a function"),
+        };
+        let mut axioms = Vec::new();
+        self.tables.for_each(&self.db, Table::Axiom, |row| {
+            axioms.push((function(row[0]), RecipeId(row[2].index())));
+        });
+        self.tables.for_each(&self.db, Table::Definition, |row| {
+            let Head::Forall(quantifier) = head(row[1]) else {
+                panic!("a definition is a quantifier");
+            };
+            axioms.push((function(row[0]), quantifier));
+        });
+        axioms
+    }
 
     pub(crate) fn find(&self, id: Id) -> Id {
         self.host.find(id)

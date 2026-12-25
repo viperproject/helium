@@ -1,0 +1,29 @@
+// KNOWN LIMITATION: "assertion failed" in `m`.
+//
+// The goal needs no function, only the second quantifier. The first one and `f0` keep each
+// other going: each instance calls `f0`, and the body of `f0` has two terms that match the
+// quantifier again. Z3 is told both, and follows this until its resources are used up, before
+// it finds the proof. With one such term in `f0` it verifies: Z3 stops after 100 definitions
+// on top of one another. See also `goal_beside_many_calls.vpr`. Silicon verifies this.
+
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+  function a(i: Int): Int
+  function u(i: Int): Int
+  function t(i: Int, l: Int): Int
+}
+
+function f0(i: Int): Int { h(k(t(i, 0))) + h(k(t(i, 1))) }
+
+method m(j: Int, x: Int, b: Bool, v: Int, z: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == f0(i)
+  requires b ==> x == k(j)
+  requires !b ==> x == k(j)
+  requires forall i: Int :: { a(u(i)) } a(u(i)) == 5
+  requires v * v * v * v + j * j >= 0 ==> z == u(v)
+{
+  var y: Int := k(j)
+  var y2: Int := u(v)
+  assert h(x) != 77 ==> a(z) == 5 //~ ERROR: assertion failed
+}

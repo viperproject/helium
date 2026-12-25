@@ -33,8 +33,9 @@ pub(super) fn inverse_facts(
 }
 
 /// Assert the same for all arguments, of every function declared so far: for the
-/// applications that the solver builds itself from the program's quantifiers. Call it
-/// after `assert_program_foralls`, which declares the functions that they name.
+/// applications that the solver builds itself from the program's quantifiers and from what
+/// the functions in them say. Call it after `foralls_and_functions`, which declares the
+/// functions that they name.
 pub(super) fn assert_inverses(ctxt: &mut VerifyContext) {
     let mut declared = Vec::new();
     for (&f, instances) in &ctxt.smt.func_cache {

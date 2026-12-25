@@ -49,9 +49,9 @@ pub(super) fn apply_function(
             let ctor = adt.constructors[variant].name.clone();
             Expr::bool(Term::is(ctor, args[0].term.clone()))
         }
-        // Everything else is uninterpreted. What the solver knows of a function's
-        // definition (`f(x) == f#lim(x)`), its tokens and a skolem function are the
-        // ground facts the e-graph has.
+        // Everything else is uninterpreted. The solver knows the ground facts that the
+        // e-graph has of them, and in a question with the program's quantifiers the
+        // axioms of the functions (`instantiate::foralls_and_functions`).
         FuncKind::Decl(_)
         | FuncKind::Limited(_)
         | FuncKind::PreToken(_)
