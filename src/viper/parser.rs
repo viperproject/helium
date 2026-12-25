@@ -1,3 +1,4 @@
+use crate::position::Position;
 use crate::viper::parsed::ast::*;
 
 peg::parser! {
@@ -21,8 +22,23 @@ peg::parser! {
         rule reserved()
             = w:$(start_char() char()*) {? if RESERVED.contains(&w) { Ok(()) } else { Err("reserved word") } }
 
+        /// A node of the tree, with the position of its text. `r` ends with the last token of
+        /// the node: what is optional at the end takes the space before it, as in `opt`.
+        rule node<T, F: FnOnce(Position) -> T>(r: rule<F>) -> T
+            = start:position!() make:r() end:position!() { make(Position::of(start..end)) }
+
+        /// A node with annotations before it. They are not part of its text.
+        rule annotated<T, F: FnOnce(Annotations, Position) -> T>(r: rule<F>) -> T
+            = annotations:annotations() start:position!() make:r() end:position!()
+                { make(annotations, Position::of(start..end)) }
+
+        /// Something that can be missing, with the space before it.
+        rule opt<T>(r: rule<T>) -> Option<T> = (_ t:r() { t })?
+
+        rule word() -> String = n:$(!reserved() start_char() char()*) { n.to_string() }
+
         rule ident() -> Ident
-            = quiet! { !reserved() n:$(start_char() char()*) { Ident::Raw(n.to_string())} }
+            = quiet! { node(<name:word() { move |pos| Ident { pos, name: Name::Raw(name) } }>) }
             / expected!("identifier")
 
         rule idndecl() -> IdnDecl = n:ident() { IdnDecl(n) }
@@ -40,8 +56,8 @@ peg::parser! {
         /// and may contain `.`; the values are strings without escapes, non-empty
         /// after the whitespace Viper skips after the opening quote.
         rule annotation() -> Annotation
-            = quiet! { "@" key:$(annotation_ident()) _ "(" _ values:(annotation_value() ** comma()) _ ")"
-                { Annotation { key: key.to_string(), values } } }
+            = quiet! { node(<"@" key:$(annotation_ident()) _ "(" _ values:(annotation_value() ** comma()) _ ")"
+                { move |pos| Annotation { pos, key: key.to_string(), values } }>) }
             / expected!("annotation")
 
         /// An annotation name is not an identifier, so it may be, or contain,
@@ -55,40 +71,44 @@ peg::parser! {
         rule annotations() -> Annotations = anns:(a:annotation() _ { a })* { Annotations(anns) }
 
         /// The annotations before an expression atom.
-        rule atom_annotations() -> Vec<Annotation> = (a:annotation() _ { a })+
+        rule atom_annotations() -> Annotations = anns:(a:annotation() _ { a })+ { Annotations(anns) }
 
         /// Types
 
-        rule type_() -> Type
+        rule type_() -> Type = node(<kind:type_kind() { move |pos| Type { pos, kind } }>)
+
+        rule type_kind() -> TypeKind
             =
-              kw(<"Int">) { Type::Int }
-            / kw(<"Bool">) { Type::Bool }
-            / kw(<"Perm">) { Type::Real }
-            / kw(<"Ref">) { Type::Ref }
-            / kw(<"Rational">)   { Type::Real }
-            / kw(<"Seq">) _ "[" _ ty:type_() _ "]" { Type::Seq(Box::new(ty)) }
-            / kw(<"Set">) _ "[" _ ty:type_() _ "]" { Type::Set(Box::new(ty)) }
-            / ty:map_type() { ty }
-            / kw(<"Multiset">) _ "[" _ ty:type_() _ "]" { Type::Multiset(Box::new(ty)) }
+              kw(<"Int">) { TypeKind::Int }
+            / kw(<"Bool">) { TypeKind::Bool }
+            / kw(<"Perm">) { TypeKind::Real }
+            / kw(<"Ref">) { TypeKind::Ref }
+            / kw(<"Rational">)   { TypeKind::Real }
+            / kw(<"Seq">) _ "[" _ ty:type_() _ "]" { TypeKind::Seq(Box::new(ty)) }
+            / kw(<"Set">) _ "[" _ ty:type_() _ "]" { TypeKind::Set(Box::new(ty)) }
+            / map_type()
+            / kw(<"Multiset">) _ "[" _ ty:type_() _ "]" { TypeKind::Multiset(Box::new(ty)) }
             / type_constr()
 
         /// `Map[K, V]`.
-        rule map_type() -> Type
-            = kw(<"Map">) _ "[" _ k:type_() _ "," _ v:type_() _ "]" { Type::Map(Box::new(k), Box::new(v)) }
+        rule map_type() -> TypeKind
+            = kw(<"Map">) _ "[" _ k:type_() _ "," _ v:type_() _ "]" { TypeKind::Map(Box::new(k), Box::new(v)) }
 
         /// A user type name, or a collection type with the wrong number of
         /// type arguments (`Seq`, `Set[Int, Int]`), which the typechecker
         /// rejects by name.
         rule type_name() -> Ident
             = ident()
-            / n:$(kw(<"Seq">) / kw(<"Set">) / kw(<"Map">) / kw(<"Multiset">)) { Ident::Raw(n.to_string()) }
+            / keyword_as_name(<kw(<"Seq">) / kw(<"Set">) / kw(<"Map">) / kw(<"Multiset">)>)
 
-        rule type_constr() -> Type = nm:type_name() _ tys:("[" _ tys:(type_() ** comma()) _ "]" { tys })?
-            {   let tys = tys.unwrap_or_default();
-                Type::Domain(nm, tys)
-            }
+        rule keyword_as_name<R>(r: rule<R>) -> Ident
+            = node(<n:$(r()) { move |pos| Ident { pos, name: Name::Raw(n.to_string()) } }>)
 
-        rule formal_arg() -> IdnDeclTyped = idn:idndecl() _ ":" _ ty:type_() { IdnDeclTyped { idn, ty } }
+        rule type_constr() -> TypeKind = nm:type_name() tys:opt(<"[" _ tys:(type_() ** comma()) _ "]" { tys }>)
+            { TypeKind::Domain(nm, tys.unwrap_or_default()) }
+
+        rule formal_arg() -> IdnDeclTyped
+            = node(<idn:idndecl() _ ":" _ ty:type_() { move |pos| IdnDeclTyped { pos, idn, ty } }>)
 
         rule decl_named_formal_arg() -> ArgOrType = a:formal_arg()  { ArgOrType::Arg(a) }
 
@@ -109,17 +129,18 @@ peg::parser! {
         }
 
         rule acc_exp() -> AccExp
-            = kw(<"acc">) _ "(" _ loc:location() _ perm:("," _ e:exp() { e })? _ ")" {
-                AccExp { loc, perm: perm.unwrap_or_else(ExpKind::write) }
-            }
+            = node(<kw(<"acc">) _ "(" _ loc:location() _ perm:("," _ e:exp() { e })? _ ")" {
+                move |pos| AccExp { pos, loc, perm: perm.unwrap_or_else(|| Exp::write(pos)) }
+            }>)
 
         /// A `fold`/`unfold` target: either `acc(P(args), perm)` or a bare
         /// predicate instance `P(args)` (full permission).
         rule fold_target() -> AccExp
             = e:acc_exp() { e }
-            / loc:location() { AccExp { loc, perm: ExpKind::write() } }
+            / loc:location() { AccExp { pos: loc.pos, perm: Exp::write(loc.pos), loc } }
 
-        rule trigger() -> Trigger = "{" _ es:(exp() ** comma()) _ "}" { Trigger { exp: es } }
+        rule trigger() -> Trigger
+            = node(<"{" _ exp:(exp() ** comma()) _ "}" { move |pos| Trigger { pos, exp } }>)
 
 
         /// Expressions
@@ -139,11 +160,15 @@ peg::parser! {
         /// A map literal: `Map[K, V]()`, `Map()`, `Map(k1 := v1, ...)` or
         /// `Map[K, V](k1 := v1, ...)`. `kw` keeps `Mapping(..)` a function call.
         rule map_exp() -> ExpKind
-            = kw(<"Map">) _ ty:("[" _ k:type_() _ "," _ v:type_() _ "]" { Type::Map(Box::new(k), Box::new(v)) })?
-                _ "(" _ es:(map_entry() ** comma()) _ ")"
-                { ExpKind::MapLit(ty, es) }
+            = ty:map_with_types() _ "(" _ es:(map_entry() ** comma()) _ ")" { ExpKind::MapLit(ty, es) }
 
-        rule map_entry() -> MapEntry = key:exp() _ ":=" _ value:exp() { MapEntry { key, value } }
+        /// `Map` or `Map[K, V]`.
+        rule map_with_types() -> Option<Type>
+            = node(<kind:map_type() { move |pos| Some(Type { pos, kind }) }>)
+            / kw(<"Map">) { None }
+
+        rule map_entry() -> MapEntry
+            = node(<key:exp() _ ":=" _ value:exp() { move |pos| MapEntry { pos, key, value } }>)
 
         /// `domain(m)` and `range(m)`, the keys and values of a map.
         rule map_set_exp() -> ExpKind
@@ -215,25 +240,27 @@ peg::parser! {
         /// The state an `old[..]` reads: a label, or `lhs` inside a magic wand.
         rule old_label() -> Ident
             = ident()
-            / n:$(kw(<"lhs">)) { Ident::Raw(n.to_string()) }
+            / keyword_as_name(<kw(<"lhs">)>)
 
         rule full_exp() -> Exp = precedence! {
-            x:@ z:(_ "?" _ z:exp() _ ":" _ {z}) y:(@) { Exp::unknown(ExpKind::Ternary(x, z, y)) }
+            start:position!() e:@ end:position!() { Built::at(e, Position::of(start..end)) }
             --
-            x:@ (_ "<==>" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Iff, x, y)) }
+            x:@ z:(_ "?" _ z:exp() _ ":" _ {z}) y:(@) { Built::Kind(ExpKind::Ternary(x, z, y)) }
             --
-            x:@ (_ "==>" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Implies, x, y)) }
+            x:@ (_ "<==>" _) y:(@) { Built::Kind(ExpKind::BinOp(BinOp::Iff, x, y)) }
             --
-            x:@ (_ "--*" _) y:(@) { Exp::unknown(ExpKind::MagicWand(x, y)) }
+            x:@ (_ "==>" _) y:(@) { Built::Kind(ExpKind::BinOp(BinOp::Implies, x, y)) }
             --
-            x:@ (_ "||" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Or, x, y)) }
+            x:@ (_ "--*" _) y:(@) { Built::Kind(ExpKind::MagicWand(x, y)) }
             --
-            x:@ (_ "&&" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::And, x, y)) }
+            x:@ (_ "||" _) y:(@) { Built::Kind(ExpKind::BinOp(BinOp::Or, x, y)) }
             --
-            x:@ (_ "!=" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Neq, x, y)) }
-            x:@ (_ "==" _) y:(@) { Exp::unknown(ExpKind::BinOp(BinOp::Eq, x, y)) }
+            x:@ (_ "&&" _) y:(@) { Built::Kind(ExpKind::BinOp(BinOp::And, x, y)) }
             --
-            e:comparison_exp() { e }
+            x:@ (_ "!=" _) y:(@) { Built::Kind(ExpKind::BinOp(BinOp::Neq, x, y)) }
+            x:@ (_ "==" _) y:(@) { Built::Kind(ExpKind::BinOp(BinOp::Eq, x, y)) }
+            --
+            e:comparison_exp() { Built::Exp(e) }
         }
 
         /// One operand, or several with a comparison between neighbours. Its own
@@ -241,8 +268,12 @@ peg::parser! {
         /// `(a < b) < c`, which compares a boolean, would look like the chain
         /// `a < b < c`.
         rule comparison_exp() -> Exp
-            = first:sum_exp() rest:(_ op:comparison_op() _ operand:sum_exp() { (op, operand) })*
+            = first:operand() rest:(_ op:comparison_op() _ operand:operand() { (op, operand) })*
                 { comparison_chain(first, rest) }
+
+        /// With the position of all its text: if it stands in parentheses, the position of
+        /// the expression is that of what is inside.
+        rule operand() -> (Position, Exp) = node(<e:sum_exp() { move |pos| (pos, e) }>)
 
         rule comparison_op() -> BinOp
             = "<=" { BinOp::Le }
@@ -253,65 +284,69 @@ peg::parser! {
 
         /// The operators that bind tighter than a comparison.
         rule sum_exp() -> Exp = precedence! {
-            x:(@) (_ "-" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Minus, x, y)) }
-            x:(@) (_ "+" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Plus, x, y)) }
-            x:(@) (_ "++" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Concat, x, y)) }
-            x:(@) (_ kw(<"union">) _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Union, x, y)) }
-            x:(@) (_ kw(<"setminus">) _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::SetMinus, x, y)) }
-            x:(@) (_ kw(<"intersection">) _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Intersection, x, y)) }
-            x:(@) (_ kw(<"subset">) _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Subset, x, y)) }
+            start:position!() e:@ end:position!() { Built::at(e, Position::of(start..end)) }
             --
-            x:(@) (_ "*" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Mult, x, y)) }
-            x:(@) (_ "/" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Div, x, y)) }
-            x:(@) (_ "\\" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::IntDiv, x, y)) }
-            x:(@) (_ "%" _) y:@ { Exp::unknown(ExpKind::BinOp(BinOp::Mod, x, y)) }
-            "-" _ x:@ { Exp::unknown(ExpKind::UnOp(UnOp::Neg, x)) }
-            "!" _ x:@ { Exp::unknown(ExpKind::UnOp(UnOp::Not, x)) }
+            x:(@) (_ "-" _) y:@ { Built::Kind(ExpKind::BinOp(BinOp::Minus, x, y)) }
+            x:(@) (_ "+" _) y:@ { Built::Kind(ExpKind::BinOp(BinOp::Plus, x, y)) }
+            x:(@) (_ "++" _) y:@ { Built::Kind(ExpKind::BinOp(BinOp::Concat, x, y)) }
+            x:(@) (_ kw(<"union">) _) y:@ { Built::Kind(ExpKind::BinOp(BinOp::Union, x, y)) }
+            x:(@) (_ kw(<"setminus">) _) y:@ { Built::Kind(ExpKind::BinOp(BinOp::SetMinus, x, y)) }
+            x:(@) (_ kw(<"intersection">) _) y:@ { Built::Kind(ExpKind::BinOp(BinOp::Intersection, x, y)) }
+            x:(@) (_ kw(<"subset">) _) y:@ { Built::Kind(ExpKind::BinOp(BinOp::Subset, x, y)) }
+            --
+            x:(@) (_ "*" _) y:@ { Built::Kind(ExpKind::BinOp(BinOp::Mult, x, y)) }
+            x:(@) (_ "/" _) y:@ { Built::Kind(ExpKind::BinOp(BinOp::Div, x, y)) }
+            x:(@) (_ "\\" _) y:@ { Built::Kind(ExpKind::BinOp(BinOp::IntDiv, x, y)) }
+            x:(@) (_ "%" _) y:@ { Built::Kind(ExpKind::BinOp(BinOp::Mod, x, y)) }
+            "-" _ x:@ { Built::Kind(ExpKind::UnOp(UnOp::Neg, x)) }
+            "!" _ x:@ { Built::Kind(ExpKind::UnOp(UnOp::Not, x)) }
             // Viper's atoms include a negation, so an annotation before one is
             // on the negation: `@a("x") !e.f` annotates `!e.f`.
-            anns:atom_annotations() op:("-" { UnOp::Neg } / "!" { UnOp::Not }) _ x:@ {
-                Exp { annotations: Annotations(anns), ..Exp::unknown(ExpKind::UnOp(op, x)) }
+            anns:atom_annotations() start:position!() op:("-" { UnOp::Neg } / "!" { UnOp::Not }) _ x:@ {
+                Built::Annotated(anns, start, ExpKind::UnOp(op, x))
             }
             --
-            x:@ i:(_ "." i:ident() {i}) { Exp::unknown(ExpKind::Field(x, i)) }
-            x:@ _ "[" _ s:seq_op() _ "]" _  { Exp::unknown(ExpKind::Index(x, s)) }
+            x:@ i:(_ "." i:ident() {i}) { Built::Kind(ExpKind::Field(x, i)) }
+            x:@ _ "[" _ s:seq_op() _ "]" { Built::Kind(ExpKind::Index(x, s)) }
             --
             // An annotation is on the atom that follows it, as in Viper:
             // `@a("x") e.f` annotates `e`. Parentheses add no node, so
             // `@a("x") (@b("y") e)` leaves both on `e`, the outer one first.
             anns:atom_annotations() x:@ {
                 let mut x = x;
-                x.annotate(Annotations(anns));
-                x
+                x.annotate(anns);
+                Built::Exp(x)
             }
             --
-            a:atom_exp() { a }
+            a:atom_exp() { Built::Exp(a) }
         }
 
         /// An atom as an expression. One in parentheses keeps what was written
         /// inside them, annotations included.
         rule atom_exp() -> Exp
-            = "(" _ e:exp() _ ty:(":" _ ty:type_() { ty })? _ ")" { match ty {
-                Some(ty) => Exp::unknown(ExpKind::Ascribe(e, ty)),
+            = node(<"(" _ e:exp() _ ty:(":" _ ty:type_() { ty })? _ ")" { move |pos| match ty {
+                Some(ty) => Exp::new(pos, ExpKind::Ascribe(e, ty)),
                 None => e
-                }
-            }
-            / a:atom() { Exp::unknown(a) }
+            } }>)
+            / node(<kind:atom() { move |pos| Exp::new(pos, kind) }>)
 
         pub(super) rule exp() -> Exp = full_exp()
 
-        rule suffix_exp() -> Exp = anns:annotations() a:atom_exp() _ suff:(("." id:ident() { Ok(id) } / "[" _ e:exp() _ "]" { Err(e) }) ** _)
+        rule suffix_exp() -> Exp = start:position!() anns:annotations() a:atom_exp() suff:(_ s:suffix() end:position!() { (s, end) })*
             {
                 let mut res = a;
                 res.annotate(anns);
-                for s in suff {
-                    res = Exp::unknown(match s {
+                for (s, end) in suff {
+                    let kind = match s {
                         Ok(id) => ExpKind::Field(res, id),
                         Err(e) => ExpKind::Index(res, IndexOp::Index(e))
-                    });
+                    };
+                    res = Exp::new(Position::of(start..end), kind);
                 }
                 res
             }
+
+        rule suffix() -> Result<Ident, Exp> = "." id:ident() { Ok(id) } / "[" _ e:exp() _ "]" { Err(e) }
 
         rule seq_op() -> IndexOp
             = ".." _ e:exp() { IndexOp::UpperBound(e) }
@@ -324,13 +359,13 @@ peg::parser! {
 
         /// Statements
 
-        rule block() -> StmtBlock = "{" _ s:(s:annotated_statement() opt_semi() { s})* "}" { Block(s) }
+        rule block() -> StmtBlock
+            = node(<"{" _ body:(s:annotated_statement() opt_semi() { s})* "}" { move |pos| Block { pos, body } }>)
 
-        rule annotated_statement() -> Statement = annotations:annotations() kind:statement() {
-            Statement { kind, annotations }
-        }
+        rule annotated_statement() -> Statement
+            = annotated(<kind:statement() { move |annotations, pos| Statement { annotations, pos, kind } }>)
 
-        rule block_exp() -> ExpBlock = "{" _ e:exp() _ "}" { Block(e) }
+        rule block_exp() -> ExpBlock = node(<"{" _ body:exp() _ "}" { move |pos| Block { pos, body } }>)
 
         rule statement() -> StatementKind
             = kw(<"assert">) _ e:exp() { StatementKind::Assert(e)}
@@ -341,14 +376,14 @@ peg::parser! {
             / kw(<"fold">) _ e:fold_target() { StatementKind::Fold(e)}
             / kw(<"unfold">) _ e:fold_target() { StatementKind::Unfold(e)}
             / kw(<"goto">) _ id:ident() { StatementKind::Goto(id)}
-            / kw(<"label">) _ id:idndecl() _ invs:(invariant() ** _) { StatementKind::Label(id, invs)}
-            / kw(<"var">) _ args:(formal_arg() ** comma()) _ e:(":=" _ e:assign_rhs() {e})? { StatementKind::Var(args, e)}
+            / kw(<"label">) _ id:idndecl() invs:(_ i:invariant() { i })* { StatementKind::Label(id, invs)}
+            / kw(<"var">) args:opt(<formal_arg() ++ comma()>) e:opt(<":=" _ e:assign_rhs() {e}>) { StatementKind::Var(args.unwrap_or_default(), e)}
             / while_statement()
             / if_statement()
             // Statements we do not implement. Each is parsed into an
             // `Unsupported` marker so the declaration containing it is reported
             // by name and the rest of the file still verifies.
-            / kw(<"package">) _ exp() _ block()? { StatementKind::Unsupported("package") }
+            / kw(<"package">) _ exp() opt(<block()>) { StatementKind::Unsupported("package") }
             / kw(<"apply">) _ exp() { StatementKind::Unsupported("apply") }
             / kw(<"quasihavocall">) _ (formal_arg() ++ comma()) _ "::" _ exp() { StatementKind::Unsupported("quasihavocall") }
             / kw(<"quasihavoc">) _ exp() { StatementKind::Unsupported("quasihavoc") }
@@ -382,21 +417,26 @@ peg::parser! {
                 StatementKind::While(cond, invs, decs, block)
             }
 
-        rule while_spec_item() -> Result<Invariant, Decreases> = i:invariant() { Ok(i) } / d:decreases_raw() { Err(d) }
+        rule while_spec_item() -> Result<Clause, Decreases> = i:invariant() { Ok(i) } / d:decreases_raw() { Err(d) }
 
-        rule invariant() -> Invariant = kw(<"invariant">) _ e:exp() { Invariant(e) }
+        rule clause<K>(keyword: rule<K>) -> Clause
+            = node(<kw(<keyword()>) _ exp:exp() { move |pos| Clause { pos, exp } }>)
 
-        rule if_statement() -> StatementKind = kw(<"if">) _ "(" _ cond:exp() _ ")" _ then:block() _ elsifs:(elsif_block()** _) _ else_:(kw(<"else">) _ else_:block() { else_})? {
-            let mut elsifs = [(cond, then)].into_iter().chain(elsifs).rev();
-            let (cond, then) = elsifs.next().unwrap();
-            elsifs.fold(StatementKind::If(cond, then, else_), |kind, (cond, then)| {
-                let nested = Statement { kind, annotations: Default::default() };
-                StatementKind::If(cond, then, Some(Block(vec![nested])))
-            })
-        }
+        rule invariant() -> Clause = clause(<"invariant">)
 
-        rule elsif_block() -> (Exp, StmtBlock) =
-            kw(<"elseif">) _ "(" _ exp:exp() _ ")" _ block:block() { (exp, block)}
+        rule if_statement() -> StatementKind = if_with(<"if">)
+
+        rule if_with<K>(keyword: rule<K>) -> StatementKind
+            = kw(<keyword()>) _ "(" _ cond:exp() _ ")" _ then:block() else_:opt(<else_block()>)
+                { StatementKind::If(cond, then, else_) }
+
+        /// `elseif` is an `else` with nothing but another `if` in it.
+        rule else_block() -> StmtBlock
+            = kw(<"else">) _ block:block() { block }
+            / node(<kind:if_with(<"elseif">) { move |pos| {
+                let nested = Statement { annotations: Default::default(), pos, kind };
+                Block { pos, body: vec![nested] }
+            } }>)
 
         rule multi_assign_stmt() -> StatementKind =
             (assign_target() ++ comma()) _ ":=" _ e:(exp() ++ comma())
@@ -436,29 +476,28 @@ peg::parser! {
             / p:predicate() { Declaration::Predicate(p) }
             / m:method() { Declaration::Method(m) }
 
-        rule import() -> Import = annotations:annotations() kw(<"import">) _ r:("<" _ r:relative_path() _ ">" { (r, false) } / "\"" _ r:relative_path() _ "\"" { (r, true) })
-            { Import { path: r.0, local: r.1, annotations } }
+        rule import() -> Import = annotated(<kw(<"import">) _ r:("<" _ r:relative_path() _ ">" { (r, false) } / "\"" _ r:relative_path() _ "\"" { (r, true) })
+            { move |annotations, pos| Import { annotations, pos, path: r.0, local: r.1 } }>)
 
-        rule define() -> Define = annotations:annotations() kw(<"define">) _ nm:idndecl() _ ids:(tupled(<idndecl()>))? _ body:expression_or_block()
-            { Define { name: nm, args: ids, body, annotations } }
+        rule define() -> Define = annotated(<kw(<"define">) _ name:idndecl() _ args:(tupled(<idndecl()>))? _ body:expression_or_block()
+            { move |annotations, pos| Define { annotations, pos, name, args, body } }>)
 
         rule multi_decl() -> Vec<Declaration> =
             domain() / field() / adt()
 
         rule domain_params() -> Vec<IdnDecl> = params:(bracketed(<idndecl()>))? { params.unwrap_or_default() }
 
-        rule domain() -> Vec<Declaration> =
-            annotations:annotations()
+        rule domain() -> Vec<Declaration> = annotated(<
             kw(<"domain">) _
             name:idndecl() _
             params:domain_params() _
             interp:domain_interpretation()? _
             "{" _ elements:(domain_element() ** _) _ "}"
-        {
-            [Declaration::Domain(Domain { name: name.clone(), params, interpretation: interp.unwrap_or_default(), annotations })].into_iter().chain(
+        { move |annotations, pos| {
+            [Declaration::Domain(Domain { annotations, pos, name: name.clone(), params, interpretation: interp.unwrap_or_default() })].into_iter().chain(
                 elements.into_iter().map(|kind| Declaration::DomainElement(DomainElement { domain: name.0.clone(), kind }))
             ).collect()
-        }
+        } }>)
 
         rule domain_interpretation() -> Vec<(Ident, String)> = kw(<"interpretation">) _ rs:tupled(<interpretation_elt()>) { rs }
 
@@ -466,8 +505,8 @@ peg::parser! {
 
         rule domain_element() -> DomainElementKind = f:domain_function() { DomainElementKind::Function(f)} / a:axiom() { DomainElementKind::Axiom(a) }
 
-        rule domain_function() -> DomainFunction = annotations:annotations() u:kw(<"unique">)? _ sig:domain_function_signature() _ interp:func_interpretation()?
-            { DomainFunction { unique: u.is_some(), signature: sig, interpretation: interp, annotations } }
+        rule domain_function() -> DomainFunction = annotated(<u:kw(<"unique">)? _ signature:domain_function_signature() interpretation:opt(<func_interpretation()>)
+            { move |annotations, pos| DomainFunction { annotations, pos, unique: u.is_some(), signature, interpretation } }>)
 
         rule domain_function_signature() -> Signature = kw(<"function">) _ id:idndecl() _ "(" _ args:(decl_formal_arg() ** comma()) _ ")" _ ":" _ ret:type_()
             { Signature { name: id, args, ret: vec!(ArgOrType::Type(ret)) } }
@@ -478,32 +517,32 @@ peg::parser! {
         rule field() -> Vec<Declaration> = annotations:annotations() kw(<"field">) _ fields:(formal_arg() ++ comma())
             { fields.into_iter().map(|f| Declaration::Field(Field { annotations: annotations.clone(), decl: f })).collect() }
 
-        rule function() -> Function = annotations:annotations() sig:function_signature() _ cont:contract()  _ body:block_exp()?
-            { Function { signature: sig, contract: cont, body, annotations } }
+        rule function() -> Function = annotated(<signature:function_signature() contract:contract() body:opt(<block_exp()>)
+            { move |annotations, pos| Function { annotations, pos, signature, contract, body } }>)
 
         rule function_signature() -> Signature = kw(<"function">) _ id:idndecl() _ "(" _ args:(decl_named_formal_arg() ** comma()) _ ")" _ ":" _ ret:type_()
             { Signature { name: id, args, ret: vec!(ArgOrType::Type(ret)) } }
 
-        rule predicate() -> Predicate = annotations:annotations() kw(<"predicate">) _ id:idndecl() _ args:tupled(<decl_named_formal_arg()>) _ exp:block_exp()?
-            { Predicate { signature: Signature { name: id, args, ret: Vec::new() }, body: exp, annotations } }
+        rule predicate() -> Predicate = annotated(<kw(<"predicate">) _ name:idndecl() _ args:tupled(<decl_named_formal_arg()>) body:opt(<block_exp()>)
+            { move |annotations, pos| Predicate { annotations, pos, signature: Signature { name, args, ret: Vec::new() }, body } }>)
 
         rule formal_returns()  -> Vec<ArgOrType> = kw(<"returns">) _ rets:tupled(<decl_named_formal_arg()>) { rets }
 
-        rule method() -> Method = annotations:annotations() kw(<"method">) _ id:idndecl() _ args:tupled(<decl_named_formal_arg()>) _ ret:formal_returns()? _ cont:contract() _ body:block()?
-            { Method { signature: Signature { name: id, args, ret: ret.unwrap_or_default() }, contract: cont, body, annotations } }
+        rule method() -> Method = annotated(<kw(<"method">) _ name:idndecl() _ args:tupled(<decl_named_formal_arg()>) ret:opt(<formal_returns()>) contract:contract() body:opt(<block()>)
+            { move |annotations, pos| Method { annotations, pos, signature: Signature { name, args, ret: ret.unwrap_or_default() }, contract, body } }>)
 
-        rule adt() -> Vec<Declaration> = annotations:annotations() kw(<"adt">) _ name:idndecl() _ params:domain_params() _ vars:adt_variants() _ derives:derives()?
-            {
+        rule adt() -> Vec<Declaration> = annotated(<kw(<"adt">) _ name:idndecl() _ params:domain_params() _ vars:adt_variants() derives:opt(<derives()>)
+            { move |annotations, pos| {
                 let variants = vars.iter().map(|v| Variant { name: v.signature.name.clone(), fields: v.signature.args.clone() }).collect();
-                let adt = Adt { name: name.clone(), params, variants, derives: derives.map(|s| vec![s]).unwrap_or_default(), annotations };
+                let adt = Adt { annotations, pos, name: name.clone(), params, variants, derives: derives.map(|s| vec![s]).unwrap_or_default() };
                 let identity = adt.identity();
                 [Declaration::Adt(adt)].into_iter().chain(vars.into_iter().map(|mut v| { v.signature.ret = vec![ArgOrType::Type(identity.clone())]; Declaration::AdtConstructor(v) })).collect()
-            }
+            } }>)
 
-        rule adt_variant() -> AdtConstructor = annotations:annotations() name:idndecl() _ fields:tupled(<formal_arg()>) _
-                { AdtConstructor { signature: Signature { name, args: fields.into_iter().map(ArgOrType::Arg).collect(), ret: vec![] }, annotations } }
+        rule adt_variant() -> AdtConstructor = annotated(<name:idndecl() _ fields:tupled(<formal_arg()>)
+            { move |annotations, pos| AdtConstructor { annotations, pos, signature: Signature { name, args: fields.into_iter().map(ArgOrType::Arg).collect(), ret: vec![] } } }>)
 
-        rule adt_variants() -> Vec<AdtConstructor> = "{" _ vars:adt_variant()* _ "}" { vars }
+        rule adt_variants() -> Vec<AdtConstructor> = "{" _ vars:(v:adt_variant() _ { v })* "}" { vars }
 
         rule derives() -> String = kw(<"derives">) _ "{" _ str:$((!"}" [_])*) _ "}" { str.to_string() }
 
@@ -511,20 +550,21 @@ peg::parser! {
 
         rule string_lit() -> String = str:$("\"" _ (!"\"" [_])* _ "\"") { str.to_string() }
 
-        rule axiom() -> Axiom = annotations:annotations() kw(<"axiom">) _ name :idndecl()? _ exp:block_exp()
-            { Axiom { name, exp, annotations } }
+        rule axiom() -> Axiom = annotated(<kw(<"axiom">) _ name:idndecl()? _ exp:block_exp()
+            { move |annotations, pos| Axiom { annotations, pos, name, exp } }>)
 
-        rule precondition() -> Exp = kw(<"requires">) _ e:exp() { e }
+        rule precondition() -> Clause = clause(<"requires">)
 
-        rule postcondition() -> Exp = kw(<"ensures">) _ e:exp() { e }
+        rule postcondition() -> Clause = clause(<"ensures">)
 
-        rule decreases_raw() -> Decreases = kw(<"decreases">) _ d:decreases_kind()? _ e:(kw(<"if">) _ e:exp() { e })? { Decreases { kind: d, guard: e } }
+        rule decreases_raw() -> Decreases = node(<kw(<"decreases">) kind:opt(<decreases_kind()>) guard:opt(<kw(<"if">) _ e:exp() { e }>)
+            { move |pos| Decreases { pos, kind, guard } }>)
 
-        rule decreases_kind() -> DecreasesKind = "*" { DecreasesKind::Star } / "_" { DecreasesKind::Underscore } / e:(exp() ** comma()) { DecreasesKind::Exp(e) }
+        rule decreases_kind() -> DecreasesKind = "*" { DecreasesKind::Star } / "_" { DecreasesKind::Underscore } / e:(exp() ++ comma()) { DecreasesKind::Exp(e) }
 
         rule contract() -> Contract =
-            pres:(p:(e:precondition() { Ok(e) } / d:decreases_raw() { Err(d) }) opt_semi() {p})*
-            _ posts:(p:(e:postcondition() { Ok(e) } / d:decreases_raw() { Err(d) }) opt_semi() {p})*
+            pres:(_ p:(e:precondition() { Ok(e) } / d:decreases_raw() { Err(d) }) opt(<";">) {p})*
+            posts:(_ p:(e:postcondition() { Ok(e) } / d:decreases_raw() { Err(d) }) opt(<";">) {p})*
             {
                 let mut precondition = Vec::new();
                 let mut postcondition = Vec::new();
@@ -626,21 +666,169 @@ const RESERVED: &[&str] = &[
     "invariant",
 ];
 
+/// What an operator of the grammar builds.
+enum Built {
+    /// An expression that is all of the text.
+    Kind(ExpKind),
+    /// An expression that starts at the offset, behind its annotations.
+    Annotated(Annotations, usize, ExpKind),
+    /// An expression with a position of its own: parentheses add no node.
+    Exp(Exp),
+}
+
+impl Built {
+    fn at(self, pos: Position) -> Exp {
+        match self {
+            Built::Kind(kind) => Exp::new(pos, kind),
+            Built::Annotated(annotations, start, kind) => Exp {
+                annotations,
+                ..Exp::new(Position::of(start..pos.end()), kind)
+            },
+            Built::Exp(exp) => exp,
+        }
+    }
+}
+
 /// `a < b <= c` as Viper reads it: `a < b && b <= c`, the conjunctions nested
 /// to the left. Every operand but the first and last occurs twice.
-fn comparison_chain(first: Exp, rest: Vec<(BinOp, Exp)>) -> Exp {
-    let compare = |op, lhs, rhs| Exp::unknown(ExpKind::BinOp(op, lhs, rhs));
+fn comparison_chain(first: (Position, Exp), rest: Vec<(BinOp, (Position, Exp))>) -> Exp {
+    let binary = |op, (lhs_pos, lhs): (Position, Exp), (rhs_pos, rhs): (Position, Exp)| {
+        let pos = Position::of(lhs_pos.start()..rhs_pos.end());
+        Exp::new(pos, ExpKind::BinOp(op, lhs, rhs))
+    };
+    let start = first.0;
     let mut rest = rest.into_iter();
     let Some((op, mut last)) = rest.next() else {
-        return first;
+        return first.1;
     };
-    let mut chain = compare(op, first, last.clone());
+    let mut chain = binary(op, first, last.clone());
     for (op, operand) in rest {
-        let link = compare(op, last, operand.clone());
-        chain = Exp::unknown(ExpKind::BinOp(BinOp::And, chain, link));
+        let link = binary(op, last, operand.clone());
+        chain = binary(BinOp::And, (start, chain), (operand.0, link));
         last = operand;
     }
     chain
+}
+
+/// Every node has the position of its text, from the first token to the last.
+#[test]
+fn positions_are_those_of_the_text() {
+    use crate::viper::visit::{AstVisitable, AstVisitor};
+    const PROGRAM: &str = r#"
+import "a.vpr"  // comment
+define twice(a) (a + a) /* comment */
+define skip { }
+field f: Int  , g: Seq[ Ref ]
+domain D[T] interpretation (SMT: "Int") {
+  unique function c(): Map[Int , T ]  // comment
+  function d(D[T], x: T): Bool interpretation "d"
+  @a("x") axiom ax { forall t: T :: { d(c(), t) } { c() } d( c() , t ) }  // comment
+}
+adt List[T] { Nil()  Cons(head: T, tail: List[T])  } derives { x }
+@a("x") predicate P( x: Ref )  // comment
+
+function fac(n: Int): Int
+  requires 0 <= n < 7 ;  // comment
+  decreases n if n > 0  // comment
+  ensures  result  >= (1)  // comment
+{ n == 0 ? 1 : (n * fac(n - 1))  }
+
+method m(x: Ref, s: Seq[Int], b: Map[Int, Int]) returns (y: Int  )
+  requires acc( x.f ) && acc(P(x), 1/2) && ! ( x == null )
+  ensures [ true , old( x.f ) == old[l]( x.f ) ] // comment
+{
+  var i: Int  // comment
+  var j: Int := s[ 0 .. 2 ] [1]  ;
+  x.f , y := m(x, Seq[Int]( 1 , 2 ), Map( 1 := 2 )) // comment
+  while ( i < |s| )
+    invariant 0 <= i // comment
+    decreases  // comment
+  { i := i + 1 /* comment */ }
+  var  // comment
+  if (i == 0) { } elseif ( @b("y") ! (i == 1)  ) { fold P(x) } else { unfold acc(P(x) , 1/2) }
+  label l  // comment
+    invariant  true  // comment
+  goto l // comment
+  package true --* true // comment
+  assert unfolding P(x) in forperm r: Ref [r.f] :: (r in Set(x)) // comment
+  assume let z == (b[1 := 2]) in domain( z ) union Set[Int]() == Set(1)
+}  // comment
+"#;
+    struct Check(usize);
+    impl Check {
+        fn text(&self, pos: Position) -> &str {
+            &PROGRAM[pos.start()..pos.end()]
+        }
+    }
+    impl AstVisitor for Check {
+        fn visit_position(&mut self, pos: &Position) {
+            let text = self.text(*pos);
+            assert!(!text.is_empty() && text == text.trim(), "{text:?}");
+            assert!(
+                !text.ends_with("comment") && !text.ends_with("*/"),
+                "{text:?}"
+            );
+            assert!(!text.starts_with('/') && !text.ends_with(';'), "{text:?}");
+            self.0 += 1;
+        }
+
+        fn enter_ident(&mut self, ident: &Ident) {
+            let Name::Raw(name) = &ident.name else {
+                panic!("nothing is interned yet");
+            };
+            assert_eq!(self.text(ident.pos), name);
+        }
+    }
+    let program = viper_parser::vpr_program(PROGRAM).unwrap();
+    let mut check = Check(0);
+    check.visit(&program);
+    assert!(check.0 > 300, "only {} positions", check.0);
+
+    let texts = |src: &str| {
+        struct Texts<'a>(&'a str, Vec<&'a str>);
+        impl AstVisitor for Texts<'_> {
+            fn enter_exp(&mut self, exp: &Exp) {
+                self.1.push(&self.0[exp.pos.start()..exp.pos.end()]);
+            }
+        }
+        let mut texts = Texts(src, Vec::new());
+        let exp = viper_parser::exp(src).unwrap();
+        exp.drive(&mut texts);
+        texts
+            .1
+            .iter()
+            .map(|text| text.to_string())
+            .collect::<Vec<_>>()
+    };
+    // Parentheses and annotations belong only to what stands around them.
+    assert_eq!(
+        texts(r#"( a + b ) * @k("v") -(c)"#),
+        [
+            r#"( a + b ) * @k("v") -(c)"#,
+            "a + b",
+            "a",
+            "b",
+            "-(c)",
+            "c"
+        ]
+    );
+    assert_eq!(
+        texts(r#"@k("v") a + acc(@k("v") b.f)"#),
+        [
+            r#"@k("v") a + acc(@k("v") b.f)"#,
+            "a",
+            r#"acc(@k("v") b.f)"#,
+            r#"@k("v") b.f"#,
+            "b",
+            // The amount that is left out.
+            r#"acc(@k("v") b.f)"#,
+        ]
+    );
+    // An operand of a chain stands in two comparisons.
+    assert_eq!(
+        texts("a < (b) <= c"),
+        ["a < (b) <= c", "a < (b)", "a", "b", "(b) <= c", "b", "c"]
+    );
 }
 
 /// Identifiers that start with a keyword are ordinary identifiers, and a
@@ -660,11 +848,7 @@ fn keyword_prefixed_identifiers() {
         "resultant",
         "trueish",
     ] {
-        assert_eq!(
-            parse(name),
-            ExpKind::Ident(Ident::Raw(name.to_string())),
-            "{name}"
-        );
+        assert_eq!(parse(name), ExpKind::Ident(raw_name(name)), "{name}");
     }
     // `letter == (3) in s` is `letter == ((3) in s)`, not `let ter == (3) in s`.
     let ExpKind::BinOp(BinOp::Eq, lhs, rhs) = parse("letter == (3) in s") else {
@@ -701,12 +885,7 @@ fn bare_decreases() {
         };
         assert!(prog.0.len() >= 2, "{next}");
         assert_eq!(h.contract.decreases.len(), 1, "{next}");
-        let no_measure = match &h.contract.decreases[0].kind {
-            None => true,
-            Some(DecreasesKind::Exp(es)) => es.is_empty(),
-            Some(_) => false,
-        };
-        assert!(no_measure, "{next}");
+        assert!(h.contract.decreases[0].kind.is_none(), "{next}");
     }
     viper_parser::vpr_program("method m() { while (true) decreases invariant true {} }").unwrap();
     // `domain(m)` is still the domain of a map.
@@ -777,7 +956,7 @@ fn reserved_words_are_not_names() {
 #[test]
 fn keyword_constructs_parse() {
     let parse = |src| *viper_parser::exp(src).unwrap().kind;
-    let label = |name: &str| Some(Ident::Raw(name.to_string()));
+    let label = |name: &str| Some(raw_name(name));
     assert_eq!(parse("old(x)"), ExpKind::Old(None, raw_ident("x")));
     assert_eq!(parse("old[l](x)"), ExpKind::Old(label("l"), raw_ident("x")));
     // `lhs` is no label name, but `old[lhs]` reads the left of a magic wand.
@@ -845,11 +1024,11 @@ fn precedence_test() {
     let exp = viper_parser::exp("!r.b").unwrap();
     assert_eq!(
         exp,
-        Exp::unknown(ExpKind::UnOp(
+        raw_exp(ExpKind::UnOp(
             UnOp::Not,
-            Exp::unknown(ExpKind::Field(
-                Exp::unknown(ExpKind::Ident(Ident::Raw("r".to_string()))),
-                Ident::Raw("b".to_string())
+            raw_exp(ExpKind::Field(
+                raw_exp(ExpKind::Ident(raw_name("r"))),
+                raw_name("b")
             ))
         ))
     );
@@ -909,13 +1088,35 @@ fn unique_domain_function() {
 }
 
 #[cfg(test)]
+fn raw_exp(kind: ExpKind) -> Exp {
+    Exp::new(Position::NOWHERE, kind)
+}
+
+#[cfg(test)]
+fn raw_type(kind: TypeKind) -> Type {
+    Type {
+        pos: Position::NOWHERE,
+        kind,
+    }
+}
+
+#[cfg(test)]
+fn raw_name(name: &str) -> Ident {
+    let name = Name::Raw(name.to_string());
+    Ident {
+        pos: Position::NOWHERE,
+        name,
+    }
+}
+
+#[cfg(test)]
 fn raw_ident(name: &str) -> Exp {
-    Exp::unknown(ExpKind::Ident(Ident::Raw(name.to_string())))
+    raw_exp(ExpKind::Ident(raw_name(name)))
 }
 
 #[cfg(test)]
 fn int_lit(n: i64) -> Exp {
-    Exp::unknown(ExpKind::Const(ConstKind::Int(n.into())))
+    raw_exp(ExpKind::Const(ConstKind::Int(n.into())))
 }
 
 #[test]
@@ -923,7 +1124,7 @@ fn seq_literals() {
     let parse = |src| *viper_parser::exp(src).unwrap().kind;
     assert_eq!(
         parse("Seq[Int]()"),
-        ExpKind::SeqLit(Some(Type::Int), vec![])
+        ExpKind::SeqLit(Some(raw_type(TypeKind::Int)), vec![])
     );
     assert_eq!(parse("Seq()"), ExpKind::SeqLit(None, vec![]));
     assert_eq!(
@@ -932,7 +1133,10 @@ fn seq_literals() {
     );
     assert_eq!(
         parse("Seq[Seq[Bool]](s)"),
-        ExpKind::SeqLit(Some(Type::Seq(Box::new(Type::Bool))), vec![raw_ident("s")])
+        ExpKind::SeqLit(
+            Some(raw_type(TypeKind::Seq(Box::new(raw_type(TypeKind::Bool))))),
+            vec![raw_ident("s")]
+        )
     );
     // `Seq` must stand alone: a longer name is an ordinary function call.
     assert!(matches!(parse("Sequence(1)"), ExpKind::Call(_)));
@@ -963,7 +1167,7 @@ fn set_literals_and_types() {
     let parse = |src| *viper_parser::exp(src).unwrap().kind;
     assert_eq!(
         parse("Set[Int]()"),
-        ExpKind::SetLit(Some(Type::Int), vec![])
+        ExpKind::SetLit(Some(raw_type(TypeKind::Int)), vec![])
     );
     assert_eq!(parse("Set()"), ExpKind::SetLit(None, vec![]));
     assert_eq!(
@@ -972,12 +1176,18 @@ fn set_literals_and_types() {
     );
     assert_eq!(
         parse("Set[Seq[Bool]](s)"),
-        ExpKind::SetLit(Some(Type::Seq(Box::new(Type::Bool))), vec![raw_ident("s")])
+        ExpKind::SetLit(
+            Some(raw_type(TypeKind::Seq(Box::new(raw_type(TypeKind::Bool))))),
+            vec![raw_ident("s")]
+        )
     );
     assert!(matches!(parse("Settings(1)"), ExpKind::Call(_)));
     assert_eq!(
         parse("Set[Set[Int]]()"),
-        ExpKind::SetLit(Some(Type::Set(Box::new(Type::Int))), vec![])
+        ExpKind::SetLit(
+            Some(raw_type(TypeKind::Set(Box::new(raw_type(TypeKind::Int))))),
+            vec![]
+        )
     );
 }
 
@@ -986,7 +1196,7 @@ fn multiset_literals_and_types() {
     let parse = |src| *viper_parser::exp(src).unwrap().kind;
     assert_eq!(
         parse("Multiset[Int]()"),
-        ExpKind::MultisetLit(Some(Type::Int), vec![])
+        ExpKind::MultisetLit(Some(raw_type(TypeKind::Int)), vec![])
     );
     assert_eq!(parse("Multiset()"), ExpKind::MultisetLit(None, vec![]));
     assert_eq!(
@@ -995,14 +1205,22 @@ fn multiset_literals_and_types() {
     );
     assert_eq!(
         parse("Multiset[Multiset[Int]]()"),
-        ExpKind::MultisetLit(Some(Type::Multiset(Box::new(Type::Int))), vec![])
+        ExpKind::MultisetLit(
+            Some(raw_type(TypeKind::Multiset(Box::new(raw_type(
+                TypeKind::Int
+            ))))),
+            vec![]
+        )
     );
     assert!(matches!(parse("Multisets(1)"), ExpKind::Call(_)));
     // A written `Multiset[T]` type, in a binder.
     let ExpKind::Quantifier(_, vars, ..) = parse("forall m: Multiset[Ref] :: true") else {
         panic!("expected a quantifier");
     };
-    assert_eq!(vars[0].ty, Type::Multiset(Box::new(Type::Ref)));
+    assert_eq!(
+        vars[0].ty,
+        raw_type(TypeKind::Multiset(Box::new(raw_type(TypeKind::Ref))))
+    );
     // `x in m` and the set operators are the set syntax; typecheck tells a
     // multiset apart.
     assert!(matches!(
@@ -1014,11 +1232,15 @@ fn multiset_literals_and_types() {
 #[test]
 fn map_literals_and_types() {
     let parse = |src| *viper_parser::exp(src).unwrap().kind;
-    let map = |k, v| Type::Map(Box::new(k), Box::new(v));
-    let entry = |key, value| MapEntry { key, value };
+    let map = |k, v| raw_type(TypeKind::Map(Box::new(k), Box::new(v)));
+    let pos = Position::NOWHERE;
+    let entry = |key, value| MapEntry { pos, key, value };
     assert_eq!(
         parse("Map[Int, Bool]()"),
-        ExpKind::MapLit(Some(map(Type::Int, Type::Bool)), vec![])
+        ExpKind::MapLit(
+            Some(map(raw_type(TypeKind::Int), raw_type(TypeKind::Bool))),
+            vec![]
+        )
     );
     assert_eq!(parse("Map()"), ExpKind::MapLit(None, vec![]));
     assert_eq!(
@@ -1027,10 +1249,7 @@ fn map_literals_and_types() {
             None,
             vec![
                 entry(int_lit(1), raw_ident("x")),
-                entry(
-                    int_lit(2),
-                    Exp::unknown(ExpKind::Const(ConstKind::Bool(true)))
-                ),
+                entry(int_lit(2), raw_exp(ExpKind::Const(ConstKind::Bool(true)))),
             ]
         )
     );
@@ -1038,8 +1257,8 @@ fn map_literals_and_types() {
         parse("Map[Seq[Int], Map[Int, Int]]()"),
         ExpKind::MapLit(
             Some(map(
-                Type::Seq(Box::new(Type::Int)),
-                map(Type::Int, Type::Int)
+                raw_type(TypeKind::Seq(Box::new(raw_type(TypeKind::Int)))),
+                map(raw_type(TypeKind::Int), raw_type(TypeKind::Int))
             )),
             vec![]
         )
@@ -1049,7 +1268,10 @@ fn map_literals_and_types() {
     let ExpKind::Quantifier(_, vars, ..) = parse("forall m: Map[Ref, Int] :: true") else {
         panic!("expected a quantifier");
     };
-    assert_eq!(vars[0].ty, map(Type::Ref, Type::Int));
+    assert_eq!(
+        vars[0].ty,
+        map(raw_type(TypeKind::Ref), raw_type(TypeKind::Int))
+    );
 }
 
 #[test]
@@ -1101,6 +1323,7 @@ fn set_operators() {
 #[cfg(test)]
 fn annotation(key: &str, values: &[&str]) -> Annotation {
     Annotation {
+        pos: Position::NOWHERE,
         key: key.to_string(),
         values: values.iter().map(|v| v.to_string()).collect(),
     }
@@ -1164,7 +1387,7 @@ fn annotations_are_kept_in_locations() {
     let Declaration::Method(m) = &program.0[0] else {
         panic!("expected a method");
     };
-    let StatementKind::Assign(targets, _) = &m.body.as_ref().unwrap().0[0].kind else {
+    let StatementKind::Assign(targets, _) = &m.body.as_ref().unwrap().body[0].kind else {
         panic!("expected an assignment");
     };
     assert_eq!(field_of(&targets[0]), [annotation("a", &["x"])]);
@@ -1195,7 +1418,7 @@ fn annotations_are_kept_on_an_assigned_call() {
         let Declaration::Method(m) = &program.0[0] else {
             panic!("expected a method");
         };
-        match &m.body.as_ref().unwrap().0[0].kind {
+        match &m.body.as_ref().unwrap().body[0].kind {
             StatementKind::Assign(_, rhs) => rhs.clone(),
             other => panic!("expected an assignment, got {other:?}"),
         }
@@ -1280,7 +1503,7 @@ fn annotations_are_kept_on_members_and_statements() {
             Declaration::Adt(a) => values(&a.annotations),
             Declaration::AdtConstructor(c) => values(&c.annotations),
             Declaration::Method(m) => {
-                let body = &m.body.as_ref().unwrap().0;
+                let body = &m.body.as_ref().unwrap().body;
                 assert_eq!(values(&body[0].annotations), "statement");
                 assert!(matches!(body[0].kind, StatementKind::Assert(_)));
                 assert!(body[1].annotations.is_empty());

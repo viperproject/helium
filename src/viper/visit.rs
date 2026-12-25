@@ -3,6 +3,7 @@ use lasso::Spur;
 use num::{BigInt, BigRational};
 use rusttyc::TcKey;
 
+use crate::position::Position;
 use crate::viper::parsed::ast::*;
 
 /// The types of the AST. [`AstVisitor`] and [`AstVisitorMut`] go through the fields of each in
@@ -13,6 +14,7 @@ use crate::viper::parsed::ast::*;
 ///   them (`exit_exp`), or instead of all this (`visit_exp`, which can still go through all
 ///   fields by `visit_inner`; `enter_exp` and `exit_exp` are then not called).
 /// - `drive`: every visitor just goes through the fields.
+/// - `override_skip`: nothing to go through, but a visitor can do something at it.
 /// - `skip`: types from outside of the AST.
 /// - `infallible`: the methods return nothing, so a visitor cannot stop early.
 #[visitable_group(
@@ -50,6 +52,7 @@ use crate::viper::parsed::ast::*;
         Annotation,
         ArgOrType,
         Axiom,
+        Clause,
         Contract,
         DecreasesKind,
         DomainElementKind,
@@ -60,8 +63,8 @@ use crate::viper::parsed::ast::*;
         IdnDeclTyped,
         IndexOp,
         InferenceType,
-        Invariant,
         MapEntry,
+        Name,
         Program,
         QuantifierKind,
         ResAccess,
@@ -69,6 +72,7 @@ use crate::viper::parsed::ast::*;
         StarOrNames,
         Trigger,
         Type,
+        TypeKind,
         UnOp,
         Variant,
         for<T: AstVisitable> Box<T>,
@@ -76,6 +80,7 @@ use crate::viper::parsed::ast::*;
         for<T: AstVisitable> Vec<T>,
         for<T: AstVisitable, U: AstVisitable> (T, U),
     ),
+    override_skip(Position),
     skip(&'static str, BigInt, BigRational, Spur, String, TcKey, bool)
 )]
 pub trait AstVisitable {}

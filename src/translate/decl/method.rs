@@ -281,7 +281,7 @@ pub(crate) fn lower_method(
     for r in &m.rets {
         var_types.declare(r.name.0, b.lower_type(&r.ty));
     }
-    collect_var_types(&b.name_map, &body.0, &mut var_types);
+    collect_var_types(&b.name_map, &body.stmts, &mut var_types);
 
     // No path declares these variables: a `goto` skips the declaration. They are in
     // scope behind it all the same, with any value.
@@ -673,6 +673,7 @@ pub(crate) fn lower_method(
             }
             let mut heap = h_in;
             for stmt in &blk.stmts {
+                let stmt = &stmt.kind;
                 heap = sink.with_origin(stmt_origin(stmt), |sink| {
                     lower_stmt(b, &mut env, sink, heap, baseline, &mut labeled, stmt)
                 })?;
@@ -817,22 +818,22 @@ fn collect_var_types(
     stmts: &[typed::Statement],
     out: &mut VarTypes,
 ) {
-    use typed::Statement as S;
+    use typed::StatementKind as S;
     for s in stmts {
-        match s {
+        match &s.kind {
             S::Var(idents, _) => {
                 for id in idents {
                     out.declare(id.name.0, lower_type(names, &[], &id.ty));
                 }
             }
             S::If(_, then, els) => {
-                collect_var_types(names, &then.0, out);
+                collect_var_types(names, &then.stmts, out);
                 if let Some(e) = els {
-                    collect_var_types(names, &e.0, out);
+                    collect_var_types(names, &e.stmts, out);
                 }
             }
-            S::While(_, _, body) => collect_var_types(names, &body.0, out),
-            S::Block(inner) => collect_var_types(names, &inner.0, out),
+            S::While(_, _, body) => collect_var_types(names, &body.stmts, out),
+            S::Block(inner) => collect_var_types(names, &inner.stmts, out),
             _ => {}
         }
     }
@@ -973,11 +974,11 @@ fn loop_written_vars(cfg: &cfg::Cfg, l: &cfg::Loop) -> HashSet<Spur> {
     let mut out = HashSet::default();
     for bid in &l.repeated {
         for stmt in &cfg.blocks[*bid].stmts {
-            match stmt {
-                typed::Statement::Var(idents, _) => {
+            match &stmt.kind {
+                typed::StatementKind::Var(idents, _) => {
                     out.extend(idents.iter().map(|i| i.name.0));
                 }
-                typed::Statement::Assign(lhss, _) => {
+                typed::StatementKind::Assign(lhss, _) => {
                     out.extend(lhss.iter().filter_map(|l| match l {
                         typed::AssignLhs::Var(i) => Some(i.0),
                         // A field assignment mutates the heap, which the
@@ -995,8 +996,8 @@ fn loop_written_vars(cfg: &cfg::Cfg, l: &cfg::Loop) -> HashSet<Spur> {
 /// The construct a straight-line statement's instructions are attributed to. A
 /// method call is [`vmir::Origin::Call`] here; `lower_method_call` moves its
 /// postcondition inhale to [`vmir::Origin::CallPost`].
-fn stmt_origin(stmt: &typed::Statement) -> vmir::Origin {
-    use typed::Statement as S;
+fn stmt_origin(stmt: &typed::StatementKind) -> vmir::Origin {
+    use typed::StatementKind as S;
     use vmir::Origin as O;
     match stmt {
         S::Var(_, Some(typed::AssignRhs::MethodCall(_)))
@@ -1025,9 +1026,9 @@ fn lower_stmt(
     current_heap: HeapVal,
     baseline: HeapVal,
     labeled: &mut HashMap<Spur, HeapVal>,
-    stmt: &typed::Statement,
+    stmt: &typed::StatementKind,
 ) -> Result<HeapVal, TranslationError> {
-    use typed::Statement as S;
+    use typed::StatementKind as S;
     assert!(
         sink.branch_conds().is_empty(),
         "a statement is lowered under a branch condition, but its permissions are not made conditional on it"

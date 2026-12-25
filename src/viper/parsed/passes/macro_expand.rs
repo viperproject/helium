@@ -1,4 +1,5 @@
 use crate::dhash::HashMap;
+use crate::position::Position;
 use std::fmt;
 
 use lasso::Spur;
@@ -117,6 +118,9 @@ struct Use {
     /// expands to depends only on the macro and on these. So a use inside one with the
     /// same two would never end, and any other expansion does.
     macro_arguments: Vec<Option<Spur>>,
+    /// Where it is used. Everything in the body is reported there, except for the
+    /// arguments, which keep their own positions.
+    pos: Position,
 }
 
 impl MacroExpander<'_> {
@@ -137,7 +141,7 @@ impl MacroExpander<'_> {
     /// expression: only another name can stand there.
     fn put_name(&mut self, name: &mut Ident) {
         let Some(argument) = self.argument(name.id()) else {
-            return;
+            return self.visit(&mut name.pos);
         };
         if let ExpOrBlock::Exp(by) = argument
             && by.annotations.is_empty()
@@ -160,12 +164,15 @@ impl MacroExpander<'_> {
         if self.error.is_some() {
             return None;
         }
+        self.visit(&mut exp.annotations);
+        self.visit(&mut exp.pos);
         let (name, args) = match &mut *exp.kind {
-            ExpKind::Ident(name) => {
-                let name = name.id();
+            ExpKind::Ident(ident) => {
+                let name = ident.id();
                 if let Some(argument) = self.argument(name) {
                     return replace(exp, argument);
                 }
+                self.visit(&mut ident.pos);
                 (name, None)
             }
             ExpKind::Call(call) => {
@@ -219,6 +226,7 @@ impl MacroExpander<'_> {
         let used = Use {
             name,
             macro_arguments: macro_arguments.collect(),
+            pos: exp.pos,
             arguments: parameters.iter().map(|p| p.0.id()).zip(args).collect(),
         };
         let inside =
@@ -231,7 +239,7 @@ impl MacroExpander<'_> {
         let body = match define.body.clone() {
             ExpOrBlock::Exp(body) => self.value(body),
             ExpOrBlock::Block(mut body) => {
-                self.statements(&mut body);
+                self.visit(&mut body);
                 ExpOrBlock::Block(body)
             }
         };
@@ -251,16 +259,17 @@ impl MacroExpander<'_> {
     /// statements of the block that uses it, so what they declare is in scope
     /// after it.
     fn statements(&mut self, block: &mut StmtBlock) {
-        for mut stmt in std::mem::take(&mut block.0) {
+        for mut stmt in std::mem::take(&mut block.body) {
             if let StatementKind::Assign(targets, AssignRhs::Exp(exp)) = &mut stmt.kind
                 && targets.is_empty()
             {
                 // The parser puts the annotations before an expression that is a
                 // whole statement on the statement.
+                self.visit(&mut stmt.pos);
                 let annotations = std::mem::take(&mut stmt.annotations.0);
                 exp.annotations.0.splice(0..0, annotations);
                 if let Some(body) = self.expand(exp) {
-                    block.0.extend(body.0);
+                    block.body.extend(body.body);
                     continue;
                 }
                 self.check_use(exp);
@@ -268,7 +277,7 @@ impl MacroExpander<'_> {
             } else {
                 self.visit(&mut stmt);
             }
-            block.0.push(stmt);
+            block.body.push(stmt);
         }
     }
 
@@ -288,19 +297,25 @@ fn replace(exp: &mut Exp, by: ExpOrBlock) -> Option<StmtBlock> {
     match by {
         ExpOrBlock::Exp(by) => {
             exp.kind = by.kind;
+            exp.pos = by.pos;
             let annotations = std::mem::replace(&mut exp.annotations, by.annotations);
             exp.annotate(annotations);
             None
         }
         ExpOrBlock::Block(mut block) => {
-            if block.0.is_empty() && !exp.annotations.is_empty() {
+            if block.body.is_empty() && !exp.annotations.is_empty() {
                 // Something for them to be on.
-                block.0.push(Statement {
-                    kind: StatementKind::Block(Block(Vec::new())),
+                let nothing = Block {
+                    pos: exp.pos,
+                    body: Vec::new(),
+                };
+                block.body.push(Statement {
                     annotations: Annotations::default(),
+                    pos: exp.pos,
+                    kind: StatementKind::Block(nothing),
                 });
             }
-            for stmt in &mut block.0 {
+            for stmt in &mut block.body {
                 let annotations = exp.annotations.0.iter().cloned();
                 stmt.annotations.0.splice(0..0, annotations);
             }
@@ -318,7 +333,15 @@ fn named(exp: &Exp) -> Option<Spur> {
 }
 
 impl AstVisitorMut for MacroExpander<'_> {
+    /// The body of a macro stands where the macro is used.
+    fn visit_position(&mut self, pos: &mut Position) {
+        if let Some(used) = self.stack.last() {
+            *pos = used.pos;
+        }
+    }
+
     fn visit_stmt_block(&mut self, block: &mut StmtBlock) {
+        self.visit(&mut block.pos);
         self.statements(block);
     }
 
@@ -355,13 +378,18 @@ impl AstVisitorMut for MacroExpander<'_> {
     }
 
     /// The name of a parameter is no parameter in a declaration.
-    fn visit_idn_decl(&mut self, _: &mut IdnDecl) {}
+    fn visit_idn_decl(&mut self, decl: &mut IdnDecl) {
+        self.visit(&mut decl.0.pos);
+    }
 
     /// The name of a label is the exception: a parameter can give it. Both are
     /// Viper's rules.
-    fn enter_statement_kind(&mut self, stmt: &mut StatementKind) {
-        if let StatementKind::Label(name, _) = stmt {
+    fn visit_statement_kind(&mut self, stmt: &mut StatementKind) {
+        if let StatementKind::Label(name, invariants) = stmt {
             self.put_name(&mut name.0);
+            self.visit(invariants);
+        } else {
+            self.visit_inner(stmt);
         }
     }
 }
@@ -396,7 +424,7 @@ method m(y: Int) { assert @outer("o") positive(@arg("x") y) }
             Declaration::Method(m) => m.body.as_ref(),
             _ => None,
         });
-        let StatementKind::Assert(condition) = &body.unwrap().0[0].kind else {
+        let StatementKind::Assert(condition) = &body.unwrap().body[0].kind else {
             panic!("expected an assertion");
         };
         let keys =

@@ -2,13 +2,12 @@ use super::*;
 
 impl Adt {
     pub fn identity(&self) -> Type {
-        Type::Domain(
-            self.name.0.clone(),
-            self.params
-                .iter()
-                .map(|p| Type::Domain(p.0.clone(), Vec::new()))
-                .collect(),
-        )
+        let named = |name: &IdnDecl, args| Type {
+            pos: name.0.pos,
+            kind: TypeKind::Domain(name.0.clone(), args),
+        };
+        let params = self.params.iter().map(|p| named(p, Vec::new()));
+        named(&self.name, params.collect())
     }
 }
 
@@ -23,7 +22,7 @@ impl AdtConstructor {
     }
 
     pub fn adt(&self) -> &Ident {
-        let Type::Domain(adt, ..) = &self.signature.ret[0].ty() else {
+        let TypeKind::Domain(adt, ..) = &self.signature.ret[0].ty().kind else {
             unreachable!()
         };
         adt

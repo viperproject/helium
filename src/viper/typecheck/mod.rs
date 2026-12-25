@@ -1,4 +1,5 @@
 use crate::dhash::{HashMap, HashSet};
+use crate::position::Position;
 use lasso::Spur;
 use rusttyc::{TcKey, TypeChecker, VarlessTypeChecker};
 
@@ -66,9 +67,9 @@ fn check_type(
     interner: &Interner,
     type_params: &[Spur],
 ) -> Result<(), TypeError> {
-    use crate::viper::parsed::ast::Type as P;
+    use crate::viper::parsed::ast::TypeKind as P;
     let check = |ty| check_type(ty, globals, interner, type_params);
-    match ty {
+    match &ty.kind {
         P::Bool | P::Int | P::Real | P::Ref => Ok(()),
         P::Domain(id, args) => {
             let name = id.id();
@@ -166,7 +167,8 @@ impl<'g> LocalEnv<'g> {
         self.globals.resolve(name).is_some() || self.locals.contains_key(&name)
     }
 
-    fn add_local(&mut self, name: Spur, ty: Type) -> Result<&TypedIdent, TypeError> {
+    fn add_local(&mut self, decl: &viper::IdnDecl, ty: Type) -> Result<&TypedIdent, TypeError> {
+        let name = decl.0.id();
         let taken = self.taken.get(&name).is_some_and(|&id| id >= self.scope);
         if self.declared(name) || taken {
             return Err(TypeError::ShadowedName(
@@ -180,6 +182,7 @@ impl<'g> LocalEnv<'g> {
         };
         self.declared_order.push(name);
         Ok(self.locals.entry(name).or_insert(TypedIdent {
+            pos: decl.0.pos,
             name: Ident(id),
             ty,
         }))
@@ -303,8 +306,13 @@ impl<'g> LocalEnv<'g> {
         ret_ty: &Type,
     ) -> Result<SpatialExp<FuncEnsuresExt>, TypeError> {
         if !mentions_pair(exp) {
-            let exp = self.typecheck_pure(exp, &Type::Bool, Some(ret_ty.clone()))?;
-            return Ok(SpatialExp(Box::new(SpatialExpKind::Pure(exp))));
+            let pos = exp.pos;
+            let exp = Box::new(SpatialExpKind::Pure(self.typecheck_pure(
+                exp,
+                &Type::Bool,
+                Some(ret_ty.clone()),
+            )?));
+            return Ok(SpatialExp { exp, pos });
         }
         if mentions_acc(exp) {
             return Err(TypeError::Other(
@@ -328,7 +336,7 @@ impl<'g> LocalEnv<'g> {
         let lowerer = LoweringCtx::new(self, &table);
         let resource = lowerer.lower_resource::<Ext>(&acc.loc)?;
         let perm = lowerer.lower_pure::<Ext>(&acc.perm)?;
-        let pred_call = match *resource.0 {
+        let pred_call = match *resource.exp {
             ResourceExpKind::PredicateCall(call) => call,
             ResourceExpKind::Field(..) => {
                 return Err(TypeError::Other(
@@ -337,7 +345,11 @@ impl<'g> LocalEnv<'g> {
             }
         };
         check_predicate_foldable(self.globals, self.interner, pred_call.name.0)?;
-        Ok(PredicateWithPerm { pred_call, perm })
+        Ok(PredicateWithPerm {
+            pos: acc.pos,
+            pred_call,
+            perm,
+        })
     }
 }
 
@@ -568,13 +580,14 @@ fn collect_generics(ty: &Type, acc: &mut Vec<Spur>) {
     }
 }
 
-fn write_perm<Ext: PureExt>() -> TypedPureExp<Ext> {
+fn write_perm<Ext: PureExt>(pos: Position) -> TypedPureExp<Ext> {
     TypedPureExp {
         ty: Type::Real,
         exp: Box::new(PureExpKind::Const(Literal::Real(num::BigRational::new(
             num::BigInt::from(1),
             num::BigInt::from(1),
         )))),
+        pos,
     }
 }
 
@@ -582,17 +595,20 @@ fn write_perm<Ext: PureExt>() -> TypedPureExp<Ext> {
 // 6. Contract helpers
 // ==========================================
 
-/// The conjunction of a contract's or a loop's clauses, `None` without any.
-fn combine_spatial<'a, Ext: PureExt>(
-    clauses: impl IntoIterator<Item = &'a mut viper::Exp>,
-    typecheck: impl FnMut(&'a mut viper::Exp) -> Result<SpatialExp<Ext>, TypeError>,
+/// The conjunction of a contract's or a loop's clauses, `None` without any. If there are
+/// several, it stands where the member or the loop at `whole` does.
+fn combine_spatial<Ext: PureExt>(
+    whole: Position,
+    clauses: &mut [viper::Clause],
+    mut typecheck: impl FnMut(&mut viper::Exp) -> Result<SpatialExp<Ext>, TypeError>,
 ) -> Result<Option<SpatialExp<Ext>>, TypeError> {
     let clauses = clauses
-        .into_iter()
-        .map(typecheck)
+        .iter_mut()
+        .map(|clause| typecheck(&mut clause.exp))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(combine_balanced(clauses, |l, r| {
-        SpatialExp(Box::new(SpatialExpKind::Conj(l, r)))
+    Ok(combine_balanced(clauses, |l, r| SpatialExp {
+        exp: Box::new(SpatialExpKind::Conj(l, r)),
+        pos: whole,
     }))
 }
 
@@ -1561,6 +1577,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         Ok(TypedPureExp {
             ty,
             exp: Box::new(kind),
+            pos: exp.pos,
         })
     }
 
@@ -1636,7 +1653,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
             ExpKind::Unfolding(acc_exp, body) => {
                 let resource = self.lower_resource::<Ext>(&acc_exp.loc)?;
                 let perm = self.lower_pure::<Ext>(&acc_exp.perm)?;
-                let pred_call = match *resource.0 {
+                let pred_call = match *resource.exp {
                     ResourceExpKind::PredicateCall(call) => call,
                     ResourceExpKind::Field(..) => {
                         return Err(TypeError::Other("cannot unfold a field".to_string()));
@@ -1644,8 +1661,12 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 };
                 check_predicate_foldable(self.env.globals, self.env.interner, pred_call.name.0)?;
                 let body_exp = self.lower_pure::<Ext>(body)?;
-                let node =
-                    typed::HeapNode::Unfolding(PredicateWithPerm { pred_call, perm }, body_exp);
+                let opened = PredicateWithPerm {
+                    pos: acc_exp.pos,
+                    pred_call,
+                    perm,
+                };
+                let node = typed::HeapNode::Unfolding(opened, body_exp);
                 Ok(PureExpKind::Ext(Ext::lower_heap(node)?))
             }
 
@@ -1667,6 +1688,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 let bool_exp = |kind| TypedPureExp {
                     ty: Type::Bool,
                     exp: Box::new(kind),
+                    pos: exp.pos,
                 };
                 let bound = self.lower_binders(bound_vars);
                 let lowered_triggers = self.lower_triggers::<Ext>(triggers)?;
@@ -1833,6 +1855,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
     /// The bound variables of a quantifier, whose types are already checked.
     fn lower_binders(&self, bound_vars: &[IdnDeclTyped]) -> Vec<TypedIdent> {
         let lower = |bv: &IdnDeclTyped| TypedIdent {
+            pos: bv.idn.0.pos,
             name: Ident(bv.idn.0.id()),
             ty: Type::lower(&bv.ty, self.env.type_params),
         };
@@ -1876,7 +1899,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                     ));
                 }
                 Ok(TriggerTerm::Location(
-                    self.lower_predicate_resource::<Ext>(call)?,
+                    self.lower_predicate_resource::<Ext>(exp.pos, call)?,
                 ))
             }
             viper::ExpKind::Field(..) if Ext::HAS_HEAP => {
@@ -1893,13 +1916,15 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         match &*exp.kind {
             viper::ExpKind::Field(base, field_name) => {
                 let base_exp = self.lower_pure::<Ext>(base)?;
-                Ok(ResourceExp(Box::new(ResourceExpKind::Field(
-                    base_exp,
-                    Ident(field_name.id()),
-                ))))
+                Ok(ResourceExp {
+                    exp: Box::new(ResourceExpKind::Field(base_exp, Ident(field_name.id()))),
+                    pos: exp.pos,
+                })
             }
             viper::ExpKind::Call(call) => match call.kind.as_ref().expect("call kind resolved") {
-                viper::ExpCallKind::Predicate => self.lower_predicate_resource::<Ext>(call),
+                viper::ExpCallKind::Predicate => {
+                    self.lower_predicate_resource::<Ext>(exp.pos, call)
+                }
                 _ => Err(TypeError::Other(
                     "resource position requires field or predicate call".to_string(),
                 )),
@@ -1912,18 +1937,18 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
 
     fn lower_predicate_resource<Ext: PureExt>(
         &self,
+        pos: Position,
         call: &viper::Call,
     ) -> Result<ResourceExp<Ext>, TypeError> {
         let mut args = Vec::with_capacity(call.args.len());
         for arg in call.args.iter() {
             args.push(self.lower_pure::<Ext>(arg)?);
         }
-        Ok(ResourceExp(Box::new(ResourceExpKind::PredicateCall(
-            Call {
-                name: Ident(call.name.id()),
-                args,
-            },
-        ))))
+        let name = Ident(call.name.id());
+        Ok(ResourceExp {
+            exp: Box::new(ResourceExpKind::PredicateCall(Call { name, args })),
+            pos,
+        })
     }
 
     /// Lower an assertion. `in_qp` is set inside the body of a quantified
@@ -1948,7 +1973,10 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
             }
             // A bare predicate call is shorthand for full permission.
             ExpKind::Call(call) if matches!(call.kind, Some(viper::ExpCallKind::Predicate)) => {
-                S::Acc(self.lower_predicate_resource(call)?, write_perm())
+                S::Acc(
+                    self.lower_predicate_resource(exp.pos, call)?,
+                    write_perm(exp.pos),
+                )
             }
             ExpKind::Acc(acc) => {
                 S::Acc(self.lower_resource(&acc.loc)?, self.lower_pure(&acc.perm)?)
@@ -1990,12 +2018,18 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 let body = self.lower_spatial::<Ext>(body, true)?;
                 let mut leaves = Vec::new();
                 self.distribute_forall(&bound, &lowered_triggers, None, body, &mut leaves)?;
-                let forall = combine_balanced(leaves, |l, r| SpatialExp(Box::new(S::Conj(l, r))));
+                let forall = combine_balanced(leaves, |l, r| SpatialExp {
+                    exp: Box::new(S::Conj(l, r)),
+                    pos: exp.pos,
+                });
                 return Ok(forall.expect("an assertion has at least one leaf"));
             }
             _ => S::Pure(self.lower_pure(exp)?),
         };
-        Ok(SpatialExp(Box::new(kind)))
+        Ok(SpatialExp {
+            exp: Box::new(kind),
+            pos: exp.pos,
+        })
     }
 
     /// Push `forall bound :: {triggers} guard ==> body` down to the leaves of
@@ -2022,9 +2056,11 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
     ) -> Result<(), TypeError> {
         use SpatialExpKind as S;
 
+        let pos = body.pos;
         let bool_exp = |kind| TypedPureExp {
             ty: Type::Bool,
             exp: Box::new(kind),
+            pos,
         };
         let and = |guard, c| {
             Some(match guard {
@@ -2034,7 +2070,7 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
         };
         let mut distribute =
             |guard, body| self.distribute_forall(bound, triggers, guard, body, out);
-        let leaf = match *body.0 {
+        let leaf = match *body.exp {
             S::Conj(l, r) => {
                 distribute(guard.clone(), l)?;
                 return distribute(guard, r);
@@ -2077,7 +2113,8 @@ impl<'a, 'g> LoweringCtx<'a, 'g> {
                 )
             }
         };
-        out.push(SpatialExp(Box::new(leaf)));
+        let exp = Box::new(leaf);
+        out.push(SpatialExp { exp, pos });
         Ok(())
     }
 }
@@ -2199,11 +2236,13 @@ impl MethodNames {
                         });
                     }
                 }
-                S::Block(block) | S::While(_, _, _, block) => self.collect(&block.0, interner)?,
+                S::Block(block) | S::While(_, _, _, block) => {
+                    self.collect(&block.body, interner)?
+                }
                 S::If(_, then_blk, else_blk) => {
-                    self.collect(&then_blk.0, interner)?;
+                    self.collect(&then_blk.body, interner)?;
                     if let Some(b) = else_blk {
-                        self.collect(&b.0, interner)?;
+                        self.collect(&b.body, interner)?;
                     }
                 }
                 _ => {}
@@ -2217,35 +2256,48 @@ fn lower_statement(
     stmt: &mut viper::Statement,
     ctx: &mut LocalEnv,
 ) -> Result<typed::Statement, TypeError> {
+    let kind = lower_statement_kind(stmt, ctx)?;
+    let pos = stmt.pos;
+    Ok(typed::Statement { kind, pos })
+}
+
+fn lower_statement_kind(
+    stmt: &mut viper::Statement,
+    ctx: &mut LocalEnv,
+) -> Result<typed::StatementKind, TypeError> {
     use viper::StatementKind as S;
     match &mut stmt.kind {
         // Parsed only so the enclosing declaration survives to be reported;
         // `scan_unsupported` normally rejects the declaration before we get
         // here, so this is the backstop.
         S::Unsupported(what) => Err(TypeError::Unsupported(what)),
-        S::Assume(e) => Ok(typed::Statement::Assume(ctx.typecheck_spatial(e)?)),
-        S::Assert(e) => Ok(typed::Statement::Assert(ctx.typecheck_spatial(e)?)),
+        S::Assume(e) => Ok(typed::StatementKind::Assume(ctx.typecheck_spatial(e)?)),
+        S::Assert(e) => Ok(typed::StatementKind::Assert(ctx.typecheck_spatial(e)?)),
         // Viper allows no permission here. It does allow `[A, B]`.
         S::Refute(e) if mentions_acc(e) => Err(TypeError::Unsupported("a permission in `refute`")),
-        S::Refute(e) => Ok(typed::Statement::Refute(ctx.typecheck_spatial(e)?)),
-        S::Inhale(e) => Ok(typed::Statement::Inhale(ctx.typecheck_spatial(e)?)),
-        S::Exhale(e) => Ok(typed::Statement::Exhale(ctx.typecheck_spatial(e)?)),
+        S::Refute(e) => Ok(typed::StatementKind::Refute(ctx.typecheck_spatial(e)?)),
+        S::Inhale(e) => Ok(typed::StatementKind::Inhale(ctx.typecheck_spatial(e)?)),
+        S::Exhale(e) => Ok(typed::StatementKind::Exhale(ctx.typecheck_spatial(e)?)),
 
-        S::Fold(acc) => Ok(typed::Statement::Fold(ctx.typecheck_pred_with_perm(acc)?)),
-        S::Unfold(acc) => Ok(typed::Statement::Unfold(ctx.typecheck_pred_with_perm(acc)?)),
+        S::Fold(acc) => Ok(typed::StatementKind::Fold(
+            ctx.typecheck_pred_with_perm(acc)?,
+        )),
+        S::Unfold(acc) => Ok(typed::StatementKind::Unfold(
+            ctx.typecheck_pred_with_perm(acc)?,
+        )),
 
         S::Var(decls, init) => {
             let mut typed_decls = Vec::with_capacity(decls.len());
             for d in decls.iter() {
                 let ty = ctx.lower_type(&d.ty)?;
-                typed_decls.push(ctx.add_local(d.idn.0.id(), ty)?.clone());
+                typed_decls.push(ctx.add_local(&d.idn, ty)?.clone());
             }
             let lhs_types: Vec<Type> = typed_decls.iter().map(|d| d.ty.clone()).collect();
             let lowered_rhs = init
                 .as_mut()
                 .map(|rhs| lower_rhs_against_lhs(rhs, ctx, &lhs_types))
                 .transpose()?;
-            Ok(typed::Statement::Var(typed_decls, lowered_rhs))
+            Ok(typed::StatementKind::Var(typed_decls, lowered_rhs))
         }
 
         S::Assign(lhs_list, rhs) => {
@@ -2267,12 +2319,12 @@ fn lower_statement(
             let lhs_types: Vec<Type> = lowered_lhs_typed.iter().map(|(_, ty)| ty.clone()).collect();
             let lowered_rhs = lower_rhs_against_lhs(rhs, ctx, &lhs_types)?;
             let lowered_lhs = lowered_lhs_typed.into_iter().map(|(lhs, _)| lhs).collect();
-            Ok(typed::Statement::Assign(lowered_lhs, lowered_rhs))
+            Ok(typed::StatementKind::Assign(lowered_lhs, lowered_rhs))
         }
 
         S::Block(block) => {
-            let stmts = lower_scoped_block(&mut block.0, ctx)?;
-            Ok(typed::Statement::Block(typed::StmtBlock(stmts)))
+            let block = lower_scoped_block(block, ctx)?;
+            Ok(typed::StatementKind::Block(block))
         }
 
         // A `label L` marks the current heap state. `MethodNames` collected its
@@ -2290,26 +2342,20 @@ fn lower_statement(
                 ));
             }
             ctx.taken.insert(name, ctx.scope);
-            let invariant = combine_spatial(invs.iter_mut().map(|inv| &mut inv.0), |e| {
-                ctx.typecheck_two_sided(e)
-            })?;
-            Ok(typed::Statement::Label(name, invariant))
+            let invariant = combine_spatial(stmt.pos, invs, |e| ctx.typecheck_two_sided(e))?;
+            Ok(typed::StatementKind::Label(name, invariant))
         }
 
         S::If(cond, then_blk, else_blk) => {
             let cond = ctx.typecheck_pure::<MethodBodyExt>(cond, &Type::Bool, None)?;
-            let then_s = lower_scoped_block(&mut then_blk.0, ctx)?;
+            let then_s = lower_scoped_block(then_blk, ctx)?;
             let else_s = else_blk
                 .as_mut()
-                .map(|b| lower_scoped_block(&mut b.0, ctx))
+                .map(|b| lower_scoped_block(b, ctx))
                 .transpose()?;
-            Ok(typed::Statement::If(
-                cond,
-                typed::StmtBlock(then_s),
-                else_s.map(typed::StmtBlock),
-            ))
+            Ok(typed::StatementKind::If(cond, then_s, else_s))
         }
-        S::Goto(idn) => Ok(typed::Statement::Goto(idn.id())),
+        S::Goto(idn) => Ok(typed::StatementKind::Goto(idn.id())),
         // `while (c) invariant A { .. }`: condition and body typecheck exactly
         // like an `if`'s; the invariants are assertions in the scope at the loop
         // head, so they go through the same path as a label's. Kept structured —
@@ -2320,11 +2366,9 @@ fn lower_statement(
         // TODO(loops): termination.
         S::While(cond, invs, _decreases, body) => {
             let cond = ctx.typecheck_pure::<MethodBodyExt>(cond, &Type::Bool, None)?;
-            let invariant = combine_spatial(invs.iter_mut().map(|inv| &mut inv.0), |e| {
-                ctx.typecheck_two_sided(e)
-            })?;
-            let body = typed::StmtBlock(lower_scoped_block(&mut body.0, ctx)?);
-            Ok(typed::Statement::While(cond, invariant, body))
+            let invariant = combine_spatial(stmt.pos, invs, |e| ctx.typecheck_two_sided(e))?;
+            let body = lower_scoped_block(body, ctx)?;
+            Ok(typed::StatementKind::While(cond, invariant, body))
         }
     }
 }
@@ -2452,13 +2496,13 @@ fn lower_rhs_against_lhs(
 /// Block numbers increase in preorder. A local that went out of scope
 /// before this block began belongs to a disjoint scope.
 fn lower_scoped_block(
-    stmts: &mut [viper::Statement],
+    block: &mut viper::StmtBlock,
     ctx: &mut LocalEnv,
-) -> Result<Vec<typed::Statement>, TypeError> {
+) -> Result<typed::StmtBlock, TypeError> {
     ctx.next_scope += 1;
     let outer = std::mem::replace(&mut ctx.scope, ctx.next_scope);
     let mark = ctx.declared_order.len();
-    let lowered = lower_stmt_block(stmts, ctx)?;
+    let lowered = lower_stmt_block(block, ctx)?;
     for name in ctx.declared_order.drain(mark..) {
         ctx.locals.remove(&name);
         ctx.taken.insert(name, ctx.scope);
@@ -2468,10 +2512,14 @@ fn lower_scoped_block(
 }
 
 fn lower_stmt_block(
-    stmts: &mut [viper::Statement],
+    block: &mut viper::StmtBlock,
     ctx: &mut LocalEnv,
-) -> Result<Vec<typed::Statement>, TypeError> {
-    stmts.iter_mut().map(|s| lower_statement(s, ctx)).collect()
+) -> Result<typed::StmtBlock, TypeError> {
+    let stmts = block.body.iter_mut().map(|s| lower_statement(s, ctx));
+    Ok(typed::StmtBlock {
+        stmts: stmts.collect::<Result<_, _>>()?,
+        pos: block.pos,
+    })
 }
 
 // ==========================================
@@ -2484,6 +2532,7 @@ fn typecheck_field(
     interner: &Interner,
 ) -> Result<typed::Declaration, TypeError> {
     Ok(typed::Declaration::Field(typed::Field(TypedIdent {
+        pos: field.decl.idn.0.pos,
         name: Ident(field.decl.idn.0.id()),
         ty: lower_type(&field.decl.ty, globals, interner, &[])?,
     })))
@@ -2507,16 +2556,19 @@ fn typecheck_adt(
                 TypeError::Other("anonymous ADT variant field is unsupported".to_string())
             })?;
             params.push(TypedIdent {
+                pos: idn.0.pos,
                 name: Ident(idn.0.id()),
                 ty: lower_type(field.ty(), globals, interner, type_params)?,
             });
         }
         variants.push(typed::AdtVariant {
+            pos: v.name.0.pos,
             name: Ident(v.name.0.id()),
             params,
         });
     }
     Ok(typed::Declaration::Adt(typed::Adt {
+        pos: adt.pos,
         name: Ident(adt.name.0.id()),
         type_params: adt.params.iter().map(|p| Ident(p.0.id())).collect(),
         variants,
@@ -2549,6 +2601,7 @@ fn typecheck_domain_function(
     };
     let params = df.signature.args.iter().map(&mut lower);
     Ok(typed::DomainFunction {
+        pos: df.pos,
         unique: df.unique,
         name: Ident(name),
         params: params.collect::<Result<_, _>>()?,
@@ -2566,7 +2619,7 @@ fn declare_args(
         let idn = arg
             .idn()
             .expect("only a domain function has parameters without a name");
-        Ok(ctx.add_local(idn.0.id(), ty)?.clone())
+        Ok(ctx.add_local(idn, ty)?.clone())
     };
     args.iter().map(declare).collect()
 }
@@ -2583,7 +2636,7 @@ fn typecheck_predicate(
 
     // `fold` and `unfold` share one snapshot, so the two sides of a pair could
     // not be told apart by it (Silicon issue #271).
-    if pred.body.as_ref().is_some_and(|b| mentions_pair(&b.0)) {
+    if pred.body.as_ref().is_some_and(|b| mentions_pair(&b.body)) {
         return Err(TypeError::Unsupported(
             "inhale-exhale expression `[A, B]` in a predicate body",
         ));
@@ -2592,10 +2645,11 @@ fn typecheck_predicate(
     let body = pred
         .body
         .as_mut()
-        .map(|b| ctx.typecheck_spatial::<typed::HeapExt>(&mut b.0))
+        .map(|b| ctx.typecheck_spatial::<typed::HeapExt>(&mut b.body))
         .transpose()?;
 
     Ok(typed::Declaration::Predicate(typed::Predicate {
+        pos: pred.pos,
         name,
         params,
         body,
@@ -2616,13 +2670,14 @@ fn typecheck_function(
     // The caller fills the precondition's snapshot and the unfolded body reads
     // it, so both sides of a pair must hold the same permissions: none (Silicon
     // issue #271).
-    if func.contract.precondition.iter().any(mentions_acc_in_pair) {
+    let mut clauses = func.contract.precondition.iter();
+    if clauses.any(|clause| mentions_acc_in_pair(&clause.exp)) {
         return Err(TypeError::Unsupported(
             "permission in an inhale-exhale expression `[A, B]` of a function precondition",
         ));
     }
 
-    let requires = combine_spatial(&mut func.contract.precondition, |e| {
+    let requires = combine_spatial(func.pos, &mut func.contract.precondition, |e| {
         ctx.typecheck_spatial::<typed::HeapExt>(e)
     })?;
 
@@ -2630,7 +2685,7 @@ fn typecheck_function(
     let body = func
         .body
         .as_mut()
-        .map(|b| ctx.typecheck_pure::<typed::HeapExt>(&mut b.0, &ret_ty, None))
+        .map(|b| ctx.typecheck_pure::<typed::HeapExt>(&mut b.body, &ret_ty, None))
         .transpose()?;
 
     // Postconditions enable `result`, typed as the return type.
@@ -2638,22 +2693,34 @@ fn typecheck_function(
         .contract
         .postcondition
         .iter_mut()
-        .map(|e| ctx.typecheck_function_post(e, &ret_ty))
+        .map(|clause| ctx.typecheck_function_post(&mut clause.exp, &ret_ty))
         .collect::<Result<Vec<_>, _>>()?;
     // Clauses without a pair stay one pure expression.
     let ensures = combine_balanced(clauses, |l, r| {
-        SpatialExp(Box::new(match (*l.0, *r.0) {
+        let exp = Box::new(match (*l.exp, *r.exp) {
             (SpatialExpKind::Pure(l), SpatialExpKind::Pure(r)) => {
                 SpatialExpKind::Pure(TypedPureExp {
                     ty: Type::Bool,
                     exp: Box::new(PureExpKind::Binary(BinOp::And, l, r)),
+                    pos: func.pos,
                 })
             }
-            (l, r) => SpatialExpKind::Conj(SpatialExp(Box::new(l)), SpatialExp(Box::new(r))),
-        }))
+            (left, right) => SpatialExpKind::Conj(
+                SpatialExp {
+                    exp: Box::new(left),
+                    ..l
+                },
+                SpatialExp {
+                    exp: Box::new(right),
+                    ..r
+                },
+            ),
+        });
+        SpatialExp { exp, pos: func.pos }
     });
 
     Ok(typed::Declaration::Function(typed::Function {
+        pos: func.pos,
         name,
         params,
         ret: ret_ty,
@@ -2673,7 +2740,7 @@ fn typecheck_method(
 
     let mut names = MethodNames::default();
     if let Some(body) = &method.body {
-        names.collect(&body.0, interner)?;
+        names.collect(&body.body, interner)?;
     }
     let mut ctx = LocalEnv::new(globals, interner);
     ctx.names = names;
@@ -2681,7 +2748,7 @@ fn typecheck_method(
     let params = declare_args(&mut ctx, &method.signature.args)?;
     ctx.params = params.iter().map(|p| p.name.0).collect();
 
-    let requires = combine_spatial(&mut method.contract.precondition, |e| {
+    let requires = combine_spatial(method.pos, &mut method.contract.precondition, |e| {
         if mentions_old(e, false) {
             return Err(TypeError::IllegalOldUsage);
         }
@@ -2690,7 +2757,7 @@ fn typecheck_method(
 
     let rets = declare_args(&mut ctx, &method.signature.ret)?;
 
-    let ensures = combine_spatial(&mut method.contract.postcondition, |e| {
+    let ensures = combine_spatial(method.pos, &mut method.contract.postcondition, |e| {
         if mentions_old(e, true) {
             return Err(TypeError::IllegalLabeledOldUsage);
         }
@@ -2700,11 +2767,11 @@ fn typecheck_method(
     let body = method
         .body
         .as_mut()
-        .map(|b| lower_stmt_block(&mut b.0, &mut ctx))
-        .transpose()?
-        .map(typed::StmtBlock);
+        .map(|b| lower_stmt_block(b, &mut ctx))
+        .transpose()?;
 
     Ok(typed::Declaration::Method(typed::Method {
+        pos: method.pos,
         name,
         params,
         rets,
@@ -2780,7 +2847,7 @@ fn location_can_trigger<Ext: PureExt>(bound: &[TypedIdent], res: &ResourceExp<Ex
 
 /// The arguments of a location's term: `e` of `f(e)`, `args` of `P(args)`.
 fn location_args<Ext>(res: &ResourceExp<Ext>) -> &[TypedPureExp<Ext>] {
-    match &*res.0 {
+    match &*res.exp {
         ResourceExpKind::Field(e, _) => std::slice::from_ref(e),
         ResourceExpKind::PredicateCall(c) => &c.args,
     }
@@ -3057,9 +3124,10 @@ pub fn typecheck_program_reporting(
             let params = globals.type_params(de.domain.id());
             let mut env = LocalEnv::new(globals, &interner);
             env.type_params = params.expect("a declared domain");
-            let result = env.typecheck_axiom(&mut ax.exp.0).and_then(|exp| {
+            let result = env.typecheck_axiom(&mut ax.exp.body).and_then(|exp| {
                 check_axiom_function_calls(&exp, &fns_with_precond, &interner)?;
                 Ok(typed::Axiom {
+                    pos: ax.pos,
                     name: ax.name.as_ref().map(|n| Ident(n.0.id())),
                     exp,
                 })
@@ -3092,6 +3160,7 @@ pub fn typecheck_program_reporting(
             viper::Declaration::Domain(domain) => {
                 let functions = domain_fns.remove(&domain.name.0.id()).unwrap_or_default();
                 Ok(Some(typed::Declaration::Domain(typed::Domain {
+                    pos: domain.pos,
                     name: Ident(domain.name.0.id()),
                     type_params: domain.params.iter().map(|p| Ident(p.0.id())).collect(),
                     functions,
@@ -3836,9 +3905,9 @@ method m(x: Ref)
             .expect("method not found");
         let req = method.requires.as_ref().expect("requires missing");
         assert!(
-            matches!(req.0.as_ref(), typed::SpatialExpKind::Acc(_, _)),
+            matches!(req.exp.as_ref(), typed::SpatialExpKind::Acc(_, _)),
             "P(x) in requires should desugar to acc, got: {:?}",
-            req.0
+            req.exp
         );
     }
 

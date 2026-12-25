@@ -1131,7 +1131,7 @@ pub(crate) fn location_trig_term<Ext: PureExt>(
     env: &HashMap<Spur, Val>,
     heap: vmir::HeapVal,
 ) -> Result<vmir::TrigTerm, TranslationError> {
-    let (name, args) = match &*res.0 {
+    let (name, args) = match &*res.exp {
         typed::ResourceExpKind::Field(e, f) => (f.0, std::slice::from_ref(e)),
         typed::ResourceExpKind::PredicateCall(c) => (c.name.0, &c.args[..]),
     };

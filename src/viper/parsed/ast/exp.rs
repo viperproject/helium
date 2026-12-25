@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Decreases {
+    pub pos: Position,
     pub kind: Option<DecreasesKind>,
     pub guard: Option<Exp>,
 }
@@ -24,6 +25,7 @@ pub enum InferenceType {
 pub struct Exp {
     /// The annotations written before it (`@key("value") e`).
     pub annotations: Annotations,
+    pub pos: Position,
     pub ty: InferenceType,
     pub kind: Box<ExpKind>,
 }
@@ -157,6 +159,7 @@ pub enum QuantifierKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct AccExp {
+    pub pos: Position,
     /// Either a field or a predicate call
     pub loc: Exp,
     /// The permission amount
@@ -205,12 +208,14 @@ pub enum UnOp {
 /// One `k := v` of a map literal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct MapEntry {
+    pub pos: Position,
     pub key: Exp,
     pub value: Exp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
 pub struct Trigger {
+    pub pos: Position,
     pub exp: Vec<Exp>,
 }
 

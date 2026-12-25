@@ -4,6 +4,7 @@ use super::*;
 pub struct Statement {
     /// The annotations written before it (`@key("value") s`).
     pub annotations: Annotations,
+    pub pos: Position,
     pub kind: StatementKind,
 }
 
@@ -17,9 +18,9 @@ pub enum StatementKind {
     Fold(AccExp),
     Unfold(AccExp),
     Goto(Ident),
-    Label(IdnDecl, Vec<Invariant>),
+    Label(IdnDecl, Vec<Clause>),
     Var(Vec<IdnDeclTyped>, Option<AssignRhs>),
-    While(Exp, Vec<Invariant>, Vec<Decreases>, StmtBlock),
+    While(Exp, Vec<Clause>, Vec<Decreases>, StmtBlock),
     If(Exp, StmtBlock, Option<StmtBlock>),
     Assign(Vec<AssignLhs>, AssignRhs),
     Block(StmtBlock),
@@ -42,6 +43,3 @@ pub enum AssignRhs {
     /// is one until the names are resolved.
     Call(Ident, Vec<Exp>),
 }
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Drive, DriveMut)]
-pub struct Invariant(pub Exp);

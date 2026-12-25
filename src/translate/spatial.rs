@@ -91,7 +91,7 @@ pub(crate) fn lower_spatial_never<Ext: PureExt>(
 /// Acc-free assertion is purely logical, hence heap-free.
 pub(crate) fn spatial_contains_acc<Ext>(exp: &typed::SpatialExp<Ext>) -> bool {
     use typed::SpatialExpKind as S;
-    match &*exp.0 {
+    match &*exp.exp {
         S::Acc(..) => true,
         S::Pure(_) => false,
         S::Conj(l, r) => spatial_contains_acc(l) || spatial_contains_acc(r),
@@ -105,7 +105,7 @@ pub(crate) fn spatial_contains_acc<Ext>(exp: &typed::SpatialExp<Ext>) -> bool {
 /// Whether a spatial assertion contains an inhale-exhale pair `[A, B]`.
 pub(crate) fn spatial_contains_pair<Ext>(exp: &typed::SpatialExp<Ext>) -> bool {
     use typed::SpatialExpKind as S;
-    match &*exp.0 {
+    match &*exp.exp {
         S::InhaleExhale(..) => true,
         S::Acc(..) | S::Pure(_) | S::Forall(_) => false,
         S::Conj(l, r) => spatial_contains_pair(l) || spatial_contains_pair(r),
@@ -211,7 +211,7 @@ pub(crate) fn lower_spatial<Ext: PureExt>(
     use typed::SpatialExpKind as S;
     // Heaps to read heap-dependent sub-expressions from at this point.
     let hctx = mode.heap_ctx(acc_heap, old);
-    match &*exp.0 {
+    match &*exp.exp {
         S::Acc(res, perm) => {
             let (loc, perm) = lower_acc(b, env, sink, hctx, res, perm)?;
             // Inhale adds the chunk; exhale subtracts it (so a later `perm`
@@ -523,7 +523,7 @@ pub(crate) fn lower_assumption<Ext: PureExt>(
         old,
         in_quantifier: false,
     };
-    match &*exp.0 {
+    match &*exp.exp {
         // acc(loc, p)  ==>  perm(loc) >= p  ==  not(perm(loc) < p)
         S::Acc(res, perm) => {
             let p = pure_exp::lower_perm(b, env, sink, hctx, perm)?;
