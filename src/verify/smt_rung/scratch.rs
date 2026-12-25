@@ -24,7 +24,7 @@ pub(crate) struct ScratchScope {
 /// learns about them has to go with the clone; that the constants stay declared
 /// says nothing about them.
 pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
-    ctxt.smt.solver.push();
+    ctxt.smt.push();
     ctxt.smt.failed = FailedQueries::default();
     let tr = &ctxt.smt;
     ScratchScope {
@@ -40,12 +40,12 @@ pub(crate) fn enter_scratch(ctxt: &mut VerifyContext) -> ScratchScope {
 
 /// Drop what the solver learned on the throwaway graph: its facts (`pop`), the
 /// watermarks past the live graph, and the constants cached for its ids (a reused
-/// id may name a term of another sort). The quantifier lists and the asserted
+/// id may name a term of another sort). The quantifier lists and the
 /// axiom instances go back to the live graph's: the clone's ids are reused, and an
 /// instance asserted inside the scope was popped with it.
 pub(crate) fn leave_scratch(ctxt: &mut VerifyContext, scope: ScratchScope) {
     let tr = &mut ctxt.smt;
-    tr.solver.pop();
+    tr.pop();
     tr.failed = FailedQueries::default();
     if tr.max_node_id != scope.max_node_id || tr.max_merges_is != scope.max_merges_is {
         stats::bump(|s| s.z3_timing.scratch_scopes += 1);

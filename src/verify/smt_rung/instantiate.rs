@@ -10,11 +10,12 @@ use crate::verify::rewrite::{PreparedTerm, TermHead};
 use crate::verify::smt::{Op, Sort, Term};
 use crate::vmir::Type;
 
-/// Assert each collection axiom at every type it has not been asserted at yet
+/// Hand over each collection axiom at every type it has not been handed over at yet
 /// among those [`forall_type_args`] finds. The axioms are all the solver knows about
-/// collections (see `coll_apply`), so they are asserted for good, unlike a
-/// program's quantifiers. A new element type shows up as the translation
-/// meets it, so every sync looks again.
+/// collections (see `coll_apply`). It gets each once it can match (see [`super::waiting`]),
+/// in the scope that is open then: an axiom that only a program's quantifier makes ready
+/// goes with that quantifier, and waits again. A new element type shows up as the
+/// translation meets it, so every sync looks again.
 pub(super) fn instantiate_coll_axioms(ctxt: &mut VerifyContext) {
     for i in ctxt.smt.coll_axiom_nodes.clone() {
         for tys in forall_type_args(ctxt, i) {
@@ -23,7 +24,7 @@ pub(super) fn instantiate_coll_axioms(ctxt: &mut VerifyContext) {
                 continue;
             }
             let fact = forall_fact(ctxt, i, &key.1);
-            ctxt.smt.assert(&fact);
+            ctxt.smt.assert_once_it_can_match(fact);
             ctxt.smt.coll_axiom_instances.insert(key);
         }
     }

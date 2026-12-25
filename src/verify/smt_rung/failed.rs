@@ -19,7 +19,8 @@ pub(super) type QueryKey = (Id, Box<[(Id, Polarity)]>);
 /// generation counts those; the set is dropped whenever it moves. A new node
 /// can still give the solver's instantiation a term to match where none was, so a
 /// skipped query could in principle have been proven: a completeness loss,
-/// never a soundness one, since a skip answers "not proven".
+/// never a soundness one, since a skip answers "not proven". An axiom counts from when it
+/// starts to wait ([`super::waiting`]): until a term can match it, it says nothing.
 ///
 /// Class ids name other terms once a throwaway graph's scope is left (see
 /// [`enter_scratch`](super::enter_scratch)), so the set does not survive a scope change either way.

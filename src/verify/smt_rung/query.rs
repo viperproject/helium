@@ -102,7 +102,7 @@ pub(crate) fn prove(
         _ if has_retry => {
             stats::bump(|s| s.z3_timing.retries += u64::from(!needs_foralls));
             let t_retry = std::time::Instant::now();
-            ctxt.smt.solver.push();
+            ctxt.smt.push();
             assert_program_foralls(ctxt);
             assert_inverses(ctxt);
             // The scope is this query's alone, so the path condition and the
@@ -115,7 +115,7 @@ pub(crate) fn prove(
             }
             stats::bump(|s| s.z3_timing.build += t_retry.elapsed().as_secs_f64());
             let res = check(ctxt, &[]);
-            ctxt.smt.solver.pop();
+            ctxt.smt.pop();
             res
         }
         Some(res) => res,
