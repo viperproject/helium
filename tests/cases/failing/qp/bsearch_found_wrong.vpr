@@ -18,11 +18,11 @@ domain IArray {
   }
 }
 
-method bsearch_found_wrong(a: IArray, key: Int) returns (res: Int) //~ ERROR: assertion failed: a postcondition may not hold
+method bsearch_found_wrong(a: IArray, key: Int) returns (res: Int)
   requires forall k: Int :: 0 <= k && k < len(a) ==> acc(slot(a, k).val, 1/2)
   ensures  forall k: Int :: 0 <= k && k < len(a) ==> acc(slot(a, k).val, 1/2)
   ensures  -1 <= res && res < len(a)
-  ensures  0 <= res ==> slot(a, res).val == key + 1 // This does not hold.
+  ensures  0 <= res ==> slot(a, res).val == key + 1 //~ ERROR: assertion failed: a postcondition may not hold
 {
   var lo: Int := 0
   var hi: Int := len(a)

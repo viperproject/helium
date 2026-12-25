@@ -3,16 +3,23 @@
 // known, which in turn comes from the old invariant: the instantiations
 // depend on each other and never start.
 method squares(n: Int) returns (r: Map[Int, Int])
-  requires n >= 0
-  ensures forall i: Int :: { r[i] } 0 <= i && i < n ==> i in r && r[i] == i * i
 {
   r := Map[Int, Int]()
   var k: Int := 0
-  while (k < n) //~ ERROR: assertion failed: an invariant may not hold
-    invariant 0 <= k && k <= n
-    invariant forall i: Int :: { r[i] } 0 <= i && i < k ==> i in r && r[i] == i * i // This is not proven.
+  while (k < n)
+    invariant 0 <= k
+    invariant forall i: Int :: { r[i] } 0 <= i && i < k ==> i in r && r[i] == i * i //~ ERROR: assertion failed: an invariant may not hold
   {
     r := r[k := k * k]
     k := k + 1
   }
+}
+
+// KNOWN LIMITATION: what holds below `k` holds below `n`, too. If the values are left out
+// (`i in r` alone, also in the trigger), or for `n == k`, this verifies.
+method smaller_bound(n: Int, k: Int, r: Map[Int, Int])
+  requires n <= k
+  requires forall i: Int :: { r[i] } i < k ==> i in r && r[i] == i * i
+  ensures forall i: Int :: { r[i] } i < n ==> i in r && r[i] == i * i //~ ERROR: assertion failed
+{
 }

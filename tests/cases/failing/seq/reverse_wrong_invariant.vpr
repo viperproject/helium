@@ -8,10 +8,10 @@ method reverse(s: Seq[Int]) returns (r: Seq[Int])
 {
   r := Seq[Int]()
   var i: Int := 0
-  while (i < |s|) //~ ERROR: assertion failed: an invariant may not hold
+  while (i < |s|)
     invariant 0 <= i && i <= |s|
     invariant |r| == i
-    invariant forall j: Int :: { r[j] } 0 <= j && j < i ==> r[j] == s[i - 1 - j] // This does not hold.
+    invariant forall j: Int :: { r[j] } 0 <= j && j < i ==> r[j] == s[i - 1 - j] //~ ERROR: assertion failed: an invariant may not hold
   {
     r := r ++ Seq(s[i])
     i := i + 1

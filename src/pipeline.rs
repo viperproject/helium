@@ -153,6 +153,15 @@ pub struct Outcome {
 /// Run the full pipeline on a `.vpr` file, or say with a `PipelineError` why
 /// there is no verdict on any unit, such as a file that could not be parsed.
 pub fn run_file(path: &Path, config: &Config) -> Result<Outcome, PipelineError> {
+    run_file_with(path, config, |_| {})
+}
+
+/// As [`run_file`], on the parsed program after `change`.
+pub fn run_file_with(
+    path: &Path,
+    config: &Config,
+    change: impl FnOnce(&mut crate::viper::Program),
+) -> Result<Outcome, PipelineError> {
     let mut timings = PhaseTimings::default();
     let overall = Instant::now();
 
@@ -174,10 +183,11 @@ pub fn run_file(path: &Path, config: &Config) -> Result<Outcome, PipelineError> 
 
     let input = std::fs::read_to_string(path).map_err(PipelineError::Io)?;
 
-    let parsed = phase!(
+    let mut parsed = phase!(
         "parse",
         viper_parser::vpr_program(&input).map_err(|e| PipelineError::Parse(e.to_string()))?
     );
+    change(&mut parsed);
 
     // ── Reject the units we cannot support, before anything else looks at them ──
     let units = Units::of(&parsed);

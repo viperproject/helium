@@ -2,9 +2,9 @@
 // the statement. Code from the body of a macro has the position of its use.
 //
 // An assertion that is not proven has the line where it starts, without parentheses
-// around it, also if the part that does not hold stands further down. If a contract or
-// a loop has several clauses, the line is that of the member or the loop. A missing
-// permission has a line of its own.
+// around it. If a contract or a loop has several clauses, the line is that of the member or
+// the loop. The suite puts such a failure on the line of the condition that does not hold.
+// A missing permission has a line of its own.
 
 field f: Int
 
@@ -84,10 +84,10 @@ method exhaled_postcondition(a: Int) returns (b: Int)
   b := a
 }
 
-method several_postconditions(a: Int) returns (r: Int) //~ ERROR: a postcondition may not hold
+method several_postconditions(a: Int) returns (r: Int)
   requires a > 0
   ensures r == a
-  ensures r > 1 // This does not hold.
+  ensures r > 1 //~ ERROR: a postcondition may not hold
 {
   r := a
 }
@@ -98,10 +98,10 @@ method permission_in_a_later_clause(x: Ref, y: Ref)
   ensures acc(y.f) //~ ERROR: insufficient permission
 { }
 
-function several_postconditions_of_a_function(a: Int): Int //~ ERROR: a postcondition may not hold
+function several_postconditions_of_a_function(a: Int): Int
   requires a > 0
   ensures result > 0
-  ensures result > 1 // This does not hold.
+  ensures result > 1 //~ ERROR: a postcondition may not hold
 {
   a
 }
@@ -116,17 +116,17 @@ method clause_and_permission(x: Ref, a: Int)
 method second_part_of_an_assertion(a: Int)
   requires a > 0
 {
-  assert a > 0 && //~ ERROR: assertion failed
-    a > 1 // This does not hold.
+  assert a > 0 &&
+    a > 1 //~ ERROR: assertion failed
 }
 
 method several_invariants(a: Int)
   requires a > 0
 {
   var i: Int := a
-  while (i > 1) //~ ERROR: an invariant may not hold
+  while (i > 1)
     invariant i > 0
-    invariant i > 1 || i == a // This does not hold.
+    invariant i > 1 || i == a //~ ERROR: an invariant may not hold
   {
     i := i - 1
   }

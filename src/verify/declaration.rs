@@ -804,7 +804,10 @@ fn walk_footprint(
                     crate::verify::viz::dump_term(ctx, bool_id, 40),
                 );
             }
-            return Err(VerifyError::AssertionFailed);
+            return Err(match frame_only {
+                true => VerifyError::PreconditionFailed,
+                false => VerifyError::AssertionFailed,
+            });
         }
         if let Some(front) = front {
             ctx.assume_guarded(front, pc_lits.iter().rev().copied());

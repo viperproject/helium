@@ -1,10 +1,10 @@
 // As in `passing/goal_in_parts.vpr`, but these goals do not hold.
 function r(h: Int): Int { h == 0 ? 0 : h == 1 ? 4 : 2 }
 
-function last(h: Int): Int //~ ERROR: assertion failed: a postcondition may not hold
+function last(h: Int): Int
   ensures h == 0 ==> result == 0
   ensures h == 1 ==> result == 4
-  ensures h == 2 ==> result == 4 // This does not hold.
+  ensures h == 2 ==> result == 4 //~ ERROR: assertion failed: a postcondition may not hold
 {
   h == 0 ? 0 : h == 1 ? 4 : 16
 }
@@ -200,13 +200,13 @@ method defined_by_a_postcondition(c: Bool, h: Int, x: Int)
 }
 
 // As `clauses_that_share`, but that `i < n` is not known in the second clause.
-method clauses_that_share(a: Bool, b: Bool, i: Int, j: Int, k: Int, n: Int) //~ ERROR: assertion failed: a postcondition may not hold
+method clauses_that_share(a: Bool, b: Bool, i: Int, j: Int, k: Int, n: Int)
   requires 0 <= j && j < n
   requires 0 <= k
   requires a ==> i == j
   requires b ==> i == k
   ensures a ==> 0 <= i && i < n
-  ensures b ==> 0 <= i && i < n // This does not hold.
+  ensures b ==> 0 <= i && i < n //~ ERROR: assertion failed: a postcondition may not hold
 {
 }
 

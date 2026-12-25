@@ -2009,8 +2009,8 @@ method m(y: Ref)
     let program = lower(input);
     let result = verify_named_method(&program, "m");
     assert!(
-        matches!(result, Err(ref err) if matches!(err.root_cause(), VerifyError::AssertionFailed)),
-        "expected AssertionFailed, got {result:?}"
+        matches!(result, Err(ref err) if matches!(err.root_cause(), VerifyError::PreconditionFailed)),
+        "expected PreconditionFailed, got {result:?}"
     );
 }
 
@@ -2607,8 +2607,8 @@ method bad() {
     let program = lower(input);
     let result = verify_named_method(&program, "bad");
     assert!(
-        matches!(result, Err(ref e) if matches!(e.root_cause(), VerifyError::AssertionFailed)),
-        "expected AssertionFailed (callee precondition), got {result:?}"
+        matches!(result, Err(ref e) if matches!(e.root_cause(), VerifyError::PreconditionFailed)),
+        "expected PreconditionFailed, got {result:?}"
     );
 }
 
@@ -3410,7 +3410,7 @@ method n(y: Ref)
     assert!(result.is_ok(), "expected Ok, got {result:?}");
     let result = verify_named_method(&program, "n");
     assert!(
-        matches!(result, Err(ref e) if matches!(e.root_cause(), VerifyError::AssertionFailed)),
+        matches!(result, Err(ref e) if matches!(e.root_cause(), VerifyError::PreconditionFailed)),
         "the precondition's bool is unproven, so the call must fail: {result:?}"
     );
 }

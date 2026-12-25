@@ -33,8 +33,8 @@ method inAnInvariant(x: Ref, b: Bool, n: Int)
   requires b ==> P(x)
 {
   var i: Int := 0
-  while (i < n) //~ ERROR: assertion failed: an invariant may not hold
-    invariant [true, b ==> (unfolding P(x) in perm(x.f) == write)] // This does not hold.
+  while (i < n)
+    invariant [true, b ==> (unfolding P(x) in perm(x.f) == write)] //~ ERROR: assertion failed: an invariant may not hold
     invariant b ==> P(x)
   {
     i := i + 1
@@ -82,8 +82,8 @@ method opened_predicate_given_away(x: Ref)
 method two_answers(x: Ref, z: Ref, b: Bool)
   requires P(x) && !b
 {
-  exhale (unfolding P(x) in perm(x.f) == none) && (b ==> acc(z.f)) && //~ ERROR: assertion failed
-    (unfolding P(x) in perm(x.f) == write) // This does not hold.
+  exhale (unfolding P(x) in perm(x.f) == none) && (b ==> acc(z.f)) &&
+    (unfolding P(x) in perm(x.f) == write) //~ ERROR: assertion failed
 }
 
 // The conditions under which an `unfolding` and a `perm` are reached.
