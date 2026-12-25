@@ -1,0 +1,27 @@
+// KNOWN LIMITATION: "assertion failed", although the calls for `w` and `u` see the same values
+// in `s`. The call for `w` equals the first one where `z == e`, and only that is recorded: the
+// later call for `u`, which is made on every path, is not compared with the one for `w`.
+// Silicon proves this. Without Z3 it is proven, since the first equality is not found.
+
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+
+method m(s: Set[Ref], t: Set[Ref], x: Ref, y: Ref, z: Int)
+  requires s subset t && x in s && y in t && !(y in s)
+  requires forall r: Ref :: { r in t } r in t ==> acc(r.f)
+{
+  var e: Int := x.f
+  var v: Int := sum(s)
+  var w: Int
+  x.f := e + 1
+  var t1: Int := sum(s)
+  x.f := z
+  if (z == e) {
+    w := sum(s)
+  }
+  y.f := 5
+  var u: Int := sum(s)
+  assert z == e ==> u == w //~ ERROR: assertion failed
+}
