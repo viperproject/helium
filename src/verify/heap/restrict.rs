@@ -574,14 +574,12 @@ pub(crate) struct CallSnap {
     pub(crate) slots: Vec<SnapSlot>,
 }
 
-/// How many earlier calls a call's snapshot is compared with: each comparison
-/// that fails costs a proof per differing slot.
-const EARLIER_CALLS: usize = 4;
-
 /// Relate the snapshot of a call to those of earlier calls of the same
 /// resource on the same arguments (see the module docs): the first that
 /// agrees with it on every footprint is assumed equal to it under `pc`.
-/// Otherwise the call is kept for later calls to compare with.
+/// Otherwise the call is kept for later calls to compare with. A call that
+/// agrees is not kept, even if it agrees only under a non-empty `pc`. A
+/// comparison that fails costs a proof per differing slot, for every kept call.
 pub(crate) fn relate_call_snapshot(
     ctx: &mut VerifyContext<'_>,
     new: CallSnap,
@@ -598,7 +596,6 @@ pub(crate) fn relate_call_snapshot(
         .iter()
         .rev()
         .filter(|old| old.resource == new.resource && same_args(ctx, &old.args, &new.args))
-        .take(EARLIER_CALLS)
         .cloned()
         .collect();
     for old in earlier {

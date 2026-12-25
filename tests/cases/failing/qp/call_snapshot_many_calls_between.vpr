@@ -1,0 +1,28 @@
+// The value written back is not the old one: no earlier call saw the values of the last one.
+field f: Int
+
+function sum(s: Set[Ref]): Int
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+
+method m(s: Set[Ref], x: Ref)
+  requires x in s
+  requires forall r: Ref :: { r in s } r in s ==> acc(r.f)
+{
+  var v: Int := sum(s)
+  var old_x: Int := x.f
+  var t: Int
+  x.f := old_x + 1
+  t := sum(s)
+  x.f := old_x + 2
+  t := sum(s)
+  x.f := old_x + 3
+  t := sum(s)
+  x.f := old_x + 4
+  t := sum(s)
+  x.f := old_x + 5
+  t := sum(s)
+  x.f := old_x + 6
+  t := sum(s)
+  x.f := old_x + 7
+  assert sum(s) == v //~ ERROR: assertion failed
+}
