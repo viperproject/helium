@@ -14,8 +14,8 @@
 //! - whether the condition of an instruction that makes a heap holds where that heap is
 //!   used. Whether enough is held for a take or a write is proven only under its condition,
 //!   but its heap can be used without the condition, too,
-//! - whether two heaps that are added up were built apart. A heap added to itself holds
-//!   everything twice,
+//! - whether what a loop starts with was taken out of the heap that is added behind it.
+//!   Otherwise the sum has it twice,
 //! - whether a function or resource opens the precondition that it declares, with its own
 //!   arguments,
 //! - triggers. One that does not fit the types of its quantifier instantiates it with a
@@ -74,8 +74,10 @@ struct Scope<'a> {
     body: Body,
     /// The type of each value.
     vals: Vec<Cow<'a, Type>>,
-    /// How many heaps and permissions there are.
-    heaps: usize,
+    /// For each heap, where it begins: the lowest number of a heap made from `empty` that it
+    /// was derived from.
+    heaps: Vec<usize>,
+    /// How many permissions there are.
     perms: usize,
     /// The first permission temporary of this block.
     perm_base: usize,
@@ -162,7 +164,7 @@ impl<'a> Scope<'a> {
             member,
             body,
             vals: params.into_iter().map(Cow::Borrowed).collect(),
-            heaps: 0,
+            heaps: vec![],
             perms: 0,
             perm_base: 0,
             generics: 0,
@@ -360,7 +362,7 @@ impl<'a> Scope<'a> {
             Ok(())
         };
         self.perm_base = self.perms;
-        let first_heap = self.heaps;
+        let first_heap = self.heaps.len();
         self.block = Some((m, id));
         self.body = Body::Join;
         let preds = match &block.preds {
@@ -388,7 +390,7 @@ impl<'a> Scope<'a> {
         let before = |p: &BlockId| m.blocks[*p].h_out == *end;
         let there = match (end, &block.preds) {
             (HeapVal::Empty, _) => true,
-            (HeapVal::Temp(i), _) if *i >= first_heap => *i < self.heaps,
+            (HeapVal::Temp(i), _) if *i >= first_heap => *i < self.heaps.len(),
             (_, Preds::Entry) => false,
             (_, Preds::From(p)) => before(p),
             (_, Preds::Join { then_, els, .. }) => before(then_) && before(els),
@@ -402,7 +404,7 @@ impl<'a> Scope<'a> {
 
     fn insts(&mut self, insts: &'a [Inst]) -> Result<(), IllFormed> {
         for (i, inst) in insts.iter().enumerate() {
-            let (vals, heaps, perms) = (self.vals.len(), self.heaps, self.perms);
+            let (vals, heaps, perms) = (self.vals.len(), self.heaps.len(), self.perms);
             let checked = self
                 .conditions(&inst.pc)
                 .and_then(|()| self.allowed(inst, i.checked_sub(1).map(|before| &insts[before])))
@@ -523,7 +525,7 @@ impl<'a> Scope<'a> {
     /// A heap is defined before it is used.
     fn heap(&self, h: &HeapVal) -> Rule {
         if let HeapVal::Temp(i) = h {
-            ensure!(*i < self.heaps, "h{i} is used before it is defined");
+            ensure!(*i < self.heaps.len(), "h{i} is used before it is defined");
         }
         Ok(())
     }
@@ -789,7 +791,7 @@ impl<'a> Scope<'a> {
             && let HeapInst::Add { base, .. } | HeapInst::AddForall { base, .. } = hi
         {
             self.is_footprint(base)?;
-            self.footprint = HeapVal::Temp(self.heaps);
+            self.footprint = HeapVal::Temp(self.heaps.len());
         }
         match hi {
             HeapInst::Add {
@@ -850,10 +852,11 @@ impl<'a> Scope<'a> {
                 self.typed(cond, &Type::Bool)?;
                 self.merged(cond, then_h, els_h)?;
             }
-            HeapInst::Union { .. } | HeapInst::Label { .. } => {}
+            HeapInst::Union { a, b } => self.nothing_in_common(a, b)?,
+            HeapInst::Label { .. } => {}
         }
         if hi.produces_heap() {
-            self.heaps += 1;
+            self.heaps.push(self.begins(a).min(self.begins(b)));
         }
         if let Some(ty) = yields {
             self.vals.push(Cow::Owned(ty));
@@ -865,6 +868,30 @@ impl<'a> Scope<'a> {
         match bind {
             Bind::Bound(v) => self.typed(v, ty),
             Bind::Fresh | Bind::SelfSlot => Ok(()),
+        }
+    }
+
+    /// The two heaps of a sum have nothing in common: one was complete before the other was
+    /// begun from `empty`. So neither comes from the other, nor do both come from a third one,
+    /// and what one of them holds is not counted twice. A heap is a value, so it can be used
+    /// again after something was taken from it.
+    fn nothing_in_common(&self, a: &HeapVal, b: &HeapVal) -> Rule {
+        // A heap and all that it was made from have numbers from where it begins up to its own.
+        let before = |h: &HeapVal, other: &HeapVal| match h {
+            HeapVal::Empty => true,
+            HeapVal::Temp(i) => *i < self.begins(other),
+        };
+        ensure!(
+            before(a, b) || before(b, a),
+            "a sum of two heaps, neither of which was complete before the other was begun"
+        );
+        Ok(())
+    }
+
+    fn begins(&self, h: &HeapVal) -> usize {
+        match h {
+            HeapVal::Empty => self.heaps.len(),
+            HeapVal::Temp(i) => self.heaps[*i],
         }
     }
 
@@ -1688,6 +1715,46 @@ method m(xs: Set[Ref])
             let e = refused.expect_err("a `wildcard` in the body");
             assert!(e.rule.contains("not in front of it"), "{e}");
         }
+    }
+
+    #[test]
+    fn the_heaps_of_a_sum_have_nothing_in_common() {
+        let label = |base| InstKind::Heap(HeapInst::Label { base });
+        let sum = |a, b| InstKind::Heap(HeapInst::Union { a, b });
+        let made = |p: &mut Program| {
+            let insts = method(p).blocks.iter();
+            let insts = insts.flat_map(|b| b.join.iter().chain(&b.body));
+            let made =
+                insts.filter(|i| matches!(&i.kind, InstKind::Heap(hi) if hi.produces_heap()));
+            made.count()
+        };
+        // `n` and `n + 1` are derived from `h0`, and `n + 2` is made from nothing.
+        let with = |a: fn(usize) -> usize, b: fn(usize) -> usize| {
+            move |p: &mut Program| {
+                let n = made(p);
+                let first = HeapVal::Temp(0);
+                for h in [first, first, HeapVal::Empty] {
+                    append(p, label(h));
+                }
+                append(p, sum(HeapVal::Temp(a(n)), HeapVal::Temp(b(n))));
+            }
+        };
+        let not_apart = "neither of which was complete before the other was begun";
+        rejected(not_apart, with(|_| 0, |_| 0));
+        rejected(not_apart, with(|n| n, |_| 0));
+        rejected(not_apart, with(|_| 0, |n| n));
+        rejected(not_apart, with(|n| n, |n| n + 1));
+        for apart in [with(|n| n + 1, |n| n + 2), with(|n| n + 2, |n| n + 1)] {
+            let mut p = crate::translate::tests::run(PROGRAM);
+            apart(&mut p);
+            check(&p).unwrap();
+        }
+        // The sum of two has a part of each.
+        rejected(not_apart, |p| {
+            let n = made(p);
+            with(|n| n + 1, |n| n + 2)(p);
+            append(p, sum(HeapVal::Temp(n + 3), HeapVal::Temp(0)));
+        });
     }
 
     #[test]
