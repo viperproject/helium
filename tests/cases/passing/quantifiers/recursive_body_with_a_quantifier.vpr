@@ -1,0 +1,77 @@
+// The quantifier in the body of `valid` calls `valid` again, and the body of that call has a
+// term that matches the quantifier once more: `h(i)`, `valid(l(i))`, `h(l(i))`, .. Z3 follows
+// this until it finds a proof or the chain of instances gets too long (`smt::z3`).
+//
+// See also `goal_beside_a_recursive_body.vpr`.
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+  function l(i: Int): Int
+  function r(i: Int): Int
+  function g(i: Int): Int
+}
+
+function valid(n: Int): Bool {
+  h(n) >= 0 && (forall i: Int :: { h(i) } i < n ==> valid(l(i)) && valid(r(i)))
+}
+
+// The second quantifier matches the calls that the one in the body of `valid(j)` makes.
+method matches_the_calls_in_the_body(j: Int)
+  requires valid(j)
+  requires forall x: Int :: { valid(x) } valid(x) ==> g(x) == 7
+{
+  assert forall i: Int :: { h(i) } i < j && h(i) > 0 ==> g(l(i)) == 7
+}
+
+// The e-graph has this call.
+method unfolded(i: Int)
+{
+  assert valid(k(i)) ==> h(k(i)) >= 0
+}
+
+// Only Z3 makes the calls from here on.
+method made_by_the_solver()
+{
+  assert forall i: Int :: { k(i) } valid(k(i)) ==> h(k(i)) >= 0
+}
+
+// The quantifier is in only one of two functions that call each other.
+function here(n: Int): Bool { h(n) >= 0 && there(n) }
+function there(n: Int): Bool { forall i: Int :: { h(i) } i < n ==> here(l(i)) }
+
+method made_by_the_solver_of_two()
+{
+  assert forall i: Int :: { k(i) } here(k(i)) ==> h(k(i)) >= 0
+}
+
+// Z3 finds the instance for `j`, and with it the call `fits(j)`. (It knows that `x` is `k(j)`
+// because a square is not negative.) The quantifier in `fits` makes no new term `h(..)`.
+function fits(n: Int): Bool
+{ h(n) >= 0 && (forall i: Int :: { h(i) } i < n ==> fits(i)) }
+
+method in_an_instance(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == 1 ==> fits(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires h(x) == 1 && j > 3
+{
+  var y: Int := k(j)
+  var z: Int := h(3)
+  assert fits(3)
+}
+
+// Without a quantifier in the recursion.
+function plain(n: Int): Bool { h(n) >= 0 && (n > 0 ==> plain(l(n))) }
+
+method without_a_quantifier()
+{
+  assert forall i: Int :: { k(i) } plain(k(i)) ==> h(k(i)) >= 0
+}
+
+function below(n: Int): Bool { forall i: Int :: { h(i) } i < n ==> h(i) >= 0 }
+function outside(n: Int): Bool { below(n) && (n > 0 ==> outside(l(n))) }
+
+method quantifier_outside_of_the_recursion()
+{
+  assert forall i: Int, m: Int :: { h(k(i)), k(m) }
+    outside(k(m)) && k(i) < k(m) ==> h(k(i)) >= 0
+}

@@ -20,24 +20,37 @@ pub(super) struct UniqueSort {
     members: Vec<(FuncId, Box<[Type]>)>,
 }
 
-/// Every non-generic unique constant's sort, asserted up front: Silicon states
+/// Assert for the sort of every unique constant that its constants differ: Silicon states
 /// `(distinct …)` per sort as a global background fact, so it holds whether or
 /// not the unit mentions the constants (three unique `Bool` constants make
 /// every unit vacuous). Asserted here, in the solver only, rather than by adding the
-/// constants to the e-graph.
-pub(super) fn assert_global_unique_sorts(ctxt: &mut VerifyContext) {
+/// constants to the e-graph. A generic constant's sorts are those that the translation
+/// has met.
+pub(super) fn assert_unique_sorts(ctxt: &mut VerifyContext) {
     for f in ctxt.alloc.unique_fns() {
-        let FuncKind::Decl(member) = ctxt.alloc.kind(&f) else {
-            panic!("unique function fn{} is not a declared function", f.0);
+        let fun = unique_decl(ctxt, f);
+        let insts: Vec<Box<[Type]>> = match fun.ty_params.count() {
+            0 => vec![Box::new([])],
+            _ => (ctxt.smt.func_cache.get(&f).into_iter())
+                .flat_map(|insts| insts.keys().cloned())
+                .collect(),
         };
-        let vmir::Declaration::Function(fun) = &ctxt.decls[member] else {
-            panic!("unique function fn{} is not a `Function` declaration", f.0);
-        };
-        if fun.ty_params.count() == 0 {
-            let ret = fun.ret.clone();
+        for tys in insts {
+            let ret = fun.ret.subst_generics(&tys);
             assert_unique_sort(ctxt, &ret);
         }
     }
+}
+
+/// The declaration of the unique function `f`.
+fn unique_decl<'a>(ctxt: &VerifyContext<'a>, f: FuncId) -> &'a vmir::Function {
+    let FuncKind::Decl(member) = ctxt.alloc.kind(&f) else {
+        panic!("unique function fn{} is not a declared function", f.0);
+    };
+    let vmir::Declaration::Function(fun) = &ctxt.decls[member] else {
+        panic!("unique function fn{} is not a `Function` declaration", f.0);
+    };
+    fun
 }
 
 /// `unique@T(cᵢ) == Unique@T::cᵢ` for every unique constant `cᵢ` of sort `ty`,
@@ -49,7 +62,7 @@ pub(super) fn assert_global_unique_sorts(ctxt: &mut VerifyContext) {
 ///
 /// A generic unique function is asserted per instantiation, with all the
 /// constants of that sort, the first time a unit meets the sort.
-pub(super) fn assert_unique_sort(ctxt: &mut VerifyContext, ty: &Type) {
+fn assert_unique_sort(ctxt: &mut VerifyContext, ty: &Type) {
     if ctxt.smt.unique_sorts_asserted.contains(ty) {
         return;
     }
@@ -109,12 +122,7 @@ pub(super) fn assert_unique_sort(ctxt: &mut VerifyContext, ty: &Type) {
 fn unique_members(ctxt: &VerifyContext, ty: &Type) -> Vec<(FuncId, Box<[Type]>)> {
     let mut members = Vec::new();
     for f in ctxt.alloc.unique_fns() {
-        let FuncKind::Decl(member) = ctxt.alloc.kind(&f) else {
-            panic!("unique function fn{} is not a declared function", f.0);
-        };
-        let vmir::Declaration::Function(fun) = &ctxt.decls[member] else {
-            panic!("unique function fn{} is not a `Function` declaration", f.0);
-        };
+        let fun = unique_decl(ctxt, f);
         let mut out = vec![None; fun.ty_params.count()];
         if fun.ret.match_generics(ty, &mut out) {
             let tys = out

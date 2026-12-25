@@ -2,9 +2,9 @@
 
 use super::classes::{class_const, class_consts, class_fact};
 use super::injective::inverse_facts;
-use super::instantiate::instantiate_coll_axioms;
+use super::instantiate::assert_type_axioms;
 use super::nodes::symbol_to_smt;
-use super::unique::{assert_global_unique_sorts, assert_unique_sort};
+use super::unique::assert_unique_sorts;
 use crate::verify::context::VerifyContext;
 use crate::verify::egraph::Id;
 use crate::verify::func_registry::FuncKind;
@@ -19,7 +19,10 @@ use crate::verify::lang::Symbolic;
 /// skips it from now on), so an equation for it would say nothing. On the
 /// benchmarks that is nearly every merge, a third of all facts.
 pub(super) fn sync_facts(ctxt: &mut VerifyContext) {
-    assert_global_unique_sorts(ctxt);
+    // Once before the facts of the graph, because the solver simplifies a fact with what
+    // was asserted before it. `assert_type_axioms` below adds the sorts that these facts
+    // bring.
+    assert_unique_sorts(ctxt);
     let start = ctxt.smt.max_node_id;
     let end = ctxt.egraph.len();
     for i in start..end {
@@ -45,16 +48,6 @@ pub(super) fn sync_facts(ctxt: &mut VerifyContext) {
             continue;
         }
         let expr = symbol_to_smt(ctxt, &node);
-        // A generic unique constant: its sort at this instantiation is met
-        // here first (a non-generic one's is already asserted, see
-        // `assert_global_unique_sorts`).
-        if let Symbolic::FuncApp(f, tys, _) = &node
-            && !tys.is_empty()
-            && ctxt.alloc.is_unique(*f)
-        {
-            let ret = ctxt.func_ret_type(*f, tys);
-            assert_unique_sort(ctxt, &ret);
-        }
         let fact = class_fact(ctxt, id, &expr);
         ctxt.smt.assert(&fact);
         if let Symbolic::FuncApp(f, tys, args) = &node
@@ -85,5 +78,5 @@ pub(super) fn sync_facts(ctxt: &mut VerifyContext) {
         ctxt.smt.assert(&c_absorbed.eq(&c_root));
     }
     ctxt.smt.max_merges_is = end;
-    instantiate_coll_axioms(ctxt);
+    assert_type_axioms(ctxt);
 }

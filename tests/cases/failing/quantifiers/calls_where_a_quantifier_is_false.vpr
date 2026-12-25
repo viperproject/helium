@@ -1,0 +1,21 @@
+// The counterpart of the passing case: what Z3 is told about the calls at the value where a
+// quantifier is false says no more than what the functions promise.
+
+domain D {
+  function k(i: Int): Int
+}
+
+function above(i: Int): Int
+  requires i > 0
+  ensures result > i
+
+method too_strong()
+{
+  assert forall i: Int :: { k(i) } i > 0 ==> above(i) > i + 1 //~ ERROR: assertion failed
+}
+
+method consistent()
+  requires !(forall i: Int :: { k(i) } i > 0 ==> above(i) > i + 1)
+{
+  assert false //~ ERROR: assertion failed
+}

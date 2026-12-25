@@ -187,7 +187,6 @@ fn quantifiers_instantiate_through_patterns() {
     )
     .pattern([r("x", "y"), r("y", "z")])
     .pattern([r("x", "z"), r("x", "y")])
-    .weight(3)
     .qid("trans<Int, Int>");
     Case {
         declarations: vec![
@@ -293,7 +292,7 @@ fn prints_smtlib() {
     assert_eq!(
         Term::from(quantifier).to_string(),
         "(forall ((x Int)) (! ((_ is |a cons|) (f x (- (/ 1.0 3.0)) (- 2))) \
-         :pattern ((g x) |let|) :weight 0 :qid q))"
+         :pattern ((g x) |let|) :qid q))"
     );
 }
 

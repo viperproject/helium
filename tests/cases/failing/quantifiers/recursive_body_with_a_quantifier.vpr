@@ -1,0 +1,18 @@
+// The quantifier in the body of `valid(j)` says nothing about `i == j`. For `i < j` this
+// verifies (`passing/quantifiers/recursive_body_with_a_quantifier.vpr`).
+domain D {
+  function h(i: Int): Int
+  function l(i: Int): Int
+  function g(i: Int): Int
+}
+
+function valid(n: Int): Bool {
+  h(n) >= 0 && (forall i: Int :: { h(i) } i < n ==> valid(l(i)))
+}
+
+method m(j: Int)
+  requires valid(j)
+  requires forall x: Int :: { valid(x) } valid(x) ==> g(x) == 7
+{
+  assert forall i: Int :: { h(i) } i <= j && h(i) > 0 ==> g(l(i)) == 7 //~ ERROR: assertion failed
+}

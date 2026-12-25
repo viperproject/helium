@@ -1,0 +1,24 @@
+// KNOWN LIMITATION: "assertion failed" in `by_solver`.
+//
+// While a recursive function is verified, its postcondition holds for the calls that its body
+// makes. The e-graph knows that for the instances of a quantifier that it finds
+// (`by_graph`). That `x` is `k(a)` takes nonlinear arithmetic, so only Z3 finds the instance
+// in `by_solver`, and Z3 is not told the postcondition. Silicon verifies both.
+// (`k(a) == 0 ? .. : ..` with equal arms is only there to mention `k(a)`.)
+
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+}
+
+function by_graph(n: Int, a: Int): Int
+  ensures result >= 0
+{ n <= 0 ? 0 : ((forall i: Int :: { h(k(i)) } h(k(i)) == by_graph(n - 1, i)) ? h(k(a)) : 0) }
+
+function by_solver(n: Int, a: Int, x: Int): Int
+  requires a * a >= 0 ==> x == k(a)
+  ensures result >= 0 //~ ERROR: assertion failed
+{
+  n <= 0 ? 0 :
+    ((forall i: Int :: { h(k(i)) } h(k(i)) == by_solver(n - 1, i, k(i))) ? (k(a) == 0 ? h(x) : h(x)) : 0)
+}

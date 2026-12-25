@@ -154,8 +154,8 @@ impl Cvc5Solver {
         }
     }
 
-    /// `:weight` and `:qid` are left out: they steer and label Z3's
-    /// instantiation and are no part of what the quantifier says.
+    /// The `:qid` is left out: it labels Z3's instances and is no part of what the
+    /// quantifier says.
     fn quantifier(&mut self, quantifier: &Quantifier, scope: &mut Scope) -> cvc5::Term {
         let outer = scope.len();
         for var in &quantifier.vars {

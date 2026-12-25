@@ -10,7 +10,7 @@
 use super::classes::build_query;
 use super::failed::QueryKey;
 use super::injective::assert_inverses;
-use super::instantiate::{assert_program_foralls, has_program_foralls};
+use super::instantiate::{foralls_and_functions, has_program_foralls};
 use super::log;
 use super::new_solver;
 use super::sync::sync_facts;
@@ -39,7 +39,8 @@ pub(crate) enum Foralls {
 /// condition: nothing ambient is added here.
 ///
 /// First without the program's quantifiers, then, if that fails and `foralls`
-/// allows it, once more with them in a solver scope of its own: without them a
+/// allows it, once more with them and what the functions in them mean
+/// ([`foralls_and_functions`]), in a solver scope of its own: without them a
 /// model is no counterexample, and a quantifier that loops costs only this query.
 /// A goal that reaches a quantifier needs them, so it is asked only with
 /// them, if the program has any.
@@ -102,8 +103,11 @@ pub(crate) fn prove(
         _ if has_retry => {
             stats::bump(|s| s.z3_timing.retries += u64::from(!needs_foralls));
             let t_retry = std::time::Instant::now();
+            let foralls = foralls_and_functions(ctxt);
             ctxt.smt.solver.push();
-            assert_program_foralls(ctxt);
+            for fact in &foralls {
+                ctxt.smt.assert(fact);
+            }
             assert_inverses(ctxt);
             // The scope is this query's alone, so the path condition and the
             // negated goal are asserted rather than assumed: Z3 simplifies

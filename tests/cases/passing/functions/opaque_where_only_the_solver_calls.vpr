@@ -1,0 +1,28 @@
+// An instance that only the solver finds, since `x` is `k(j)` because a square is not
+// negative. It knows of the call in it what the call shows: the body if it is revealed, and
+// the postcondition in any case.
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+}
+
+@opaque()
+function step(x: Int): Int
+  ensures result > x
+{ x + 1 }
+
+method revealed(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == @reveal() step(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == j + 1
+}
+
+method postcondition(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == step(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) > j
+}

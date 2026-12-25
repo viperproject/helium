@@ -1,0 +1,171 @@
+// Every method has a quantifier that calls a function, and an instance that only
+// the solver finds, mostly because `x` is `k(j)`, as a square is not negative. The solver
+// knows as much about the call in it as the graph would.
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+}
+
+domain Box[T] {
+  function box(t: T): Box[T]
+  function tag(b: Box[T]): Int
+}
+
+field f: Int
+
+function five(i: Int): Int { 5 }
+
+method definition(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == five(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 5
+}
+
+function abstract(i: Int): Int
+  requires i > 0
+  ensures result > i
+
+method postcondition(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } i > 0 ==> h(k(i)) == abstract(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires j > 0
+{
+  var y: Int := k(j)
+  assert h(x) > j
+}
+
+function seven(i: Int): Int
+  requires i > 0
+{ 7 }
+
+method precondition(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } i > 0 ==> h(k(i)) == seven(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires j > 0
+{
+  var y: Int := k(j)
+  assert h(x) == 7
+}
+
+// A function that calls functions, each on its own condition.
+function calls(i: Int): Int { i > 0 ? i + seven(i) : five(i) }
+
+method through_functions(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == calls(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert j > 0 ? h(x) == j + 7 : h(x) == 5
+}
+
+function count(n: Int): Int
+  requires n >= 0
+  ensures result >= 1
+{ n == 0 ? 1 : count(n - 1) + 1 }
+
+method recursive_postcondition(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } i >= 0 ==> h(k(i)) == count(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires j >= 0
+{
+  var y: Int := k(j)
+  assert h(x) >= 1
+}
+
+// One step of the definition, and the postcondition of the call in it.
+method recursive_definition(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } i >= 0 ==> h(k(i)) == count(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires j > 0
+{
+  var y: Int := k(j)
+  assert h(x) >= 2
+}
+
+function even(n: Int): Bool
+  requires n >= 0
+{ n == 0 ? true : odd(n - 1) }
+
+function odd(n: Int): Bool
+  requires n >= 0
+{ n == 0 ? false : even(n - 1) }
+
+method mutually_recursive(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } i >= 0 ==> even(i) == (h(k(i)) == 1)
+  requires j * j >= 0 ==> x == k(j)
+  requires j >= 0
+{
+  var y: Int := k(j)
+  assert h(x) == 1 ==> j == 0 || odd(j - 1)
+}
+
+function read(r: Ref): Int
+  requires acc(r.f)
+{ r.f }
+
+method heap_dependent(j: Int, x: Int, r: Ref)
+  requires acc(r.f) && r.f == 3
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == read(r)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 3
+}
+
+function next_tag(b: Box[Int]): Int { tag(b) + 1 }
+
+method generic(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == next_tag(box(i))
+  requires forall i: Int :: { box(i) } tag(box(i)) == i
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == j + 1
+}
+
+// The call is in a quantifier of the instance, on a condition of both.
+method nested_quantifier(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == 1 &&
+    (forall l: Int :: { k(l) } l > 0 && i > 0 ==> k(l) == seven(l))
+  requires j * j >= 0 ==> x == k(j)
+  requires j > 0
+{
+  var y: Int := k(j)
+  assert h(x) == 1 && k(3) == 7
+}
+
+// The quantifier is in the body of the function that the instance calls.
+function all_five(n: Int): Bool { forall i: Int :: { h(i) } h(i) == five(i) }
+
+method quantifier_in_a_function(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == 5 ==> all_five(i)
+  requires j * j >= 0 ==> x == k(j)
+  requires h(x) == 5
+{
+  var y: Int := k(j)
+  assert h(j) == 5
+}
+
+// Two instances, the second made by a term of the first.
+method one_after_the_other(j: Int)
+  requires forall i: Int :: { h(i) } i * i >= 0 ==> h(i) == k(i)
+  requires forall i: Int :: { k(i) } i * i >= 0 ==> k(i) == five(i)
+{
+  assert h(j) == 5
+}
+
+// The quantifier is what is to be shown, or known to be false.
+method as_a_goal()
+  requires forall i: Int :: { k(i) } k(i) == 5
+{
+  assert forall i: Int :: { k(i) } k(i) == five(i)
+}
+
+method existential()
+  requires exists i: Int :: { h(i) } i > 0 && h(i) == seven(i)
+  requires forall i: Int :: { h(i) } h(i) != 7
+{
+  assert false
+}

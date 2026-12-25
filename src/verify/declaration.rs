@@ -2970,7 +2970,8 @@ impl RecursiveScc {
     /// What a call of `f` applies: `f`, and in the definition of a function of
     /// `cycle` the limited twin of an `f` in it, so that unfolding stops after one
     /// level. A call inside a quantifier of the definition stays `f` (`prepare_body`):
-    /// there the bound on the depth of the e-graph's terms ends the unfolding.
+    /// there the bound on the depth of the e-graph's terms ends the unfolding, and in Z3 that
+    /// on the length of a chain of instances (`smt::z3`).
     pub(crate) fn callee(cycle: Option<&Self>, f: MemberId) -> FuncId {
         let f = func_id_for_member(f);
         cycle
@@ -2981,8 +2982,8 @@ impl RecursiveScc {
 }
 
 /// What a function says to its callers: quantifiers over its parameters, in the
-/// recipe table like every other, instantiated at the calls that the e-graph has
-/// (`rewrite::function`).
+/// recipe table like every other. The e-graph instantiates them at the calls it
+/// has (`rewrite::function`), the solver at those it finds (`smt_rung`).
 pub(crate) type FunctionAxioms = Box<[RecipeId]>;
 
 /// The axioms of a function `f`, `None` if there is nothing to say:

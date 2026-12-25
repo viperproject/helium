@@ -116,7 +116,10 @@
 //! **The solver does not double-check the e-graph.** It gets the terms of the unit's
 //! e-graph and which of them are equal as facts, so a wrong rule or union is wrong in
 //! both. What it is told beside that, for example that the unique constants of a type
-//! differ (`smt_rung::unique`), has to hold on every path.
+//! differ (`smt_rung::unique`), has to hold on every path. It is also told what functions say,
+//! for all arguments (`smt_rung::instantiate`). That holds on every path because bodies
+//! and postconditions stand behind the token of the call, which is only stated where the
+//! call was checked.
 //!
 //! Update this list in the change that adds, alters or removes a rule. Best is a
 //! type or an interface that makes a rule unnecessary. For example, `context::scratch`

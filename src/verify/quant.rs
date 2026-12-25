@@ -151,7 +151,7 @@ pub(crate) struct RecipeTable {
     /// [`Self::quantifier`], for every recipe.
     quantifier: TiVec<RecipeId, RecipeId>,
     /// [`Self::calls`], by [`Self::quantifier`].
-    calls: HashMap<RecipeId, Calls>,
+    calls: HashMap<RecipeId, Arc<Calls>>,
     /// Dedup index: canonicalized recipe ⟹ its ids, one per choice of limits,
     /// the first first.
     by_key: HashMap<RecipeKey, Vec<RecipeId>>,
@@ -215,7 +215,7 @@ impl RecipeTable {
     /// The calls of the quantifier `id`, `None` if it makes none. A recipe
     /// built from a body with calls states nothing about them unless they were
     /// given to [`FuncRegistry::add_recipe`].
-    pub(crate) fn calls(&self, id: RecipeId) -> Option<&Calls> {
+    pub(crate) fn calls(&self, id: RecipeId) -> Option<&Arc<Calls>> {
         self.calls.get(&self.quantifier(id))
     }
 
@@ -234,7 +234,7 @@ impl RecipeTable {
         debug_assert_eq!(id, pushed);
         let pushed = self.quantifier.push_and_get_key(quantifier.unwrap_or(id));
         debug_assert_eq!(id, pushed);
-        self.calls.extend(calls.map(|calls| (id, calls)));
+        self.calls.extend(calls.map(|calls| (id, Arc::new(calls))));
         symbols.add_recipe(self, id);
         id
     }

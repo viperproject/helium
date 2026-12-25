@@ -74,7 +74,7 @@ pub(crate) enum Gate {
     /// Where the calls of the quantifier were checked ([`Calls::checked`]).
     Checked,
     /// As `Checked`. Not the token of a call but a fact that the check has shown, that a call's
-    /// locations are held, which the solver is told as well ([`Calls::shown`]).
+    /// locations are held (`heap::restrict`).
     Shown,
     /// Where the body being verified evaluates the quantifier ([`Calls::made`]). For a
     /// nested quantifier: it is evaluated whether the outer one is true or not, as in an
@@ -107,14 +107,6 @@ pub(crate) struct Calls {
     /// ([`FuncRegistry::made_token`](crate::verify::func_registry::FuncRegistry::made_token)).
     pub(crate) made: Option<FuncId>,
     pub(crate) calls: Vec<Call>,
-}
-
-impl Calls {
-    /// The facts among them that are no token of a callee: the locations that a call
-    /// reads are held (`heap::restrict`). The solver knows their function.
-    pub(crate) fn shown(&self) -> impl Iterator<Item = &Call> {
-        self.calls.iter().filter(|call| call.gate == Gate::Shown)
-    }
 }
 
 /// A value of a body: a temp (an argument of the body, or the value of one of its
@@ -165,7 +157,7 @@ fn operands(symbols: &Symbols, vs: &[Val]) -> Box<[Operand]> {
     vs.iter().map(|v| operand(symbols, v)).collect()
 }
 
-pub(crate) fn guards(symbols: &Symbols, guards: &[(Val, Polarity)]) -> Guards {
+fn guards(symbols: &Symbols, guards: &[(Val, Polarity)]) -> Guards {
     guards
         .iter()
         .map(|(v, p)| (operand(symbols, v), *p))

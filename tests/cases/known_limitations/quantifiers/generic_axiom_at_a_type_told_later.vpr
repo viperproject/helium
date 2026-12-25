@@ -1,0 +1,34 @@
+// KNOWN LIMITATION: "assertion failed" in both methods.
+//
+// A question to Z3 tells a generic axiom at the types that have come up so far. `Box[Bool]`
+// and `Box[Seq[Int]]` come up only behind the axiom: in the function's body, and in the
+// quantifier of the method. They count from the next question on. Silicon verifies both.
+domain D {
+  function h(i: Int): Int
+  function k(i: Int): Int
+  function q(i: Int): Bool
+}
+
+domain Box[T] {
+  function box(t: T): Box[T]
+  function tag(b: Box[T]): Int
+  axiom { forall t: T :: { box(t) } tag(box(t)) == 3 }
+}
+
+function tag_of(i: Int): Int { tag(box(q(i))) }
+
+method generic_axiom(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == tag_of(i)
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 3 //~ ERROR: assertion failed
+}
+
+method generic_axiom_in_the_quantifier(j: Int, x: Int)
+  requires forall i: Int :: { h(k(i)) } h(k(i)) == tag(box(Seq(i)))
+  requires j * j >= 0 ==> x == k(j)
+{
+  var y: Int := k(j)
+  assert h(x) == 3 //~ ERROR: assertion failed
+}
