@@ -1,0 +1,48 @@
+field f: Int
+
+method borrow(s: Set[Ref], k: Int)
+  requires k > 0 && (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k))
+  ensures  (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k))
+
+method nothing_is_left(s: Set[Ref], x: Ref, k: Int)
+  requires x in s && k > 0 && (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k))
+{
+  borrow(s, k)
+  exhale (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k))
+  exhale acc(x.f, 1 / (2 * k)) //~ ERROR: insufficient permission
+}
+
+// `n` was `k` and is now `k + 1`: less is taken than is held. So something is left, but not all.
+method another_amount(s: Set[Ref], x: Ref, k: Int)
+  requires x in s && k > 1 && (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k))
+{
+  var n: Int := k
+  n := n + 1
+  exhale (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / n))
+  assert perm(x.f) > none
+  exhale acc(x.f, 1 / k) //~ ERROR: insufficient permission
+}
+
+method more_than_is_held(s: Set[Ref], k: Int)
+  requires k > 1 && (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k))
+{
+  var n: Int := k
+  n := n - 1
+  exhale (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / n)) //~ ERROR: insufficient permission
+}
+
+// The set is there only where `b` holds, and is taken there only.
+method held_in_a_branch(s: Set[Ref], x: Ref, k: Int, b: Bool)
+  requires x in s && k > 0 && (b ==> (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k)))
+{
+  if (b) { borrow(s, k) }
+  assert perm(x.f) == 1 / k //~ ERROR: assertion failed
+}
+
+method values_after(s: Set[Ref], x: Ref, k: Int)
+  requires x in s && k > 0 && (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k))
+{
+  var v: Int := x.f
+  borrow(s, k)
+  assert x.f == v //~ ERROR: assertion failed
+}

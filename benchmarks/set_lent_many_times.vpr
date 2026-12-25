@@ -1,0 +1,31 @@
+// A set is lent whole and comes back, 16 times. Each time the set and what is taken of it are gone
+// from the heap together, although `1 / k` does not show by its terms that it is not negative, and
+// `k > 0` is proven only after the take.
+
+field f: Int
+
+method borrow(s: Set[Ref], k: Int)
+  requires k > 0 && (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k))
+  ensures  (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k))
+
+method lend(s: Set[Ref], k: Int)
+  requires k > 0 && (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k))
+{
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  borrow(s, k)
+  exhale (forall r: Ref :: { r in s } r in s ==> acc(r.f, 1 / k))
+}
