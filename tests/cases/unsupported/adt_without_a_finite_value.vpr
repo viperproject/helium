@@ -1,0 +1,31 @@
+// The values of an ADT are finite, so these ADTs have none. What does not mention them is
+// verified.
+adt Stream { More(head: Int, tail: Stream) } //~ ERROR: (`More` has one of type `Stream`)
+
+// Each needs the other.
+adt Ping { P(next: Pong) } //~ ERROR: ADT `Ping` has no finite value
+adt Pong { Q(ping: Ping) R(pong: Pong) } //~ ERROR: ADT `Pong` has no finite value
+
+// Through type parameters: `Either` has a value if one of its arguments has one.
+adt Box[T] { InBox(content: T) }
+adt Knot { K(box: Box[Knot]) } //~ ERROR: (`K` has one of type `Box[Knot]`)
+adt Either[A, B] { Left(l: A) Right(r: B) }
+adt Fork { F(either: Either[Fork, Box[Fork]]) } //~ ERROR: ADT `Fork` has no finite value
+
+// Has a value, but mentions `Stream`.
+adt MaybeStream { No() Yes(stream: Stream) } //~ NOTE: depends on `Stream`, which was not verified
+
+// `Node(Neither())` is a value.
+adt OrNot[X, Y] { Neither() Both(x: X, y: Y) }
+adt Tree { Node(sons: OrNot[Tree, Stream]) } //~ NOTE: depends on `Stream`, which was not verified
+
+method stream_m(v: Stream) //~ NOTE: depends on `Stream`, which was not verified
+{
+  assert v.isMore
+}
+
+method box_m(b: Box[Int])
+  requires b == InBox(1) || b == InBox(2)
+{
+  assert b.content > 0
+}

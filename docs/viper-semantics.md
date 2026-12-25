@@ -105,3 +105,39 @@ To be safe with infinitely many locations, write an amount in place of the `wild
 **It can be less than what is held in total.** Helium and Silicon keep permission in the pieces in which it was received, and a `wildcard` is below what one piece has. If no piece is known to be enough by itself, Helium may take it from several together. Carbon only takes it below all that is held at the location. For example, let `x.f` and `y.f` be held with a half each, and let nothing say whether `x == y`. Then `exhale acc(x.f, wildcard) && acc(y.f, 1/2)` verifies in Helium and Silicon and fails in Carbon. Carbon's may be the better rule, since it does not depend on how the permission was received.
 
 Tests: `qp/wildcard_is_one_amount.vpr` in `tests/cases/passing/` and `tests/cases/failing/`, `qp/wildcard_assumes_one_amount.vpr` in `tests/cases/passing/` for the assumption, and `permissions/wildcard_is_below_one_piece.vpr` there for the last example.
+
+## Which ADTs are allowed
+
+The values of an ADT are finite. Helium accepts an ADT if both rules hold.
+
+**1. It has a finite value,** one that can be built in finitely many steps. A constructor can be used once there is a value for each of its fields. The types that are no ADT all have values, and so does a type parameter of the ADT itself. In a field of type `Box[W]`, the parameter of `Box` stands for `W`.
+
+```viper
+adt List[T] { Nil() Cons(head: T, tail: List[T]) }   // accepted: `Nil()`
+adt Tree { Node(sons: List[Tree]) }                  // accepted: `Node(Nil())`
+adt Box[T] { Mk(content: T) }                        // accepted
+adt Stream { More(head: Int, tail: Stream) }         // refused: a `Stream` needs another one first
+adt W { InBox(b: Box[W]) }                           // refused: a `Box[W]` needs a `W` first
+```
+
+**2. It needs only finitely many types.** Write down the types of its fields that are ADTs, then those of their fields, and so on, with the type parameters as they are. This must come to an end.
+
+```viper
+adt Swap[A, B] { End() Next(a: A, s: Swap[B, A]) }   // accepted: `Swap[B, A]`, then `Swap[A, B]` again
+adt Fixed[T] { Stop() Go(f: Fixed[List[Int]]) }      // accepted: only `Fixed[List[Int]]`
+adt P[T] { Z() N(p: P[P[T]]) }                       // refused: `P[P[T]]`, then `P[P[P[T]]]`, and so on
+```
+
+An ADT that is refused is reported as unsupported, and all that depends on it is skipped.
+
+A field of another type does not count for the second rule, whatever is inside of it, so this one is accepted:
+
+```viper
+adt Q[T] { Z() N(qs: Seq[Q[Q[T]]]) }
+```
+
+But the axioms about sequences can bring in the larger types one by one. A method that uses `Q` and needs the solver for several proofs can get slow or run out of memory. The same holds for a field whose type is a domain.
+
+Silicon and Carbon accept the refused ones, too: they describe an ADT by axioms, and these do not say that its values are finite. (`Q` ends Silicon with an internal error.) Viper itself rejects an ADT without a constructor, and so does Helium.
+
+Tests: `adt_without_a_finite_value.vpr` and `adt_of_ever_larger_types.vpr` in `tests/cases/unsupported/`, `adt/no_constructor.vpr` in `tests/cases/failing/`, and `adt/finite_values_and_types.vpr` in `tests/cases/passing/`.

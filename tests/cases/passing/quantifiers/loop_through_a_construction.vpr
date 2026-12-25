@@ -6,7 +6,7 @@
 // of the construction, which is of the input, that field would be matched
 // again without end.
 
-adt Stream { SCons(head: Int, tail: Stream) }
+adt Stream { SNil() SCons(head: Int, tail: Stream) }
 
 domain Unrolling {
   function next(s: Stream): Stream

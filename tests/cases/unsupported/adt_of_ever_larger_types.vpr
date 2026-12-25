@@ -1,0 +1,26 @@
+// `P[Int]` has a field of type `P[P[Int]]`, that one of `P[P[P[Int]]]`, and so on. Z3 would
+// have to be told all of them at once.
+adt P[T] { P0() P1(p: P[P[T]]) } //~ ERROR: ADT `P` contains itself at ever larger types: `P` has a field of type `P[P[T]]`
+
+// The type grows on the way through the other one.
+adt Odd[T] { O0() O1(even: Even[Box[T]]) } //~ ERROR: ADT `Odd` contains itself at ever larger types: `Odd` has a field of type `Even[Box[T]]`
+adt Even[T] { E0() E1(odd: Odd[T]) } //~ ERROR: ADT `Even` contains itself at ever larger types: `Odd` has a field of type `Even[Box[T]]`
+
+// Of two parameters the second one grows. They change places, too.
+adt Swap[A, B] { W0() W1(s: Swap[B, Box[A]]) } //~ ERROR: ADT `Swap` contains itself at ever larger types
+
+// `Id` has a field of its parameter, so `Up` has one of type `Up[Box[T]]`.
+adt Id[T] { I(it: T) }
+adt Up[T] { U0() U1(up: Id[Up[Box[T]]]) } //~ ERROR: ADT `Up` contains itself at ever larger types
+
+// Does not grow itself, but needs one that does.
+adt HasP { H(p: P[Int]) } //~ NOTE: depends on `P`, which was not verified
+
+adt Box[T] { InBox(content: T) }
+
+// Needs Z3, which has to be told `Box[Int]`.
+method uses_box(b: Box[Int])
+  requires b == InBox(1) || b == InBox(2)
+{
+  assert b.content > 0
+}

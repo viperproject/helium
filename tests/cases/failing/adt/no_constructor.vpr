@@ -1,0 +1,11 @@
+adt Void { } //~ ERROR: ADT `Void` must have at least one constructor
+
+method mentions_it(v: Void) //~ NOTE: depends on `Void`, which was not verified
+{
+  assert v == v
+}
+
+method other(x: Int)
+{
+  assert x == x
+}
