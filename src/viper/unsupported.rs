@@ -14,13 +14,14 @@
 //! (`decreases`) in [`crate::viper::warnings`], not here — a scan hit means the
 //! declaration is rejected.
 
+use crate::message::Message;
+use crate::position::Position;
 use crate::viper::parsed::ast::*;
 use crate::viper::visit::AstVisitor;
 
-/// The first unsupported construct `decl` mentions, named as it is written in
-/// the source, or `None` if the declaration is entirely within the fragment we
-/// implement.
-pub fn scan_declaration(decl: &Declaration) -> Option<&'static str> {
+/// An error for the first unsupported construct `decl` mentions, or `None` if the
+/// declaration is entirely within the fragment we implement.
+pub fn scan_declaration(decl: &Declaration) -> Option<Message> {
     let mut scan = Scan { found: None };
     scan.visit(decl);
     scan.found
@@ -30,12 +31,14 @@ struct Scan {
     /// First hit wins: the visit keeps running (there is no early exit from
     /// it) but never overwrites what it already found, so the reported
     /// construct is the first one in source order.
-    found: Option<&'static str>,
+    found: Option<Message>,
 }
 
 impl Scan {
-    fn hit(&mut self, what: &'static str) {
-        self.found.get_or_insert(what);
+    /// `what` is the construct as it is written in the source.
+    fn hit(&mut self, what: &str, position: Position) {
+        let error = || Message::unsupported(what).at(position);
+        self.found.get_or_insert_with(error);
     }
 }
 
@@ -135,33 +138,28 @@ pub(crate) fn mentions_acc_in_pair(exp: &Exp) -> bool {
 }
 
 impl AstVisitor for Scan {
-    fn enter_exp_kind(&mut self, exp: &ExpKind) {
-        match exp {
-            ExpKind::Unsupported(what) => self.hit(what),
-            ExpKind::MagicWand(..) => self.hit("magic wand `--*`"),
-            ExpKind::ForPerm(..) => self.hit("forperm"),
+    fn enter_exp(&mut self, exp: &Exp) {
+        match &*exp.kind {
+            ExpKind::Unsupported(what) => self.hit(what, exp.pos),
+            ExpKind::MagicWand(..) => self.hit("the magic wand `--*`", exp.pos),
+            ExpKind::ForPerm(..) => self.hit("`forperm`", exp.pos),
+            // Lowering `epsilon` to any concrete fraction changes what the
+            // program means; Viper's `epsilon` is an unspecified positive
+            // amount.
+            ExpKind::Const(ConstKind::Epsilon) => self.hit("`epsilon`", exp.pos),
             _ => {}
         }
     }
 
     fn enter_statement(&mut self, stmt: &Statement) {
         if let StatementKind::Unsupported(what) = &stmt.kind {
-            self.hit(what);
+            self.hit(what, stmt.pos);
         }
     }
 
-    fn enter_const_kind(&mut self, c: &ConstKind) {
-        if matches!(c, ConstKind::Epsilon) {
-            // Lowering `epsilon` to any concrete fraction changes what the
-            // program means; Viper's `epsilon` is an unspecified positive
-            // amount.
-            self.hit("epsilon");
-        }
-    }
-
-    fn enter_import(&mut self, _: &Import) {
+    fn enter_import(&mut self, import: &Import) {
         // The path is never read, so every name the imported file would have
         // provided is simply missing.
-        self.hit("import");
+        self.hit("`import`", import.pos);
     }
 }

@@ -48,8 +48,8 @@ impl Annotations {
         self.0.is_empty()
     }
 
-    pub fn has(&self, key: &str) -> bool {
-        self.0.iter().any(|a| a.key == key)
+    pub fn get(&self, key: &str) -> Option<&Annotation> {
+        self.0.iter().find(|a| a.key == key)
     }
 }
 

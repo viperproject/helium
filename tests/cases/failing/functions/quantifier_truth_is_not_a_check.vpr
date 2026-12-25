@@ -119,7 +119,7 @@ method from_function_body(r: Ref, b: Bool)
 method from_function_precondition(r: Ref, b: Bool)
   requires k(r)
 {
-  var p: Bool := in_requires(b) //~ ERROR: assertion failed
+  var p: Bool := in_requires(b) //~ ERROR: the precondition of `in_requires` may not hold
 }
 
 method from_function_postcondition(r: Ref, b: Bool)
@@ -154,7 +154,7 @@ method from_slot_in_unfolding(r: Ref, b: Bool)
 method from_slot_of_call(r: Ref, b: Bool)
   requires k(r) && acc(r.f)
 {
-  var p: Bool := in_slot(r, b) //~ ERROR: assertion failed
+  var p: Bool := in_slot(r, b) //~ ERROR: the precondition of `in_slot` may not hold
 }
 
 method from_slot_in_function_body(r: Ref, b: Bool)

@@ -3,11 +3,10 @@ use std::marker::PhantomData;
 
 use lasso::Spur;
 
+use crate::message::Message;
 use crate::translate::sink::PairSide;
 use crate::translate::{DeclSlot, Declarator, Definer};
-use crate::translate::{
-    Declared, Metaed, MethodContracts, TranslationContext, TranslationError, pure_exp, spatial,
-};
+use crate::translate::{Declared, Metaed, MethodContracts, TranslationContext, pure_exp, spatial};
 use crate::viper::typed;
 use crate::vmir::{self, Polarity};
 
@@ -160,7 +159,7 @@ impl FunctionTranslator<'_, Metaed> {
         self,
         ctx: &TranslationContext<'_>,
         definer: &mut impl Definer,
-    ) -> Result<(), TranslationError> {
+    ) -> Result<(), Message> {
         let FunctionTranslator {
             src: f,
             silver_name,
@@ -306,6 +305,7 @@ impl FunctionTranslator<'_, Metaed> {
                 snap: None,
             });
             let body = pure_exp::lower_function_body(
+                f.pos,
                 |sink, heap| {
                     sink.pair_side = pair_side;
                     spatial::lower_assumption(ctx, &env, sink, heap, None, ensures)
@@ -361,7 +361,7 @@ impl FunctionTranslator<'_, Metaed> {
             requires: if heap_dep { None } else { meta_requires },
             // The exit `assert #ensures(params, result[, s])` — the snapshot
             // rides along for a heap-dependent function (`FnContract.snap`).
-            ensures: meta_ensures.zip(f.ensures.as_ref().map(|e| e.pos)),
+            ensures: meta_ensures.zip(f.ensures.as_ref().map(|e| e.pos.clone())),
             params: param_vals.clone(),
             is_caller: as_body,
             snap: contract_snap,
@@ -369,6 +369,7 @@ impl FunctionTranslator<'_, Metaed> {
         let body = match &f.body {
             None => None,
             Some(body_exp) => Some(pure_exp::lower_function_body(
+                f.pos,
                 |sink, heap| {
                     let hctx = pure_exp::HeapCtx {
                         value: heap,

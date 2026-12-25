@@ -9,7 +9,7 @@ domain D {
 }
 
 function f(n: Int): Int
-  ensures g(n) == 5 //~ ERROR: assertion failed
+  ensures g(n) == 5 //~ ERROR: a postcondition may not hold
 {
   n > 0 ? (f(n - 1) == 5 ? 3 : 3) : 3
 }
@@ -20,7 +20,7 @@ function f(n: Int): Int
 domain T { function t(n: Int): Bool }
 
 function quantified(n: Int): Int
-  ensures h(n) == 5 //~ ERROR: assertion failed
+  ensures h(n) == 5 //~ ERROR: a postcondition may not hold
 {
   t(n) && (forall k: Int :: { t(k) } k < k ==> (forall m: Int :: { h(m) } h(m) == quantified(m)))
     ? 3 : 3
@@ -34,7 +34,7 @@ domain E {
 }
 
 function branch(n: Int): Int
-  ensures e(n) == 5 //~ ERROR: assertion failed
+  ensures e(n) == 5 //~ ERROR: a postcondition may not hold
 {
   n > 0 ? ((forall m: Int :: { e(m) } e(m) == branch(m)) ? 3 : 3) : 3
 }
@@ -48,13 +48,13 @@ domain G {
 }
 
 function in_exists(n: Int): Int
-  ensures i(n) == 5 //~ ERROR: assertion failed
+  ensures i(n) == 5 //~ ERROR: a postcondition may not hold
 {
   n > 0 ? ((exists m: Int :: { i(m) } i(m) != in_exists(m)) ? 3 : 3) : 3
 }
 
 function nested_exists(n: Int): Int
-  ensures j(n) == 5 //~ ERROR: assertion failed
+  ensures j(n) == 5 //~ ERROR: a postcondition may not hold
 {
   t(n) && (forall k: Int :: { t(k) } k < k ==> (exists m: Int :: { j(m) } j(m) != nested_exists(m)))
     ? 3 : 3

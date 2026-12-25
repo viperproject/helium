@@ -5,9 +5,10 @@ use std::marker::PhantomData;
 
 use lasso::Spur;
 
+use crate::message::Message;
 use crate::translate::lower_type;
 use crate::translate::{DeclSlot, Declarator, Definer};
-use crate::translate::{Declared, Metaed, TranslationContext, TranslationError};
+use crate::translate::{Declared, Metaed, TranslationContext};
 use crate::viper::typed;
 use crate::vmir;
 
@@ -73,7 +74,7 @@ impl AdtTranslator<'_, Metaed> {
         self,
         ctx: &TranslationContext<'_>,
         definer: &mut impl Definer,
-    ) -> Result<(), TranslationError> {
+    ) -> Result<(), Message> {
         // Variant field types may mention the ADT's type parameters (→ `Generic`).
         let type_params: Vec<Spur> = self.src.type_params.iter().map(|i| i.0).collect();
         let mut variants: Vec<vmir::AdtVariant> = Vec::new();

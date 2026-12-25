@@ -14,10 +14,9 @@
 //! Of Viper's own keys, Helium gives a meaning to [`OPAQUE`] and [`REVEAL`]. One of
 //! them where it means nothing is ignored, as in Silicon.
 
-use std::fmt;
-
 use nonmax::NonMaxU32;
 
+use crate::message::Message;
 use crate::viper::parsed::ast::*;
 use crate::viper::unsupported::mentions_acc;
 use crate::viper::visit::AstVisitor;
@@ -83,25 +82,9 @@ impl InstDepth {
     }
 }
 
-/// A misused annotation, by its key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AnnotationError {
-    /// A key in [`NAMESPACE`] that Helium gives no meaning to.
-    Unknown(String),
-    /// A key Helium knows, and what is wrong with this use of it.
-    Misused(&'static str, &'static str),
-}
-
-impl fmt::Display for AnnotationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            AnnotationError::Unknown(key) => write!(
-                f,
-                "unknown annotation `@{key}`: keys starting with `{NAMESPACE}` are reserved for Helium, which defines no such key"
-            ),
-            AnnotationError::Misused(key, problem) => write!(f, "`@{key}` {problem}"),
-        }
-    }
+/// An error at `annotation`, which Helium knows, with what is wrong with this use of it.
+fn misused(annotation: &Annotation, problem: &str) -> Message {
+    Message::error(format!("`@{}` {problem}", annotation.key)).at(annotation.pos)
 }
 
 /// What [`DEPTH`] states for a quantifier with `trigger_sets` trigger sets: the
@@ -109,26 +92,26 @@ impl fmt::Display for AnnotationError {
 pub fn inst_depths(
     annotations: &Annotations,
     trigger_sets: usize,
-) -> Result<Vec<InstDepth>, AnnotationError> {
+) -> Result<Vec<InstDepth>, Message> {
     let mut stated = annotations.0.iter().filter(|a| a.key == DEPTH);
-    let Some(Annotation { values, .. }) = stated.next() else {
+    let Some(annotation) = stated.next() else {
         return Ok(vec![InstDepth::Default; trigger_sets]);
     };
     // Viper merges the values of two annotations with one key. Not here: two
     // that each state a part would read as one that states the whole (one
     // before a macro's use, one in the macro).
-    if stated.next().is_some() {
-        return Err(AnnotationError::Misused(DEPTH, "is stated twice"));
+    if let Some(again) = stated.next() {
+        return Err(misused(again, "is stated twice").context(annotation.pos, "first stated here"));
     }
+    let values = &annotation.values;
     if values.len() != trigger_sets {
-        return Err(AnnotationError::Misused(
-            DEPTH,
+        return Err(misused(
+            annotation,
             "needs exactly one value for each trigger set of the quantifier",
         ));
     }
-    let depth = |value: &str| {
-        InstDepth::parse(value).map_err(|problem| AnnotationError::Misused(DEPTH, problem))
-    };
+    let depth =
+        |value: &str| InstDepth::parse(value).map_err(|problem| misused(annotation, problem));
     values.iter().map(|value| depth(value)).collect()
 }
 
@@ -136,7 +119,7 @@ pub fn inst_depths(
 /// a key of Helium's that it does not know, or [`DEPTH`] before a member or a
 /// statement. What [`DEPTH`] is on where it is before an expression is only
 /// known later ([`check_depths`]).
-pub fn check_declaration(decl: &Declaration) -> Result<(), AnnotationError> {
+pub fn check_declaration(decl: &Declaration) -> Result<(), Message> {
     let mut check = Written(Ok(()));
     check.visit(decl);
     check.0
@@ -146,14 +129,14 @@ pub fn check_declaration(decl: &Declaration) -> Result<(), AnnotationError> {
 /// whose macros are expanded and whose calls are resolved: an annotation before
 /// a macro's use is on what the macro expands to, and a `forall` over a
 /// predicate is a quantified permission.
-pub fn check_depths(decl: &Declaration) -> Result<(), AnnotationError> {
+pub fn check_depths(decl: &Declaration) -> Result<(), Message> {
     let mut check = Expanded(Ok(()));
     check.visit(decl);
     check.0
 }
 
 /// [`check_declaration`]. First error wins: a visitor has no early exit.
-struct Written(Result<(), AnnotationError>);
+struct Written(Result<(), Message>);
 
 impl Written {
     fn node(&mut self, annotations: &Annotations, on_expression: bool) {
@@ -165,8 +148,14 @@ impl Written {
             .iter()
             .try_for_each(|annotation| match annotation.key.as_str() {
                 DEPTH if on_expression => Ok(()),
-                DEPTH => Err(AnnotationError::Misused(DEPTH, "is for a quantifier")),
-                key if key.starts_with(NAMESPACE) => Err(AnnotationError::Unknown(key.to_string())),
+                DEPTH => Err(misused(annotation, "is for a quantifier")),
+                key if key.starts_with(NAMESPACE) => {
+                    Err(Message::error(format!("unknown annotation `@{key}`"))
+                        .at(annotation.pos)
+                        .note(format!(
+                            "keys that start with `{NAMESPACE}` are Helium's own"
+                        )))
+                }
                 _ => Ok(()),
             });
     }
@@ -185,11 +174,13 @@ impl AstVisitor for Written {
 }
 
 /// [`check_depths`]. First error wins: a visitor has no early exit.
-struct Expanded(Result<(), AnnotationError>);
+struct Expanded(Result<(), Message>);
 
 impl AstVisitor for Expanded {
     fn visit_exp(&mut self, exp: &Exp) {
-        if self.0.is_ok() && exp.annotations.has(DEPTH) {
+        if self.0.is_ok()
+            && let Some(annotation) = exp.annotations.get(DEPTH)
+        {
             self.0 = match &*exp.kind {
                 // Unsupported on a quantified permission: lowering reports
                 // that, and says why.
@@ -199,7 +190,7 @@ impl AstVisitor for Expanded {
                 ExpKind::Quantifier(_, _, triggers, _) => {
                     inst_depths(&exp.annotations, triggers.len()).map(drop)
                 }
-                _ => Err(AnnotationError::Misused(DEPTH, "is for a quantifier")),
+                _ => Err(misused(annotation, "is for a quantifier")),
             };
         }
         self.visit(&exp.kind);
@@ -207,8 +198,10 @@ impl AstVisitor for Expanded {
 
     /// Those of everything that is not an expression.
     fn visit_annotations(&mut self, annotations: &Annotations) {
-        if self.0.is_ok() && annotations.has(DEPTH) {
-            self.0 = Err(AnnotationError::Misused(DEPTH, "is for a quantifier"));
+        if self.0.is_ok()
+            && let Some(annotation) = annotations.get(DEPTH)
+        {
+            self.0 = Err(misused(annotation, "is for a quantifier"));
         }
     }
 }

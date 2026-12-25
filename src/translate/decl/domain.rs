@@ -13,6 +13,8 @@
 //! that binds only types, with triggers inferred by [`generic_root`].
 
 use crate::dhash::{HashMap, HashSet};
+use crate::message::Message;
+use crate::position::Position;
 use std::marker::PhantomData;
 
 use lasso::Spur;
@@ -20,7 +22,7 @@ use lasso::Spur;
 use crate::translate::context::DomainFnSig;
 use crate::translate::lower_type;
 use crate::translate::{DeclSlot, Declarator, Definer};
-use crate::translate::{Declared, Metaed, TranslationContext, TranslationError, pure_exp};
+use crate::translate::{Declared, Metaed, TranslationContext, pure_exp};
 use crate::viper::typed;
 use crate::vmir;
 use crate::vmir::{InstKind, PureInst, QuantTrigger, TrigHead, TrigTerm, Val};
@@ -125,7 +127,7 @@ impl DomainTranslator<'_, Metaed> {
         self,
         ctx: &mut TranslationContext<'_>,
         definer: &mut impl Definer,
-    ) -> Result<(), TranslationError> {
+    ) -> Result<(), Message> {
         let name_str = ctx.interner.resolve(&self.silver_name).to_string();
         let name = definer.intern_name(&name_str);
         let domain_params: Vec<Spur> = self.src.type_params.iter().map(|i| i.0).collect();
@@ -194,10 +196,16 @@ impl DomainTranslator<'_, Metaed> {
                 body
             } else {
                 let body = body.subst_generics(&compaction(&order, declared));
-                match generic_root(body, order.len()) {
+                match generic_root(ax.exp.pos, body, order.len()) {
                     Some(body) => body,
                     None => {
-                        result = Err(TranslationError::UntypedGenericAxiom(ax_name));
+                        // The verifier instantiates it only at the types that the matches of
+                        // its trigger fix, so it could never be assumed.
+                        let what = format!(
+                            "the type parameter of the axiom `{ax_name}`, which no trigger fixes,"
+                        );
+                        let note = "no application in the axiom has it in its type arguments";
+                        result = Err(Message::unsupported(what).note(note).at(ax.exp.pos));
                         break;
                     }
                 }
@@ -267,7 +275,11 @@ fn fixes(term: &TrigTerm) -> HashSet<usize> {
 ///     triggers are alternatives).
 ///   - With no such candidate, one multi-pattern is picked greedily: again and
 ///     again the earliest candidate fixing the most parameters still open.
-fn generic_root(mut body: vmir::FunctionBody, n: usize) -> Option<vmir::FunctionBody> {
+fn generic_root(
+    pos: Position,
+    mut body: vmir::FunctionBody,
+    n: usize,
+) -> Option<vmir::FunctionBody> {
     let all: HashSet<usize> = (0..n).collect();
     let fixes_all = |t: &TrigTerm| all.is_subset(&fixes(t));
     if let [inst] = &mut body.insts[..]
@@ -354,10 +366,12 @@ fn generic_root(mut body: vmir::FunctionBody, n: usize) -> Option<vmir::Function
     };
     Some(vmir::FunctionBody {
         insts: vec![vmir::Inst::new(
+            pos,
             Default::default(),
             InstKind::Pure(vmir::Type::Bool, PureInst::Forall(Box::new(wrapper))),
         )],
         res: Val::Temp(0),
+        pos: pos.into(),
     })
 }
 

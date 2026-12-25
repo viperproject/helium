@@ -1,0 +1,24 @@
+// A name that is not declared is an error also where the proof does not need it: in code that
+// is never reached, and in a method that calls one with a type error.
+
+method field_never_reached() {
+  goto end
+  var y: Ref
+  y := new(nof) //~ ERROR: cannot find the field `nof`
+  label end
+}
+
+method label_never_reached() {
+  goto end
+  goto nowhere //~ ERROR: cannot find the label `nowhere`
+  label end
+}
+
+method with_a_type_error() {
+  var i: Int := true //~ ERROR: expected `Int`, found `Bool`
+}
+
+method calls_one_with_a_type_error() {
+  with_a_type_error()
+  goto nowhere //~ ERROR: cannot find the label `nowhere`
+}

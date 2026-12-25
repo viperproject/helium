@@ -23,5 +23,5 @@ method m(s: Set[Ref])
   requires forall x: Ref :: { x.f } x in s ==> x.f == 0
 {
   assert forall i: Int :: { t(i) } t(i) ==>
-    (forall x: Ref :: { u(x) } u(x) && x in s ==> x.f == 0) //~ ERROR: unsupported: heap read in a nested quantifier
+    (forall x: Ref :: { u(x) } u(x) && x in s ==> x.f == 0) //~ ERROR: reading the heap in a nested quantifier is not supported
 }

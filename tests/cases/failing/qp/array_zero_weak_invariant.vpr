@@ -22,7 +22,7 @@ domain IArray {
 method zero(a: IArray)
   requires forall i: Int :: 0 <= i && i < len(a) ==> acc(slot(a, i).val)
   ensures forall i: Int :: 0 <= i && i < len(a) ==> acc(slot(a, i).val)
-  ensures forall i: Int :: { slot(a, i).val } 0 <= i && i < len(a) ==> slot(a, i).val == 0 //~ ERROR: assertion failed: a postcondition may not hold
+  ensures forall i: Int :: { slot(a, i).val } 0 <= i && i < len(a) ==> slot(a, i).val == 0 //~ ERROR: a postcondition may not hold
 {
   var k: Int := 0
   while (k < len(a))

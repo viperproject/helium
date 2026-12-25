@@ -19,6 +19,7 @@ mod sets;
 mod wildcards;
 
 use super::*;
+use crate::position::Expansions;
 use crate::translate;
 use crate::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
@@ -33,7 +34,7 @@ fn lower(input: &str) -> vmir::Program {
     let mut gc = GlobalsCollector::new(&interner);
     gc.visit(&program);
     let globals = gc.finalize().expect("globals");
-    inline_macros(&mut program, &interner).expect("macros");
+    inline_macros(&mut program, &interner, &mut Expansions::of(input)).expect("macros");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck");
     // `Option` is a verifier builtin (the mono allocator registers it), not a
@@ -1520,7 +1521,7 @@ method m(x: Ref)
     let mut gc = GlobalsCollector::new(&interner);
     gc.visit(&program);
     let globals = gc.finalize().expect("globals");
-    inline_macros(&mut program, &interner).expect("macros");
+    inline_macros(&mut program, &interner, &mut Expansions::of(input)).expect("macros");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck");
     assert!(
@@ -3464,8 +3465,8 @@ function bad(x: Ref): Int
     let program = lower(input);
     let result = verify_named_function(&program, "bad");
     assert!(
-        matches!(result, Err(ref e) if matches!(e.root_cause(), VerifyError::ClauseFailed(_))),
-        "expected ClauseFailed on the exit post check, got {result:?}"
+        matches!(result, Err(ref e) if matches!(e.root_cause(), VerifyError::AssertionFailed)),
+        "expected AssertionFailed on the exit post check, got {result:?}"
     );
 }
 

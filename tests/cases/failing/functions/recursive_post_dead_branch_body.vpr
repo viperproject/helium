@@ -10,5 +10,5 @@
 // gated by the call's `g%made` token, which holds only on the path making the call.
 function g(b: Bool): Int
   requires b
-  ensures b && result == 1 //~ ERROR: assertion failed
+  ensures b && result == 1 //~ ERROR: a postcondition may not hold
 { b ? 0 : g(!b) }

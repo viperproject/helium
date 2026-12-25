@@ -3,5 +3,5 @@ function id(x: Int): Int
   requires [true, x > 0]
 
 method client() {
-  var y: Int := id(0) //~ ERROR: assertion failed
+  var y: Int := id(0) //~ ERROR: the precondition of `id` may not hold
 }

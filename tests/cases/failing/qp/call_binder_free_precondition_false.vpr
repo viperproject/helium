@@ -13,5 +13,5 @@ domain D { function t(i: Int): Bool }
 method precondition_false(y: Ref)
   requires acc(y.val)
 {
-  inhale forall i: Int :: { t(i) } t(i) ==> pos(y) > i //~ ERROR: assertion failed
+  inhale forall i: Int :: { t(i) } t(i) ==> pos(y) > i //~ ERROR: the precondition of a called function may not hold
 }

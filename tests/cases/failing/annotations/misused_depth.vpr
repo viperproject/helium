@@ -50,19 +50,19 @@ field val: Int
 
 // A quantified permission has no trigger sets of its own axioms to name.
 method on_a_quantified_permission(s: Set[Ref])
-  requires @helium.depth("2") forall r: Ref :: { r in s } r in s ==> acc(r.val) //~ ERROR: @helium.depth on a quantified permission
+  requires @helium.depth("2") forall r: Ref :: { r in s } r in s ==> acc(r.val) //~ ERROR: `@helium.depth` on a quantified permission is not supported
 { assert true }
 
 // The same without a trigger set: not a wrong number of values.
 method on_a_quantified_permission_without_triggers(s: Set[Ref])
-  requires @helium.depth("2") forall r: Ref :: r in s ==> acc(r.val) //~ ERROR: @helium.depth on a quantified permission
+  requires @helium.depth("2") forall r: Ref :: r in s ==> acc(r.val) //~ ERROR: `@helium.depth` on a quantified permission is not supported
 { assert true }
 
 predicate P(r: Ref) { acc(r.val) }
 
 // A quantified permission to a predicate is one as well.
 method on_a_quantified_predicate(s: Set[Ref])
-  requires @helium.depth("2") forall r: Ref :: r in s ==> P(r) //~ ERROR: @helium.depth on a quantified permission
+  requires @helium.depth("2") forall r: Ref :: r in s ==> P(r) //~ ERROR: `@helium.depth` on a quantified permission is not supported
 { assert true }
 
 // Before the use of a macro it is on what the macro expands to.
@@ -73,10 +73,10 @@ method on_a_macro_that_is_no_forall(x: Int)
 { assert true }
 
 // One in a macro and one before its use do not add up to one that states both.
-define half_stated (@helium.depth("2") forall y: Int :: { f(y) } { g(y) } f(y) == g(y))
+define half_stated (@helium.depth("2") forall y: Int :: { f(y) } { g(y) } f(y) == g(y)) //~ ERROR: `@helium.depth` is stated twice
 
 method stated_twice(x: Int)
-  requires @helium.depth("inf") half_stated //~ ERROR: `@helium.depth` is stated twice
+  requires @helium.depth("inf") half_stated
 { assert true }
 
 method plus_sign(x: Int)

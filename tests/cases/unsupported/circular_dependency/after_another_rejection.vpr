@@ -6,10 +6,10 @@ field next: Ref
 method ill_typed()
 {
   var x: Int
-  x := true //~ ERROR: type mismatch
+  x := true //~ ERROR: mismatched types
 }
 
-predicate sorted(this: Ref) { //~ ERROR: unsupported: circular dependency: `sorted`
+predicate sorted(this: Ref) { //~ ERROR: a circular dependency of `sorted` is not supported
   acc(this.data) && acc(this.next) &&
   (this.next != null ==>
     acc(sorted(this.next)) &&

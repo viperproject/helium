@@ -1,4 +1,4 @@
-method m() //~ ERROR: unknown identifier: nowhere
+method m()
 {
-  goto nowhere
+  goto nowhere //~ ERROR: cannot find the label `nowhere` in this method
 }

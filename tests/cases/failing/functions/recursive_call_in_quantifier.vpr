@@ -7,13 +7,13 @@ domain D {
 }
 
 function inst(n: Int): Int
-  ensures result > 0 //~ ERROR: assertion failed
+  ensures result > 0 //~ ERROR: a postcondition may not hold
 {
   n > 0 && (forall m: Int :: { h(m) } 0 <= m && m < n ==> h(m) == inst(m)) ? h(0) - 1 : 1
 }
 
 function nested(n: Int): Int
-  ensures result >= 0 //~ ERROR: assertion failed
+  ensures result >= 0 //~ ERROR: a postcondition may not hold
 {
   n > 1 &&
   (forall i: Int :: { h(i) } 0 <= i && i < n ==>
@@ -22,13 +22,13 @@ function nested(n: Int): Int
 }
 
 function in_exists(n: Int): Int
-  ensures result >= 0 //~ ERROR: assertion failed
+  ensures result >= 0 //~ ERROR: a postcondition may not hold
 {
   n > 0 && !(exists m: Int :: { h(m) } 0 <= m && m < n && h(m) != in_exists(m)) ? h(0) - 1 : 0
 }
 
 function nested_exists(n: Int): Int
-  ensures result >= 0 //~ ERROR: assertion failed
+  ensures result >= 0 //~ ERROR: a postcondition may not hold
 {
   n > 1 &&
   (forall i: Int :: { h(i) } 0 <= i && i < n ==>
@@ -37,7 +37,7 @@ function nested_exists(n: Int): Int
 }
 
 function in_true_exists(n: Int): Int
-  ensures result > 0 //~ ERROR: assertion failed
+  ensures result > 0 //~ ERROR: a postcondition may not hold
 {
   n > 0 && b(n) == b(n) &&
   (exists i: Int :: { b(i) } (forall m: Int :: { h(m) } 0 <= m && m < n ==> h(m) == in_true_exists(m)))

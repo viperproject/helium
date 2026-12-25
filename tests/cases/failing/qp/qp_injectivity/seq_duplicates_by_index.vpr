@@ -8,5 +8,5 @@ field f: Int
 method seq_duplicates_by_index(xs: Seq[Ref], a: Ref)
 {
   inhale xs == Seq(a, a)
-  inhale forall i: Int :: 0 <= i && i < |xs| ==> acc(xs[i].f) //~ ERROR: side condition may not hold: quantified permission might not be injective
+  inhale forall i: Int :: 0 <= i && i < |xs| ==> acc(xs[i].f) //~ ERROR: quantified permission might not be injective
 }

@@ -3,6 +3,6 @@ field f: Int
 
 method m(s: Set[Ref])
   requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 1
-  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 2 //~ ERROR: assertion failed
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 2 //~ ERROR: a postcondition may not hold
 {
 }

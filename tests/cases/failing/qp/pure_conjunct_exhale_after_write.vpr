@@ -4,7 +4,7 @@ field f: Int
 method m(s: Set[Ref], y: Ref)
   requires forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 1
   requires y in s
-  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 1 //~ ERROR: assertion failed
+  ensures forall x: Ref :: { x in s } x in s ==> acc(x.f) && x.f == 1 //~ ERROR: a postcondition may not hold
 {
   y.f := 2
 }

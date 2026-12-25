@@ -10,7 +10,7 @@ function positive(x: Int): Int
 function g(x: Int): Int
   ensures result > 0
 {
-  positive(x) + 1 //~ ERROR: assertion failed
+  positive(x) + 1 //~ ERROR: the precondition of `positive` may not hold
 }
 
 function h(x: Int): Int
@@ -28,7 +28,7 @@ method definition(x: Int) {
 }
 
 method precondition(x: Int) {
-  assert positive(x) == 10 //~ ERROR: assertion failed
+  assert positive(x) == 10 //~ ERROR: the precondition of `positive` may not hold
 }
 
 // In a recursion cycle: `a` is verified and `b` fails. `a(3)` unfolds to `b(2)`, which is
@@ -39,7 +39,7 @@ function a(x: Int): Int
 }
 
 function b(x: Int): Int
-  ensures result > 0 //~ ERROR: assertion failed
+  ensures result > 0 //~ ERROR: a postcondition may not hold
 {
   a(x - 1) > 0 ? 5 : 0 - 6
 }

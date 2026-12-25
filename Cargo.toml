@@ -6,6 +6,8 @@ edition = "2024"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+annotate-snippets = "0.12.16"
+anstream = "1"
 clap = { version = "4", features = ["derive"] }
 peg = "0.8.5"
 num = "0.4.3"

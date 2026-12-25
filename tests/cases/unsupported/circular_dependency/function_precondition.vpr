@@ -3,13 +3,13 @@
 // supported, as in `count`.
 field f: Int
 
-function a(x: Ref): Int //~ ERROR: unsupported: circular dependency: `a`, `b`
+function a(x: Ref): Int //~ ERROR: a circular dependency of `a`, `b` is not supported
   requires acc(x.f) && b(x) > 0
 {
   x.f
 }
 
-function b(x: Ref): Int //~ ERROR: unsupported: circular dependency: `a`, `b`
+function b(x: Ref): Int
   requires acc(x.f)
 {
   x.f > 0 ? a(x) : 0

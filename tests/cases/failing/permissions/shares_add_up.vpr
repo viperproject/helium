@@ -38,7 +38,7 @@ function nothing_where_both_are_false(x: Ref, b: Bool, c: Bool): Int
 
 function another_value(x: Ref, b: Bool, c: Bool): Int
   requires b || c ==> acc(x.f)
-  ensures result == read_if(x, b || c) //~ ERROR: assertion failed
+  ensures result == read_if(x, b || c) //~ ERROR: a postcondition may not hold
 { read_if(x, b || c) + 1 }
 
 method unfolded_too_much(x: Ref, a: Bool)

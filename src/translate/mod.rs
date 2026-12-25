@@ -22,6 +22,7 @@
 //! [`DeclSlot`] write capability (every reserved slot is filled exactly once;
 //! checked in `Builder::finalize`).
 
+use crate::message::Message;
 use crate::viper::typed;
 use crate::vmir;
 
@@ -33,7 +34,6 @@ pub(crate) struct Metaed;
 mod builder;
 mod context;
 mod decl;
-pub mod errors;
 mod pure_exp;
 mod reach;
 mod resource;
@@ -41,21 +41,16 @@ mod sink;
 mod spatial;
 mod types;
 
-pub use errors::TranslationError;
-
 pub(crate) use builder::{Builder, DeclSlot, Declarator, Definer};
 pub(crate) use context::{MethodContracts, TranslationContext};
 
-/// Build a `vmir::Program` from a typed `typed::Program`.
-/// Lower a typed program, reporting any failure against the declaration it came
-/// from. A declaration that cannot be lowered leaves its slot unfilled, so
-/// there is no partial program to hand back: the caller drops the named
-/// declarations and calls again. [`translate`] is the wrapper that discards the
-/// names.
-pub fn translate_reporting(
+/// Lower a typed program. Each error names the declaration it came from. One that cannot
+/// be lowered leaves its slot unfilled, so there is no partial program to hand back: the
+/// caller drops the named declarations and calls again.
+pub fn translate(
     program: &typed::Program,
     config: &crate::Config,
-) -> Result<vmir::Program, Vec<(String, TranslationError)>> {
+) -> Result<vmir::Program, Vec<Message>> {
     let decls = &program.decls;
     let mut builder = Builder::new();
     let mut ctx = TranslationContext::new(&program.interner, &config.triggers);
@@ -148,37 +143,37 @@ pub fn translate_reporting(
     // ── Phase 3: define ──
     // Lower bodies and consume every `DeclSlot`, collecting any errors. Order
     // across kinds is free.
-    let mut errors: Vec<(String, TranslationError)> = Vec::new();
+    let mut errors: Vec<Message> = Vec::new();
     errors.extend(
         fields
             .into_iter()
-            .filter_map(|(n, t)| t.define(&ctx, &mut builder).err().map(|e| (n, e))),
+            .filter_map(|(n, t)| t.define(&ctx, &mut builder).err().map(|e| e.about(n))),
     );
     errors.extend(
         preds
             .into_iter()
-            .filter_map(|(n, t)| t.define(&ctx, &mut builder).err().map(|e| (n, e))),
+            .filter_map(|(n, t)| t.define(&ctx, &mut builder).err().map(|e| e.about(n))),
     );
     errors.extend(
         funcs
             .into_iter()
-            .filter_map(|(n, t)| t.define(&ctx, &mut builder).err().map(|e| (n, e))),
+            .filter_map(|(n, t)| t.define(&ctx, &mut builder).err().map(|e| e.about(n))),
     );
     errors.extend(
         adts.into_iter()
-            .filter_map(|(n, t)| t.define(&ctx, &mut builder).err().map(|e| (n, e))),
+            .filter_map(|(n, t)| t.define(&ctx, &mut builder).err().map(|e| e.about(n))),
     );
     errors.extend(
         methods
             .into_iter()
-            .filter_map(|(n, t)| t.define(&ctx, &mut builder).err().map(|e| (n, e))),
+            .filter_map(|(n, t)| t.define(&ctx, &mut builder).err().map(|e| e.about(n))),
     );
     // Domains take `&mut ctx`: axiom lowering scopes the axiom's type
     // parameters into `ctx.decl_generics` (cleared before returning).
     errors.extend(
         domains
             .into_iter()
-            .filter_map(|(n, t)| t.define(&mut ctx, &mut builder).err().map(|e| (n, e))),
+            .filter_map(|(n, t)| t.define(&mut ctx, &mut builder).err().map(|e| e.about(n))),
     );
 
     if !errors.is_empty() {
@@ -198,14 +193,6 @@ fn decl_name(decl: &typed::Declaration, interner: &crate::viper::Interner) -> St
         typed::Declaration::Domain(d) => d.name.0,
     };
     interner.resolve(&spur).to_string()
-}
-
-/// All-or-nothing translation, discarding the declaration names.
-pub fn translate(
-    program: &typed::Program,
-    config: &crate::Config,
-) -> Result<vmir::Program, Vec<TranslationError>> {
-    translate_reporting(program, config).map_err(|es| es.into_iter().map(|(_, e)| e).collect())
 }
 
 pub(crate) use types::lower_type;

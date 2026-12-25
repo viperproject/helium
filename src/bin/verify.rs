@@ -24,14 +24,14 @@
 //! rule timings and the SMT rung's build/solve time.
 //!
 //! `--json` prints one JSON object on stdout instead of the text rows: every
-//! member's status, the warnings if there are any, the phase timings,
+//! member's status, the messages, the phase timings,
 //! per-member verify times, the full [`VerifyStats`](helium::verify::VerifyStats),
 //! peak memory and the git commit the binary was built from. Nothing is printed
 //! on stderr unless `--breakdown` asks for it. This is the interface the
 //! benchmark runner reads.
 //!
-//! A `[WARNING]` line below the text rows says what the rows leave out
-//! ([`helium::viper::warnings`]).
+//! The text rows on stdout, one for each member, are for scripts as well. Before them,
+//! stderr has the errors and warnings, drawn with the source ([`helium::message`]).
 //!
 //! Exit status is 1 if any row is not `[OK]` — an unproved obligation, an
 //! unsupported construct, a declaration skipped because one it depends on was
@@ -41,9 +41,10 @@
 mod cli;
 
 use clap::Parser;
-use helium::pipeline::{Outcome, PipelineError};
+use helium::message::{Message, Place};
+use helium::pipeline::{MemberStatus, Outcome};
+use helium::position::{Lines, Position};
 use helium::verify::VerifyStats;
-use helium::viper::warnings::Warning;
 use helium::{Config, peak_memory, pipeline};
 use serde::{Serialize, Serializer};
 use std::{path::Path, process::ExitCode, time::Duration};
@@ -74,7 +75,8 @@ const VERSION: &str = concat!(
 /// true after the rules have run on the live graph, and `stats.prove_refuted` also those
 /// outside a block.
 /// 5: `stats.prove_perm_positive_structural` is gone.
-const JSON_SCHEMA: u64 = 5;
+/// 6: `messages` has every error and warning, and replaces `warnings`.
+const JSON_SCHEMA: u64 = 6;
 
 #[derive(Parser)]
 #[command(version = VERSION)]
@@ -109,14 +111,23 @@ fn main() -> ExitCode {
         match args.settings.load() {
             Ok(loaded) => loaded,
             Err(e) => {
-                eprintln!("[CONFIG-ERROR] {e}");
+                draw(&[Message::error(e)], "", &Lines::of(""));
                 return ExitCode::FAILURE;
             }
         }
     };
-    let outcome = pipeline::run_file(Path::new(&args.file), &config);
+    let path = Path::new(&args.file);
+    let source = std::fs::read_to_string(path);
+    let outcome = match &source {
+        Ok(source) => pipeline::run(path, source, &config),
+        Err(e) => Err(vec![Message::error(format!(
+            "cannot read `{}`: {e}",
+            args.file
+        ))]),
+    };
+    let source = source.unwrap_or_default();
     if args.json {
-        report_json(&args, config_path.as_deref(), overrides, &outcome)
+        report_json(&args, config_path.as_deref(), overrides, &outcome, &source)
     } else {
         if let Some(path) = config_path {
             eprintln!("[CONFIG] {}", path.display());
@@ -124,7 +135,7 @@ fn main() -> ExitCode {
         for setting in overrides {
             eprintln!("[CONFIG] {setting}");
         }
-        report_text(&outcome, args.breakdown)
+        report_text(&args, &outcome, &source)
     }
 }
 
@@ -149,6 +160,7 @@ struct Report<'a> {
     ok: bool,
     /// Why nothing was verified. Then there is no `run`.
     error: Option<String>,
+    messages: Vec<MessageRow<'a>>,
     #[serde(flatten)]
     run: Option<Run<'a>>,
     peak_rss_mb: Option<f64>,
@@ -158,8 +170,6 @@ struct Report<'a> {
 #[derive(Serialize)]
 struct Run<'a> {
     results: Vec<MemberRow<'a>>,
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    warnings: &'a [Warning],
     #[serde(serialize_with = "seconds")]
     phases: &'a [(&'static str, Duration)],
     total: f64,
@@ -177,6 +187,42 @@ struct MemberRow<'a> {
     position: Option<String>,
 }
 
+#[derive(Serialize)]
+struct MessageRow<'a> {
+    level: &'static str,
+    text: &'a str,
+    members: &'a [String],
+    /// What it is about, first the place that matters most.
+    places: Vec<PlaceRow<'a>>,
+    notes: &'a [String],
+}
+
+/// Lines and columns count from 1, columns in characters. The end is behind the last one.
+#[derive(Serialize)]
+struct PlaceRow<'a> {
+    start: String,
+    end: String,
+    label: &'a str,
+}
+
+impl<'a> MessageRow<'a> {
+    fn new(message: &'a Message, lines: &Lines) -> Self {
+        let places = std::iter::once(&*message.place).chain(&message.context);
+        let row = |(position, label): (Position, &'a str)| PlaceRow {
+            start: lines.find(position.start()).to_string(),
+            end: lines.find(position.end()).to_string(),
+            label,
+        };
+        Self {
+            level: message.level.name(),
+            text: &message.text,
+            members: &message.members,
+            places: places.flat_map(Place::pieces).map(row).collect(),
+            notes: &message.notes,
+        }
+    }
+}
+
 /// Named times as an object of seconds.
 fn seconds<S: Serializer, K: Serialize>(
     times: &&[(K, Duration)],
@@ -190,8 +236,10 @@ fn report_json(
     args: &Args,
     config: Option<&Path>,
     overrides: Vec<String>,
-    outcome: &Result<Outcome, PipelineError>,
+    outcome: &Result<Outcome, Vec<Message>>,
+    source: &str,
 ) -> ExitCode {
+    let lines = Lines::of(source);
     let run = outcome.as_ref().ok().map(|outcome| Run {
         results: outcome
             .results
@@ -199,11 +247,10 @@ fn report_json(
             .map(|(name, status)| MemberRow {
                 name,
                 status: status.tag(),
-                detail: Some(status.to_string()).filter(|d| !d.is_empty()),
-                position: status.position().map(|at| at.to_string()),
+                detail: Some(detail(status)).filter(|d| !d.is_empty()),
+                position: start(status, &lines),
             })
             .collect(),
-        warnings: &outcome.warnings,
         phases: &outcome.timings.phases,
         total: outcome.timings.total.as_secs_f64(),
         member_times: &outcome.member_times,
@@ -220,7 +267,17 @@ fn report_json(
         config: config.map(|p| p.display().to_string()),
         overrides,
         ok: clean,
-        error: outcome.as_ref().err().map(|e| e.to_string()),
+        error: outcome.as_ref().err().map(|errors| {
+            let texts: Vec<_> = errors.iter().map(|error| &error.text[..]).collect();
+            texts.join("; ")
+        }),
+        messages: match outcome {
+            Ok(outcome) => &outcome.messages,
+            Err(errors) => errors,
+        }
+        .iter()
+        .map(|message| MessageRow::new(message, &lines))
+        .collect(),
         run,
         peak_rss_mb: peak_memory::peak_rss_bytes().map(|b| b as f64 / (1024.0 * 1024.0)),
     };
@@ -234,43 +291,68 @@ fn report_json(
     exit_code(clean)
 }
 
-/// The default text rows and warnings on stdout, timings and counters on stderr.
-fn report_text(outcome: &Result<Outcome, PipelineError>, breakdown: bool) -> ExitCode {
+/// The text of a row with the instruction that failed.
+fn detail(status: &MemberStatus) -> String {
+    match status {
+        MemberStatus::Failed { error, .. } if let Some(instruction) = error.instruction() => {
+            format!("{status}\n    {instruction}")
+        }
+        _ => status.to_string(),
+    }
+}
+
+/// `line:column` of what the message of a row is about.
+fn start(status: &MemberStatus, lines: &Lines) -> Option<String> {
+    let place = status.message()?.place.pos.as_ref()?;
+    Some(lines.find(place.first().start()).to_string())
+}
+
+/// Draws messages on stderr, in color if it is a terminal.
+fn draw(messages: &[Message], path: &str, lines: &Lines) {
+    for message in messages {
+        anstream::eprintln!("{}\n", message.draw(path, lines));
+    }
+}
+
+/// The default text rows on stdout, messages, timings and counters on stderr.
+fn report_text(args: &Args, outcome: &Result<Outcome, Vec<Message>>, source: &str) -> ExitCode {
     let Outcome {
         results,
-        warnings,
+        messages,
         timings,
         member_times,
         stats,
     } = match outcome {
-        Ok(o) => o,
-        Err(e) => {
-            eprintln!("[PIPELINE-ERROR] {e}");
+        Ok(outcome) => outcome,
+        Err(errors) => {
+            draw(errors, &args.file, &Lines::of(source));
             return ExitCode::FAILURE;
         }
     };
+    let lines = Lines::of(source);
+    draw(messages, &args.file, &lines);
     if results.is_empty() {
         println!("[INFO] no method bodies to verify");
     }
     for (name, status) in results {
         let tag = status.tag();
-        let at = status.position().map(|at| format!("{at}: "));
+        let at = start(status, &lines).map(|at| format!("{at}: "));
         let at = at.unwrap_or_default();
-        let detail = status.to_string();
+        let detail = match args.breakdown {
+            true => detail(status),
+            false => status.to_string(),
+        };
         if detail.is_empty() {
             println!("  [{tag}] {name}");
         } else {
             println!("  [{tag}] {name}: {at}{detail}");
         }
     }
-    for warning in warnings {
-        println!("[WARNING] {warning}");
-    }
     eprintln!(
         "[TIMING]
 {timings}"
     );
-    if breakdown {
+    if args.breakdown {
         print_breakdown(member_times, stats);
     }
     // How long each rule took is left to `--breakdown`.

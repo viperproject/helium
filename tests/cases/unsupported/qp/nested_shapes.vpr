@@ -3,9 +3,9 @@
 field f: Int
 
 method nested(s: Set[Ref])
-  requires forall x: Ref :: { x in s } forall y: Ref :: { y in s } x == y && y in s ==> acc(y.f) //~ ERROR: unsupported construct: this `acc`-holding shape inside a quantified permission
+  requires forall x: Ref :: { x in s } forall y: Ref :: { y in s } x == y && y in s ==> acc(y.f) //~ ERROR: a `let` or quantifier with a permission in a quantified permission is not supported
 {}
 
 method let_bound(s: Set[Ref])
-  requires forall x: Ref :: { x in s } x in s ==> (let y == (x) in acc(y.f)) //~ ERROR: unsupported construct: this `acc`-holding shape inside a quantified permission
+  requires forall x: Ref :: { x in s } x in s ==> (let y == (x) in acc(y.f)) //~ ERROR: a `let` or quantifier with a permission in a quantified permission is not supported
 {}

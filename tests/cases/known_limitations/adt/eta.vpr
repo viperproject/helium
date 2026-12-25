@@ -84,7 +84,7 @@ method last_variant_via_ctor_disequalities(s: Shape)
 
 // Rebuilding the value in every arm of a cascade gives back the same value.
 method identity(s: Shape) returns (t: Shape)
-    ensures t == s //~ ERROR: assertion failed
+    ensures t == s //~ ERROR: a postcondition may not hold
 {
     if (s.isCircle) {
         t := Circle(s.radius)

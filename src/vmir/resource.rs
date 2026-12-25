@@ -1,3 +1,4 @@
+use crate::position::Positions;
 use crate::vmir::display::VmirDisplay;
 use crate::vmir::{Adt, AdtVariant, Bind, HeapInst, HeapVal, Inst, InstKind, MemberId, Type, Val};
 use lasso::Spur;
@@ -122,6 +123,8 @@ impl Resource {
 pub struct ResourceBody {
     pub insts: Vec<Inst>,
     pub res: (HeapVal, Val),
+    /// Where the source of `res` stands.
+    pub pos: Positions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

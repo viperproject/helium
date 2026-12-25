@@ -3,11 +3,11 @@ predicate P(x: Ref) { true }
 method m(x: Ref)
   requires acc(P(x))
 {
-  assert unfolding acc(P(x), 2) in true //~ ERROR: type mismatch: cannot unify `Int` and `Perm`
+  assert unfolding acc(P(x), 2) in true //~ ERROR: expected `Perm`, found `Int`
 }
 
 method product(x: Ref, n: Int)
   requires acc(P(x)) && n == 1
 {
-  assert unfolding acc(P(x), n * n) in true //~ ERROR: type mismatch: cannot unify `Perm` and `Int`
+  assert unfolding acc(P(x), n * n) in true //~ ERROR: expected `Perm`, found `Int`
 }

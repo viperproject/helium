@@ -34,7 +34,7 @@ method inAnInvariant(x: Ref, b: Bool, n: Int)
 {
   var i: Int := 0
   while (i < n)
-    invariant [true, b ==> (unfolding P(x) in perm(x.f) == write)] //~ ERROR: assertion failed: an invariant may not hold
+    invariant [true, b ==> (unfolding P(x) in perm(x.f) == write)] //~ ERROR: an invariant may not hold at the start of the loop
     invariant b ==> P(x)
   {
     i := i + 1
@@ -57,7 +57,7 @@ function write_only(p: Perm): Int
 method in_a_check(x: Ref)
   requires P(x)
 {
-  assert unfolding P(x) in write_only(perm(x.f)) == 1 //~ ERROR: assertion failed
+  assert unfolding P(x) in write_only(perm(x.f)) == 1 //~ ERROR: the precondition of `write_only` may not hold
 }
 
 method given_away(x: Ref, y: Ref)

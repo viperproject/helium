@@ -1,6 +1,6 @@
 use lasso::Spur;
 
-use crate::position::Position;
+use crate::position::{Position, Positions};
 use crate::viper::Interner;
 
 #[derive(Debug, PartialEq)]
@@ -221,8 +221,8 @@ pub enum HeapNode<Ext> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpatialExp<PureExt> {
     pub exp: Box<SpatialExpKind<PureExt>>,
-    /// That of the member or the loop if several clauses of it are joined to one assertion.
-    pub pos: Position,
+    /// That of each clause if several are joined to one assertion.
+    pub pos: Positions,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -302,8 +302,7 @@ pub enum HeapExt {
 /// illegal.
 ///
 /// The no-precondition rule is enforced during **typechecking**, by
-/// `check_axiom_function_calls` (`viper::typecheck`, raising
-/// `TypeError::PreconditionedFunctionInAxiom`) — not after lowering. That check
+/// `check_axiom_function_calls` (`viper::typecheck`) — not after lowering. That check
 /// runs *only* over domain axioms, and it bars **any** precondition, heap-free
 /// ones included. A `forall` hosted in a contract, a statement, or a predicate
 /// body is typed with its host's extension instead (see [`Forall`]) and never

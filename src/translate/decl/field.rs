@@ -10,8 +10,9 @@ use std::marker::PhantomData;
 
 use lasso::Spur;
 
+use crate::message::Message;
 use crate::translate::{DeclSlot, Declarator, Definer};
-use crate::translate::{Declared, Metaed, TranslationContext, TranslationError};
+use crate::translate::{Declared, Metaed, TranslationContext};
 use crate::viper::typed;
 use crate::vmir;
 
@@ -68,7 +69,7 @@ impl FieldTranslator<'_, Metaed> {
         self,
         ctx: &TranslationContext<'_>,
         definer: &mut impl Definer,
-    ) -> Result<(), TranslationError> {
+    ) -> Result<(), Message> {
         // Reuse the address type `meta` already lowered into `addr_types`.
         let ret = ctx
             .addr_types

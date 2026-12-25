@@ -5,6 +5,6 @@
 field f: Int
 
 method requires_cond_div_zero(s: Set[Ref], n: Int) //~ NOTE: depends on `requires_cond_div_zero#requires`, which was not verified
-  requires forall x: Ref :: x in s && 10 / n > 0 ==> acc(x.f) //~ ERROR: side condition may not hold: divisor may be zero
+  requires forall x: Ref :: x in s && 10 / n > 0 ==> acc(x.f) //~ ERROR: divisor may be zero
 {
 }

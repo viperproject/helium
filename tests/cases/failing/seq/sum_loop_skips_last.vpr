@@ -10,7 +10,7 @@ function sum(xs: Seq[Int]): Int
 
 method sum_loop(xs: Seq[Int]) returns (r: Int)
   requires |xs| > 0
-  ensures r == sum(xs) //~ ERROR: assertion failed
+  ensures r == sum(xs) //~ ERROR: a postcondition may not hold
 {
   r := 0
   var i: Int := 0

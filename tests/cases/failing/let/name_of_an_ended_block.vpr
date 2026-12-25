@@ -8,14 +8,14 @@ method not_the_old_value() {
 }
 
 // In its block the name is taken, and an outer block may not declare it again.
-method still_in_the_block() { //~ ERROR: name `x` already declared in this scope
+method still_in_the_block() {
   {
     var x: Int := 1
-    assert (let x == (2) in x == 2)
+    assert (let x == (2) in x == 2) //~ ERROR: the name `x` is declared already
   }
 }
 
-method declared_again() { //~ ERROR: name `x` already declared in this scope
+method declared_again() {
   { var x: Int := 1 }
-  var x: Int := 2
+  var x: Int := 2 //~ ERROR: the name `x` is declared already
 }

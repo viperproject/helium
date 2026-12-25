@@ -1,4 +1,4 @@
 // Map well-definedness: a literal has only the keys it lists.
 method lookup_literal_missing_key() {
-  var v: Int := Map(1 := 2)[2] //~ ERROR: side condition may not hold: map may not contain the key
+  var v: Int := Map(1 := 2)[2] //~ ERROR: map may not contain the key
 }

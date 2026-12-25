@@ -7,7 +7,7 @@ adt Nat {
 }
 
 method stays_succ_nohint(n: Nat) returns (s: Nat)
-  ensures !s.isZero //~ ERROR: assertion failed
+  ensures !s.isZero //~ ERROR: a postcondition may not hold
 {
     s := Succ(n)
     var c: Nat := n

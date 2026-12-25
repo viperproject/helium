@@ -15,5 +15,5 @@ method push_any(this: Ref, v: Int)
 {
   unfold nat_stack(this)
   this.elems := this.elems ++ Seq(v)
-  fold nat_stack(this) //~ ERROR: assertion failed
+  fold nat_stack(this) //~ ERROR: the body of `nat_stack` may not hold
 }

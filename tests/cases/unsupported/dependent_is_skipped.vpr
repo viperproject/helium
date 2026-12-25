@@ -3,7 +3,7 @@
 field f: Int
 
 predicate p(x: Ref) {
-  acc(x.f) --* acc(x.f) //~ ERROR: unsupported construct: magic wand `--*`
+  acc(x.f) --* acc(x.f) //~ ERROR: the magic wand `--*` is not supported
 }
 
 method use_p(x: Ref) //~ NOTE: depends on `p`, which was not verified

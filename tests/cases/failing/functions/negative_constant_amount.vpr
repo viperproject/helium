@@ -4,13 +4,13 @@
 field f: Int
 
 function read(x: Ref): Int //~ NOTE: depends on `read#requires`, which was not verified
-  requires acc(x.f, -1/2) //~ ERROR: side condition may not hold: permission may be negative
+  requires acc(x.f, -1/2) //~ ERROR: permission may be negative
 {
   0
 }
 
 function read_whole(x: Ref): Int //~ NOTE: depends on `read_whole#requires`, which was not verified
-  requires acc(x.f, -write) //~ ERROR: side condition may not hold: permission may be negative
+  requires acc(x.f, -write) //~ ERROR: permission may be negative
 {
   0
 }
@@ -20,5 +20,5 @@ predicate P(x: Ref) { acc(x.f) }
 function unfolded(x: Ref): Int
   requires P(x)
 {
-  unfolding acc(P(x), -1/2) in x.f //~ ERROR: side condition may not hold: permission may be negative
+  unfolding acc(P(x), -1/2) in x.f //~ ERROR: permission may be negative
 }

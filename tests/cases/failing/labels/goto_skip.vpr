@@ -10,5 +10,5 @@ method m(x: Ref, c: Bool)
   x.f := 1
   label l
   label skip
-  assert old[l](x.f) == 1 //~ ERROR: side condition may not hold: label may not have been reached
+  assert old[l](x.f) == 1 //~ ERROR: label may not have been reached
 }

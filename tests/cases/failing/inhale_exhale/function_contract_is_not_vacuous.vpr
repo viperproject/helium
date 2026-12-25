@@ -5,7 +5,7 @@ function one(x: Int): Int
 
 function body(x: Int): Int
   requires [x == 1, x == 2]
-  ensures false //~ ERROR: assertion failed
+  ensures false //~ ERROR: a postcondition may not hold
 {
   x
 }

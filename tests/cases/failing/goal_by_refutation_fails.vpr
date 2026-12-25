@@ -2,7 +2,7 @@
 // the wrong case: assuming the goal false is no contradiction then.
 
 function not_seven(n: Int): Int
-  ensures result == 7 //~ ERROR: assertion failed
+  ensures result == 7 //~ ERROR: a postcondition may not hold
 {
   n <= 0 ? 6 : not_seven(n - 1)
 }

@@ -1,6 +1,7 @@
 //! Tests for the Viper -> VMIR translation.
 
 use super::*;
+use crate::position::Expansions;
 use crate::viper::{
     GlobalsCollector, IdentCollector, disambiguate, inline_macros, typecheck_program, viper_parser,
     visit::{AstVisitor, AstVisitorMut},
@@ -14,15 +15,16 @@ pub(crate) fn run(input: &str) -> vmir::Program {
     let mut globals_collector = GlobalsCollector::new(&interner);
     globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
-    inline_macros(&mut program, &interner).expect("macro inlining failed");
+    inline_macros(&mut program, &interner, &mut Expansions::of(input))
+        .expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck failed");
     translate(&typed, &crate::Config::default()).expect("translation failed")
 }
 
 /// Run the pipeline through translation, expecting it to fail, and return the
-/// first `TranslationError`.
-fn run_err(input: &str) -> TranslationError {
+/// first error.
+fn run_err(input: &str) -> Message {
     let mut program = viper_parser::vpr_program(input).expect("parse failed");
     let mut ident_collector = IdentCollector::default();
     ident_collector.visit(&mut program);
@@ -30,7 +32,8 @@ fn run_err(input: &str) -> TranslationError {
     let mut globals_collector = GlobalsCollector::new(&interner);
     globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
-    inline_macros(&mut program, &interner).expect("macro inlining failed");
+    inline_macros(&mut program, &interner, &mut Expansions::of(input))
+        .expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck failed");
     translate(&typed, &crate::Config::default())
@@ -289,7 +292,8 @@ method m(x: Perm, y: Perm)
     let mut globals_collector = GlobalsCollector::new(&interner);
     globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
-    inline_macros(&mut program, &interner).expect("macro inlining failed");
+    inline_macros(&mut program, &interner, &mut Expansions::of(input))
+        .expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     typecheck_program(&mut program, interner, &globals)
         .expect_err("`\\` on Perm operands must be rejected");
@@ -677,9 +681,10 @@ domain D[T] {
     axiom loose { forall x: Int :: { h(x) } g(x) == g(x) }
 }
 "#;
-    assert_eq!(
-        run_err(trigger_misses_param),
-        TranslationError::UntypedGenericAxiom("loose".to_string())
+    let text = run_err(trigger_misses_param).text;
+    assert!(
+        text.contains("the axiom `loose`, which no trigger fixes"),
+        "{text}"
     );
 }
 
@@ -1117,7 +1122,7 @@ fn translation_error_returns_err_without_panicking() {
     // `wildcard` that is not the amount itself is rejected. Here it is an argument
     // of the location, which Silver's consistency rules allow (it is inside an
     // access predicate). It routes through `pure_exp::lower` →
-    // `TranslationError::Unsupported("wildcard literal")` in `lower_literal`.
+    // `Message::unsupported("wildcard literal")` in `lower_literal`.
     // `PredicateTranslator::define` bails with `?`, leaving its
     // `DeclSlot<vmir::Resource>` unfilled; the slot is simply dropped and the
     // whole `Builder` discarded as the error propagates — no panic, no cleanup.
@@ -1136,7 +1141,8 @@ predicate broken(this: Ref) {
     let mut globals_collector = GlobalsCollector::new(&interner);
     globals_collector.visit(&program);
     let globals = globals_collector.finalize().expect("globals error");
-    inline_macros(&mut program, &interner).expect("macro inlining failed");
+    inline_macros(&mut program, &interner, &mut Expansions::of(input))
+        .expect("macro inlining failed");
     disambiguate(&mut program, &interner, &globals).expect("disambiguation failed");
     let typed = typecheck_program(&mut program, interner, &globals).expect("typecheck failed");
 
@@ -1665,10 +1671,11 @@ domain D {
 
 #[test]
 fn sink_value_numbers_total_pure_insts() {
+    use crate::position::Position;
     use crate::translate::sink::Sink;
     use vmir::{PureInst, Type, Val};
 
-    let mut sink = Sink::new(0, 0);
+    let mut sink = Sink::new(0, 0, Position::NOWHERE);
     let a = sink.emit_pure(Type::Bool, PureInst::Fresh);
     let b = sink.emit_pure(Type::Bool, PureInst::Fresh);
     assert_ne!(a, b, "each fresh is a distinct value");

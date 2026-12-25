@@ -3,7 +3,7 @@
 field f: Int
 field g: Int
 
-define set(x, v) { x := v }
+define set(x, v) { x := v } //~ ERROR: the argument for `x` does not fit where macro `set` uses it
 
 method variable_of_the_caller() {
   var x: Int := 1
@@ -12,7 +12,7 @@ method variable_of_the_caller() {
   assert x == 5 //~ ERROR: assertion failed
 }
 
-define since(l, r) (old[l](r.f))
+define since(l, r) (old[l](r.f)) //~ ERROR: the argument for `l` does not fit where macro `since` uses it
 
 method label_of_the_caller(r: Ref)
   requires acc(r.f)
@@ -33,14 +33,14 @@ method field_of_a_new_object() {
   r.f := 1 //~ ERROR: insufficient permission
 }
 
-define all(x, s) (forall x: Ref :: x in s ==> acc(x.f))
+define all(x, s) (forall x: Ref :: x in s ==> acc(x.f)) //~ ERROR: insufficient permission
 
 method bound_variable(y: Ref, z: Ref, s: Set[Ref])
   requires z in s
 {
   inhale acc(z.f) && acc(y.f)
   assume !(y in s)
-  exhale all(y, s) //~ ERROR: insufficient permission
+  exhale all(y, s)
 }
 
 define let_three(x) (let x == (3) in x)
@@ -56,7 +56,7 @@ method name_of_a_macro() {
   assert plus_one(3) == 11 //~ ERROR: assertion failed
 }
 
-define read(r, g) (r.g)
+define read(r, g) (r.g) //~ ERROR: the argument for `g` does not fit where macro `read` uses it
 
 method name_of_a_field(r: Ref)
   requires acc(r.f) && acc(r.g) && r.g == 1
@@ -76,48 +76,48 @@ adt List {
   Nil()
   Cons(head: Int)
 }
-define is_cons(Cons, l) (l.isCons)
+define is_cons(Cons, l) (l.isCons) //~ ERROR: assertion failed
 
 method part_of_a_name() {
-  assert is_cons(Nil, Nil()) //~ ERROR: assertion failed
+  assert is_cons(Nil, Nil())
 }
 
 // An argument that cannot stand where the parameter does is an error of the
 // member that uses the macro.
 method target_that_is_no_variable(y: Int) {
-  set(y + 1, 5) //~ ERROR: the argument for `x` does not fit where macro `set` uses it
+  set(y + 1, 5)
 }
 
 method field_that_is_no_name(r: Ref)
   requires acc(r.f)
 {
-  assert read(r, 1) == 1 //~ ERROR: the argument for `g` does not fit where macro `read` uses it
+  assert read(r, 1) == 1
 }
 
 method label_that_is_no_name(r: Ref)
   requires acc(r.f)
 {
-  assert since(1, r) == 1 //~ ERROR: the argument for `l` does not fit where macro `since` uses it
+  assert since(1, r) == 1
 }
 
 method unknown_field(r: Ref) {
-  assert read(r, nothing) == 1 //~ ERROR: unknown field `nothing`
+  assert read(r, nothing) == 1 //~ ERROR: cannot find the field `nothing`
 }
 
 method number_of_arguments() {
-  set(1) //~ ERROR: macro `set` expected 2 argument(s), found 1
+  set(1) //~ ERROR: `set` takes 2 arguments, not 1
 }
 
-define endless(x) (endless(x) + 1)
+define endless(x) (endless(x) + 1) //~ ERROR: macro `endless` uses itself
 
 method cycle() {
-  assert endless(1) == 1 //~ ERROR: cyclic macro expansion detected for `endless`
+  assert endless(1) == 1
 }
 
-define call_itself(h) (h(h))
+define call_itself(h) (h(h)) //~ ERROR: macro `call_itself` uses itself
 
 method cycle_through_an_argument() {
-  assert call_itself(call_itself) //~ ERROR: cyclic macro expansion detected for `call_itself`
+  assert call_itself(call_itself)
 }
 
 method macro_without_arguments() {
@@ -136,10 +136,10 @@ method statements_in_an_expression(y: Int) {
   assert set(y, 1) //~ ERROR: `set` stands for statements, not for an expression
 }
 
-define is_true(s) (s == true)
+define is_true(s) (s == true) //~ ERROR: `s` stands for statements, not for an expression
 
 method statements_as_an_argument(y: Int) {
-  assert is_true(set(y, 1)) //~ ERROR: `s` stands for statements, not for an expression
+  assert is_true(set(y, 1))
 }
 
 method nested() {
@@ -160,12 +160,12 @@ method annotation_on_nothing() {
 }
 
 method new_in_an_expression(y: Ref) {
-  assert new(f) == y //~ ERROR: unsupported pure expression: `new` that is not assigned
+  assert new(f) == y //~ ERROR: `new` is not allowed here
 }
 
 // `plus_two` has nothing to do with the function that its parameter is named after,
 // so its user verifies although the function is rejected.
-function rejected(): Int { no_such_name } //~ ERROR: Undefined variable: no_such_name
+function rejected(): Int { no_such_name } //~ ERROR: cannot find `no_such_name` in this scope
 define plus_two(rejected) (rejected + 2)
 
 method not_the_rejected_function() {

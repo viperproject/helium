@@ -10,5 +10,5 @@ function g(i: Int): Ref
 
 method receiver_call_precondition()
 {
-  inhale forall i: Int :: 0 <= i && i < 3 ==> acc(g(i).f) //~ ERROR: assertion failed
+  inhale forall i: Int :: 0 <= i && i < 3 ==> acc(g(i).f) //~ ERROR: the precondition of a called function may not hold
 }

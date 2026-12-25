@@ -1,3 +1,9 @@
+use std::collections::BTreeSet;
+
+use peg::error::ParseError;
+use peg::str::LineCol;
+
+use crate::message::Message;
 use crate::position::Position;
 use crate::viper::parsed::ast::*;
 
@@ -56,14 +62,14 @@ peg::parser! {
         /// and may contain `.`; the values are strings without escapes, non-empty
         /// after the whitespace Viper skips after the opening quote.
         rule annotation() -> Annotation
-            = quiet! { node(<"@" key:$(annotation_ident()) _ "(" _ values:(annotation_value() ** comma()) _ ")"
-                { move |pos| Annotation { pos, key: key.to_string(), values } }>) }
-            / expected!("annotation")
+            = node(<"@" key:$(annotation_ident()) _ "(" _ values:(annotation_value() ** comma()) _ ")"
+                { move |pos| Annotation { pos, key: key.to_string(), values } }>)
 
         /// An annotation name is not an identifier, so it may be, or contain,
         /// reserved words (`@old("..")`).
         rule annotation_ident()
-            = ['A'..='Z' | 'a'..='z' | '$' | '_'] ['0'..='9' | 'A'..='Z' | 'a'..='z' | '$' | '_' | '.']*
+            = quiet! { ['A'..='Z' | 'a'..='z' | '$' | '_'] ['0'..='9' | 'A'..='Z' | 'a'..='z' | '$' | '_' | '.']* }
+            / expected!("the name of an annotation")
 
         rule annotation_value() -> String = "\"" _ s:$((!"\"" [_])+) "\"" { s.to_string() }
 
@@ -75,7 +81,7 @@ peg::parser! {
 
         /// Types
 
-        rule type_() -> Type = node(<kind:type_kind() { move |pos| Type { pos, kind } }>)
+        pub(super) rule type_() -> Type = node(<kind:type_kind() { move |pos| Type { pos, kind } }>)
 
         rule type_kind() -> TypeKind
             =
@@ -204,7 +210,7 @@ peg::parser! {
             / kw(<"null">) { ExpKind::Const(ConstKind::Null) }
             / kw(<"result">) { ExpKind::Result }
             / kw(<"old">) _ i:("[" _ i:old_label() _ "]" {i})? _ "(" _ e:exp() _ ")" { ExpKind::Old(i, e) }
-            / kw(<"lhs">) _ "(" _ exp() _ ")" { ExpKind::Unsupported("lhs") }
+            / kw(<"lhs">) _ "(" _ exp() _ ")" { ExpKind::Unsupported("`lhs`") }
             / kw(<"none">) { ExpKind::Const(ConstKind::Real(num::BigInt::from(0).into())) }
             / kw(<"write">) { ExpKind::Const(ConstKind::Real(num::BigInt::from(1).into())) }
             / kw(<"epsilon">) { ExpKind::Const(ConstKind::Epsilon) }
@@ -213,10 +219,10 @@ peg::parser! {
             / "[" _ e:exp() _ "," _ f:exp() _ "]" { ExpKind::BinOp(BinOp::InhaleExhale, e, f)}
 
             / kw(<"unfolding">) _ acc:fold_target() _ kw(<"in">) _ e:exp() { ExpKind::Unfolding(acc, e) }
-            / kw(<"folding">) _ fold_target() _ kw(<"in">) _ exp() { ExpKind::Unsupported("folding") }
-            / kw(<"applying">) _ "(" _ exp() _ ")" _ kw(<"in">) _ exp() { ExpKind::Unsupported("applying") }
-            / kw(<"asserting">) _ "(" _ exp() _ ")" _ kw(<"in">) _ exp() { ExpKind::Unsupported("asserting") }
-            / kw(<"packaging">) _ "(" _ exp() _ ")" _ kw(<"in">) _ exp() { ExpKind::Unsupported("packaging") }
+            / kw(<"folding">) _ fold_target() _ kw(<"in">) _ exp() { ExpKind::Unsupported("`folding`") }
+            / kw(<"applying">) _ "(" _ exp() _ ")" _ kw(<"in">) _ exp() { ExpKind::Unsupported("`applying`") }
+            / kw(<"asserting">) _ "(" _ exp() _ ")" _ kw(<"in">) _ exp() { ExpKind::Unsupported("`asserting`") }
+            / kw(<"packaging">) _ "(" _ exp() _ ")" _ kw(<"in">) _ exp() { ExpKind::Unsupported("`packaging`") }
             / kw(<"forall">) _ args:(formal_arg() ++ comma()) _ "::" _ triggers:(trigger()**_) _ e:exp() { ExpKind::Quantifier(QuantifierKind::Forall, args, triggers, e) }
             / kw(<"exists">) _ args:(formal_arg() ++ comma()) _ "::" _ triggers:(trigger()**_) _ e:exp() { ExpKind::Quantifier(QuantifierKind::Exists, args, triggers, e) }
 
@@ -367,7 +373,7 @@ peg::parser! {
 
         rule block_exp() -> ExpBlock = node(<"{" _ body:exp() _ "}" { move |pos| Block { pos, body } }>)
 
-        rule statement() -> StatementKind
+        pub(super) rule statement() -> StatementKind
             = kw(<"assert">) _ e:exp() { StatementKind::Assert(e)}
             / kw(<"refute">) _ e:exp() { StatementKind::Refute(e)}
             / kw(<"assume">) _ e:exp() { StatementKind::Assume(e)}
@@ -383,13 +389,13 @@ peg::parser! {
             // Statements we do not implement. Each is parsed into an
             // `Unsupported` marker so the declaration containing it is reported
             // by name and the rest of the file still verifies.
-            / kw(<"package">) _ exp() opt(<block()>) { StatementKind::Unsupported("package") }
-            / kw(<"apply">) _ exp() { StatementKind::Unsupported("apply") }
-            / kw(<"quasihavocall">) _ (formal_arg() ++ comma()) _ "::" _ exp() { StatementKind::Unsupported("quasihavocall") }
-            / kw(<"quasihavoc">) _ exp() { StatementKind::Unsupported("quasihavoc") }
-            / kw(<"fresh">) _ (ident() ++ comma()) { StatementKind::Unsupported("fresh") }
-            / constraining_block() { StatementKind::Unsupported("constraining") }
-            / define() { StatementKind::Unsupported("local define") }
+            / kw(<"package">) _ exp() opt(<block()>) { StatementKind::Unsupported("`package`") }
+            / kw(<"apply">) _ exp() { StatementKind::Unsupported("`apply`") }
+            / kw(<"quasihavocall">) _ (formal_arg() ++ comma()) _ "::" _ exp() { StatementKind::Unsupported("`quasihavocall`") }
+            / kw(<"quasihavoc">) _ exp() { StatementKind::Unsupported("`quasihavoc`") }
+            / kw(<"fresh">) _ (ident() ++ comma()) { StatementKind::Unsupported("`fresh`") }
+            / constraining_block() { StatementKind::Unsupported("`constraining`") }
+            / define() { StatementKind::Unsupported("a local `define`") }
             // `a, b := e1, e2`: Viper binds several targets only from a method
             // call, so this is reported as unsupported rather than as a parse
             // error that names the comma.
@@ -441,7 +447,7 @@ peg::parser! {
         rule multi_assign_stmt() -> StatementKind =
             (assign_target() ++ comma()) _ ":=" _ e:(exp() ++ comma())
             {? if e.len() > 1 {
-                Ok(StatementKind::Unsupported("multi-target assignment from an expression"))
+                Ok(StatementKind::Unsupported("an assignment of expressions to several targets"))
             } else {
                 Err("a single right-hand side")
             } }
@@ -585,6 +591,78 @@ peg::parser! {
             }
 
 
+    }
+}
+
+/// Parse a whole file.
+pub fn parse(source: &str) -> Result<Program, Message> {
+    viper_parser::vpr_program(source).map_err(|error| {
+        let offset = error.location.offset;
+        let rest = &source[offset..];
+        let word = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'));
+        let length = match word.unwrap_or(rest.len()) {
+            0 => rest.chars().next().map_or(0, char::len_utf8),
+            word => word,
+        };
+        let expected = expected(error.expected.tokens().collect());
+        let (place, found) = match &rest[..length] {
+            // The last character, as no text is left.
+            "" => {
+                let before = source.trim_end();
+                let last = before.chars().next_back().map_or(0, char::len_utf8);
+                (
+                    before.len() - last..before.len(),
+                    "the end of the file".into(),
+                )
+            }
+            found => (offset..offset + length, format!("`{found}`")),
+        };
+        Message::error(format!("expected {expected}, found {found}"))
+            .at(Position::of(place))
+            .label(format!("expected {expected}"))
+    })
+}
+
+/// What the parser could have read, in words. `tokens` is everything it tried, which for
+/// an expression are dozens of tokens. The grammar itself says which they are: all that
+/// it tries at the start of one.
+fn expected(tokens: BTreeSet<&str>) -> String {
+    fn tried<T>(result: Result<T, ParseError<LineCol>>) -> BTreeSet<&'static str> {
+        let error = result.err().expect("no Viper is written like this");
+        error.expected.tokens().collect()
+    }
+    // A statement can start with an expression, so it comes first.
+    let kinds = [
+        ("a declaration", tried(viper_parser::vpr_program("?"))),
+        ("a statement", tried(viper_parser::statement("?"))),
+        ("an expression", tried(viper_parser::exp("?"))),
+        ("a type", tried(viper_parser::type_("?"))),
+        // `?` is an operator itself.
+        ("an operator", tried(viper_parser::exp("1 #"))),
+    ];
+    let mut words = Vec::new();
+    let mut rest = tokens.clone();
+    rest.remove(r#"" ""#);
+    for (kind, mut starts) in kinds {
+        starts.remove("EOF");
+        if starts.is_subset(&tokens) && !starts.is_disjoint(&rest) {
+            rest.retain(|token| !starts.contains(token));
+            words.push(kind.to_string());
+        }
+    }
+    // The parser quotes what is written like this, and names the rest.
+    words.extend(rest.iter().map(|token| {
+        let quoted = token.strip_prefix('"').and_then(|t| t.strip_suffix('"'));
+        match quoted {
+            Some(text) => format!("`{}`", text.replace(r#"\""#, "\"").replace(r"\\", r"\")),
+            None if *token == "EOF" => "the end of the file".to_string(),
+            None => token.to_string(),
+        }
+    }));
+    let last = words.pop().unwrap_or_default();
+    match words.as_slice() {
+        [] => last,
+        _ => format!("{} or {last}", words.join(", ")),
     }
 }
 
@@ -901,7 +979,7 @@ fn local_define_is_unsupported() {
         panic!("expected a method");
     };
     let body = format!("{:?}", m.body);
-    assert!(body.contains("Unsupported(\"local define\")"), "{body}");
+    assert!(body.contains("Unsupported(\"a local `define`\")"), "{body}");
 }
 
 /// `return` and `havoc` are not Viper keywords (VerCors names a variable
@@ -973,11 +1051,11 @@ fn keyword_constructs_parse() {
     ));
     assert_eq!(
         parse("applying (true --* true) in true"),
-        ExpKind::Unsupported("applying")
+        ExpKind::Unsupported("`applying`")
     );
     assert_eq!(
         parse("asserting (x > 0) in x"),
-        ExpKind::Unsupported("asserting")
+        ExpKind::Unsupported("`asserting`")
     );
     viper_parser::vpr_program(
         "domain D interpretation (SMTLIB: \"Int\") {
@@ -1532,4 +1610,27 @@ fn annotations_are_kept_on_members_and_statements() {
             "method"
         ]
     );
+}
+
+#[test]
+fn an_error_says_what_is_expected() {
+    let cases = [
+        ("method m() { assert }", "expected an expression, found `}`"),
+        (
+            "method m() { x = 1 }",
+            "expected a statement, an operator, `,`, `:=`, `;` or `}`, found `=`",
+        ),
+        (
+            "method m() { assert (1 y) }",
+            "expected an operator, `)` or `:`, found `y`",
+        ),
+        ("@name(x) method m()", "expected `)` or `\"`, found `x`"),
+        (
+            "method m() { assert 1 == 1",
+            "expected a statement, an operator, `;` or `}`, found the end of the file",
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(parse(source).unwrap_err().text, expected, "{source}");
+    }
 }

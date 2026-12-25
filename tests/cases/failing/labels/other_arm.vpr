@@ -7,6 +7,6 @@ method m(x: Ref, c: Bool)
   if (c) {
     label l
   } else {
-    assert old[l](x.f) == x.f //~ ERROR: side condition may not hold: label may not have been reached
+    assert old[l](x.f) == x.f //~ ERROR: label may not have been reached
   }
 }

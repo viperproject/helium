@@ -78,7 +78,7 @@ method anExhaleOnABranch(x: Ref, y: Ref, b: Bool, c: Bool)
 
 method aPostcondition(x: Ref, y: Ref, b: Bool)
   ensures b ==> acc(y.f, 1/2)
-  ensures false //~ ERROR: assertion failed: a postcondition may not hold
+  ensures false //~ ERROR: a postcondition may not hold
 {
   inhale acc(x.f, 1/2) && x.f == 1
   if (!b) { exhale acc(x.f, 1/2) }

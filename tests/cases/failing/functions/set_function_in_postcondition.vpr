@@ -8,7 +8,7 @@ function comp(X: Set[Ref]): Int
 method changes(y: Ref)
   requires acc(y.f)
   ensures acc(y.f)
-  ensures comp(Set(y)) == old(comp(Set(y))) //~ ERROR: assertion failed: a postcondition may not hold
+  ensures comp(Set(y)) == old(comp(Set(y))) //~ ERROR: a postcondition may not hold
 {
   y.f := y.f + 1
 }
@@ -16,6 +16,6 @@ method changes(y: Ref)
 method anotherLocation(x: Ref, y: Ref)
   requires acc(x.f) && acc(y.f)
   ensures acc(x.f) && acc(y.f)
-  ensures comp(Set(x)) == comp(Set(y)) //~ ERROR: assertion failed: a postcondition may not hold
+  ensures comp(Set(x)) == comp(Set(y)) //~ ERROR: a postcondition may not hold
 {
 }

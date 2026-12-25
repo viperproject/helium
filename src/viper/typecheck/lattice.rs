@@ -75,7 +75,7 @@ pub const ELEMENT: usize = 3;
 
 /// Why a meet or construction failed. Kept structural (not a message) so the
 /// clashing types can be named once an interner is at hand — see
-/// `TypeError::with_names`.
+/// `TypeError::explain`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TcTypeErr {
     /// Two variants that have no common subtype.

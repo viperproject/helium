@@ -60,7 +60,7 @@ method takes(x: Ref, b: Bool)
 
 method gives_nothing(x: Ref)
 {
-  takes(x, false) //~ ERROR: assertion failed
+  takes(x, false) //~ ERROR: the precondition of `takes` may not hold
 }
 
 method gives_what_is_not_held(x: Ref)
@@ -73,7 +73,7 @@ method takes_a_share(x: Ref, p: Perm)
 
 method gives_none(x: Ref)
 {
-  takes_a_share(x, none) //~ ERROR: assertion failed
+  takes_a_share(x, none) //~ ERROR: the precondition of `takes_a_share` may not hold
 }
 
 predicate Outer(x: Ref, i: Int, b: Bool) {

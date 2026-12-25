@@ -3,7 +3,7 @@
 
 method max_element(s: Seq[Int]) returns (m: Int)
   requires |s| > 1
-  ensures forall i: Int :: { s[i] } 0 <= i && i < |s| ==> s[i] <= m //~ ERROR: assertion failed
+  ensures forall i: Int :: { s[i] } 0 <= i && i < |s| ==> s[i] <= m //~ ERROR: a postcondition may not hold
 {
   m := s[1]
   var i: Int := 2

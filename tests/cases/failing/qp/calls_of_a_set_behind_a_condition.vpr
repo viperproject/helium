@@ -39,7 +39,7 @@ function footprint(b: Bool): Int
 
 function false_postcondition(b: Bool): Int
   requires b ==> (forall i: Int :: { loc(i) } i > 0 ==> acc(loc(i).f, half(b)))
-  ensures b //~ ERROR: assertion failed
+  ensures b //~ ERROR: a postcondition may not hold
 { b ? loc(5).f : 0 }
 
 method takes(b: Bool)
@@ -117,7 +117,7 @@ method call_proves_its_precondition(b: Bool)
   requires forall i: Int :: { loc(i) } acc(loc(i).f)
 {
   var r: Ref := loc(7)
-  takes(b) //~ ERROR: assertion failed
+  takes(b) //~ ERROR: the precondition of `takes` may not hold
 }
 
 method takes_above(b: Bool)
@@ -128,19 +128,19 @@ method call_proves_its_precondition_by_a_body(b: Bool)
   requires forall i: Int :: { loc(i) } acc(loc(i).f)
 {
   var r: Ref := loc(5)
-  takes_above(b) //~ ERROR: assertion failed
+  takes_above(b) //~ ERROR: the precondition of `takes_above` may not hold
 }
 
 method fold_proves_its_body(b: Bool)
   requires forall i: Int :: { loc(i) } acc(loc(i).f)
 {
   var r: Ref := loc(7)
-  fold After(b) //~ ERROR: assertion failed
+  fold After(b) //~ ERROR: the body of `After` may not hold
 }
 
 method postcondition_proves_itself(b: Bool)
   requires forall i: Int :: { loc(i) } acc(loc(i).f)
-  ensures b && (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f)) //~ ERROR: assertion failed
+  ensures b && (forall i: Int :: { loc(i) } in_set(i, b) ==> acc(loc(i).f)) //~ ERROR: a postcondition may not hold
 {
   var r: Ref := loc(7)
 }

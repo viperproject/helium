@@ -1,6 +1,8 @@
 use std::fmt;
 
 use crate::dhash::{HashMap, HashSet};
+use crate::message::Message;
+use crate::position::Position;
 
 use indexmap::IndexMap;
 use lasso::Spur;
@@ -144,25 +146,6 @@ impl GlobalSignature {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DuplicateGlobalError {
-    pub name: String,
-    pub this: GlobalKind,
-    pub other: GlobalKind,
-}
-
-impl fmt::Display for DuplicateGlobalError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "Duplicate global definition: `{}` is defined as {}, but was already defined as {}",
-            self.name, self.this, self.other
-        )
-    }
-}
-
-impl std::error::Error for DuplicateGlobalError {}
-
 #[derive(Debug, Clone, Default)]
 pub struct Globals {
     /// Every global that has a [`GlobalSignature`], by name, in declaration order.
@@ -202,16 +185,37 @@ impl Globals {
     }
 }
 
+/// A name that is declared, for the check that none is declared twice.
+#[derive(Debug, Clone, Copy)]
+struct Declared {
+    name: Spur,
+    kind: GlobalKind,
+    position: Position,
+}
+
+impl Declared {
+    fn new(name: &IdnDecl, kind: GlobalKind) -> Self {
+        Self {
+            name: name.0.id(),
+            kind,
+            position: name.0.pos,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GlobalsCollector<'i> {
     interner: &'i Interner,
     globals: Globals,
+    /// Where each name of `globals` is declared.
+    positions: HashMap<Spur, Position>,
     /// Named domain axioms. Global identifiers in Viper, unique program-wide.
     axiom_names: HashSet<Spur>,
-    /// Every ADT's type parameters. Scoped to their ADT, but like a local they
-    /// may not reuse a global name.
-    adt_type_params: Vec<Spur>,
-    errors: Vec<DuplicateGlobalError>,
+    /// The names that have no signature: those of axioms, the fields of the ADTs, and
+    /// their type parameters. These are scoped to their ADT, but like a local they may
+    /// not reuse a global name.
+    others: Vec<Declared>,
+    errors: Vec<Message>,
 }
 
 impl<'i> GlobalsCollector<'i> {
@@ -219,39 +223,27 @@ impl<'i> GlobalsCollector<'i> {
         Self {
             interner,
             globals: Globals::default(),
+            positions: HashMap::default(),
             axiom_names: HashSet::default(),
-            adt_type_params: Vec::new(),
+            others: Vec::new(),
             errors: Vec::new(),
         }
     }
 
-    pub fn finalize(mut self) -> Result<Globals, Vec<DuplicateGlobalError>> {
+    pub fn finalize(mut self) -> Result<Globals, Vec<Message>> {
         // The names outside `Globals::signatures` clash with any global declared
         // anywhere in the file, so they can only be checked once all are in.
-        let mut late: Vec<(Spur, GlobalKind)> = Vec::new();
-        late.extend(
-            self.globals
-                .dtor_by_name
-                .keys()
-                .map(|&f| (f, GlobalKind::AdtField)),
-        );
-        late.extend(self.axiom_names.iter().map(|&a| (a, GlobalKind::Axiom)));
-        late.extend(
-            self.adt_type_params
-                .iter()
-                .map(|&t| (t, GlobalKind::TypeParam)),
-        );
-        for (id, this) in late {
-            let other = match self.globals.resolve(id) {
-                Some(sig) => sig.kind(),
-                None if this == GlobalKind::Axiom
-                    && self.globals.dtor_by_name.contains_key(&id) =>
-                {
-                    GlobalKind::AdtField
-                }
-                None => continue,
-            };
-            self.duplicate(id, this, other);
+        let others = std::mem::take(&mut self.others);
+        for &this in &others {
+            if let Some(first) = self.global(this.name) {
+                self.duplicate(this, first);
+            } else if this.kind == GlobalKind::Axiom
+                && self.globals.dtor_by_name.contains_key(&this.name)
+            {
+                let field = |o: &&Declared| o.name == this.name && o.kind == GlobalKind::AdtField;
+                let field = *others.iter().find(field).expect("it is noted there");
+                self.duplicate(this, field);
+            }
         }
         if self.errors.is_empty() {
             Ok(self.globals)
@@ -260,20 +252,41 @@ impl<'i> GlobalsCollector<'i> {
         }
     }
 
-    fn duplicate(&mut self, id: Spur, this: GlobalKind, other: GlobalKind) {
-        self.errors.push(DuplicateGlobalError {
-            name: self.interner.resolve(&id).to_string(),
-            this,
-            other,
-        });
+    /// The declaration of the global `name`.
+    fn global(&self, name: Spur) -> Option<Declared> {
+        Some(Declared {
+            name,
+            kind: self.globals.resolve(name)?.kind(),
+            position: self.positions[&name],
+        })
+    }
+
+    fn duplicate(&mut self, this: Declared, first: Declared) {
+        let name = self.interner.resolve(&this.name);
+        let error = Message::error(format!("the name `{name}` is declared twice"))
+            .at(this.position)
+            .label(format!("declared again as {}", this.kind))
+            .context(first.position, format!("first declared as {}", first.kind));
+        self.errors.push(error);
+    }
+
+    /// Notes a name without a signature, an error if it stands `again` in its scope.
+    fn register_other(&mut self, name: &IdnDecl, kind: GlobalKind, again: bool) {
+        let this = Declared::new(name, kind);
+        let same = |o: &&Declared| o.name == this.name && o.kind == kind;
+        if again && let Some(&first) = self.others.iter().rfind(same) {
+            self.duplicate(this, first);
+        }
+        self.others.push(this);
     }
 
     fn register(&mut self, name: &IdnDecl, sig: GlobalSignature) {
-        let id = name.0.id();
-        if let Some(other) = self.globals.resolve(id) {
-            self.duplicate(id, sig.kind(), other.kind());
+        let this = Declared::new(name, sig.kind());
+        if let Some(first) = self.global(this.name) {
+            self.duplicate(this, first);
         } else {
-            self.globals.signatures.insert(id, sig);
+            self.positions.insert(this.name, this.position);
+            self.globals.signatures.insert(this.name, sig);
         }
     }
 }
@@ -338,11 +351,8 @@ impl AstVisitor for GlobalsCollector<'_> {
     fn visit_adt(&mut self, adt: &super::Adt) {
         let mut seen = HashSet::default();
         for p in &adt.params {
-            let id = p.0.id();
-            if !seen.insert(id) {
-                self.duplicate(id, GlobalKind::TypeParam, GlobalKind::TypeParam);
-            }
-            self.adt_type_params.push(id);
+            let again = !seen.insert(p.0.id());
+            self.register_other(p, GlobalKind::TypeParam, again);
         }
         let params = adt.params.iter().map(|p| p.0.id()).collect();
         self.register(&adt.name, GlobalSignature::Adt(params));
@@ -368,14 +378,14 @@ impl AstVisitor for GlobalsCollector<'_> {
         for field in adt_cons.destructors() {
             let field_spur = field.idn.0.id();
             let owners = self.globals.dtor_by_name.entry(field_spur).or_default();
-            if owners.iter().any(|d| d.adt == adt) {
-                self.duplicate(field_spur, GlobalKind::AdtField, GlobalKind::AdtField);
-                continue;
+            let again = owners.iter().any(|d| d.adt == adt);
+            if !again {
+                owners.push(DtorInfo {
+                    adt,
+                    ty: Type::lower(&field.ty, &type_params),
+                });
             }
-            owners.push(DtorInfo {
-                adt,
-                ty: Type::lower(&field.ty, &type_params),
-            });
+            self.register_other(&field.idn, GlobalKind::AdtField, again);
         }
         self.register(
             &adt_cons.signature.name,
@@ -389,10 +399,8 @@ impl AstVisitor for GlobalsCollector<'_> {
             // An axiom is not a callable global, but its name is an identifier.
             super::DomainElementKind::Axiom(ax) => {
                 if let Some(name) = &ax.name {
-                    let id = name.0.id();
-                    if !self.axiom_names.insert(id) {
-                        self.duplicate(id, GlobalKind::Axiom, GlobalKind::Axiom);
-                    }
+                    let again = !self.axiom_names.insert(name.0.id());
+                    self.register_other(name, GlobalKind::Axiom, again);
                 }
                 return;
             }
@@ -425,7 +433,7 @@ mod tests {
         visit::{AstVisitor, AstVisitorMut},
     };
 
-    fn collect(input: &str) -> Result<Globals, Vec<DuplicateGlobalError>> {
+    fn collect(input: &str) -> Result<Globals, Vec<Message>> {
         let mut program = viper_parser::vpr_program(input).expect("parse failed");
         let mut ident_collector = IdentCollector::default();
         ident_collector.visit(&mut program);
@@ -435,10 +443,15 @@ mod tests {
         collector.finalize()
     }
 
-    fn assert_duplicate(input: &str, name: &str, this: GlobalKind) {
+    fn assert_duplicate(input: &str, name: &str, this: GlobalKind, first: GlobalKind) {
         let errs = collect(input).expect_err("expected a duplicate identifier");
+        let expected = |e: &Message| {
+            e.text == format!("the name `{name}` is declared twice")
+                && e.place.label == format!("declared again as {this}")
+                && e.context[0].label == format!("first declared as {first}")
+        };
         assert!(
-            errs.iter().any(|e| e.name == name && e.this == this),
+            errs.iter().any(expected),
             "{input}: unexpected errors {errs:?}"
         );
     }
@@ -453,8 +466,14 @@ mod tests {
              s_Projection_dis26_cons__a1(s_Projection_dis26_0: Bool)\n}",
             "s_Projection_dis26_0",
             GlobalKind::AdtField,
+            GlobalKind::AdtField,
         );
-        assert_duplicate("adt A { A1(f: Int, f: Int) }", "f", GlobalKind::AdtField);
+        assert_duplicate(
+            "adt A { A1(f: Int, f: Int) }",
+            "f",
+            GlobalKind::AdtField,
+            GlobalKind::AdtField,
+        );
     }
 
     #[test]
@@ -479,16 +498,7 @@ mod tests {
             ("adt A { A1(A: Int) }", "A", GlobalKind::Adt),
             ("adt A { f(f: Int) }", "f", GlobalKind::AdtConstructor),
         ] {
-            let errs = collect(src).expect_err("expected a duplicate identifier");
-            let expected = DuplicateGlobalError {
-                name: name.to_string(),
-                this: GlobalKind::AdtField,
-                other,
-            };
-            assert!(
-                errs.contains(&expected),
-                "{src}: unexpected errors {errs:?}"
-            );
+            assert_duplicate(src, name, GlobalKind::AdtField, other);
         }
     }
 
@@ -504,11 +514,13 @@ mod tests {
              domain E { function e(): Int  axiom a { e() == 0 } }",
             "a",
             GlobalKind::Axiom,
+            GlobalKind::Axiom,
         );
         assert_duplicate(
             "function f(): Int\ndomain D { function d(): Int  axiom f { d() == 0 } }",
             "f",
             GlobalKind::Axiom,
+            GlobalKind::Function,
         );
         // Unnamed axioms take no name.
         assert!(collect("domain D { function d(): Int  axiom { true } axiom { true } }").is_ok());
@@ -516,11 +528,17 @@ mod tests {
 
     #[test]
     fn adt_type_parameter_clashes_are_duplicates() {
-        assert_duplicate("adt A[T, T] { A1(x: T) }", "T", GlobalKind::TypeParam);
+        assert_duplicate(
+            "adt A[T, T] { A1(x: T) }",
+            "T",
+            GlobalKind::TypeParam,
+            GlobalKind::TypeParam,
+        );
         assert_duplicate(
             "function T(): Int\nadt A[T] { A1(x: T) }",
             "T",
             GlobalKind::TypeParam,
+            GlobalKind::Function,
         );
         // Each ADT scopes its own parameters.
         assert!(collect("adt A[T] { A1(x: T) }\nadt B[T] { B1(y: T) }").is_ok());

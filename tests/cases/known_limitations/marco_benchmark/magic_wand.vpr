@@ -9,6 +9,6 @@ method m(x: Ref)
   requires acc(x.f)
   ensures acc(x.f)
 {
-  package acc(x.f) --* acc(x.f) //~ ERROR: unsupported construct: package
+  package acc(x.f) --* acc(x.f) //~ ERROR: `package` is not supported
   apply acc(x.f) --* acc(x.f)
 }

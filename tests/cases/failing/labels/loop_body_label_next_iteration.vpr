@@ -12,7 +12,7 @@ method m(x: Ref, n: Int)
   if (i >= n) {
     goto out
   }
-  assert i > 0 ==> old[body](x.f) == old[body](x.f) //~ ERROR: unknown identifier: body
+  assert i > 0 ==> old[body](x.f) == old[body](x.f) //~ ERROR: the label `body` is not reached before this
   label body
   x.f := x.f + 1
   i := i + 1

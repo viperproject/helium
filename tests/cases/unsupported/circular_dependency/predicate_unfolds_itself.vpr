@@ -9,7 +9,7 @@ predicate list(this: Ref) {
   (this.next != null ==> acc(list(this.next)))
 }
 
-predicate sorted(this: Ref) { //~ ERROR: unsupported: circular dependency: `sorted`
+predicate sorted(this: Ref) { //~ ERROR: a circular dependency of `sorted` is not supported
   acc(this.data) && acc(this.next) &&
   (this.next != null ==>
     acc(sorted(this.next)) &&

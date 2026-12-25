@@ -147,25 +147,25 @@ method besideMoreUnderACondition(x: Ref, y: Ref, b: Bool)
 }
 
 method insideAnUnfoldingOfAContract(x: Ref, y: Ref, b: Bool) //~ NOTE: depends on `insideAnUnfoldingOfAContract#requires`, which was not verified
-  requires (b ==> acc(x.f, 1/4)) && Two(x, y) && (unfolding Two(x, y) in body(x != y)) //~ ERROR: assertion failed
+  requires (b ==> acc(x.f, 1/4)) && Two(x, y) && (unfolding Two(x, y) in body(x != y)) //~ ERROR: the precondition of `body` may not hold
 {
 }
 
 // What is held beside `Two` depends on the condition under which it is opened: nothing,
 // just the rest of a whole, or too much under `c` only.
 method eitherOneInAContract(x: Ref, y: Ref, b: Bool) //~ NOTE: depends on `eitherOneInAContract#requires`, which was not verified
-  requires b ? acc(x.f) : (Two(x, y) && (unfolding Two(x, y) in body(x != y))) //~ ERROR: assertion failed
+  requires b ? acc(x.f) : (Two(x, y) && (unfolding Two(x, y) in body(x != y))) //~ ERROR: the precondition of `body` may not hold
 {
 }
 
 method bothInAContract(x: Ref, y: Ref, b: Bool) //~ NOTE: depends on `bothInAContract#requires`, which was not verified
-  requires b ==> acc(x.f, 1/12) && Two(x, y) && (unfolding Two(x, y) in body(x != y)) //~ ERROR: assertion failed
+  requires b ==> acc(x.f, 1/12) && Two(x, y) && (unfolding Two(x, y) in body(x != y)) //~ ERROR: the precondition of `body` may not hold
 {
 }
 
 method underAnotherCondition(x: Ref, y: Ref, b: Bool, c: Bool) //~ NOTE: depends on `underAnotherCondition#requires`, which was not verified
   requires b ==> (c ==> acc(x.f, 1/4)) && Two(x, y)
-  requires b ==> (unfolding Two(x, y) in body(x != y)) //~ ERROR: assertion failed
+  requires b ==> (unfolding Two(x, y) in body(x != y)) //~ ERROR: the precondition of `body` may not hold
 {
 }
 

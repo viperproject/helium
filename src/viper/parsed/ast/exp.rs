@@ -115,7 +115,7 @@ pub enum ExpKind {
     /// declaration containing it can be reported as unsupported instead of
     /// taking the whole file down with a parse error. Carries the construct's
     /// name (`Set`, `lhs`, `folding`, ...). Never lowered: typecheck turns it
-    /// into `TypeError::Unsupported`.
+    /// into an unsupported message.
     Unsupported(&'static str),
 }
 

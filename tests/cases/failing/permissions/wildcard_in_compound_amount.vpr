@@ -9,11 +9,11 @@ field f: Int
 method cond(s: Set[Ref], b: Bool)
   requires forall x: Ref :: x in s ==> acc(x.f)
 {
-  exhale forall x: Ref :: x in s ==> acc(x.f, b ? wildcard : none) //~ ERROR: `wildcard` occurs inside a compound expression
+  exhale forall x: Ref :: x in s ==> acc(x.f, b ? wildcard : none) //~ ERROR: `wildcard` can only be the whole amount
 }
 
 method sum(s: Set[Ref])
   requires forall x: Ref :: x in s ==> acc(x.f)
 {
-  exhale forall x: Ref :: x in s ==> acc(x.f, wildcard + 1/2) //~ ERROR: `wildcard` occurs inside a compound expression
+  exhale forall x: Ref :: x in s ==> acc(x.f, wildcard + 1/2) //~ ERROR: `wildcard` can only be the whole amount
 }

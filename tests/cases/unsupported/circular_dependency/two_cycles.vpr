@@ -1,23 +1,23 @@
-// Two independent cycles, `even`/`odd` and `sorted`. Each declaration names
-// only the cycle it is on.
+// Two independent cycles, `even`/`odd` and `sorted`. Each has a message
+// of its own.
 field data: Int
 field next: Ref
 
-predicate even(this: Ref) { //~ ERROR: unsupported: circular dependency: `even`, `odd`
+predicate even(this: Ref) { //~ ERROR: a circular dependency of `even`, `odd` is not supported
   acc(this.data) && acc(this.next) &&
   (this.next != null ==>
     acc(odd(this.next)) &&
     unfolding acc(odd(this.next)) in this.next.data == this.data + 1)
 }
 
-predicate odd(this: Ref) { //~ ERROR: unsupported: circular dependency: `even`, `odd`
+predicate odd(this: Ref) {
   acc(this.data) && acc(this.next) &&
   (this.next != null ==>
     acc(even(this.next)) &&
     unfolding acc(even(this.next)) in this.next.data == this.data + 1)
 }
 
-predicate sorted(this: Ref) { //~ ERROR: unsupported: circular dependency: `sorted`
+predicate sorted(this: Ref) { //~ ERROR: a circular dependency of `sorted` is not supported
   acc(this.data) && acc(this.next) &&
   (this.next != null ==>
     acc(sorted(this.next)) &&

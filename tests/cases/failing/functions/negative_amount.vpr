@@ -5,39 +5,39 @@ field f: Int
 predicate P(x: Ref) { acc(x.f) }
 
 function field_amount(x: Ref, p: Perm): Int //~ NOTE: depends on `field_amount#requires`, which was not verified
-  requires acc(x.f, p) //~ ERROR: side condition may not hold: permission may be negative
+  requires acc(x.f, p) //~ ERROR: permission may be negative
 { 0 }
 
 function predicate_amount(x: Ref, p: Perm): Int //~ NOTE: depends on `predicate_amount#requires`, which was not verified
-  requires acc(P(x), p) //~ ERROR: side condition may not hold: permission may be negative
+  requires acc(P(x), p) //~ ERROR: permission may be negative
 { 0 }
 
 function without_body(x: Ref, p: Perm): Int
-  requires acc(x.f, p) //~ ERROR: side condition may not hold: permission may be negative
+  requires acc(x.f, p) //~ ERROR: permission may be negative
 
 function computed(x: Ref): Int //~ NOTE: depends on `computed#requires`, which was not verified
-  requires acc(x.f, 1/4 - 1/2) //~ ERROR: side condition may not hold: permission may be negative
+  requires acc(x.f, 1/4 - 1/2) //~ ERROR: permission may be negative
 { 0 }
 
 function quantified(s: Set[Ref], p: Perm): Int //~ NOTE: depends on `quantified#requires`, which was not verified
-  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, p) //~ ERROR: side condition may not hold: permission may be negative
+  requires forall x: Ref :: { x in s } x in s ==> acc(x.f, p) //~ ERROR: permission may be negative
 { 0 }
 
 function one_branch(x: Ref, p: Perm, b: Bool): Int //~ NOTE: depends on `one_branch#requires`, which was not verified
   requires b ? p >= none : true
-  requires b ? acc(x.f, p) : acc(x.f, p) //~ ERROR: side condition may not hold: permission may be negative
+  requires b ? acc(x.f, p) : acc(x.f, p) //~ ERROR: permission may be negative
 { 0 }
 
 // Conditions are read from left to right: this one comes too late.
 function condition_after(x: Ref, p: Perm): Int //~ NOTE: depends on `condition_after#requires`, which was not verified
-  requires acc(x.f, p) //~ ERROR: side condition may not hold: permission may be negative
+  requires acc(x.f, p) //~ ERROR: permission may be negative
   requires p >= none
 { 0 }
 
 function opened(x: Ref, p: Perm): Int
   requires acc(P(x))
 {
-  unfolding acc(P(x), p) in 0 //~ ERROR: side condition may not hold: permission may be negative
+  unfolding acc(P(x), p) in 0 //~ ERROR: permission may be negative
 }
 
 function with_condition(x: Ref, p: Perm): Int
@@ -46,5 +46,5 @@ function with_condition(x: Ref, p: Perm): Int
 
 method call(x: Ref) {
   var a: Int
-  a := with_condition(x, none - write) //~ ERROR: assertion failed
+  a := with_condition(x, none - write) //~ ERROR: the precondition of `with_condition` may not hold
 }

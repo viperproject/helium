@@ -8,7 +8,7 @@ method alias(x: Ref, y: Ref)
 }
 
 method negative(x: Ref) {
-  assert acc(x.f, none - write) //~ ERROR: side condition may not hold: permission may be negative
+  assert acc(x.f, none - write) //~ ERROR: permission may be negative
 }
 
 method spent(x: Ref)

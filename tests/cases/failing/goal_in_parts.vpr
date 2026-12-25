@@ -4,7 +4,7 @@ function r(h: Int): Int { h == 0 ? 0 : h == 1 ? 4 : 2 }
 function last(h: Int): Int
   ensures h == 0 ==> result == 0
   ensures h == 1 ==> result == 4
-  ensures h == 2 ==> result == 4 //~ ERROR: assertion failed: a postcondition may not hold
+  ensures h == 2 ==> result == 4 //~ ERROR: a postcondition may not hold
 {
   h == 0 ? 0 : h == 1 ? 4 : 16
 }
@@ -206,7 +206,7 @@ method clauses_that_share(a: Bool, b: Bool, i: Int, j: Int, k: Int, n: Int)
   requires a ==> i == j
   requires b ==> i == k
   ensures a ==> 0 <= i && i < n
-  ensures b ==> 0 <= i && i < n //~ ERROR: assertion failed: a postcondition may not hold
+  ensures b ==> 0 <= i && i < n //~ ERROR: a postcondition may not hold
 {
 }
 
@@ -229,5 +229,5 @@ function sized(c: Bool, h: Int, x: Int): Int
 method contract_in_an_expression(b: Bool, c: Bool, h: Int, x: Int)
   requires c ==> x == r(h)
 {
-  var y: Int := b ? sized(true, h, x) : 0 //~ ERROR: assertion failed
+  var y: Int := b ? sized(true, h, x) : 0 //~ ERROR: the precondition of `sized` may not hold
 }

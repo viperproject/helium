@@ -1,6 +1,6 @@
 use crate::dhash::HashMap;
-use crate::position::Position;
-use std::fmt;
+use crate::message::{Message, wrong_number};
+use crate::position::{Expansions, Position, Shift};
 
 use lasso::Spur;
 
@@ -10,63 +10,15 @@ use crate::viper::{
     units::unit_name_interned, visit::AstVisitorMut,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MacroResolutionError {
-    CyclicMacroExpansion(String),
-    ArityMismatch {
-        name: String,
-        expected: usize,
-        found: usize,
-    },
-    WithoutArguments(String),
-    StatementsInExpression(String),
-    ArgumentDoesNotFit {
-        parameter: String,
-        name: String,
-    },
-}
-
-impl fmt::Display for MacroResolutionError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            MacroResolutionError::CyclicMacroExpansion(name) => {
-                write!(f, "cyclic macro expansion detected for `{name}`")
-            }
-            MacroResolutionError::ArityMismatch {
-                name,
-                expected,
-                found,
-            } => {
-                write!(
-                    f,
-                    "macro `{name}` expected {expected} argument(s), found {found}"
-                )
-            }
-            MacroResolutionError::WithoutArguments(name) => {
-                write!(f, "macro `{name}` is used without its arguments")
-            }
-            MacroResolutionError::StatementsInExpression(name) => {
-                write!(f, "`{name}` stands for statements, not for an expression")
-            }
-            MacroResolutionError::ArgumentDoesNotFit { parameter, name } => {
-                write!(
-                    f,
-                    "the argument for `{parameter}` does not fit where macro `{name}` uses it"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for MacroResolutionError {}
-
 /// Replaces every use of a macro by the macro's body and drops the definitions.
 /// This comes before the names are resolved, so an argument can be the name of
-/// anything. The first error of each declaration comes with its name.
+/// anything. There is at most one error for each declaration. The uses are added to
+/// `expansions`, for the positions in `program` and in the errors.
 pub fn inline_macros(
     program: &mut Program,
     interner: &Interner,
-) -> Result<(), Vec<(String, MacroResolutionError)>> {
+    expansions: &mut Expansions,
+) -> Result<(), Vec<Message>> {
     let mut macros = HashMap::default();
     program.0.retain(|decl| {
         let Declaration::Define(define) = decl else {
@@ -79,6 +31,7 @@ pub fn inline_macros(
     let mut expander = MacroExpander {
         interner,
         macros: &macros,
+        expansions,
         stack: Vec::new(),
         error: None,
     };
@@ -86,7 +39,7 @@ pub fn inline_macros(
     for decl in &mut program.0 {
         expander.visit(decl);
         if let Some(error) = expander.error.take() {
-            errors.push((unit_name_interned(decl, interner), error));
+            errors.push(error.about(unit_name_interned(decl, interner)));
         }
     }
     if errors.is_empty() {
@@ -101,11 +54,12 @@ pub fn inline_macros(
 struct MacroExpander<'m> {
     interner: &'m Interner,
     macros: &'m HashMap<Spur, Define>,
+    expansions: &'m mut Expansions,
     /// The macros whose bodies are walked. The parameters in scope are those of the
     /// last.
     stack: Vec<Use>,
     /// The first error in the declaration. Nothing is expanded after it.
-    error: Option<MacroResolutionError>,
+    error: Option<Message>,
 }
 
 /// A use of a macro.
@@ -118,18 +72,17 @@ struct Use {
     /// expands to depends only on the macro and on these. So a use inside one with the
     /// same two would never end, and any other expansion does.
     macro_arguments: Vec<Option<Spur>>,
-    /// Where it is used. Everything in the body is reported there, except for the
-    /// arguments, which keep their own positions.
-    pos: Position,
+    /// What moves a position in the body into this expansion. The arguments keep their own.
+    shift: Shift,
 }
 
 impl MacroExpander<'_> {
-    fn error(&mut self, error: MacroResolutionError) {
+    fn error(&mut self, error: Message) {
         self.error.get_or_insert(error);
     }
 
-    fn text(&self, name: Spur) -> String {
-        self.interner.resolve(&name).to_string()
+    fn text(&self, name: Spur) -> &str {
+        self.interner.resolve(&name)
     }
 
     /// The argument for `name`, if it is a parameter of the macro at hand.
@@ -143,6 +96,7 @@ impl MacroExpander<'_> {
         let Some(argument) = self.argument(name.id()) else {
             return self.visit(&mut name.pos);
         };
+        self.visit(&mut name.pos);
         if let ExpOrBlock::Exp(by) = argument
             && by.annotations.is_empty()
             && let ExpKind::Ident(by) = *by.kind
@@ -151,10 +105,12 @@ impl MacroExpander<'_> {
             return;
         }
         let used = self.stack.last().expect("it has the parameter");
-        self.error(MacroResolutionError::ArgumentDoesNotFit {
-            parameter: self.text(name.id()),
-            name: self.text(used.name),
-        });
+        let error = format!(
+            "the argument for `{}` does not fit where macro `{}` uses it",
+            self.text(name.id()),
+            self.text(used.name),
+        );
+        self.error(Message::error(error).at(name.pos));
     }
 
     /// Expands `exp`, or returns the statements that it stands for. The bare name
@@ -209,11 +165,8 @@ impl MacroExpander<'_> {
         let args = args.map(std::mem::take).unwrap_or_default();
         let parameters = define.args.as_deref().unwrap_or_default();
         if parameters.len() != args.len() {
-            self.error(MacroResolutionError::ArityMismatch {
-                name: self.text(name),
-                expected: parameters.len(),
-                found: args.len(),
-            });
+            let error = wrong_number(self.text(name), "argument", parameters.len(), args.len());
+            self.error(error.at(exp.pos));
             return None;
         }
 
@@ -226,13 +179,18 @@ impl MacroExpander<'_> {
         let used = Use {
             name,
             macro_arguments: macro_arguments.collect(),
-            pos: exp.pos,
+            shift: self.expansions.add(
+                self.interner.resolve(&name).to_owned(),
+                exp.pos,
+                define.pos,
+            ),
             arguments: parameters.iter().map(|p| p.0.id()).zip(args).collect(),
         };
         let inside =
             |outer: &Use| outer.name == name && outer.macro_arguments == used.macro_arguments;
         if self.stack.iter().any(inside) {
-            self.error(MacroResolutionError::CyclicMacroExpansion(self.text(name)));
+            let error = format!("macro `{}` uses itself", self.text(name));
+            self.error(Message::error(error).at(exp.pos));
             return None;
         }
         self.stack.push(used);
@@ -286,7 +244,8 @@ impl MacroExpander<'_> {
         if let Some(name) = named(exp)
             && self.macros.contains_key(&name)
         {
-            self.error(MacroResolutionError::WithoutArguments(self.text(name)));
+            let error = format!("macro `{}` is used without its arguments", self.text(name));
+            self.error(Message::error(error).at(exp.pos));
         }
     }
 }
@@ -333,10 +292,9 @@ fn named(exp: &Exp) -> Option<Spur> {
 }
 
 impl AstVisitorMut for MacroExpander<'_> {
-    /// The body of a macro stands where the macro is used.
     fn visit_position(&mut self, pos: &mut Position) {
         if let Some(used) = self.stack.last() {
-            *pos = used.pos;
+            used.shift.apply(pos);
         }
     }
 
@@ -352,9 +310,11 @@ impl AstVisitorMut for MacroExpander<'_> {
         };
         if self.expand(exp).is_some() {
             let name = name.expect("only a name stands for statements");
-            self.error(MacroResolutionError::StatementsInExpression(
-                self.text(name),
-            ));
+            let error = format!(
+                "`{}` stands for statements, not for an expression",
+                self.text(name)
+            );
+            self.error(Message::error(error).at(exp.pos));
         }
         self.check_use(exp);
     }
@@ -404,20 +364,18 @@ mod tests {
     /// is on what takes its place, ahead of that one's own.
     #[test]
     fn expansion_keeps_annotations() {
-        let mut program = viper_parser::vpr_program(
-            r#"
+        let source = r#"
 define positive(a) (@inner("i") a > 0)
 method m(y: Int) { assert @outer("o") positive(@arg("x") y) }
-"#,
-        )
-        .unwrap();
+"#;
+        let mut program = viper_parser::vpr_program(source).unwrap();
         let mut idents = IdentCollector::default();
         idents.visit(&mut program);
         let interner = idents.finalize();
         let mut globals = GlobalsCollector::new(&interner);
         globals.visit(&program);
         let globals = globals.finalize().unwrap();
-        inline_macros(&mut program, &interner).unwrap();
+        inline_macros(&mut program, &interner, &mut Expansions::of(source)).unwrap();
         disambiguate(&mut program, &interner, &globals).unwrap();
 
         let body = program.0.iter().find_map(|d| match d {

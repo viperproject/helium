@@ -1,10 +1,10 @@
 // The jump gives the inner loop a second entry. The outer loop still has one.
-method nested(a: Bool, b: Bool, c: Bool) //~ ERROR: unsupported: jump into the body of the loop around label `L`
+method nested(a: Bool, b: Bool, c: Bool)
 {
   while (a) {
     if (b) { goto L }
     while (c) {
-      label L
+      label L //~ ERROR: a jump into the body of a loop is not supported
     }
   }
 }

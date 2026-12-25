@@ -2,10 +2,10 @@
 //!
 //! ## What a failure costs
 //!
-//! A failure is reported per **unit** — one method, function, predicate, field,
-//! `domain`, `adt`, macro or `import`, as split by [`viper::units`] — where it can
-//! be attributed to one. Any other rejects the whole file ([`PipelineError`]), for
-//! example a parse error or a global name declared twice.
+//! Only a *parse* failure and a name that is declared twice are fatal to the whole file:
+//! there is no declaration that such an error is about alone. Everything after that is reported per
+//! **unit** — one method, function, predicate, field, `domain`, `adt`, macro or
+//! `import`, as split by [`viper::units`].
 //!
 //! A unit is rejected when it mentions a construct this verifier does not
 //! implement ([`viper::unsupported::scan_declaration`]), when it misuses an
@@ -23,56 +23,35 @@
 
 use crate::config::Config;
 use crate::dhash::HashSet;
-use crate::position::{LineColumn, Lines};
+use crate::message::{Level, Message};
+use crate::position::Expansions;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::viper::{
-    GlobalsCollector, IdentCollector, annotations, disambiguate_reporting, inline_macros,
-    typecheck_program_reporting,
+    GlobalsCollector, IdentCollector, Program, annotations, disambiguate, inline_macros, parse,
+    typecheck_program,
     units::Units,
     unsupported::scan_declaration,
     visit::{AstVisitor, AstVisitorMut},
-    warnings::{Warning, warnings},
+    warnings::warnings,
 };
 use crate::vmir::AnalysisError;
-use crate::{translate, verify, viper_parser, vmir};
-
-#[derive(Debug)]
-pub enum PipelineError {
-    Io(std::io::Error),
-    Parse(String),
-    Typecheck(String),
-    Translate(String),
-    Analyze(String),
-}
-
-impl std::fmt::Display for PipelineError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "IO: {e}"),
-            Self::Parse(e) => write!(f, "parse: {e}"),
-            Self::Typecheck(e) => write!(f, "typecheck: {e}"),
-            Self::Translate(e) => write!(f, "translate: {e}"),
-            Self::Analyze(e) => write!(f, "analyze: {e}"),
-        }
-    }
-}
+use crate::{translate, verify, vmir};
 
 /// What became of one unit.
 #[derive(Debug)]
 pub enum MemberStatus {
     /// Every proof obligation in it was discharged.
     Verified,
-    /// It was verified and an obligation was not discharged, that of what stands at this
-    /// place in the file.
-    Failed(verify::VerifyError, Option<LineColumn>),
-    /// It uses a Viper construct this verifier does not implement, named here
-    /// as it is written in the source. Never verified.
-    Unsupported(String),
-    /// The annotation check, typecheck or translation refused it — an error in
-    /// the program, not a missing feature.
-    Rejected(String),
+    /// It was verified and an obligation was not discharged.
+    Failed {
+        message: Message,
+        error: verify::VerifyError,
+    },
+    /// Never verified: it is wrong, or it uses a Viper construct this verifier does not
+    /// implement ([`Level::Unsupported`]).
+    Rejected(Message),
     /// Not verified because the named unit it depends on was not.
     Skipped { on: String },
 }
@@ -83,11 +62,11 @@ impl MemberStatus {
         matches!(self, MemberStatus::Verified)
     }
 
-    /// Where in the file the problem is, if an obligation was not discharged.
-    pub fn position(&self) -> Option<LineColumn> {
+    /// What the user is told about it, unless that is about another member.
+    pub fn message(&self) -> Option<&Message> {
         match self {
-            MemberStatus::Failed(_, at) => *at,
-            _ => None,
+            MemberStatus::Failed { message, .. } | MemberStatus::Rejected(message) => Some(message),
+            MemberStatus::Verified | MemberStatus::Skipped { .. } => None,
         }
     }
 
@@ -95,8 +74,8 @@ impl MemberStatus {
     pub fn tag(&self) -> &'static str {
         match self {
             MemberStatus::Verified => "OK",
-            MemberStatus::Failed(..) => "FAIL",
-            MemberStatus::Unsupported(_) => "UNSUPPORTED",
+            MemberStatus::Failed { .. } => "FAIL",
+            MemberStatus::Rejected(message) if message.level == Level::Unsupported => "UNSUPPORTED",
             MemberStatus::Rejected(_) => "ERROR",
             MemberStatus::Skipped { .. } => "SKIP",
         }
@@ -107,9 +86,9 @@ impl std::fmt::Display for MemberStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             MemberStatus::Verified => Ok(()),
-            MemberStatus::Failed(e, _) => write!(f, "{e}"),
-            MemberStatus::Unsupported(msg) => write!(f, "{msg}"),
-            MemberStatus::Rejected(msg) => write!(f, "{msg}"),
+            MemberStatus::Failed { message, .. } | MemberStatus::Rejected(message) => {
+                write!(f, "{}", message.text)
+            }
             MemberStatus::Skipped { on } => write!(f, "depends on `{on}`, which was not verified"),
         }
     }
@@ -139,8 +118,9 @@ impl std::fmt::Display for PhaseTimings {
 pub struct Outcome {
     /// One row per unit.
     pub results: Vec<MemberResult>,
-    /// What the rows leave out. Never a reason for the run to fail.
-    pub warnings: Vec<Warning>,
+    /// What the user is told, in the order of the source: the errors of the rows, each
+    /// once, and warnings.
+    pub messages: Vec<Message>,
     /// The timings of the pass that reached the verifier. Earlier passes,
     /// discarded because a unit was rejected, count only in the total.
     pub timings: PhaseTimings,
@@ -150,18 +130,19 @@ pub struct Outcome {
     pub stats: verify::VerifyStats,
 }
 
-/// Run the full pipeline on a `.vpr` file, or say with a `PipelineError` why
-/// there is no verdict on any unit, such as a file that could not be parsed.
-pub fn run_file(path: &Path, config: &Config) -> Result<Outcome, PipelineError> {
-    run_file_with(path, config, |_| {})
+/// Run the full pipeline on `source`, the text of the file `path`, or say why there is no
+/// verdict on any unit.
+pub fn run(path: &Path, source: &str, config: &Config) -> Result<Outcome, Vec<Message>> {
+    run_with(path, source, config, |_| {})
 }
 
-/// As [`run_file`], on the parsed program after `change`.
-pub fn run_file_with(
+/// As [`run`], on the parsed program after `change`.
+pub fn run_with(
     path: &Path,
+    source: &str,
     config: &Config,
-    change: impl FnOnce(&mut crate::viper::Program),
-) -> Result<Outcome, PipelineError> {
+    change: impl FnOnce(&mut Program),
+) -> Result<Outcome, Vec<Message>> {
     let mut timings = PhaseTimings::default();
     let overall = Instant::now();
 
@@ -181,33 +162,24 @@ pub fn run_file_with(
         }};
     }
 
-    let input = std::fs::read_to_string(path).map_err(PipelineError::Io)?;
-
-    let mut parsed = phase!(
-        "parse",
-        viper_parser::vpr_program(&input).map_err(|e| PipelineError::Parse(e.to_string()))?
-    );
+    let mut parsed = phase!("parse", parse(source).map_err(|error| vec![error])?);
     change(&mut parsed);
 
     // ── Reject the units we cannot support, before anything else looks at them ──
     let units = Units::of(&parsed);
-    let mut rejected: Vec<(usize, MemberStatus)> = Vec::new();
+    let mut expansions = Expansions::of(source);
+    let mut rejected = Rejected {
+        units: &units,
+        statuses: Vec::new(),
+        messages: Vec::new(),
+    };
     for (idx, unit) in units.0.iter().enumerate() {
-        if let Some(what) = unit
-            .decls
-            .iter()
-            .find_map(|&d| scan_declaration(&parsed.0[d]))
-        {
-            rejected.push((
-                idx,
-                MemberStatus::Unsupported(format!("unsupported construct: {what}")),
-            ));
-        } else if let Some(err) = unit
-            .decls
-            .iter()
-            .find_map(|&d| annotations::check_declaration(&parsed.0[d]).err())
-        {
-            rejected.push((idx, MemberStatus::Rejected(err.to_string())));
+        let decls = || unit.decls.iter().map(|&d| &parsed.0[d]);
+        let error = decls()
+            .find_map(scan_declaration)
+            .or_else(|| decls().find_map(|decl| annotations::check_declaration(decl).err()));
+        if let Some(error) = error {
+            rejected.reject(&[idx], error.about(&unit.name));
         }
     }
 
@@ -217,7 +189,7 @@ pub fn run_file_with(
     // gone, so leaving them in would produce a cascade of "undefined" errors
     // that name the wrong thing.
     let (analyzed, warnings) = loop {
-        let dropped = dropped_units(&units, &rejected);
+        let dropped = dropped_units(&units, &rejected.statuses);
         let mut program = filtered(&parsed, &units, &dropped);
 
         let interner = phase!("idents", {
@@ -229,81 +201,55 @@ pub fn run_file_with(
         let globals = phase!("globals", {
             let mut globals_collector = GlobalsCollector::new(&interner);
             globals_collector.visit(&program);
-            globals_collector
-                .finalize()
-                .map_err(|e| PipelineError::Typecheck(format!("{e:?}")))?
+            globals_collector.finalize()?
         });
 
-        if let Err(errors) = phase!("macros", inline_macros(&mut program, &interner)) {
-            let named = errors
-                .iter()
-                .map(|(n, e)| (n.as_str(), MemberStatus::Rejected(e.to_string())));
-            if reject(&units, &mut rejected, named) {
-                continue;
-            }
-            return Err(PipelineError::Typecheck(format!("{errors:?}")));
+        if let Err(errors) = phase!(
+            "macros",
+            inline_macros(&mut program, &interner, &mut expansions)
+        ) {
+            rejected.add(errors, &expansions)?;
+            continue;
         }
 
         let warnings = warnings(&program, &interner);
 
-        let disambiguation_errors = phase!(
+        let resolved = phase!(
             "disambiguate",
-            disambiguate_reporting(&mut program, &interner, &globals)
+            disambiguate(&mut program, &interner, &globals)
         );
-        if !disambiguation_errors.is_empty() {
-            if reject(
-                &units,
-                &mut rejected,
-                disambiguation_errors
-                    .iter()
-                    .map(|(n, e)| (n.as_str(), MemberStatus::Rejected(e.to_string()))),
-            ) {
-                continue;
-            }
-            return Err(PipelineError::Typecheck(format!(
-                "{disambiguation_errors:?}"
-            )));
+        if let Err(errors) = resolved {
+            rejected.add(errors, &expansions)?;
+            continue;
         }
 
-        let (typed, type_errors) = phase!(
+        let typed = match phase!(
             "typecheck",
-            typecheck_program_reporting(&mut program, interner, &globals)
-        );
-        if !type_errors.is_empty() {
-            if reject(
-                &units,
-                &mut rejected,
-                type_errors.iter().map(named_type_error),
-            ) {
+            typecheck_program(&mut program, interner, &globals)
+        ) {
+            Ok(typed) => typed,
+            Err(errors) => {
+                rejected.add(errors, &expansions)?;
                 continue;
             }
-            // Nothing could be attributed to a unit: report the file.
-            return Err(PipelineError::Typecheck(format!("{type_errors:?}")));
-        }
+        };
 
-        let vmir = match phase!("translate", translate::translate_reporting(&typed, config)) {
+        let vmir = match phase!("translate", translate::translate(&typed, config)) {
             Ok(vmir) => vmir,
-            Err(errs) => {
-                if reject(
-                    &units,
-                    &mut rejected,
-                    errs.iter().map(named_translation_error),
-                ) {
-                    continue;
-                }
-                return Err(PipelineError::Translate(format!("{errs:?}")));
+            Err(errors) => {
+                rejected.add(errors, &expansions)?;
+                continue;
             }
         };
 
         match phase!("analyze", vmir::analyze(vmir)) {
             Ok(analyzed) => break (analyzed, warnings),
-            Err(e) => {
-                if let AnalysisError::CircularDependencies(cycles) = &e
-                    && reject(&units, &mut rejected, cycles.iter().flat_map(on_cycle))
-                {
-                    continue;
-                }
-                return Err(PipelineError::Analyze(e.to_string()));
+            Err(AnalysisError::CircularDependencies(cycles)) => {
+                rejected.add(cycles.iter().map(on_cycle).collect(), &expansions)?
+            }
+            // The translation is wrong, not the program.
+            Err(error) => {
+                return Err(vec![Message::error(format!("internal error: {error}"))]);
             }
         }
     };
@@ -324,6 +270,11 @@ pub fn run_file_with(
     // Rejected units first, in source order, then the units that were actually
     // verified. A unit that depends on a rejected one is reported as skipped.
     let mut results: Vec<MemberResult> = Vec::new();
+    let Rejected {
+        statuses: rejected,
+        mut messages,
+        ..
+    } = rejected;
     let rejected_idx: HashSet<usize> = rejected.iter().map(|(idx, _)| *idx).collect();
     let skipped = units.dependents_of(&rejected_idx);
     let mut all: Vec<(usize, MemberStatus)> = rejected;
@@ -337,23 +288,36 @@ pub fn run_file_with(
         all.into_iter()
             .map(|(idx, status)| (units.0[idx].name.clone(), status)),
     );
-    let lines = Lines::of(&input);
     results.extend(verified.into_iter().map(|(name, outcome)| {
         let status = match outcome {
             Ok(()) => MemberStatus::Verified,
             Err(verify::VerifyError::DependsOnFailed { on }) => MemberStatus::Skipped { on },
-            Err(e) => {
-                let at = e.position().map(|pos| lines.find(pos.start()));
-                MemberStatus::Failed(e, at)
+            Err(error) => {
+                // `m#requires` is in the file as `m`.
+                let declared = name.split_once('#').map_or(&name[..], |(name, _)| name);
+                let unit = units
+                    .index_of(declared)
+                    .expect("a member is one of the units");
+                let message = error.message().about(&name).at(units.0[unit].position);
+                let message = message.resolved(&expansions);
+                messages.push(message.clone());
+                MemberStatus::Failed { message, error }
             }
         };
         (name, status)
     }));
 
+    messages.extend(
+        warnings
+            .into_iter()
+            .map(|warning| warning.resolved(&expansions)),
+    );
+    messages.sort_by_key(|message| message.place.pos.as_ref().map(|pos| pos.first().start()));
+
     timings.total = overall.elapsed();
     Ok(Outcome {
         results,
-        warnings,
+        messages,
         timings,
         member_times,
         stats,
@@ -390,57 +354,53 @@ fn filtered(
     )
 }
 
-/// Add newly named failures to `rejected`, returning whether any were
-/// added — i.e. if lowering should be retried without them. A failure naming a
-/// unit that is already rejected adds nothing, which is what stops the loop.
-fn reject<'a>(
-    units: &Units,
-    rejected: &mut Vec<(usize, MemberStatus)>,
-    errors: impl Iterator<Item = (&'a str, MemberStatus)>,
-) -> bool {
-    let mut added = false;
-    for (name, status) in errors {
-        let Some(idx) = units.index_of(name) else {
-            continue;
+/// The units that are rejected so far, and why.
+struct Rejected<'a> {
+    units: &'a Units,
+    statuses: Vec<(usize, MemberStatus)>,
+    messages: Vec<Message>,
+}
+
+impl Rejected<'_> {
+    /// Rejects `units`, in the order of the source, all with `error`.
+    fn reject(&mut self, units: &[usize], error: Message) {
+        let Some(&first) = units.first() else {
+            return;
         };
-        if rejected.iter().any(|(i, _)| *i == idx) {
-            continue;
-        }
-        rejected.push((idx, status));
-        added = true;
+        let error = error.at(self.units.0[first].position);
+        let status = |&unit| (unit, MemberStatus::Rejected(error.clone()));
+        self.statuses.extend(units.iter().map(status));
+        self.messages.push(error);
     }
-    added
+
+    /// Rejects the units that `errors` are about, so that lowering is tried again without
+    /// them. A unit is told only the first of its errors. The errors come back if none
+    /// rejects a unit: trying again would not end.
+    fn add(&mut self, errors: Vec<Message>, expansions: &Expansions) -> Result<(), Vec<Message>> {
+        let errors = errors.into_iter().map(|error| error.resolved(expansions));
+        let errors: Vec<_> = errors.collect();
+        let before = self.statuses.len();
+        for error in &errors {
+            let mut units: Vec<usize> = error
+                .members
+                .iter()
+                .filter_map(|name| self.units.index_of(name))
+                .collect();
+            units.retain(|unit| self.statuses.iter().all(|(other, _)| other != unit));
+            self.reject(&units, error.clone());
+        }
+        if self.statuses.len() == before {
+            Err(errors)
+        } else {
+            Ok(())
+        }
+    }
 }
 
-/// A typecheck error, split into "we do not implement this" and "this program
-/// is wrong" — the distinction `TypeError::is_unsupported` exists to draw.
-fn named_type_error(e: &(String, crate::viper::TypeError)) -> (&str, MemberStatus) {
-    let (name, err) = e;
-    let status = if err.is_unsupported() {
-        MemberStatus::Unsupported(err.to_string())
-    } else {
-        MemberStatus::Rejected(err.to_string())
-    };
-    (name.as_str(), status)
-}
-
-/// As [`named_type_error`], for translation.
-fn named_translation_error(e: &(String, translate::TranslationError)) -> (&str, MemberStatus) {
-    let (name, err) = e;
-    let status = if err.is_unsupported() {
-        MemberStatus::Unsupported(err.to_string())
-    } else {
-        MemberStatus::Rejected(err.to_string())
-    };
-    (name.as_str(), status)
-}
-
-/// Every declaration on a dependency cycle, as unsupported: none of them can be
+/// Every declaration on a dependency cycle is unsupported: none of them can be
 /// verified before the others.
-fn on_cycle(cycle: &vmir::Cycle) -> impl Iterator<Item = (&str, MemberStatus)> {
-    let message = format!("unsupported: {cycle}");
-    cycle
-        .declarations
-        .iter()
-        .map(move |name| (name.as_str(), MemberStatus::Unsupported(message.clone())))
+fn on_cycle(cycle: &vmir::Cycle) -> Message {
+    let error = Message::unsupported(format!("a {cycle}"));
+    let members = cycle.declarations.iter();
+    members.fold(error, |error, name| error.about(name))
 }

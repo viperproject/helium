@@ -3,4 +3,4 @@ field f: Int
 
 function get(x: Ref): Int
   requires acc(x.f)
-  ensures [acc(x.f), true] //~ ERROR: a permission in a function postcondition
+  ensures [acc(x.f), true] //~ ERROR: a function postcondition cannot have a permission

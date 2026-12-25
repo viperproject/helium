@@ -7,4 +7,4 @@ domain Box[T] {
   axiom empty_is_not_full { !full(emp()) }
 }
 
-method m() { assert !full(emp()) } //~ ERROR: cannot infer the type of an expression
+method m() { assert !full(emp()) } //~ ERROR: the type of an expression is not known

@@ -9,5 +9,5 @@ method binary_search(xs: Seq[Int], key: Int) returns (index: Int)
 
 method client_unsorted() {
   var r: Int
-  r := binary_search(Seq(5, 3, 9), 3) //~ ERROR: assertion failed
+  r := binary_search(Seq(5, 3, 9), 3) //~ ERROR: the precondition of `binary_search` may not hold
 }

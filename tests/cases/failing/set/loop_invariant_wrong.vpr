@@ -1,7 +1,7 @@
 // Set: the loop collects every element, but the last one is claimed missing.
 method collect(xs: Seq[Int]) returns (r: Set[Int])
   requires |xs| > 0
-  ensures !(xs[|xs| - 1] in r) //~ ERROR: assertion failed
+  ensures !(xs[|xs| - 1] in r) //~ ERROR: a postcondition may not hold
 {
   r := Set[Int]()
   var k: Int := 0

@@ -3,7 +3,7 @@
 
 field f: Int
 
-method jump_past_the_head(x: Ref, c: Bool, d: Bool) //~ ERROR: jump into the body of the loop around label `inside`
+method jump_past_the_head(x: Ref, c: Bool, d: Bool)
   requires acc(x.f)
 {
   x.f := 3
@@ -13,19 +13,19 @@ method jump_past_the_head(x: Ref, c: Bool, d: Bool) //~ ERROR: jump into the bod
   while (c)
     invariant acc(x.f) && x.f == 4
   {
-    label inside
+    label inside //~ ERROR: a jump into the body of a loop is not supported
     goto out
   }
   label out
 }
 
-method jump_back_into_the_body(x: Ref, b: Bool, c: Bool) //~ ERROR: jump into the body of the loop around label `inside`
+method jump_back_into_the_body(x: Ref, b: Bool, c: Bool)
   requires acc(x.f)
 {
   while (c)
     invariant acc(x.f)
   {
-    label inside
+    label inside //~ ERROR: a jump into the body of a loop is not supported
     goto out
   }
   label out
@@ -34,31 +34,31 @@ method jump_back_into_the_body(x: Ref, b: Bool, c: Bool) //~ ERROR: jump into th
   }
 }
 
-method only_jumps_past_the_head(n: Int) //~ ERROR: jump into the body of the loop around label `inside`
+method only_jumps_past_the_head(n: Int)
 {
   goto inside
   while (n > 0)
     invariant false
   {
-    label inside
+    label inside //~ ERROR: a jump into the body of a loop is not supported
   }
 }
 
-method jump_past_the_head_and_back_in_front(b: Bool, c: Bool) //~ ERROR: jump into the body of the loop around label `inside`
+method jump_past_the_head_and_back_in_front(b: Bool, c: Bool)
 {
   goto inside
   label front
   while (c)
     invariant false
   {
-    label inside
+    label inside //~ ERROR: a jump into the body of a loop is not supported
     if (b) {
       goto front
     }
   }
 }
 
-method jump_past_an_inner_head(x: Ref, b: Bool, c: Bool, d: Bool) //~ ERROR: jump into the body of the loop around label `inside`
+method jump_past_an_inner_head(x: Ref, b: Bool, c: Bool, d: Bool)
   requires acc(x.f)
 {
   while (c)
@@ -68,7 +68,7 @@ method jump_past_an_inner_head(x: Ref, b: Bool, c: Bool, d: Bool) //~ ERROR: jum
     while (d)
       invariant true
     {
-      label inside
+      label inside //~ ERROR: a jump into the body of a loop is not supported
       if (b) {
         x.f := 1
         goto out
@@ -80,13 +80,13 @@ method jump_past_an_inner_head(x: Ref, b: Bool, c: Bool, d: Bool) //~ ERROR: jum
 
 // The cycle with two entries is between the two heads and has no label, so the message
 // takes the label from the jump.
-method jump_past_two_heads(b: Bool, c: Bool, d: Bool) //~ ERROR: jump into the body of the loop around label `inside`
+method jump_past_two_heads(b: Bool, c: Bool, d: Bool)
 {
   goto inside
   label front
   while (d) {
     while (c) {
-      label inside
+      label inside //~ ERROR: a jump into the body of a loop is not supported
       if (b) {
         goto front
       }

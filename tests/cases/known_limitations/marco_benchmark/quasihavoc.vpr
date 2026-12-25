@@ -8,5 +8,5 @@ method m(x: Ref)
   requires acc(x.f)
   ensures acc(x.f)
 {
-  quasihavoc x.f //~ ERROR: unsupported construct: quasihavoc
+  quasihavoc x.f //~ ERROR: `quasihavoc` is not supported
 }

@@ -20,7 +20,7 @@ function mayNeedIt(b: Bool, x: Ref): Int
 }
 
 function noContradiction(x: Ref): Int
-  ensures false //~ ERROR: assertion failed
+  ensures false //~ ERROR: a postcondition may not hold
 {
   c(false, x)
 }

@@ -14,7 +14,7 @@ function total(r: Ref): Int
 
 method opened_and_closed(r: Ref)
   requires Cell(r)
-  ensures Cell(r) && total(r) == old(total(r)) //~ ERROR: assertion failed
+  ensures Cell(r) && total(r) == old(total(r)) //~ ERROR: a postcondition may not hold
 {
   unfold Cell(r)
   fold Cell(r)
@@ -29,7 +29,7 @@ function all_positive(s: Set[Ref]): Bool
 
 method beside_the_set(s: Set[Ref], t: Set[Ref], y: Ref)
   requires cells(t) && (s subset t) && y in t && !(y in s)
-  ensures cells(t) && all_positive(s) == old(all_positive(s)) //~ ERROR: assertion failed
+  ensures cells(t) && all_positive(s) == old(all_positive(s)) //~ ERROR: a postcondition may not hold
 {
   y.f := 3
 }

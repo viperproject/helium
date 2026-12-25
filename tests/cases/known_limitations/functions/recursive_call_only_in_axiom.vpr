@@ -12,13 +12,13 @@ domain D {
 }
 
 function f(n: Int): Int
-  ensures result >= 0 //~ ERROR: assertion failed
+  ensures result >= 0 //~ ERROR: a postcondition may not hold
 {
   n > 1 ? (f(n - 1) >= 0 ? g(n - 2) : 0) : 0
 }
 
 function itself(n: Int): Int
-  ensures result >= 0 //~ ERROR: assertion failed
+  ensures result >= 0 //~ ERROR: a postcondition may not hold
 {
   n > 1 ? (itself(n - 1) >= 0 ? h(n) : 0) : 0
 }

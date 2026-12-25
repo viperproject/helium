@@ -1,14 +1,15 @@
 //! Lower `typed::TypedPureExp<Ext>` into VMIR `PureInst` chains.
 
 use crate::dhash::HashMap;
-use crate::position::Position;
+use crate::message::Message;
+use crate::position::{Position, Positions};
 use crate::viper::annotations::InstDepth;
 
 use lasso::Spur;
 
+use crate::translate::TranslationContext;
 use crate::translate::resource::addr_call;
 use crate::translate::sink::{PcKind, Sink};
-use crate::translate::{TranslationContext, TranslationError};
 use crate::viper::typed::{self, TrigNode};
 use crate::vmir::{
     self, CollKind, CollOp, FALSE, HeapVal, Literal, MapOp, MultisetOp, Opening, Polarity,
@@ -82,7 +83,7 @@ pub(crate) fn emit_unfold_pair(
     name: Spur,
     call: ResourceCall,
     perm: vmir::PermVal,
-) -> Result<HeapVal, TranslationError> {
+) -> Result<HeapVal, Message> {
     let addr = addr_call(b, sink, name, call.args.clone())?;
     let (h_sub, opt) = sink.emit_sub_yielding(base, addr, perm.clone());
     // The seam, named rather than implicit: `Sub` yields `Option<P#body@snap>`
@@ -113,7 +114,7 @@ pub(crate) fn emit_fold_pair(
     name: Spur,
     call: ResourceCall,
     perm: vmir::PermVal,
-) -> Result<HeapVal, TranslationError> {
+) -> Result<HeapVal, Message> {
     let addr = addr_call(b, sink, name, call.args.clone())?;
     let (h_ex, snap) = sink.emit_resource_exhale(base, call, perm.clone());
     Ok(sink.emit_heap_guarded(vmir::HeapInst::Add {
@@ -136,18 +137,17 @@ pub(crate) fn lower_pred_call<Ext: PureExt>(
     sink: &mut Sink,
     hctx: HeapCtx<'_>,
     pwp: &typed::PredicateWithPerm<Ext>,
-) -> Result<(ResourceCall, vmir::PermVal), TranslationError> {
+) -> Result<(ResourceCall, vmir::PermVal), Message> {
     let name = pwp.pred_call.name.0;
     if !b.name_map.contains_key(&name) {
-        return Err(TranslationError::UnknownIdent(
-            b.interner.resolve(&name).to_string(),
-        ));
+        return Err(b.unknown(name));
     }
     // Only a predicate with a body has a `Resource`, so the miss here is the whole
     // abstractness test — there is no `ResourceCall` to build.
-    let pred_id = *b.pred_resources.get(&name).ok_or_else(|| {
-        TranslationError::AbstractPredicateNotFoldable(b.interner.resolve(&name).to_string())
-    })?;
+    let pred_id = *b
+        .pred_resources
+        .get(&name)
+        .ok_or_else(|| crate::viper::no_body(b.interner.resolve(&name)))?;
     let mut args = Vec::with_capacity(pwp.pred_call.args.len());
     for a in &pwp.pred_call.args {
         args.push(lower(b, env, sink, hctx, a)?);
@@ -174,7 +174,7 @@ pub(crate) fn lower_perm<Ext: PureExt>(
     sink: &mut Sink,
     hctx: HeapCtx<'_>,
     perm: &typed::TypedPureExp<Ext>,
-) -> Result<Val, TranslationError> {
+) -> Result<Val, Message> {
     let ty = b.lower_type(&perm.ty);
     assert!(
         ty == vmir::Type::Real,
@@ -191,7 +191,7 @@ pub(super) fn bind_let<Ext: PureExt>(
     hctx: HeapCtx<'_>,
     binder: typed::Ident,
     value: &typed::TypedPureExp<Ext>,
-) -> Result<HashMap<Spur, Val>, TranslationError> {
+) -> Result<HashMap<Spur, Val>, Message> {
     let val = lower(b, env, sink, hctx, value)?;
     let mut inner = env.clone();
     inner.insert(binder.0, val);
@@ -204,8 +204,9 @@ pub(crate) fn lower<Ext: PureExt>(
     sink: &mut Sink,
     hctx: HeapCtx<'_>,
     exp: &typed::TypedPureExp<Ext>,
-) -> Result<Val, TranslationError> {
+) -> Result<Val, Message> {
     sink.at(exp.pos, |sink| lower_kind(b, env, sink, hctx, exp))
+        .map_err(|error| error.at(exp.pos))
 }
 
 fn lower_kind<Ext: PureExt>(
@@ -214,14 +215,11 @@ fn lower_kind<Ext: PureExt>(
     sink: &mut Sink,
     hctx: HeapCtx<'_>,
     exp: &typed::TypedPureExp<Ext>,
-) -> Result<Val, TranslationError> {
+) -> Result<Val, Message> {
     use typed::PureExpKind as P;
     let ty = b.lower_type(&exp.ty);
     match &*exp.exp {
-        P::Ident(id) => env
-            .get(&id.0)
-            .cloned()
-            .ok_or_else(|| TranslationError::UnknownIdent(b.interner.resolve(&id.0).to_string())),
+        P::Ident(id) => env.get(&id.0).cloned().ok_or_else(|| b.unknown(id.0)),
         P::Const(lit) => {
             let lit = lower_literal(lit)?;
             // An Int literal used in a Real (permission) context becomes the
@@ -270,9 +268,10 @@ fn lower_kind<Ext: PureExt>(
             for a in &call.args {
                 args.push(lower(b, env, sink, hctx, a)?);
             }
-            let function = *b.name_map.get(&call.name.0).ok_or_else(|| {
-                TranslationError::UnknownIdent(b.interner.resolve(&call.name.0).to_string())
-            })?;
+            let function = *b
+                .name_map
+                .get(&call.name.0)
+                .ok_or_else(|| b.unknown(call.name.0))?;
             let type_args = domain_call_type_args(b, function, &call.args, &ty);
             Ok(sink.emit_pure(
                 ty,
@@ -293,9 +292,11 @@ fn lower_kind<Ext: PureExt>(
             for a in &call.args {
                 args.push(lower(b, env, sink, hctx, a)?);
             }
-            let &(adt_spur, variant) = b.adt.ctor_variant.get(&call.name.0).ok_or_else(|| {
-                TranslationError::UnknownIdent(b.interner.resolve(&call.name.0).to_string())
-            })?;
+            let &(adt_spur, variant) = b
+                .adt
+                .ctor_variant
+                .get(&call.name.0)
+                .ok_or_else(|| b.unknown(call.name.0))?;
             let adt = b.name_map[&adt_spur];
             let type_args = adt_type_args(b, &exp.ty);
             Ok(sink.emit_pure(
@@ -453,7 +454,7 @@ fn lower_kind<Ext: PureExt>(
             let entries = entries
                 .iter()
                 .map(|(k, v)| Ok((lower(b, env, sink, hctx, k)?, lower(b, env, sink, hctx, v)?)))
-                .collect::<Result<Vec<_>, TranslationError>>()?;
+                .collect::<Result<Vec<_>, Message>>()?;
             let empty = sink.emit_pure(
                 ty.clone(),
                 PureInst::coll(tys.clone(), MapOp::Empty, vec![]),
@@ -503,9 +504,11 @@ fn lower_kind<Ext: PureExt>(
             // Type args come from the scrutinee's type (`base.ty`).
             let type_args = adt_type_args(b, &base.ty);
             let base_v = lower(b, env, sink, hctx, base)?;
-            let &(adt_spur, variant) = b.adt.ctor_variant.get(&variant.0).ok_or_else(|| {
-                TranslationError::UnknownIdent(b.interner.resolve(&variant.0).to_string())
-            })?;
+            let &(adt_spur, variant) = b
+                .adt
+                .ctor_variant
+                .get(&variant.0)
+                .ok_or_else(|| b.unknown(variant.0))?;
             Ok(sink.emit_pure(
                 vmir::Type::Bool,
                 PureInst::AdtIs {
@@ -530,17 +533,15 @@ fn dtor_projection(
     b: &TranslationContext<'_>,
     base_ty: &typed::Type,
     field: &typed::Ident,
-) -> Result<(vmir::MemberId, usize, usize), TranslationError> {
+) -> Result<(vmir::MemberId, usize, usize), Message> {
     let typed::Type::Domain(adt, _) = base_ty else {
-        return Err(TranslationError::UnknownIdent(
-            b.interner.resolve(&field.0).to_string(),
-        ));
+        return Err(b.unknown(field.0));
     };
     b.adt
         .dtor_sem
         .get(&(adt.0, field.0))
         .copied()
-        .ok_or_else(|| TranslationError::UnknownIdent(b.interner.resolve(&field.0).to_string()))
+        .ok_or_else(|| b.unknown(field.0))
 }
 
 /// The type arguments of a call to `function`: the instantiation of the generic
@@ -628,7 +629,7 @@ fn lower_binary<Ext: PureExt>(
     op: &typed::BinOp,
     l: &typed::TypedPureExp<Ext>,
     r: &typed::TypedPureExp<Ext>,
-) -> Result<Val, TranslationError> {
+) -> Result<Val, Message> {
     use typed::BinOp as B;
     use vmir::BinOp as V;
     let lv = lower(b, env, sink, hctx, l)?;
@@ -767,13 +768,13 @@ pub(crate) fn zero_literal(ty: &vmir::Type) -> Val {
     }
 }
 
-pub(crate) fn lower_literal(lit: &typed::Literal) -> Result<Literal, TranslationError> {
+pub(crate) fn lower_literal(lit: &typed::Literal) -> Result<Literal, Message> {
     match lit {
         typed::Literal::Bool(b) => Ok(Literal::Bool(*b)),
         typed::Literal::Int(n) => Ok(Literal::Int(n.clone())),
         typed::Literal::Real(r) => Ok(Literal::Real(r.clone())),
         typed::Literal::Null => Ok(Literal::Null),
-        typed::Literal::Wildcard => Err(TranslationError::Unsupported("wildcard literal")),
+        typed::Literal::Wildcard => Err(Message::unsupported("`wildcard` in an expression")),
     }
 }
 
@@ -791,14 +792,15 @@ fn lower_func_app<Ext: PureExt>(
     hctx: HeapCtx<'_>,
     ty: vmir::Type,
     typed::FunctionCall { call, reveal }: &typed::FunctionCall<Ext>,
-) -> Result<Val, TranslationError> {
+) -> Result<Val, Message> {
     let mut args = Vec::with_capacity(call.args.len());
     for a in &call.args {
         args.push(lower(b, env, sink, hctx, a)?);
     }
-    let func = *b.name_map.get(&call.name.0).ok_or_else(|| {
-        TranslationError::UnknownIdent(b.interner.resolve(&call.name.0).to_string())
-    })?;
+    let func = *b
+        .name_map
+        .get(&call.name.0)
+        .ok_or_else(|| b.unknown(call.name.0))?;
     let contracts = b.contracts.get(&call.name.0);
     let requires = contracts.and_then(|c| c.requires);
     let heap_dep = contracts.is_some_and(|c| c.heap_dep);
@@ -872,7 +874,7 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
     hctx: HeapCtx<'_>,
     ty: vmir::Type,
     node: &typed::HeapNode<Ext>,
-) -> Result<Val, TranslationError> {
+) -> Result<Val, Message> {
     use typed::HeapNode as H;
     match node {
         H::Field(base, id) => {
@@ -882,9 +884,9 @@ pub(crate) fn lower_heap_node<Ext: PureExt>(
         }
         // A heap-dependent Viper `function` — not generic yet, so no type args.
         H::FunctionCall(f) => lower_func_app(b, env, sink, hctx, ty, f),
-        H::Unfolding(_, _) if hctx.in_quantifier => Err(TranslationError::Unsupported(
-            "`unfolding` inside a quantifier",
-        )),
+        H::Unfolding(_, _) if hctx.in_quantifier => {
+            Err(Message::unsupported("`unfolding` inside a quantifier"))
+        }
         H::Unfolding(pwp, body) => {
             // `unfolding acc(P(args), perm) in body`: a scoped unfold. Emit an
             // `Unfold`, evaluate `body` against the unfolded heap, then discard it
@@ -907,7 +909,7 @@ pub(crate) trait PureExt: typed::TriggerExt + Clone + std::fmt::Debug + PartialE
         hctx: HeapCtx<'_>,
         ty: vmir::Type,
         ext: &Self,
-    ) -> Result<Val, TranslationError>;
+    ) -> Result<Val, Message>;
 }
 
 impl PureExt for typed::HeapExt {
@@ -918,7 +920,7 @@ impl PureExt for typed::HeapExt {
         hctx: HeapCtx<'_>,
         ty: vmir::Type,
         ext: &Self,
-    ) -> Result<Val, TranslationError> {
+    ) -> Result<Val, Message> {
         match ext {
             typed::HeapExt::Heap(node) => lower_heap_node(b, env, sink, hctx, ty, node),
             typed::HeapExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
@@ -938,7 +940,7 @@ impl PureExt for typed::AxiomExt {
         hctx: HeapCtx<'_>,
         ty: vmir::Type,
         ext: &Self,
-    ) -> Result<Val, TranslationError> {
+    ) -> Result<Val, Message> {
         match ext {
             typed::AxiomExt::FunctionCall(f) => lower_func_app(b, env, sink, hctx, ty, f),
             typed::AxiomExt::Forall(q) => lower_forall(b, env, sink, hctx, q),
@@ -1035,7 +1037,7 @@ fn lower_forall<Ext: PureExt>(
     sink: &mut Sink,
     hctx: HeapCtx<'_>,
     q: &typed::Forall<Ext>,
-) -> Result<Val, TranslationError> {
+) -> Result<Val, Message> {
     let n = q.bound.len();
     let bound: Vec<vmir::Type> = q.bound.iter().map(|bv| b.lower_type(&bv.ty)).collect();
 
@@ -1085,8 +1087,7 @@ fn lower_forall<Ext: PureExt>(
 
     // Lower the body in an inner sink whose params (everything up to and including
     // the binders) occupy `Val::Temp(0..binder_base + n)`.
-    let mut inner = Sink::new(binder_base + n, 0);
-    inner.pos = sink.pos;
+    let mut inner = Sink::new(binder_base + n, 0, sink.pos.clone());
     inner.elsewhere = sink.elsewhere;
     let nested = hctx.in_quantifier;
     let hctx = HeapCtx {
@@ -1097,6 +1098,7 @@ fn lower_forall<Ext: PureExt>(
     let body = vmir::FunctionBody {
         insts: inner.insts,
         res,
+        pos: q.body.pos.into(),
     };
     let forall = vmir::Forall {
         binder_base,
@@ -1112,8 +1114,8 @@ fn lower_forall<Ext: PureExt>(
     // rejects such a body when it walks it (`eval`, `quant`); naming it here
     // reports the declaration as unsupported instead of as a failed check.
     if nested && (!forall.heap_reads().is_empty() || !forall.heap_calls().is_empty()) {
-        return Err(TranslationError::Unsupported(
-            "heap read in a nested quantifier",
+        return Err(Message::unsupported(
+            "reading the heap in a nested quantifier",
         ));
     }
 
@@ -1128,7 +1130,7 @@ pub(crate) fn lower_trigger<Ext: PureExt>(
     term: &typed::TriggerTerm<Ext>,
     env: &HashMap<Spur, Val>,
     heap: vmir::HeapVal,
-) -> Result<vmir::TrigTerm, TranslationError> {
+) -> Result<vmir::TrigTerm, Message> {
     match term {
         typed::TriggerTerm::Exp(e) => lower_trig_term(b, e, env, heap),
         typed::TriggerTerm::Location(res) => location_trig_term(b, res, env, heap),
@@ -1143,7 +1145,7 @@ pub(crate) fn location_trig_term<Ext: PureExt>(
     res: &typed::ResourceExp<Ext>,
     env: &HashMap<Spur, Val>,
     heap: vmir::HeapVal,
-) -> Result<vmir::TrigTerm, TranslationError> {
+) -> Result<vmir::TrigTerm, Message> {
     let (name, args) = match &*res.exp {
         typed::ResourceExpKind::Field(e, f) => (f.0, std::slice::from_ref(e)),
         typed::ResourceExpKind::PredicateCall(c) => (c.name.0, &c.args[..]),
@@ -1158,11 +1160,8 @@ fn loc_trig_term<Ext: PureExt>(
     args: &[typed::TypedPureExp<Ext>],
     env: &HashMap<Spur, Val>,
     heap: vmir::HeapVal,
-) -> Result<vmir::TrigTerm, TranslationError> {
-    let function = *b
-        .name_map
-        .get(&name)
-        .ok_or_else(|| TranslationError::UnknownIdent(b.interner.resolve(&name).to_string()))?;
+) -> Result<vmir::TrigTerm, Message> {
+    let function = *b.name_map.get(&name).ok_or_else(|| b.unknown(name))?;
     let args = args
         .iter()
         .map(|a| lower_trig_term(b, a, env, heap))
@@ -1187,7 +1186,7 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
     term: &typed::TypedPureExp<Ext>,
     env: &HashMap<Spur, Val>,
     heap: vmir::HeapVal,
-) -> Result<vmir::TrigTerm, TranslationError> {
+) -> Result<vmir::TrigTerm, Message> {
     use typed::PureExpKind as P;
     let lower_args = |args: &[typed::TypedPureExp<Ext>]| {
         args.iter()
@@ -1226,15 +1225,14 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
             // A trigger variable bound to a literal cannot happen: `env` maps
             // params, locals and binders, all of them temps.
             Some(Val::Literal(lit)) => Ok(vmir::TrigTerm::Lit(lit.clone())),
-            None => Err(TranslationError::UnknownIdent(
-                b.interner.resolve(&id.0).to_string(),
-            )),
+            None => Err(b.unknown(id.0)),
         },
         P::Const(lit) => Ok(vmir::TrigTerm::Lit(lower_literal(lit)?)),
         P::DomainFunctionCall(_) | P::Ext(_) if let Some(call) = call => {
-            let function = *b.name_map.get(&call.name.0).ok_or_else(|| {
-                TranslationError::UnknownIdent(b.interner.resolve(&call.name.0).to_string())
-            })?;
+            let function = *b
+                .name_map
+                .get(&call.name.0)
+                .ok_or_else(|| b.unknown(call.name.0))?;
             // A Viper function has no `domain_fn_sigs` entry: no type arguments.
             let type_args = domain_call_type_args(b, function, &call.args, &b.lower_type(&term.ty));
             let mut args = lower_args(&call.args)?;
@@ -1251,9 +1249,11 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
             })
         }
         P::AdtConstructor(call) => {
-            let &(adt_spur, variant) = b.adt.ctor_variant.get(&call.name.0).ok_or_else(|| {
-                TranslationError::UnknownIdent(b.interner.resolve(&call.name.0).to_string())
-            })?;
+            let &(adt_spur, variant) = b
+                .adt
+                .ctor_variant
+                .get(&call.name.0)
+                .ok_or_else(|| b.unknown(call.name.0))?;
             Ok(vmir::TrigTerm::App {
                 head: vmir::TrigHead::AdtCons {
                     adt: b.name_map[&adt_spur],
@@ -1279,9 +1279,11 @@ pub(crate) fn lower_trig_term<Ext: PureExt>(
         // same `AdtIs` head a body builds, so it fires only on a test of that
         // variant.
         P::AdtDiscriminator(base, variant) => {
-            let &(adt_spur, variant) = b.adt.ctor_variant.get(&variant.0).ok_or_else(|| {
-                TranslationError::UnknownIdent(b.interner.resolve(&variant.0).to_string())
-            })?;
+            let &(adt_spur, variant) = b
+                .adt
+                .ctor_variant
+                .get(&variant.0)
+                .ok_or_else(|| b.unknown(variant.0))?;
             Ok(vmir::TrigTerm::App {
                 head: vmir::TrigHead::AdtIs {
                     adt: b.name_map[&adt_spur],
@@ -1516,7 +1518,7 @@ impl PureExt for typed::MethodBodyExt {
         hctx: HeapCtx<'_>,
         ty: vmir::Type,
         ext: &Self,
-    ) -> Result<Val, TranslationError> {
+    ) -> Result<Val, Message> {
         match ext {
             typed::MethodBodyExt::Heap(node) => lower_heap_node(b, env, sink, hctx, ty, node),
             // old(e) / old[L](e): re-read `e` against an earlier heap (see
@@ -1524,13 +1526,14 @@ impl PureExt for typed::MethodBodyExt {
             // still resolve. It is absent only in the resource of a postcondition
             // without a precondition, which has no pre-state to read.
             typed::MethodBodyExt::Old(label, inner) => {
-                let old = hctx.old.ok_or(TranslationError::Unsupported(
-                    "`old` in method ensures needs a precondition framing it",
+                let old = hctx.old.ok_or(Message::unsupported(
+                    "`old` in the postcondition of a method without a precondition",
                 ))?;
                 let heap = match label {
                     None => old.baseline,
                     Some(l) => *old.labeled.get(l).ok_or_else(|| {
-                        TranslationError::UnknownIdent(b.interner.resolve(l).to_string())
+                        let label = b.interner.resolve(l);
+                        Message::error(format!("the label `{label}` is not reached before this"))
                     })?,
                 };
                 lower(
@@ -1548,7 +1551,7 @@ impl PureExt for typed::MethodBodyExt {
             // perm(loc): query the permission held at `loc` in the perm heap.
             typed::MethodBodyExt::Perm(res) => {
                 if hctx.in_quantifier {
-                    return Err(TranslationError::Unsupported("`perm` inside a quantifier"));
+                    return Err(Message::unsupported("`perm` inside a quantifier"));
                 }
                 let addr =
                     crate::translate::resource::lower_resource_addr(b, env, sink, hctx, res)?;
@@ -1567,7 +1570,7 @@ impl PureExt for typed::FuncEnsuresExt {
         hctx: HeapCtx<'_>,
         ty: vmir::Type,
         ext: &Self,
-    ) -> Result<Val, TranslationError> {
+    ) -> Result<Val, Message> {
         match ext {
             typed::FuncEnsuresExt::Heap(node) => lower_heap_node(b, env, sink, hctx, ty, node),
             // A function is single-state: `old(e)` reads the same (only) heap the
@@ -1594,7 +1597,7 @@ impl PureExt for typed::FuncEnsuresExt {
 pub(crate) struct FnContract {
     pub requires: Option<vmir::MemberId>,
     /// The postcondition, and where it stands.
-    pub ensures: Option<(vmir::MemberId, Position)>,
+    pub ensures: Option<(vmir::MemberId, Positions)>,
     pub params: Vec<Val>,
     pub is_caller: Option<Val>,
     /// The trailing snapshot param of a heap-dependent function, appended to the
@@ -1647,13 +1650,14 @@ fn call_contract(sink: &mut Sink, func: vmir::MemberId, args: Vec<Val>) -> Val {
 /// `Some`, the body **assumes** `requires(params)` at entry and **asserts**
 /// `ensures(params ++ [body_result] ++ [snap])` at exit.
 pub(crate) fn lower_function_body(
-    lower_exp: impl FnOnce(&mut Sink, HeapVal) -> Result<Val, TranslationError>,
+    pos: Position,
+    lower_exp: impl FnOnce(&mut Sink, HeapVal) -> Result<Val, Message>,
     val_base: usize,
     heap: HeapVal,
     contract: Option<FnContract>,
     snap_entry: Option<SnapEntry>,
-) -> Result<vmir::FunctionBody, TranslationError> {
-    let mut sink = Sink::new(val_base, 0);
+) -> Result<vmir::FunctionBody, Message> {
+    let mut sink = Sink::new(val_base, 0, pos);
     // Function bodies are read-only: every `unfolding`/`acc` permission is
     // weakened to a wildcard (a function only needs *some* positive share).
     sink.read_only = true;
@@ -1706,13 +1710,14 @@ pub(crate) fn lower_function_body(
         args.extend(is_caller.clone());
         args.extend(snap.clone());
         sink.set_origin(vmir::Origin::FunctionPost);
-        sink.pos = Some(*pos);
+        sink.pos = pos.clone();
         let check = call_contract(&mut sink, *ens, args);
         sink.emit_assert(check);
     }
     Ok(vmir::FunctionBody {
         insts: sink.insts,
         res,
+        pos: pos.into(),
     })
 }
 
@@ -1722,8 +1727,8 @@ pub(crate) fn lower_axiom_body(
     b: &TranslationContext<'_>,
     env: &HashMap<Spur, Val>,
     exp: &typed::TypedPureExp<typed::AxiomExt>,
-) -> Result<vmir::FunctionBody, TranslationError> {
-    let mut sink = Sink::new(0, 0);
+) -> Result<vmir::FunctionBody, Message> {
+    let mut sink = Sink::new(0, 0, exp.pos);
     let hctx = HeapCtx {
         value: HeapVal::Empty,
         perm: HeapVal::Empty,
@@ -1734,5 +1739,6 @@ pub(crate) fn lower_axiom_body(
     Ok(vmir::FunctionBody {
         insts: sink.insts,
         res,
+        pos: exp.pos.into(),
     })
 }

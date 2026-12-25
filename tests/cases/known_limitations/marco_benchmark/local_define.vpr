@@ -7,6 +7,6 @@
 method m(x: Int)
   requires x > 0
 {
-  define A x > 0 //~ ERROR: unsupported construct: local define
+  define A x > 0 //~ ERROR: a local `define` is not supported
   assert A
 }

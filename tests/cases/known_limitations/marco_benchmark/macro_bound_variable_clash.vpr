@@ -10,10 +10,10 @@ domain D {
   function g(x: Int, y: Int): Bool
 }
 
-define Q(x) (forall z: Int :: { g(x, z) } g(x, z))
+define Q(x) (forall z: Int :: { g(x, z) } g(x, z)) //~ ERROR: the name `z` is declared already
 
 method m()
-  requires forall z: Int :: { g(z, 0) } Q(z) //~ ERROR: name `z` already declared in this scope
+  requires forall z: Int :: { g(z, 0) } Q(z)
 {
   assert g(1, 0)
 }

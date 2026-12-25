@@ -26,7 +26,7 @@ method dead_path(s: Ref, t: Ref, S: Set[Ref])
 {
   inhale forall i: Ref :: { g(i) }
     (i == t ==> (z(i.f) ? true : w(i.f))) && (i in S ==> w(i.f))
-  var b: Bool := needs(s, t, S) //~ ERROR: assertion failed
+  var b: Bool := needs(s, t, S) //~ ERROR: the precondition of `needs` may not hold
 }
 
 method open_path(s: Ref, t: Ref, S: Set[Ref])

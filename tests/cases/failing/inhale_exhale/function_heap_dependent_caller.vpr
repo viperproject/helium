@@ -8,7 +8,7 @@ function get(x: Ref): Int
 method owes_exhaled_fact(x: Ref)
   requires acc(x.f)
 {
-  var y: Int := get(x) //~ ERROR: assertion failed
+  var y: Int := get(x) //~ ERROR: the precondition of `get` may not hold
 }
 
 method learns_only_inhaled_fact(x: Ref)
