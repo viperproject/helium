@@ -13,13 +13,13 @@ use crate::verify::heap::{
 use std::rc::Rc;
 
 use crate::verify::cert::{BodyRecipe, PermRecipe, SeedRef, SlotShape};
-use crate::verify::func_registry::FuncPreToken;
-use crate::verify::lang::FuncId;
-use crate::verify::rewrite::PublishedDef;
+use crate::verify::func_registry::{FuncPreToken, FuncRegistry, func_id_for_member};
+use crate::verify::lang::{FuncId, RecipeId};
+use crate::verify::quant::QuantRecipe;
 use crate::vmir::CollKind;
 use crate::{
     verify::{
-        cert::{FunctionDefinition, ResourceDefinition},
+        cert::{RecipeBuilder, ResourceDefinition},
         context::{Effort, ProgramBase, VerifyContext},
         error::VerifyError,
         heap::{ChunkPerm, Heap, LocationKind, Scale},
@@ -28,8 +28,8 @@ use crate::{
         viz::Snapshotter,
     },
     vmir::{
-        self, Assign, Bind, Function, HeapInst, Inst, InstKind, Literal, MemberId, Method, Opening,
-        PathConds, Polarity, PureInst, Resource, Type, Val,
+        self, Assign, BinOp, Bind, Function, HeapInst, Inst, InstKind, Literal, MemberId, Method,
+        Opening, PathConds, Polarity, PureInst, Resource, Type, Val,
     },
 };
 
@@ -558,7 +558,7 @@ fn eval_method_inst(
                 return Err(VerifyError::of_assertion(inst));
             }
             // An assert in a body **publishes nothing**. What a function tells of
-            // its result is its `ensures` (`post_fact`, built from the
+            // its result is its `ensures` (`function_axioms`, built from the
             // declaration link), and this assert — the exit `f#ensures(..)`, or a
             // heap-free callee's `g#requires(gargs)` — is a pure obligation:
             // discharged here and dropped. Silicon likewise hands a caller the
@@ -1944,7 +1944,7 @@ fn unit_context<'a>(
     program: &'a vmir::Program,
     config: &'a crate::Config,
     certs: &'a HashMap<MemberId, ResourceDefinition>,
-    fn_certs: &'a HashMap<MemberId, PublishedDef>,
+    fn_certs: &'a HashMap<MemberId, FunctionAxioms>,
     base: &'a mut Option<ProgramBase>,
     alloc: &'a mut crate::verify::func_registry::FuncRegistry,
     amounts: vmir::Amounts,
@@ -2055,8 +2055,8 @@ fn assume_program_axioms(
 }
 
 /// Add to `base` what became known since the last unit started: the definitions
-/// of what the snapshots of the resources verified name, and the unfold rules of
-/// the functions verified. Every later unit assumes all of them, and none is ever taken back,
+/// of what the snapshots of the resources verified name, and the axioms of the
+/// functions verified. Every later unit assumes all of them, and none is ever taken back,
 /// so each is stated once per program. The members of a recursive group get
 /// their certificates only when the whole group is verified, so no unit starts
 /// from a base that unfolds the function it verifies.
@@ -2065,7 +2065,7 @@ fn grow_base<'a>(
     program: &'a vmir::Program,
     config: &'a crate::Config,
     certs: &'a HashMap<MemberId, ResourceDefinition>,
-    fn_certs: &'a HashMap<MemberId, PublishedDef>,
+    fn_certs: &'a HashMap<MemberId, FunctionAxioms>,
     alloc: &'a mut crate::verify::func_registry::FuncRegistry,
 ) -> ProgramBase {
     let ProgramBase {
@@ -2092,9 +2092,8 @@ fn grow_base<'a>(
     let mut new_functions: Vec<_> = fn_certs
         .iter()
         .filter(|&(&id, _)| functions.insert(id))
-        .map(|(&id, &def)| (id, def))
         .collect();
-    new_functions.sort_unstable_by_key(|&(id, _)| id);
+    new_functions.sort_unstable_by_key(|&(&id, _)| id);
     assert_eq!(
         functions.len(),
         fn_certs.len(),
@@ -2124,39 +2123,15 @@ fn grow_base<'a>(
     for (locations, definition) in new_locations {
         crate::verify::rewrite::install_definition(&mut ctx.egraph, locations, definition);
     }
-    // Every already-verified function certificate unfolds. `analyze` guarantees a
-    // function only calls functions verified earlier, so every function a unit
-    // could reference already has a cert in `fn_certs`. A definition is a row the
-    // unfold rule joins with: the rule rebuilds the recipe's body lazily (add-only)
-    // when a `FuncApp(f, ..)` occurrence is seen during saturation (see
+    // Every already-verified function. `analyze` guarantees a function only calls
+    // functions verified earlier, so every function a unit could reference
+    // already has its axioms in `fn_certs`. Each is a row the function rule joins
+    // with: a body is built lazily, when a call occurs during saturation (see
     // `rewrite::function`).
-    for (id, def) in new_functions {
-        let name = ctx.member_name(id);
-        let func = crate::verify::func_registry::func_id_for_member(id);
-        // A body unfolds only where its token was minted (a value-position call,
-        // or a propagation step in an unfolded body): `f%open` for an opaque
-        // function, `f%pre` for any other.
-        //
-        // A **contract** function (`#requires` / `#ensures`) is no different —
-        // what distinguishes it is only *where it occurs*. A `#requires` occurs
-        // as a call (the entry `assume`, a call-site obligation), so the
-        // `FunctionCall` arm mints its token like any other callee's. A
-        // `#ensures` occurs only inside a post, which reaches a caller through
-        // [`post_fact`] and never through a call — so its token is released by
-        // the export instead ([`PostRecipe::tokens`]).
-        //
-        // A cert exists only for a function with a body or a contract
-        // (`verify_function`, `contract_post_definition`), so none is uninterpreted.
-        let FuncPreToken::PreToken(pre_token) = ctx.alloc.fn_pre_token(id, &name) else {
-            unreachable!("function `{name}` has a cert, so it is not uninterpreted")
-        };
-        // A recursive function's post fact also triggers on its limited
-        // twin `f'` — that is what delivers the postcondition at a
-        // recursive unroll (the twin has no unfold rule by design). Behind
-        // the same `f%pre` token, which the unrolled body propagates for its
-        // recursive call.
-        let open_token = ctx.alloc.open_token(id);
-        crate::verify::rewrite::install_unfold(&mut ctx.egraph, func, pre_token, open_token, def);
+    for (_, axioms) in new_functions {
+        for &axiom in axioms.iter() {
+            crate::verify::rewrite::install_function_axiom(&mut ctx.egraph, axiom);
+        }
     }
     ProgramBase {
         axioms: ctx.into_axiom_base(),
@@ -2348,7 +2323,7 @@ pub(crate) fn prepare_body(
             push(
                 &mut out,
                 AxiomInst::Val(AxiomPure::App {
-                    func: crate::verify::func_registry::func_id_for_member(fc.function),
+                    func: func_id_for_member(fc.function),
                     type_args: fc.type_args.clone(),
                     args: fc.args.iter().cloned().collect(),
                 }),
@@ -2620,7 +2595,7 @@ pub(crate) fn verify_method(
     method_name: &str,
     method: &Method,
     certs: &HashMap<MemberId, ResourceDefinition>,
-    fn_certs: &HashMap<MemberId, PublishedDef>,
+    fn_certs: &HashMap<MemberId, FunctionAxioms>,
     base: &mut Option<ProgramBase>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<(), VerifyError> {
@@ -2749,7 +2724,7 @@ pub(crate) fn verify_resource(
     self_id: MemberId,
     resource: &Resource,
     certs: &HashMap<MemberId, ResourceDefinition>,
-    fn_certs: &HashMap<MemberId, PublishedDef>,
+    fn_certs: &HashMap<MemberId, FunctionAxioms>,
     base: &mut Option<ProgramBase>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> Result<ResourceDefinition, VerifyError> {
@@ -2770,10 +2745,7 @@ pub(crate) fn verify_resource(
     // The certificate recipe is built by the walk itself: each `acc` records a
     // footprint slot, `Deref`s resolve through chunk provenance. Installed
     // after the axioms are in, so axiom bodies don't mirror into the recipe.
-    ctx.recipe = Some(crate::verify::cert::RecipeBuilder::new(
-        resource.params.len(),
-        None,
-    ));
+    ctx.recipe = Some(RecipeBuilder::new(resource.params.len()));
     let params: Vec<Id> = resource
         .params
         .iter()
@@ -2813,10 +2785,9 @@ pub(crate) fn verify_resource(
     rb.into_resource(&bool_r)
 }
 
-/// Verify a non-recursive function and capture its body as a **pure term
-/// recipe** ([`FunctionDefinition`]) for other units to unfold lazily at call
-/// sites (`rewrite::function`). Abstract functions (no body) have nothing
-/// to verify.
+/// Verify a function and return its axioms ([`FunctionAxioms`]), which other units
+/// instantiate at its calls (`rewrite::function`). An abstract function has no body to
+/// verify, only a postcondition to state.
 ///
 /// The walk runs the ordinary live eval (obligations, a bound `inhale`/`Unfold` heap
 /// reconstruction, `Deref` values), logging each heap-reconstruction event into
@@ -2830,8 +2801,8 @@ pub(crate) fn verify_resource(
 ///
 /// Callees — including the function's own `f#requires`/`f#ensures` contract
 /// functions — are ordinary `Function` decls verified earlier in dependency
-/// order, so their recipes are already in `fn_certs` and their unfold rules
-/// installed; saturation discharges the contract obligations lazily.
+/// order, so their axioms are already in `fn_certs` and
+/// in the graph; saturation discharges the contract obligations lazily.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn verify_function(
     program: &vmir::Program,
@@ -2840,24 +2811,23 @@ pub(crate) fn verify_function(
     self_id: MemberId,
     function: &Function,
     certs: &HashMap<MemberId, ResourceDefinition>,
-    fn_certs: &HashMap<MemberId, PublishedDef>,
-    // `self_id`'s SCC iff it is a genuine recursion cycle. In-SCC callees are
-    // retargeted to their limited twin in the recipe, and this function's own
-    // limited twin is recorded so its unfold rule frames `f(x) == f'(x)`.
+    fn_certs: &HashMap<MemberId, FunctionAxioms>,
+    // `self_id`'s SCC iff it is a genuine recursion cycle.
     recursive_scc: Option<&RecursiveScc>,
     base: &mut Option<ProgramBase>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-) -> Result<Option<PublishedDef>, VerifyError> {
+) -> Result<Option<FunctionAxioms>, VerifyError> {
     let Some(body) = function.body.as_ref() else {
         // Abstract/uninterpreted function: no body to verify. Its contract
         // decls are verified as ordinary Functions (spec WF); synthesize the
         // guarded post axiom from the contract links, if any.
-        return Ok(contract_post_definition(
+        return Ok(function_axioms(
             alloc,
             program,
             self_id,
             function,
-            recursive_scc.is_some(),
+            None,
+            recursive_scc,
         ));
     };
 
@@ -2872,16 +2842,12 @@ pub(crate) fn verify_function(
         alloc,
         program.amounts(self_id),
     )?;
-    // The certificate recipe is built by the walk itself (single pass): only the
-    // limited-twin substitution set is fixed up front. The exported post is not
-    // recognized out of the walk at all -- it is built from the declaration's
-    // `ensures` link once the walk is done (`post_fact`). No precondition guard
-    // is prepared: a function's facts are gated by its `f%pre` token, released
-    // at the call.
-    let recipe = crate::verify::cert::RecipeBuilder::new(
-        function.params.len(),
-        recursive_scc.map(|scc| scc.members.clone()),
-    );
+    // The certificate recipe is built by the walk itself (single pass). The
+    // exported post is not recognized out of the walk at all -- it is built from
+    // the declaration's `ensures` link once the walk is done (`function_axioms`).
+    // No precondition guard is prepared: a function's facts are gated by its
+    // `f%pre` token, released at the call.
+    let recipe = RecipeBuilder::new(function.params.len());
     // A postcondition is the `ensures` link of some function. Only matters for
     // recursive calls, so only looked for in a recursion cycle.
     let is_post_contract = recursive_scc.is_some()
@@ -2889,6 +2855,7 @@ pub(crate) fn verify_function(
             matches!(d, vmir::Declaration::Function(g)
                 if g.ensures.as_ref().is_some_and(|e| e.member == self_id))
         });
+    ctx.cycle = recursive_scc;
     ctx.recipe = Some(match is_post_contract {
         true => recipe.post_contract(),
         false => recipe,
@@ -2899,8 +2866,8 @@ pub(crate) fn verify_function(
     // call's postcondition (induction; termination is not checked, same as
     // Silicon without `decreases`). It is gated by the call's `f%made` token, which
     // the `FunctionCall` arm assumes under the call's path condition.
-    for &(func, made, post) in recursive_scc.iter().flat_map(|scc| &scc.posts) {
-        crate::verify::rewrite::install_post(&mut ctx.egraph, func, made, post);
+    for &post in recursive_scc.iter().flat_map(|scc| &scc.posts) {
+        crate::verify::rewrite::install_function_axiom(&mut ctx.egraph, post);
     }
     // Params seed the initial `Val::Temp(0..n_params)` slots (heap-free: no ctx heap).
     let params: Vec<Id> = function
@@ -2933,193 +2900,194 @@ pub(crate) fn verify_function(
     // `assume`, like the one of `f#requires` at the entry, tells a caller only
     // what it exports, so the precondition cannot leak into callers (Finding B).
     let rb = ctx.recipe.take().expect("function walk builds a recipe");
-    let (steps, token_steps) = rb.into_function_parts(ctx.alloc)?;
-    // The post, what every caller learns of the result, is built from the
-    // declaration link, identically to an abstract function's, and kept as its
-    // own recipe over the params. The body's own exit `assert f#ensures(..)`
-    // stayed a pure obligation — it proved the link, it does not publish it.
-    let post = post_fact(
-        ctx.alloc,
-        program,
-        self_id,
-        function,
-        recursive_scc.is_some(),
-    );
     let res = state
         .recipe_of(&body.res)
         .ok_or(VerifyError::Unimplemented(
             "purify: function result without a recipe",
         ))?;
-    // A recursive function records its limited twin so the unfold rule frames
-    // `f(x) == f'(x)`. Minted here (not in the recipe) so the id exists even if
-    // the body has no reachable recursive call under some path.
-    let limited = recursive_scc.map(|_| {
-        let name = ctx.member_name(self_id);
-        ctx.alloc.limited(self_id, &name)
-    });
-    let def = FunctionDefinition {
-        n_params: function.params.len(),
-        steps,
-        res: Some(res),
-        limited,
-        token_steps,
-        post,
-    };
-    Ok(Some(PublishedDef::publish(&ctx.alloc.symbols(), def)))
+    Ok(function_axioms(
+        ctx.alloc,
+        program,
+        self_id,
+        function,
+        Some((rb, res)),
+        recursive_scc,
+    ))
 }
 
 /// A recursion cycle of functions, which are verified as one batch.
 pub(crate) struct RecursiveScc {
-    members: crate::dhash::HashSet<MemberId>,
-    /// What each body may assume about the calls it makes inside the cycle: the
-    /// function, its `f%made` token and its postcondition. Published once, and
+    /// The limited twin of each of them: an uninterpreted function, which no axiom unfolds.
+    twins: HashMap<FuncId, FuncId>,
+    /// What each body may assume about the calls it makes inside the cycle: their
+    /// postconditions, behind the call's `f%made` token. Published once, and
     /// installed in the graph of every member that is verified.
-    posts: Vec<(FuncId, FuncId, PublishedDef)>,
+    posts: Vec<RecipeId>,
 }
 
 impl RecursiveScc {
     pub(crate) fn publish(
         program: &vmir::Program,
         members: &[MemberId],
-        alloc: &mut crate::verify::func_registry::FuncRegistry,
+        alloc: &mut FuncRegistry,
     ) -> Self {
         let mut posts = Vec::new();
+        let mut twins = HashMap::default();
         for &m in members {
             let vmir::Declaration::Function(f) = &program.decls[m] else {
                 unreachable!("analyze guarantees a recursive SCC contains only functions");
             };
-            if let Some(post) = contract_post_definition(alloc, program, m, f, false) {
-                let made = alloc.made_token(m).expect("a cycle's tokens are minted");
-                let func = crate::verify::func_registry::func_id_for_member(m);
-                posts.push((func, made, post));
-            }
+            twins.insert(
+                func_id_for_member(m),
+                alloc.mint_limited(m, program.name(m)),
+            );
+            let Some(made) = alloc.made_token(m) else {
+                assert!(f.ensures.is_none(), "a cycle's tokens are minted");
+                continue;
+            };
+            // Of the calls themselves: a unit that verifies the cycle has no
+            // axiom that connects them with their limited twins.
+            let post = postcondition(alloc, program, f, func_id_for_member(m), made);
+            posts.extend(post.map(|post| alloc.add_function_axiom(post)));
         }
-        Self {
-            members: members.iter().copied().collect(),
-            posts,
-        }
+        Self { twins, posts }
+    }
+
+    pub(crate) fn contains(&self, m: MemberId) -> bool {
+        self.twins.contains_key(&func_id_for_member(m))
+    }
+
+    /// What a call of `f` applies: `f`, and in the definition of a function of
+    /// `cycle` the limited twin of an `f` in it, so that unfolding stops after one
+    /// level. A call inside a quantifier of the definition stays `f` (`prepare_body`):
+    /// there the bound on the depth of the e-graph's terms ends the unfolding.
+    pub(crate) fn callee(cycle: Option<&Self>, f: MemberId) -> FuncId {
+        let f = func_id_for_member(f);
+        cycle
+            .and_then(|cycle| cycle.twins.get(&f))
+            .copied()
+            .unwrap_or(f)
     }
 }
 
-/// The fact about its result that a function publishes to every caller: `f#ensures(params,
-/// f(params))`, built from the declaration's `ensures` link — never from
-/// anything the body contains. Identical for abstract and bodied functions,
-/// heap-free and heap-dependent ones (a heap-dependent function's snapshot is a
-/// trailing param, so it is just another `ContractArg::Val`).
+/// What a function says to its callers: quantifiers over its parameters, in the
+/// recipe table like every other, instantiated at the calls that the e-graph has
+/// (`rewrite::function`).
+pub(crate) type FunctionAxioms = Box<[RecipeId]>;
+
+/// The axioms of a function `f`, `None` if there is nothing to say:
 ///
-/// Returned as a **standalone** [`PostRecipe`] over the params rather than as a
-/// slice of the body's stream, so that replaying it needs no body instance.
+/// ```text
+/// definition     { f(xs), f%pre(xs) }   f%pre(xs) ==> f(xs) == body
+/// postcondition  { f(xs), f%pre(xs) }   f%pre(xs) ==> f#ensures(xs, f(xs))
+/// ```
 ///
-/// The fact carries **no guards of its own**: it is gated by the call-site
-/// token: `f%pre`, which is minted exactly where the precondition was checked,
-/// or `f%made` while the recursion cycle of `f` is verified.
-/// It expresses the result as the application
-/// `f(params)` — not a rebuilt body — so at a recursive unroll's `f'(smaller)`
-/// occurrence it talks about that very node, which is Silicon's `post` axiom.
-fn post_fact(
-    alloc: &mut crate::verify::func_registry::FuncRegistry,
+/// each with the tokens of the calls it makes (see
+/// [`RecipeBuilder::into_axiom`]). If `f` is opaque, the definition has `f%open` in place
+/// of `f%pre` ([`FuncRegistry::open_token`]). `body` is the walk of the body and its result,
+/// `None` for a function that is abstract or whose body failed. A heap-dependent function's
+/// snapshot is a trailing parameter, so all functions are alike here.
+///
+/// The definition of a function of a `cycle` calls the limited twins of the
+/// functions in it ([`RecursiveScc::callee`]). Such a function has one more axiom,
+/// and its postcondition is that of its twin `f'`:
+///
+/// ```text
+/// twin           { f(xs) }              f(xs) == f'(xs)
+/// postcondition  { f'(xs), f%pre(xs) }  f%pre(xs) ==> f#ensures(xs, f'(xs))
+/// ```
+///
+/// The twin equals the function at every occurrence (Silicon's `limitedAxiom`),
+/// token or not: a fact stated about `f'` must reach an `f` that arrived through
+/// a callee's postcondition. It only ever makes an `f'` from an `f`.
+pub(crate) fn function_axioms(
+    alloc: &mut FuncRegistry,
     program: &vmir::Program,
     self_id: MemberId,
     function: &Function,
-    // Set when this is the function's *own* definition and it sits in a
-    // recursion cycle: the fact then expresses the result as the limited twin
-    // `f'(params)`, matching the `f(x) == f'(x)` frame its unfold rule installs.
-    // Without the frame an abstract SCC member would be unreachable from a
-    // sibling's recipe, which lowers it to `f'`. Cleared for the in-batch
-    // pre-seed (rules keyed on the full ids, no frames installed yet).
-    recursive: bool,
-) -> Option<crate::verify::cert::PostRecipe> {
-    use crate::verify::cert::PostRecipe;
-    use crate::verify::func_registry::func_id_for_member;
-    use crate::verify::rewrite::{AxiomInst, AxiomPure};
+    body: Option<(RecipeBuilder, Val)>,
+    cycle: Option<&RecursiveScc>,
+) -> Option<FunctionAxioms> {
+    use crate::verify::rewrite::AxiomPure;
 
-    let en = function.ensures.as_ref()?;
-    let n_params = function.params.len();
-    let mut steps: Vec<AxiomInst> = Vec::new();
-    let emit = |steps: &mut Vec<AxiomInst>, pure: AxiomPure| -> Val {
-        let v = Val::Temp(n_params + steps.len());
-        steps.push(AxiomInst::Val(pure));
-        v
-    };
-    // Link args are over the params (`Temp(0..n_params)`) — identity in recipe
-    // space, so they can be used verbatim.
-    let self_app = emit(
-        &mut steps,
-        AxiomPure::App {
-            func: match recursive {
-                true => alloc.limited(self_id, program.name(self_id)),
-                false => func_id_for_member(self_id),
-            },
-            type_args: Vec::new(),
-            args: (0..n_params).map(Val::Temp).collect(),
-        },
-    );
-    let args: Vec<Val> = en
-        .args
-        .iter()
-        .map(|a| match a {
-            vmir::ContractArg::Val(v) => v.clone(),
-            vmir::ContractArg::Result => self_app.clone(),
-        })
-        .collect();
-    let res = emit(
-        &mut steps,
-        AxiomPure::App {
-            func: func_id_for_member(en.member),
-            type_args: Vec::new(),
-            args: args.clone(),
-        },
-    );
-    // The `#ensures` member's own presence token. It is an ordinary function, and
-    // this is the only position it ever occurs in — no call site mints it — so the
-    // export carries it alongside the truth (`PostRecipe::tokens`). The link opens
-    // the member: its definition is what the postcondition says.
-    let tokens = alloc
-        .call_tokens(en.member, program.name(en.member), Opening::Open)
-        .map(|func| {
-            emit(
-                &mut steps,
-                AxiomPure::App {
-                    func,
-                    type_args: Vec::new(),
-                    args: args.clone(),
-                },
-            )
-        })
-        .collect();
-    Some(PostRecipe { steps, res, tokens })
-}
-
-/// The definition of a function without a verified body (abstract, or its body
-/// failed): just [`post_fact`], the guarded post axiom `pre-token ⟹
-/// f#ensures(params, f(params))` built from the contract links. (Silicon's
-/// phase 1 emits `post`/`postProp` for abstract functions once the spec is
-/// well-defined; our contract decls get that WF check as ordinary `Function`
-/// verification, scheduled first by the link edges in `analyze`.) In a recursion cycle
-/// it also links the function to its limited twin, because the bodies of the other
-/// members call the twin. `None` for a function outside of a cycle without a
-/// postcondition: it has nothing to export.
-pub(crate) fn contract_post_definition(
-    alloc: &mut crate::verify::func_registry::FuncRegistry,
-    program: &vmir::Program,
-    self_id: MemberId,
-    function: &Function,
-    recursive: bool,
-) -> Option<PublishedDef> {
-    let post = post_fact(alloc, program, self_id, function, recursive);
-    if post.is_none() && !recursive {
+    if body.is_none() && function.ensures.is_none() && cycle.is_none() {
         return None;
     }
-    let def = FunctionDefinition {
-        n_params: function.params.len(),
-        steps: Vec::new(),
-        res: None,
-        limited: recursive.then(|| alloc.limited(self_id, program.name(self_id))),
-        // No body, hence no propagated callee tokens.
-        token_steps: Vec::new(),
-        post,
-    };
-    Some(PublishedDef::publish(&alloc.symbols(), def))
+    let params: Vec<Type> = function.params.iter().cloned().collect();
+    let xs: Vec<Val> = (0..params.len()).map(Val::Temp).collect();
+    let f = func_id_for_member(self_id);
+    let f_pre = pre_token(alloc, program, self_id);
+    let mut axioms = Vec::new();
+
+    if let Some((mut rb, body)) = body {
+        let token = alloc.open_token(self_id).unwrap_or(f_pre);
+        let value = rb.call(f, &xs);
+        let is_body = rb.emit(AxiomPure::Binary(BinOp::Eq, value, body));
+        let definition = rb.into_axiom(alloc, &params, f, Some(token), is_body);
+        axioms.push(alloc.add_function_axiom(definition));
+    }
+    // `f` itself outside of a cycle.
+    let twin = RecursiveScc::callee(cycle, self_id);
+    if let Some(post) = postcondition(alloc, program, function, twin, f_pre) {
+        axioms.push(alloc.add_function_axiom(post));
+    }
+    if twin != f {
+        let mut rb = RecipeBuilder::new(params.len());
+        let (value, twin) = (rb.call(f, &xs), rb.call(twin, &xs));
+        let equal = rb.emit(AxiomPure::Binary(BinOp::Eq, value, twin));
+        let equal = rb.into_axiom(alloc, &params, f, None, equal);
+        axioms.push(alloc.add_function_axiom(equal));
+    }
+    Some(axioms.into())
+}
+
+/// The postcondition of `function` as an axiom about its application `f`
+/// ([`function_axioms`]), `None` if it has none:
+///
+/// ```text
+/// { f(xs), token(xs) }   token(xs) ==> f#ensures(xs, f(xs))
+/// ```
+///
+/// It is built from the declaration's `ensures` link, never from the body, and has
+/// no guards of its own: `token` is assumed exactly where the call was checked.
+/// Which token that is depends on who may use it: `f%pre` is assumed for calls
+/// everywhere, and [`FuncRegistry::made_token`] only for those of the body that the
+/// postcondition is still being proven for.
+fn postcondition(
+    alloc: &mut FuncRegistry,
+    program: &vmir::Program,
+    function: &Function,
+    f: FuncId,
+    token: FuncId,
+) -> Option<QuantRecipe> {
+    let ensures = function.ensures.as_ref()?;
+    let params: Vec<Type> = function.params.iter().cloned().collect();
+    let xs: Vec<Val> = (0..params.len()).map(Val::Temp).collect();
+    let mut rb = RecipeBuilder::new(params.len());
+    let result = rb.call(f, &xs);
+    // The link's arguments are over the parameters.
+    let args: Vec<Val> = (ensures.args.iter())
+        .map(|a| match a {
+            vmir::ContractArg::Val(v) => v.clone(),
+            vmir::ContractArg::Result => result.clone(),
+        })
+        .collect();
+    let post = rb.call(func_id_for_member(ensures.member), &args);
+    // The `#ensures` member is an ordinary function, and this is the only place it
+    // occurs in: no call assumes its tokens, so the axiom does.
+    let name = program.name(ensures.member);
+    for token in alloc.call_tokens(ensures.member, name, Opening::Open) {
+        rb.emit_token(token, Vec::new(), args.clone(), Vec::new());
+    }
+    Some(rb.into_axiom(alloc, &params, f, Some(token), post))
+}
+
+/// The token `f%pre` of a function that has something to say ([`function_axioms`]).
+fn pre_token(alloc: &mut FuncRegistry, program: &vmir::Program, f: MemberId) -> FuncId {
+    match alloc.fn_pre_token(f, program.name(f)) {
+        FuncPreToken::PreToken(token) => token,
+        FuncPreToken::Unconstrained => unreachable!("`{}` has nothing to say", program.name(f)),
+    }
 }
 
 /// The [`Obligation`](crate::verify::origin::Obligation) every goal

@@ -1,5 +1,6 @@
 //! Verified-body **definitions**: a function's or resource's body captured once
-//! as an add-only **term recipe** and rebuilt at each call site with
+//! as an add-only **term recipe**. A function's becomes a quantifier over its parameters
+//! ([`RecipeBuilder::into_axiom`]), a resource's is rebuilt at each call site with
 //! [`build_instance_releasing_tokens`](crate::verify::rewrite::build_instance_releasing_tokens) (formal params →
 //! actual args). Unlike the earlier e-graph certificates these import **no
 //! e-classes**, so a merge proven during the body's own verification (e.g. a
@@ -14,105 +15,24 @@ use crate::verify::error::VerifyError;
 use crate::verify::func_registry::FuncRegistry;
 use crate::verify::heap::{LocationKind, Locations};
 use crate::verify::lang::{FuncId, RecipeId, Symbolic};
-use crate::verify::quant::Resolution;
-use crate::verify::rewrite::{AxiomInst, AxiomPure};
+use crate::verify::quant::{QuantRecipe, Resolution};
+use crate::verify::rewrite::{AxiomInst, AxiomPure, PreparedTerm, PreparedTrigger, TermHead};
 use crate::vmir;
-use crate::vmir::{MemberId, PermInst, PermVal, Polarity, Type, Val};
+use crate::vmir::{PermInst, PermVal, Polarity, Type, Val};
 use std::collections::BTreeSet;
 use std::rc::Rc;
-
-/// A (non-recursive) function's verified body as a **pure term recipe** — the
-/// definition `f(params) == <steps>[res]`, add-only. Unlike a certificate this
-/// imports **no e-classes**: the function unfold rule rebuilds `steps` at each
-/// call site with [`build_instance_releasing_tokens`](crate::verify::rewrite::build_instance_releasing_tokens)
-/// (params → args), so precondition-derived merges from the body's verification
-/// never ride along (Finding B). `steps` is in dense recipe-temp space (params at
-/// `Val::Temp(0..n_params)`, one slot per step); `res` is the result Val.
-#[derive(Clone)]
-pub(crate) struct FunctionDefinition {
-    pub(crate) n_params: usize,
-    pub(crate) steps: Vec<AxiomInst>,
-    /// The body's result value — `None` for a function that is **abstract** or whose
-    /// body failed: its definition carries only `post` and `limited`, and installs no
-    /// definitional union.
-    pub(crate) res: Option<Val>,
-    /// The function's limited-twin id `f'`, `Some` iff the function is
-    /// (mutually) recursive. When set, its unfold rule additionally frames
-    /// `f(x) == f'(x)` at every full occurrence, and the recipe's own in-SCC
-    /// recursive calls already target `f'` (uninterpreted) so unfolding halts
-    /// after one level. `None` for a non-recursive function (unchanged behavior).
-    pub(crate) limited: Option<FuncId>,
-    /// Temps holding a nested callee's `g%pre(gargs)` token — Silicon's
-    /// `bodyPreconditionPropagation`, emitted as an ordinary `App` step whose
-    /// value is never read (see [`RecipeBuilder::token_steps`]). Rebuilding a step
-    /// only *adds* the node, which makes `g` materializable here; the unfold rule
-    /// additionally releases each of these under the enclosing `f%pre` truth, so a
-    /// nested callee's axioms activate exactly when this body's own do, and onlyg
-    /// under the body-internal condition guarding the nested call. A fact that the body
-    /// exports is one of these steps, too ([`RecipeBuilder::record_fact`]).
-    pub(crate) token_steps: Vec<TokenStep>,
-    /// What this function says about its result to every caller, also to one that
-    /// does not see its body:
-    /// `f#ensures(params, f(params))` (`f'` when recursive), built from the
-    /// declaration's `ensures` link — never from the body. `None` when the
-    /// function declares no `ensures`.
-    ///
-    /// Replayed as `f%pre(args) ⟹ post` at every occurrence of `f(args)`
-    /// (Silicon's `post` axiom), and at limited-twin occurrences too, which is
-    /// what makes induction over a recursive call work. Carries no guards of its
-    /// own: the call-site token is minted exactly where the precondition was
-    /// checked, so a second conjunct restating it would add nothing.
-    pub(crate) post: Option<PostRecipe>,
-}
-
-/// A function's exported postcondition as a **standalone** recipe over the
-/// params alone: `Temp(0..n_params)` are the args, then one temp per step, and
-/// `res` is `f#ensures(params, f(params))`.
-///
-/// Standalone, and not a slice of [`FunctionDefinition::steps`], is the whole
-/// point: it mentions no body temp, so it can be replayed at an occurrence where
-/// no body was materialized. That is what lets the definitional union's presence
-/// gate actually gate — an occurrence no call produced pays for the post and
-/// nothing else.
-#[derive(Clone)]
-pub(crate) struct PostRecipe {
-    pub(crate) steps: Vec<AxiomInst>,
-    pub(crate) res: Val,
-    /// The tokens of an open call of the `#ensures` member
-    /// ([`FuncRegistry::call_tokens`](crate::verify::func_registry::FuncRegistry::call_tokens)):
-    /// `f#ensures%pre(link_args, f(params))`, and `%open` if the member is opaque,
-    /// which the translator never makes it. Each is one more step of `steps`, so
-    /// replaying the recipe *adds* the node, and the unfold rule additionally
-    /// releases its truth under the call-site `f%pre`.
-    ///
-    /// A `#ensures` is an ordinary function whose only occurrence is here: no
-    /// call ever mints its token, so without this it would never unfold, nor
-    /// would the callees it names at the caller. Silicon's
-    /// `postPreconditionPropagationAxiom` (`FunctionData.scala:311`),
-    /// `f%pre ⟹ tr(post)`, is the same release — our post *is* one opaque call,
-    /// so `tr` of it is exactly this token.
-    ///
-    /// Presence, not knowledge: it licenses unfolding, it does not state that the
-    /// postcondition holds. That is [`PostRecipe::res`], released beside it.
-    pub(crate) tokens: Vec<Val>,
-}
 
 /// One propagated token: a nested callee's `g%pre(gargs)`, or the token of a
 /// quantifier that makes calls ([`Calls`](crate::verify::rewrite::Calls)), plus
 /// the **callee-internal** path condition guarding what produced it. A fact that a resource
 /// tells is handed on in the same way ([`RecipeBuilder::record_fact`]).
 /// Released as `guards ==> token` (and, in a function definition, additionally
-/// under the enclosing `f%pre` — see `rewrite::function`), giving
+/// under the enclosing `f%pre`, see [`RecipeBuilder::into_axiom`]), giving
 /// `f_pre(a) ==> (b[x:=a] ==> g_pre(gargs[x:=a]))` for a body
 /// `f(x) { b ? g(x) : .. }`. Without the guards the release is too eager: `g`'s
 /// own axioms would fire at args where this body never calls it.
 ///
-/// Distinct from [`FunctionDefinition::post`]: that is a *fact* about the
-/// callee's value, released once on the first build; this is a *presence* stamp,
-/// re-released on every (re-)union so a propagation-minted token can still
-/// reach a call that was first built without one.
-///
-/// `guards` is outermost-first and folded innermost-first at release.
+/// `guards` is outermost-first.
 #[derive(Clone)]
 pub(crate) struct TokenStep {
     pub(crate) token: Val,
@@ -383,9 +303,6 @@ pub(crate) struct RecipeBuilder {
     steps: Vec<RecipeStep>,
     /// The temp of each `Inst` among the steps.
     temps: HashMap<AxiomInst, Val>,
-    /// In-SCC callees (a recursion cycle's members), lowered to their limited
-    /// twin so a downstream unfold halts after one level.
-    recursive_scc: Option<crate::dhash::HashSet<MemberId>>,
     /// Set when the walked body is a postcondition (`f#ensures`). A recursive
     /// call there propagates no `f%pre` token (see
     /// [`Self::propagates_recursive_token`]).
@@ -399,22 +316,18 @@ pub(crate) struct RecipeBuilder {
     /// quantifiers, and facts. [`Self::slice_with_tokens`] keeps them. Without them a resource
     /// recipe replayed at a client mints the callee application without its token,
     /// leaving the callee's body permanently un-unfolded at that occurrence
-    /// (function bodies are unaffected: they keep every step via
-    /// `into_function_parts`). Each carries the callee-internal pc of the call it
+    /// (function bodies are unaffected: they keep every step, see
+    /// [`Self::into_axiom`]). Each carries the callee-internal pc of the call it
     /// accompanies (see [`TokenStep`]).
     token_steps: Vec<TokenStep>,
 }
 
 impl RecipeBuilder {
-    pub(crate) fn new(
-        n_params: usize,
-        recursive_scc: Option<crate::dhash::HashSet<MemberId>>,
-    ) -> Self {
+    pub(crate) fn new(n_params: usize) -> Self {
         Self {
             n_params,
             steps: Vec::new(),
             temps: HashMap::default(),
-            recursive_scc,
             post_contract: false,
             pending_slots: Vec::new(),
             token_steps: Vec::new(),
@@ -476,6 +389,15 @@ impl RecipeBuilder {
         self.temps.insert(inst.clone(), v.clone());
         self.steps.push(RecipeStep::Inst(inst));
         v
+    }
+
+    /// The call `func(args)` of a function that is not generic.
+    pub(crate) fn call(&mut self, func: FuncId, args: &[Val]) -> Val {
+        self.emit(AxiomPure::App {
+            func,
+            type_args: Vec::new(),
+            args: args.to_vec(),
+        })
     }
 
     /// The recipe of `0 < perm` for a permission already in this walk's temp
@@ -553,14 +475,10 @@ impl RecipeBuilder {
         v
     }
 
-    pub(crate) fn is_recursive_callee(&self, m: MemberId) -> bool {
-        self.recursive_scc.as_ref().is_some_and(|s| s.contains(&m))
-    }
-
     /// Whether a recursive call in this body propagates its `f%pre` token.
     ///
-    /// In a function body it must: that token is what gates the post the
-    /// limited twin's rule replays at the recursive unroll (Silicon's
+    /// In a function body it must: that token is what gates the
+    /// postcondition stated about the limited twin at the recursive unroll (Silicon's
     /// `bodyPreconditionPropagation` covers recursive calls too). In a
     /// postcondition it must not: the posts of an SCC whose members mention each
     /// other in their `ensures` (Prusti's `make_generic_s_T`/`make_concrete_s_T`)
@@ -571,17 +489,33 @@ impl RecipeBuilder {
         !self.post_contract
     }
 
-    /// Consume the builder into a function definition's parts. A function
-    /// stream contains no `Seed` steps (params are pre-seeded), so it converts
-    /// 1:1 — `token_steps` index into the same shared stream, as does the post
-    /// fact the caller appends afterwards.
+    /// The axiom about the function `head` that the stream, over parameters of
+    /// the types `params`, has built up:
     ///
-    /// The definitions of the spread maps it names are stated wherever it unfolds, as
-    /// [`BodyRecipe::build`] does for a resource.
-    pub(crate) fn into_function_parts(
+    /// ```text
+    /// forall xs :: { head(xs), token(xs) } token(xs) ==> fact
+    /// ```
+    ///
+    /// for `fact` and for `guards ==> g%pre(..)`, the token of each call recorded
+    /// ([`Self::token_steps`]): the callee's axioms hold exactly where this one
+    /// does and the call's own guards do. A fact that the body exports is one of these, too
+    /// ([`Self::record_fact`]).
+    /// Without a `token`, the axiom holds and is stated at every `head(xs)`.
+    /// The definitions of the spread maps that the stream names are facts of it, too, as
+    /// [`BodyRecipe::build`] states them for a resource.
+    ///
+    /// The token must be both in the trigger and in front. In the trigger, it
+    /// keeps an occurrence no call produced (a term in a dead branch of another
+    /// unfolding) opaque. In front, it says where the precondition was shown: a
+    /// term `head(xs)` only says that the term exists.
+    pub(crate) fn into_axiom(
         mut self,
         alloc: &FuncRegistry,
-    ) -> Result<(Vec<AxiomInst>, Vec<TokenStep>), VerifyError> {
+        params: &[Type],
+        head: FuncId,
+        token: Option<FuncId>,
+        fact: Val,
+    ) -> QuantRecipe {
         let steps = self.steps.iter().filter_map(|step| match step {
             RecipeStep::Inst(inst) => Some(definitions_named_by(alloc, inst)),
             RecipeStep::Seed(_) => None,
@@ -590,17 +524,56 @@ impl RecipeBuilder {
             let stated = self.emit_forall(definition, Vec::new(), caps);
             self.record_definition(stated);
         }
-        let steps = self
-            .steps
-            .into_iter()
-            .map(|s| match s {
-                RecipeStep::Inst(i) => Ok(i),
-                RecipeStep::Seed(_) => Err(VerifyError::Unimplemented(
-                    "purify: seed step in a function recipe",
-                )),
+        let gate = token.map(|func| {
+            let args: Vec<Val> = (0..self.n_params).map(Val::Temp).collect();
+            self.call(func, &args)
+        });
+        let calls = std::mem::take(&mut self.token_steps);
+        let facts = (calls.into_iter()).map(|TokenStep { token, guards }| (token, guards));
+        let says: Vec<Val> = std::iter::once((fact, Vec::new()))
+            .chain(facts)
+            .map(|(fact, guards)| {
+                // `gate && guards ==> fact`. Each condition is one step on top of the
+                // conditions before it, which the facts of one branch share: written out
+                // for each fact, they are quadratic in a long `match`.
+                let holds = guards
+                    .into_iter()
+                    .fold(gate.clone(), |before, (guard, polarity)| {
+                        let before = before.unwrap_or(vmir::TRUE);
+                        Some(self.emit(match polarity {
+                            Polarity::Positive => AxiomPure::Ternary(guard, before, vmir::FALSE),
+                            Polarity::Negative => AxiomPure::Ternary(guard, vmir::FALSE, before),
+                        }))
+                    });
+                match holds {
+                    Some(holds) => self.emit(AxiomPure::Ternary(holds, fact, vmir::TRUE)),
+                    None => fact,
+                }
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((steps, self.token_steps))
+            .collect();
+        let pattern = |func| {
+            PreparedTrigger::any(PreparedTerm::App {
+                head: TermHead::Func {
+                    func,
+                    type_args: Box::new([]),
+                },
+                args: (0..params.len()).map(PreparedTerm::Bound).collect(),
+            })
+        };
+        let insts = self.steps.into_iter().map(|step| match step {
+            RecipeStep::Inst(inst) => inst,
+            RecipeStep::Seed(_) => unreachable!("a function has no footprint slots"),
+        });
+        QuantRecipe {
+            n_caps: 0,
+            bound: params.into(),
+            n_tys: 0,
+            own_tys: Vec::new(),
+            groups: vec![std::iter::once(head).chain(token).map(pattern).collect()],
+            insts: insts.collect(),
+            says,
+            guard: None,
+        }
     }
 
     /// Record a slot of the footprint, after the ones before it; its value.

@@ -397,7 +397,7 @@ fn render_recipe(
         };
         let _ = writeln!(out, "  if {gate}: {when}{token}({args})");
     }
-    let _ = writeln!(out, "  result: {}", name(&r.res));
+    let _ = writeln!(out, "  result: {}", names(&r.says));
     out
 }
 

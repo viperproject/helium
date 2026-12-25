@@ -747,7 +747,7 @@ pub(super) fn push_recipe(
             .map(|g| g.into_iter().map(PreparedTrigger::any).collect())
             .collect(),
         insts,
-        res,
+        says: vec![res],
         guard: None,
     };
     ctx.alloc.add_fresh_recipe(recipe, vec![])

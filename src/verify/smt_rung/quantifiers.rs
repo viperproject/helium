@@ -124,7 +124,11 @@ fn translate_for_all(
         }
     }
     let body = match says {
-        Says::Body => translate_val(ctxt, &lookup, &recipe.res).of_sort(&Sort::Bool),
+        Says::Body => {
+            let says =
+                (recipe.says.iter()).map(|v| translate_val(ctxt, &lookup, v).of_sort(&Sort::Bool));
+            Term::and(says.collect::<Vec<Term>>())
+        }
         Says::Shown => {
             let shown = ctxt
                 .alloc

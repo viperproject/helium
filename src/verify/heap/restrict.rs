@@ -504,7 +504,7 @@ fn define(
         own_tys: vec![],
         groups,
         insts,
-        res,
+        says: vec![res],
         guard: None,
     };
     Ok(ctx.alloc.add_fresh_recipe(recipe, vec![]))

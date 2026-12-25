@@ -175,7 +175,7 @@ pub struct FunctionCall {
     ///   `assume f#requires(..)`, the exit `assert f#ensures(..)` — which feeds no
     ///   result, so no enclosing body has to re-mint it when replayed;
     /// - an application of a location function or a domain function, which are
-    ///   not Viper `function`s at all: no body recipe, no unfold rule, nothing a
+    ///   not Viper `function`s at all: no axioms about them that a
     ///   token could activate;
     /// - every call in a **method body**, which nothing ever replays — there is no
     ///   later site for the token to be re-released at, and the verifier reads

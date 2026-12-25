@@ -4,12 +4,13 @@
 //! - [`structural`]: conditionals, arithmetic, equality, algebraic data types.
 //!   Stated once per program, and, where a rule joins over applications,
 //!   once per number of arguments.
-//! - [`function`]: unfolding function definitions and stating postconditions.
-//!   Three rules per number of arguments, joined with *facts*: which functions
-//!   to unfold is a table, so a new definition is a new row.
+//! - [`function`]: instantiating what is stated about a function at its calls.
+//!   Two rules per number of arguments, joined with *facts*: which quantifiers
+//!   state something about which function is a table, so a new one is a new row.
 //! - [`quantifier`]: every quantifier that reaches a graph is compiled into one
 //!   rule per trigger group.
-//! - [`recipe`]: building the instance of a body or an axiom, for the last two.
+//! - [`recipe`]: building a body's terms at given arguments: of a quantifier, or of a
+//!   resource at a call.
 
 use std::sync::Arc;
 
@@ -25,9 +26,7 @@ pub(crate) mod quantifier;
 pub(crate) mod recipe;
 pub(crate) mod structural;
 
-pub(crate) use function::{
-    CompiledDef, PublishedDef, install_definition, install_post, install_unfold,
-};
+pub(crate) use function::{install_definition, install_function_axiom};
 pub(crate) use quantifier::{
     CompiledRecipe, PreparedTerm, PreparedTrigger, TermHead, Waiting, install_quantifier,
     retry_waiting,
@@ -108,17 +107,14 @@ pub(super) fn applied(r: &mut Rule<'_>, mut row: Vec<Term>, class: Option<&Term>
 }
 
 /// Run `build` with what it builds as deep as a term of generation
-/// `generation`, which it is built from: a call, or a construction
-/// (`accessor`).
+/// `generation`, which it is built from, such as a construction (`accessor`).
 ///
-/// The body and the postcondition of a call are made of its arguments, which
-/// can be shallower than the call, and a quantifier that builds a call and
-/// matches what the call unfolds to would go on for ever. So would one that
-/// builds a construction and matches its fields.
+/// The fields of a construction can be shallower than it, and a quantifier that
+/// builds a construction and matches its fields would go on for ever.
 ///
 /// As deep as the term itself (its `Table::Depth` row), and not as its class:
-/// a call that holds, or equals a value of the program, is in a class of the
-/// input however deep it was built.
+/// a construction that equals a value of the program is in a class of the input
+/// however deep it was built.
 pub(super) fn as_deep_as<R: Rows>(
     b: &mut Builder<'_, R>,
     generation: GenerationId,

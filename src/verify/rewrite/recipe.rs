@@ -3,8 +3,8 @@
 //! symbol interned ([`Body`]), and the one function that builds a body's terms
 //! at given arguments ([`Body::build`]).
 //!
-//! Independent of quantifiers: instantiating one is one user, unfolding a
-//! function another, grafting a resource's body a third.
+//! Independent of quantifiers: instantiating one is one user, grafting a resource's
+//! body another.
 
 use crate::verify::egraph::symbols::{Head, HeadId, LitId, Symbols, TysId};
 use crate::verify::egraph::{Builder, EGraph, FALSE, Id, Rows, TRUE};

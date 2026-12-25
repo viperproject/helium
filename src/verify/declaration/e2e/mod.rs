@@ -422,7 +422,7 @@ fn build_fn_certs_except(
     config: &crate::Config,
     skip: Option<MemberId>,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-) -> HashMap<MemberId, PublishedDef> {
+) -> HashMap<MemberId, FunctionAxioms> {
     let no_certs = HashMap::default();
     let mut fn_certs = HashMap::default();
     let mut base = None;
@@ -454,7 +454,7 @@ fn build_fn_certs(
     program: &vmir::Program,
     config: &crate::Config,
     alloc: &mut crate::verify::func_registry::FuncRegistry,
-) -> HashMap<MemberId, PublishedDef> {
+) -> HashMap<MemberId, FunctionAxioms> {
     build_fn_certs_except(program, config, None, alloc)
 }
 
@@ -516,7 +516,7 @@ fn build_all_certs(
     alloc: &mut crate::verify::func_registry::FuncRegistry,
 ) -> (
     HashMap<MemberId, ResourceDefinition>,
-    HashMap<MemberId, PublishedDef>,
+    HashMap<MemberId, FunctionAxioms>,
     Option<ProgramBase>,
 ) {
     let mut certs = HashMap::default();
@@ -2066,7 +2066,7 @@ method m(y: Ref)
 fn heap_dep_heap_reading_ensures_consumed_at_call_site() {
     // An **abstract** heap-dependent function: its heap-reading postcondition is
     // the call site's only source of information about the result. Delivered by
-    // the synthesized post axiom (`contract_post_definition`), guarded by the
+    // the synthesized post axiom (`function_axioms`), guarded by the
     // pre-token `get#requires#pre(y, s)` — which the call site's `Snap` released
     // when it proved the precondition. So the call site learns `a == y.f`.
     let input = r#"
@@ -2401,8 +2401,8 @@ method client() {
 
 #[test]
 fn function_unfold_exposes_trigger_for_quantifier() {
-    // `wrap`'s body is a bare `foo(x)` call — its certificate is captured raw
-    // (unsaturated) and consumed lazily by its own `install_unfold`, so
+    // `wrap`'s body is a bare `foo(x)` call. Its definition is captured raw
+    // (unsaturated) and instantiated lazily, so
     // unfolding `wrap(7)` must expose a *literal* `foo(7)` occurrence for the
     // quantifier rule (also chained into the same saturation) to key off of,
     // in the same pass, not something a pre-emptive simplification erased.
@@ -3341,7 +3341,7 @@ function safediv(x: Int, y: Int): Int
 #[test]
 fn recursive_function_postcondition_by_induction() {
     // Induction via the limited encoding: while checking `f`'s body, `f`'s own
-    // spec-derived post rule is installed (Silicon's phase-1 `post` axiom), so
+    // postcondition is installed as an axiom (Silicon's phase-1 `post` axiom), so
     // the recursive call's post (`f(next(x)) == 0`, behind the call's
     // `f%made(next(x))` token) proves the exit assert. The axiom discharges the
     // call's precondition `ok(next(x))`. At the outer call site the post rides
@@ -3417,8 +3417,8 @@ method n(y: Ref)
 
 #[test]
 fn heap_dep_post_propagates_through_a_transitive_call() {
-    // `outer`'s body calls the abstract heap-dep `inner`. At `m`'s call site the
-    // unfold rule rebuilds `outer`'s recipe, which materializes `inner(y, s')` —
+    // `outer`'s body calls the abstract heap-dep `inner`. At `m`'s call site
+    // `outer`'s definition is instantiated, which materializes `inner(y, s')` —
     // but nothing re-runs `inner`'s precondition check there. The `Snap` arm of
     // `purify_function` exported `outer#pre ⟹ inner#pre(x, s')` for exactly this
     // (Silicon's `bodyPreconditionPropagationAxiom`), so `inner`'s post fact
@@ -3474,7 +3474,7 @@ fn branchless_recursive_heap_dep_function_verifies_by_induction() {
     // Recursion over a snapshot works — it is the *branch*, not the recursion, that
     // the pre-token cannot cross on its own (for a call in a branch see
     // `read_or_peek` in `tests/cases/passing/goal_by_refutation.vpr`). With the recursive `Snap` at
-    // empty pc the token is released unconditionally, so the in-batch post rule (the
+    // empty pc the token is released unconditionally, so the postcondition of the cycle (the
     // induction hypothesis) gives `rf(x, next(n), s') == x.f`, discharging the exit
     // assert. The call site in `m` gets the post from the certificate's post fact.
     let input = r#"
@@ -3508,7 +3508,7 @@ fn mutually_recursive_abstract_functions_deliver_each_others_posts() {
     // `gen`/`con` are an abstract inverse pair, so the two sit in one recursion
     // SCC — and an SCC member's calls are lowered to the limited twin `f'` in
     // every sibling's recipe. An abstract member must therefore *also* carry a
-    // limited twin, so its unfold rule frames `f(x) == f'(x)`; without the frame
+    // limited twin and the axiom `f(x) == f'(x)`; without it
     // `gen`'s post fact speaks about `con'(gen(x))` while the goal holds
     // `con(gen(x))`, and the two never meet. (Prusti's `make_generic_*` /
     // `make_concrete_*` pairs have exactly this shape.)

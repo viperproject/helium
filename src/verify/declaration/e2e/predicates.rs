@@ -291,7 +291,7 @@ function g{n}(x: Ref): Int requires P{n}(x) {{ unfolding P{n}(x) in 1 }}\n"
         let (results, _, stats) =
             crate::verify::verify_with_stats(&analyzed, &crate::Config::default());
         assert!(results.iter().all(|(_, r)| r.is_ok()), "{results:?}");
-        stats.per_rule["function-unfold"]
+        stats.per_rule["function-axiom"]
     };
     assert_eq!(unfoldings(2), unfoldings(6));
 }

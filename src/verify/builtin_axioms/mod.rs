@@ -579,7 +579,7 @@ impl CollAxiom {
             own_tys: (0..n_tys).collect(),
             groups,
             insts: body.insts,
-            res,
+            says: vec![res],
             guard: (!conds.is_empty()).then_some(Guard {
                 insts: guard.insts,
                 conds,

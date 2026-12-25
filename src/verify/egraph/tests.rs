@@ -687,7 +687,7 @@ fn a_long_propagation_runs_to_its_end() {
             trigger(mark, &[0], Some(true)),
         ]],
         insts: vec![call(mark, &[1])],
-        res: Val::Temp(2),
+        says: vec![Val::Temp(2)],
         guard: None,
     });
     let mut g = graph_of(HashMap::default(), table);
@@ -1089,7 +1089,7 @@ fn quantified(
         own_tys: (0..tys.len()).collect(),
         groups,
         insts,
-        res: Val::Literal(Literal::Bool(true)),
+        says: vec![Val::Literal(Literal::Bool(true))],
         guard: None,
     });
     let mut g = graph_of(HashMap::default(), table);
@@ -1112,7 +1112,7 @@ fn quantified_within(
         own_tys: vec![],
         groups,
         insts,
-        res: Val::Literal(Literal::Bool(true)),
+        says: vec![Val::Literal(Literal::Bool(true))],
         guard: None,
     };
     let limit = nonmax::NonMaxU32::new(limit).expect("a limit");
@@ -1237,7 +1237,7 @@ fn an_unproven_quantifier_states_nothing() {
         own_tys: vec![],
         groups: vec![vec![trigger]],
         insts: vec![call(1, &[0])],
-        res: Val::Temp(1),
+        says: vec![Val::Temp(1)],
         guard: None,
     });
     let mut g = graph_of(HashMap::default(), table);
@@ -1432,7 +1432,7 @@ fn a_late_quantifier_matches_earlier_terms() {
         own_tys: vec![],
         groups: vec![vec![trigger]],
         insts: vec![call(MARK, &[0])],
-        res: Val::Literal(Literal::Bool(true)),
+        says: vec![Val::Literal(Literal::Bool(true))],
         guard: None,
     });
     let mut g = graph_of(HashMap::default(), table);
@@ -1458,7 +1458,7 @@ fn a_decided_tester_is_matched() {
             own_tys: vec![],
             groups: vec![vec![trigger]],
             insts: vec![call(MARK, &[0])],
-            res: Val::Literal(Literal::Bool(true)),
+            says: vec![Val::Literal(Literal::Bool(true))],
             guard: None,
         });
         let mut g = graph_of(option_roles(), table);
@@ -1536,7 +1536,7 @@ fn unions_complete_a_capture_and_a_literal() {
         own_tys: vec![],
         groups: vec![vec![PreparedTrigger::any(func_term(0, args))]],
         insts: vec![call(MARK, &[1])],
-        res: Val::Literal(Literal::Bool(true)),
+        says: vec![Val::Literal(Literal::Bool(true))],
         guard: None,
     });
     let mut g = graph_of(HashMap::default(), table);
@@ -1571,7 +1571,7 @@ fn a_waiting_guard_wakes() {
             vec![PreparedTerm::Bound(0)],
         ))]],
         insts: vec![call(MARK, &[0])],
-        res: Val::Literal(Literal::Bool(true)),
+        says: vec![Val::Literal(Literal::Bool(true))],
         guard: Some(Guard {
             insts: vec![
                 call(1, &[0]),
@@ -1621,7 +1621,7 @@ fn a_waiting_match_found_another_way_keeps_its_generation() {
             ))],
         ],
         insts: vec![call(MARK, &[0])],
-        res: Val::Literal(Literal::Bool(true)),
+        says: vec![Val::Literal(Literal::Bool(true))],
         guard: Some(Guard {
             insts: vec![call(1, &[0])],
             conds: vec![Val::Temp(1)],
@@ -1670,7 +1670,7 @@ fn a_branch_wakes_a_waiting_guard_for_itself_only() {
             vec![PreparedTerm::Bound(0)],
         ))]],
         insts: vec![call(MARK, &[0])],
-        res: Val::Literal(Literal::Bool(true)),
+        says: vec![Val::Literal(Literal::Bool(true))],
         guard: Some(Guard {
             insts: vec![call(1, &[0])],
             conds: vec![Val::Temp(1)],

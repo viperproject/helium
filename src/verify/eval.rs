@@ -8,6 +8,7 @@ use crate::verify::egraph::Id;
 use crate::verify::heap::Loc;
 
 use crate::verify::cert::PermRecipe;
+use crate::verify::declaration::RecursiveScc;
 use crate::verify::quant::{Resolved, ResolvedRead, Stand};
 
 use crate::vmir::display::VmirDisplay;
@@ -925,41 +926,33 @@ pub(crate) fn eval_pure_inst(
             //
             // The truth is assumed under this call's path condition, so a call
             // under a ternary/implication cannot release the callee's facts onto a
-            // sibling intra-block path. This is the only place a pc enters the
-            // function-unfold encoding for a call outside of a quantifier (for the
-            // others see `assume_calls_checked`); every axiom above inherits it
-            // transitively through the token. `.rev()` because `pc_lits` is
+            // sibling intra-block path. What is said about a function has no path
+            // condition of its own: it inherits this one through the token. (For the calls
+            // in a quantifier see `assume_calls_checked`.) `.rev()` because `pc_lits` is
             // outermost-first and `implication` folds innermost-first (cf.
             // `InstKind::Assume`).
             //
             // A callee in the recursion cycle being verified has no cert yet, and a
-            // token of its own, `f%made`: the post rule of the batch
-            // (`rewrite::function`) replays the induction hypothesis only behind it,
+            // token of its own, `f%made`: the postconditions of the cycle
+            // (`RecursiveScc::posts`) are the induction hypothesis only behind it,
             // i.e. only for the calls of this body and only on the path that makes them.
             // The recipe is paused while the body of a quantifier is checked, so a call in
             // it has no token then ([`Calls`](crate::verify::rewrite::Calls)).
-            let in_scc = ctx
-                .recipe
-                .as_ref()
-                .is_some_and(|rb| rb.is_recursive_callee(fc.function));
-            if in_scc
-                || ctx
-                    .fn_certs
-                    .is_none_or(|certs| certs.contains_key(&fc.function))
-            {
+            let recursive = ctx.cycle.is_some_and(|cycle| cycle.contains(fc.function));
+            let tokens: Vec<FuncId> = if recursive {
+                let made = ctx.alloc.made_token(fc.function);
+                made.filter(|_| ctx.recipe.is_some()).into_iter().collect()
+            } else if (ctx.fn_certs).is_some_and(|c| !c.contains_key(&fc.function)) {
+                Vec::new()
+            } else {
                 let name = ctx.member_name(fc.function);
-                let tokens: Vec<FuncId> = if in_scc {
-                    ctx.alloc.made_token(fc.function).into_iter().collect()
-                } else {
-                    ctx.alloc
-                        .call_tokens(fc.function, &name, fc.opening)
-                        .collect()
-                };
-                for token in tokens {
-                    let (types, args) = (fc.type_args.clone().into(), args.clone().into());
-                    let token = ctx.add_func_app_id(token, types, args);
-                    ctx.assume_token_guarded(token, pc_lits.iter().rev().copied());
-                }
+                let tokens = ctx.alloc.call_tokens(fc.function, &name, fc.opening);
+                tokens.collect()
+            };
+            for token in tokens {
+                let (types, args) = (fc.type_args.clone().into(), args.clone().into());
+                let token = ctx.add_func_app_id(token, types, args);
+                ctx.assume_token_guarded(token, pc_lits.iter().rev().copied());
             }
             let recipe = if ctx.recipe.is_some() {
                 let args: Vec<Val> = fc
@@ -967,19 +960,9 @@ pub(crate) fn eval_pure_inst(
                     .iter()
                     .map(|a| state.require_recipe(a, OPERAND_RECIPE))
                     .collect::<Result<_, _>>()?;
-                // A recursive call (callee in this function's SCC) targets the
-                // limited twin `f'` — uninterpreted, so unfolding this recipe
-                // at a call site stops after one level. Every other callee
-                // keeps its full id and unfolds normally.
                 let rb = ctx.recipe.as_ref().unwrap();
-                let recursive = rb.is_recursive_callee(fc.function);
                 let propagates_recursive = rb.propagates_recursive_token();
-                let func = if recursive {
-                    let name = ctx.member_name(fc.function);
-                    ctx.alloc.limited(fc.function, &name)
-                } else {
-                    func_id
-                };
+                let func = RecursiveScc::callee(ctx.cycle, fc.function);
                 // Precondition propagation (Silicon's `bodyPreconditionPropagation`):
                 // emit the callee's `g%pre(gargs)` token as an orphan recipe step so
                 // that when *this* body is unfolded (its own token present), the
@@ -992,9 +975,9 @@ pub(crate) fn eval_pure_inst(
                 // definition / an application of a location or domain function does not.
                 //
                 // A recursive call propagates too, although it targets the limited
-                // twin `f'`, which has no unfold rule for the token to trigger: the
-                // token is what releases `f`'s post at `f'(gargs)`
-                // (`rewrite::function`), and nothing else may. Except in a
+                // twin `f'`, which has no definition for the token to trigger: the
+                // token is what releases `f`'s postcondition at `f'(gargs)`
+                // (`function_axioms`), and nothing else may. Except in a
                 // postcondition, which is a verifier fact (SCC membership) rather
                 // than the translator's: see
                 // `RecipeBuilder::propagates_recursive_token`. The twin has no

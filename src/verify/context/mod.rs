@@ -74,14 +74,18 @@ pub(crate) struct VerifyContext<'a> {
     /// no union upkeep is needed. (A `FuncApp`'s type needs no oracle: it is
     /// its function's signature, [`Self::func_ret_type`].)
     pub(crate) fresh_types: HashMap<u32, Type>,
-    /// Verified non-recursive function bodies, keyed by `MemberId`. `grow_base`
-    /// reads this to let each of them unfold (see `rewrite::install_unfold`). `None` in isolated contexts (unit tests)
-    /// that never evaluate a `FunctionCall`.
-    pub(crate) fn_certs: Option<&'a HashMap<MemberId, crate::verify::rewrite::PublishedDef>>,
+    /// The axioms of the verified functions, keyed by `MemberId`. `grow_base` states
+    /// them in the graph (`rewrite::install_function_axiom`). `None` in isolated
+    /// contexts (unit tests) that never evaluate a `FunctionCall`.
+    pub(crate) fn_certs: Option<&'a HashMap<MemberId, crate::verify::declaration::FunctionAxioms>>,
     /// Verified resource certificates, keyed by `MemberId`: what a heap-dependent
     /// call in a quantifier body walks to frame its precondition there
     /// (`declaration::frame_snapshot`). `None` in isolated contexts.
     pub(crate) certs: Option<&'a HashMap<MemberId, crate::verify::cert::ResourceDefinition>>,
+    /// The recursion cycle of the function that is being verified, whose calls may
+    /// use the induction hypothesis
+    /// ([`FuncRegistry::made_token`](crate::verify::func_registry::FuncRegistry::made_token)).
+    pub(crate) cycle: Option<&'a crate::verify::declaration::RecursiveScc>,
     /// The certificate recipe under construction, mirrored step-by-step by the
     /// eval walk of a **function or resource** body (single walk — see
     /// `cert::RecipeBuilder`). `None` for methods — they produce no
@@ -212,6 +216,7 @@ impl<'a> VerifyContext<'a> {
             fresh_types: base.fresh_types,
             fn_certs: None,
             certs: None,
+            cycle: None,
             recipe: None,
             amounts,
             current_cube: Vec::new(),

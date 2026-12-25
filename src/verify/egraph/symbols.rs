@@ -21,7 +21,7 @@ use crate::dhash::{HashMap, HashSet};
 use crate::verify::analysis::{AdtData, ClassValue, Data, UniqueConst};
 use crate::verify::lang::{FuncId, RecipeId};
 use crate::verify::quant::RecipeTable;
-use crate::verify::rewrite::{CompiledDef, CompiledRecipe};
+use crate::verify::rewrite::CompiledRecipe;
 use crate::vmir::{BinOp, CollKind, CollOp, Literal, MemberId, Type};
 
 macro_rules! index {
@@ -142,8 +142,6 @@ pub(crate) struct Symbols {
     /// The program's quantifiers, compiled when the registry adds them.
     recipes: RwLock<TiVec<RecipeId, Arc<CompiledRecipe>>>,
     generations: RwLock<Generations>,
-    /// The compiled function definitions, by the index their fact row carries.
-    defs: RwLock<Vec<Arc<CompiledDef>>>,
 }
 
 impl Default for Symbols {
@@ -177,7 +175,6 @@ impl Symbols {
             inner: RwLock::new(inner),
             recipes: Default::default(),
             generations: Default::default(),
-            defs: Default::default(),
         }
     }
 
@@ -580,15 +577,5 @@ impl Symbols {
 
     pub(crate) fn recipe(&self, rid: RecipeId) -> Arc<CompiledRecipe> {
         Arc::clone(&self.recipes.read().expect(POISON)[rid])
-    }
-
-    pub(crate) fn add_def(&self, def: CompiledDef) -> u32 {
-        let mut defs = self.defs.write().expect(POISON);
-        defs.push(Arc::new(def));
-        defs.len() as u32 - 1
-    }
-
-    pub(crate) fn def(&self, ix: u32) -> Arc<CompiledDef> {
-        Arc::clone(&self.defs.read().expect(POISON)[ix as usize])
     }
 }
